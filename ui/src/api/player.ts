@@ -219,6 +219,13 @@ export function onPlayerAdvanceFailed(
     });
 }
 
+/** Suscripción a `player:queue-ended` (#799): la pista terminó y no queda nada en la cola. */
+export function onPlayerQueueEnded(cb: (seq: number) => void): Promise<UnlistenFn> {
+    return listen<{ seq: number }>(TauriEvents.PLAYER_QUEUE_ENDED, (event) => {
+        cb(event.payload.seq);
+    });
+}
+
 /** Estado honesto del prefetch gapless (#136). */
 export interface PlayerPrefetchState {
     seq: number;

@@ -354,16 +354,9 @@
           <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Settings</span>
         </router-link>
 
-        <button
-          @click="openFullscreenPlayer"
-          data-testid="nav-fullscreen-player"
-          class="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group text-left"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          title="Now Playing"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0">album</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium">Now Playing</span>
-        </button>
+        <!-- #799: carátula, título y artista de lo que suena (solo la carátula
+             con la barra colapsada). -->
+        <NowPlayingNavButton :track="current" :collapsed="sidebarCollapsed" @open="openFullscreenPlayer" />
       </nav>
     </aside>
     <main class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
@@ -441,6 +434,7 @@ import { useRoute, useRouter } from 'vue-router'
 // Global Components
 import SplashScreen from './components/SplashScreen.vue'
 import StatusBar from './components/StatusBar.vue'
+import NowPlayingNavButton from './components/player/NowPlayingNavButton.vue'
 import ToastNotifications from './components/ToastNotifications.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import KeyboardShortcuts from './components/KeyboardShortcuts.vue'

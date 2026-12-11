@@ -256,17 +256,23 @@ Open Accounts to Sync
         <button
           @click="toggle"
           class="p-0.5 rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
-          :title="isBuffering ? 'Buffering…' : (isPlaying ? 'Pause' : 'Play')"
-          :aria-label="isBuffering ? 'Buffering' : (isPlaying ? 'Pause' : 'Play')"
+          :title="statusView.label"
+          :aria-label="statusView.label"
+          :data-status="playbackStatus"
           data-testid="status-bar-toggle"
         >
           <span
-            v-if="isBuffering"
+            v-if="statusView.spinner"
             class="block h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"
-            data-testid="status-bar-buffering"
+            :data-testid="playbackStatus === 'loading' ? 'status-bar-loading' : 'status-bar-buffering'"
             aria-hidden="true"
           ></span>
-          <span v-else class="material-symbols-outlined text-sm">{{ isPlaying ? 'pause' : 'play_arrow' }}</span>
+          <span
+            v-else
+            class="material-symbols-outlined text-sm"
+            :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
+            data-testid="status-bar-status-icon"
+          >{{ statusView.icon }}</span>
         </button>
         <button
           @click="next"
@@ -403,6 +409,11 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
 import { usePlayer } from '../composables/usePlayer'
+import {
+  derivePlaybackStatus,
+  describePlaybackStatus,
+  type PlaybackStatus,
+} from '../composables/playerPlaybackStatus'
 import { registerPlaybackShortcuts } from '../composables/useKeyboardShortcuts'
 import { getStorageStats, type StorageStats } from '../api/storage'
 import { getServiceStatuses } from '../api/accounts'
@@ -493,6 +504,29 @@ const player = usePlayer()
 const current = player.current ?? ref(null)
 const isPlaying = player.isPlaying ?? ref(false)
 const isBuffering = player.isBuffering ?? ref(false)
+const playerError = player.error ?? ref<string | null>(null)
+// #799: estado visible del mini reproductor. Un mock parcial del reproductor
+// (specs de otras vistas) cae al cálculo local con lo que sí expone.
+const basePlaybackStatus = computed<PlaybackStatus>(() =>
+  player.playbackStatus?.value ?? derivePlaybackStatus({
+    hasTrack: !!current.value,
+    isLoadingSource: false,
+    awaitingNext: false,
+    isBuffering: isBuffering.value,
+    isPlaying: isPlaying.value,
+    ended: false,
+    error: playerError.value,
+    streamError: null,
+  }),
+)
+// Un fallo con la red caída es «sin conexión», no un error del motor. Se mira
+// la red del sistema, no `isOnline` (que sin cuentas conectadas es `false`).
+const networkOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
+const playbackStatus = computed<PlaybackStatus>(() =>
+  basePlaybackStatus.value === 'error' && networkOffline.value ? 'unavailable' : basePlaybackStatus.value,
+)
+const statusDetail = computed(() => player.playbackStatusDetail?.value ?? playerError.value ?? null)
+const statusView = computed(() => describePlaybackStatus(playbackStatus.value, statusDetail.value))
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = player.toggle ?? (() => {})
@@ -869,6 +903,7 @@ function handleOutsideClick(e: MouseEvent) {
 
 // Check online status
 function checkOnline() {
+  networkOffline.value = !navigator.onLine
   isOnline.value = navigator.onLine
 }
 
