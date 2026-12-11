@@ -11,6 +11,7 @@
 
 import { invokeCommand } from './tauri';
 import { asRecord } from './normalize';
+import { trackSave } from './saveStatus';
 
 /** Tray and application behavior settings (matches Rust TraySettings, camelCase). */
 export interface TraySettings {
@@ -78,8 +79,13 @@ export async function getTraySettings(): Promise<TraySettings> {
  * Apply tray behavior settings (close-to-tray, visibility, notifications)
  * to the backend tray state.
  */
-export async function updateTraySettings(settings: TraySettings): Promise<void> {
-    return invokeCommand<void>('update_tray_settings', { settings });
+export async function updateTraySettings(
+    settings: TraySettings,
+    options: { silent?: boolean } = {},
+): Promise<void> {
+    const write = invokeCommand<void>('update_tray_settings', { settings });
+    // `silent`: sincronizar la bandeja al cargar no es un guardado del usuario.
+    return options.silent ? write : trackSave(write);
 }
 
 /**

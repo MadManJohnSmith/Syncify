@@ -46,17 +46,8 @@
           :placeholder="source.requiresCredential ? 'Paste credential' : 'Paste optional token'"
           :data-testid="`credential-input-${source.providerId}`"
           class="flex-1 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
-          @keyup.enter="save(source.providerId)"
+          @change="save(source.providerId)"
         />
-        <button
-          type="button"
-          :disabled="busy[source.providerId] !== undefined"
-          :data-testid="`save-credential-${source.providerId}`"
-          class="px-3 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-          @click="save(source.providerId)"
-        >
-          Save
-        </button>
         <button
           type="button"
           :disabled="busy[source.providerId] !== undefined || statuses[source.providerId]?.source !== 'settings'"
@@ -68,7 +59,7 @@
         </button>
         <button
           type="button"
-          :disabled="busy[source.providerId] !== undefined"
+          :disabled="busy[source.providerId] !== undefined && busy[source.providerId] !== 'save'"
           :data-testid="`test-source-${source.providerId}`"
           class="px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
           @click="test(source.providerId)"
@@ -107,6 +98,7 @@ import {
   saveLyricsSourceCredential,
   testLyricsSource,
 } from '@/api/lyricsCredentials'
+import { reportSaveError } from '@/api/saveStatus'
 import type { LyricsSourceCredentialStatus, LyricsSourceProbe } from '@/api/types'
 
 type BusyKind = 'save' | 'clear' | 'test'
@@ -117,6 +109,9 @@ const drafts = ref<Record<string, string>>({})
 const probes = ref<Record<string, LyricsSourceProbe | null>>({})
 const errors = ref<Record<string, string | null>>({})
 const busy = reactive<Record<string, BusyKind | undefined>>({})
+// «Test source» pulsado justo después de pegar: el campo guarda al perder el
+// foco y la sonda tiene que esperar a esa escritura.
+const pendingSaves: Record<string, Promise<void> | undefined> = {}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -168,10 +163,22 @@ function probeClass(status: LyricsSourceProbe['status']): string {
   return 'text-red-600 dark:text-red-400'
 }
 
-async function save(providerId: string) {
+function save(providerId: string): Promise<void> {
+  const write = persist(providerId)
+  pendingSaves[providerId] = write
+  return write
+}
+
+/** Guarda al perder el foco o con Enter; un campo vacío no borra nada. */
+async function persist(providerId: string) {
   const credential = (drafts.value[providerId] ?? '').trim()
   if (!credential) {
-    errors.value[providerId] = 'Enter a credential before saving.'
+    errors.value[providerId] = null
+    return
+  }
+  if (/\s/.test(credential)) {
+    errors.value[providerId] = 'A credential cannot contain spaces or line breaks.'
+    reportSaveError(errors.value[providerId]!)
     return
   }
   busy[providerId] = 'save'
@@ -202,6 +209,7 @@ async function clear(providerId: string) {
 }
 
 async function test(providerId: string) {
+  await pendingSaves[providerId]
   busy[providerId] = 'test'
   try {
     probes.value[providerId] = await testLyricsSource(providerId)

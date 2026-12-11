@@ -778,6 +778,19 @@ async fn discard_attempt_row(db: &sqlx::SqlitePool, profile_key: &str) {
     }
 }
 
+/// «Auto-import favorites» tras el login, en segundo plano: la importación no
+/// retrasa ni puede deshacer la conexión. Sin app (tests) no se lanza.
+fn spawn_auto_import(db: sqlx::SqlitePool, account_id: i64) {
+    let Some(app) = super::get_global_app_handle() else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = super::perform_auto_import_after_login(&db, account_id, Some(app)).await {
+            tracing::warn!(account_id, "Auto-import of favorites failed: {}", e);
+        }
+    });
+}
+
 /// Cierra un intento: retira el registro (transición única), resuelve el
 /// perfil provisional según el resultado y emite el evento. Devuelve `true`
 /// solo si ESTA llamada hizo la transición.
@@ -845,6 +858,9 @@ async fn finalize_attempt(
                     .await
             {
                 tracing::warn!("Failed to record login attempt {}: {}", profile_key, e);
+            }
+            if let Some(account_id) = account_id {
+                spawn_auto_import(record.db.clone(), account_id);
             }
         }
         AttemptOutcome::Cancelled => {

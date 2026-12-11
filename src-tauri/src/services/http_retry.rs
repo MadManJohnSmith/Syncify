@@ -97,6 +97,23 @@ impl HttpRetryPolicy {
         }
     }
 
+    /// La política que piden los ajustes de red (#782): reintentos y pausa
+    /// fija de Ajustes → Advanced. Sin ajustes cargados, la política por
+    /// defecto. Un `Retry-After` del servidor sigue siendo el suelo.
+    pub fn configured() -> Self {
+        let Some(settings) = crate::services::network_settings::current() else {
+            return Self::new();
+        };
+        Self {
+            config: RetryConfig {
+                max_retries: settings.max_retries,
+                initial_backoff: settings.retry_delay,
+                max_backoff: settings.retry_delay,
+                backoff_factor: 1.0,
+            },
+        }
+    }
+
     /// Create a policy with custom config
     #[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`, `tests/layout_sidecars_test.rs`.
     pub fn with_config(config: RetryConfig) -> Self {

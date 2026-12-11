@@ -24,20 +24,16 @@
       <!-- Bottom Actions -->
       <div class="p-4 border-t border-gray-200 dark:border-border-dark bg-gray-50/50 dark:bg-shell/50 space-y-3">
         <button 
-          @click="handleSaveChanges"
-          :disabled="savingSettings || isLoading"
-          class="w-full py-2 px-4 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium shadow-lg shadow-primary/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2">
-          <span v-if="savingSettings" class="material-symbols-outlined text-sm animate-spin">sync</span>
-          {{ savingSettings ? 'Saving...' : 'Save Changes' }}
-        </button>
-        <button 
           @click="handleResetToDefaults"
-          :disabled="savingSettings || isLoading"
+          :disabled="isLoading"
           class="w-full py-2 px-4 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed">
           Reset to Defaults
         </button>
-        <div v-if="lastSavedText" class="text-center">
-           <span class="text-xs text-text-secondary">{{ lastSavedText }}</span>
+        <!-- #782: todo se guarda solo; este es el único indicador. -->
+        <div class="text-center min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
+          <span v-if="saveStatus === 'saving'" class="text-xs text-text-secondary">Saving…</span>
+          <span v-else-if="saveStatus === 'saved'" class="text-xs text-text-secondary">Changes saved</span>
+          <span v-else-if="saveStatus === 'error'" class="text-xs text-red-500">Could not save: {{ saveError }}</span>
         </div>
       </div>
     </aside>
@@ -91,6 +87,7 @@ defineOptions({ name: 'SettingsView' })
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { settingsApi } from '@/api/settings'
+import { resetSaveStatus, useSaveStatus } from '@/api/saveStatus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
 import { useToast } from '@/composables/useToast'
@@ -123,46 +120,11 @@ const metadataSettings = useMetadataSettings()
 const generalSettings = useGeneralSettings()
 const syncSettings = useSyncSettings()
 
-const savingSettings = ref(false)
 const isLoading = ref(true)
-const lastSavedTimestamp = ref<Date | null>(null)
-
-const lastSavedText = computed(() => {
-  if (!lastSavedTimestamp.value) return null
-  return `Last saved: ${lastSavedTimestamp.value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-})
+const { status: saveStatus, error: saveError } = useSaveStatus()
 
 // Backend state
 const healthStatus = ref<{ database_ok: boolean; python_ok: boolean; ffmpeg_available: boolean; chromaprint_available: boolean; services_configured: string[]; errors: string[] } | null>(null)
-
-async function handleSaveChanges() {
-  if (savingSettings.value) return
-  savingSettings.value = true
-  try {
-    await Promise.all([
-      generalSettings.saveSettings(),
-      metadataSettings.saveSettings(),
-      advancedSettings.saveSettings(),
-      downloadSettings.saveDownloadSettings(),
-      lyricsSettings.saveConfig(),
-      syncSettings.saveGlobalSettings()
-    ])
-    await Promise.all([
-      generalSettings.loadSettings(),
-      downloadSettings.loadSettings(),
-      lyricsSettings.loadSettings(),
-      syncSettings.loadSettings()
-    ])
-    lastSavedTimestamp.value = new Date()
-    toast.success('Settings Saved', 'All configuration settings have been saved successfully.')
-  } catch (err) {
-    console.error('Failed to save settings:', err)
-    const errorMsg = err instanceof Error ? err.message : String(err)
-    toast.error('Failed to save settings', errorMsg || 'An error occurred while saving settings.')
-  } finally {
-    savingSettings.value = false
-  }
-}
 
 async function handleResetToDefaults() {
   const confirmed = await confirm('Reset all settings to their default values? This cannot be undone.', {
@@ -231,6 +193,7 @@ const activeCategoryDescription = computed(() => {
 
 // Lifecycle
 onMounted(async () => {
+  resetSaveStatus()
   try {
     await Promise.all([
       generalSettings.loadSettings(),
@@ -242,7 +205,6 @@ onMounted(async () => {
 
     const health = await settingsApi.runHealthCheck()
     healthStatus.value = health
-    lastSavedTimestamp.value = new Date()
   } catch (err) {
     console.error('Failed to initialize settings:', err)
   } finally {

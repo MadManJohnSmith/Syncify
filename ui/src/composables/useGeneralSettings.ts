@@ -21,7 +21,7 @@ export function useGeneralSettings() {
      * the tray only learns these values through update_tray_settings, which is
      * also what registers the OS autostart entry.
      */
-    async function syncTraySettings(closeToTray: boolean): Promise<void> {
+    async function syncTraySettings(closeToTray: boolean, silent = false): Promise<void> {
         try {
             const current: TraySettings = await trayApi.getTraySettings()
             await trayApi.updateTraySettings({
@@ -29,7 +29,7 @@ export function useGeneralSettings() {
                 closeToTray,
                 startOnBoot: settings.start_on_boot,
                 startMinimized: settings.start_minimized,
-            })
+            }, { silent })
         } catch (err) {
             console.warn('[useGeneralSettings] Failed to sync tray settings:', err)
         }
@@ -58,7 +58,7 @@ export function useGeneralSettings() {
             if (values['close_to_tray']) settings.close_to_tray = values['close_to_tray'] === 'true'
 
             // Keep the tray behavior in sync with the persisted preference (IN-5).
-            void syncTraySettings(settings.close_to_tray)
+            void syncTraySettings(settings.close_to_tray, true)
 
             // Single Source of Truth for Download & Temporary Paths via unified contract
             let canonicalDownloadPath = unifiedDto?.library_root || ''
@@ -148,6 +148,22 @@ export function useGeneralSettings() {
         }
     }
 
+    /** Invierte un interruptor de arranque, lo guarda y lo aplica a la bandeja. */
+    async function toggleStartupPreference(
+        key: 'start_on_boot' | 'start_minimized' | 'close_to_tray',
+    ) {
+        settings[key] = !settings[key]
+        try {
+            await settingsApi.saveSettingsBatch({ [key]: settings[key].toString() })
+        } catch (err) {
+            // La vista no enseña un valor que no se guardó.
+            settings[key] = !settings[key]
+            console.error(`Failed to save ${key}:`, err)
+            return
+        }
+        await syncTraySettings(settings.close_to_tray)
+    }
+
     /**
      * Restore every backend-owned settings table (advanced, sync, folders,
      * duplicates, audio processing and lyrics config) and then the general
@@ -176,6 +192,7 @@ export function useGeneralSettings() {
         isSaving,
         loadSettings,
         saveSettings,
+        toggleStartupPreference,
         resetToDefaults
     }
 }

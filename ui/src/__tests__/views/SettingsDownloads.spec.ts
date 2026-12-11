@@ -197,4 +197,45 @@ describe('SettingsDownloads.vue', () => {
     expect((embed.element as HTMLInputElement).checked).toBe(false)
     wrapper.unmount()
   })
+
+  it('autosaves a template on blur and never saves an invalid one (#782)', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+    const writes = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'update_folder_settings')
+    // Cargar la pestaña no escribe nada.
+    expect(writes()).toHaveLength(0)
+
+    const folder = wrapper.find('[data-testid="folder-template-input"]')
+    await folder.setValue('{AlbumArtist}/{Album')
+    await folder.trigger('blur')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="template-error"]').text()).toContain('unclosed')
+    expect(writes()).toHaveLength(0)
+
+    await folder.setValue('{Genre}/{Album}')
+    await folder.trigger('blur')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="template-error"]').exists()).toBe(false)
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0][1]).toEqual({ settings: expect.objectContaining({ folder_template: '{Genre}/{Album}' }) })
+    wrapper.unmount()
+  })
+
+  it('saves a typed template after a pause without leaving the field (#782)', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+    vi.mocked(invoke).mockClear()
+    vi.useFakeTimers()
+    try {
+      await wrapper.find('[data-testid="file-template-input"]').setValue('{Title}')
+      expect(invoke).not.toHaveBeenCalledWith('update_folder_settings', expect.anything())
+      await vi.advanceTimersByTimeAsync(700)
+      expect(invoke).toHaveBeenCalledWith('update_folder_settings', {
+        settings: expect.objectContaining({ file_template: '{Title}' }),
+      })
+    } finally {
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
 })

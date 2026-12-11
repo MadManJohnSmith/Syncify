@@ -558,10 +558,15 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
 
     // -- Catálogos: upsert de pertenencia + valores de fábrica, sin borrar
     //    filas que el catálogo ya no conoce.
+    // Las filas fuera del catálogo (Apple Music) también vuelven a fábrica.
+    sqlx::query("UPDATE service_preferences SET auto_import_enabled = TRUE")
+        .execute(&mut *tx)
+        .await
+        .map_err(err("service_preferences"))?;
     for seed in SERVICE_PREFERENCE_SEEDS {
         sqlx::query(
             "INSERT INTO service_preferences (service_name, priority, auto_import_enabled)
-             VALUES (?, ?, FALSE)
+             VALUES (?, ?, TRUE)
              ON CONFLICT(service_name) DO UPDATE SET
                priority = excluded.priority,
                auto_import_enabled = excluded.auto_import_enabled,
@@ -651,7 +656,9 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
 
     tx.commit()
         .await
-        .map_err(|e| format!("Reset commit error: {}", e))
+        .map_err(|e| format!("Reset commit error: {}", e))?;
+    crate::services::network_settings::reload(db).await;
+    Ok(())
 }
 
 /// Resetea solo la superficie `advanced_settings` a fábrica (brazo
@@ -670,7 +677,9 @@ pub async fn reset_advanced_settings(db: &DbPool) -> Result<(), String> {
         .map_err(err("advanced_settings"))?;
     tx.commit()
         .await
-        .map_err(|e| format!("Reset commit error: {}", e))
+        .map_err(|e| format!("Reset commit error: {}", e))?;
+    crate::services::network_settings::reload(db).await;
+    Ok(())
 }
 
 async fn insert_advanced_defaults(

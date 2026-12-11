@@ -203,6 +203,10 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     // y la vista refresca.
     emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, { profile_key: 'pk-spec-123' })
     await flushPromises()
+
+    // #782: Qobuz tiene apagado «Auto-import favorites»; conectar no lo
+    // vuelve a encender (la importación la decide el backend).
+    expect(invokedCommands.some(c => c.command === 'update_service_preference')).toBe(false)
   })
 
   it('handles disconnect without deleting account data', async () => {

@@ -1694,7 +1694,9 @@ impl QobuzDownloader {
                         let taxonomy = classify_qobuz_http_failure(status, item_id);
                         attempt += 1;
                         let _ = tokio::fs::remove_file(staging_path).await;
-                        let max_attempts = taxonomy.max_attempts();
+                        let max_attempts = crate::services::network_settings::max_attempts(
+                            taxonomy.max_attempts(),
+                        );
 
                         if !taxonomy.is_retryable() {
                             return Err(anyhow!("Download failed: {}", taxonomy.ui_message()));
@@ -1712,15 +1714,19 @@ impl QobuzDownloader {
                         // keeps the jittered exponential backoff.
                         let wait_dur = match taxonomy {
                             ErrorTaxonomy::RateLimited { .. } => {
-                                parse_retry_after(resp.headers(), std::time::SystemTime::now())
-                                    .unwrap_or_else(|| {
-                                        Duration::from_secs(taxonomy.retry_delay_sec())
-                                    })
+                                crate::services::network_settings::rate_limit_delay(
+                                    parse_retry_after(resp.headers(), std::time::SystemTime::now())
+                                        .unwrap_or_else(|| {
+                                            Duration::from_secs(taxonomy.retry_delay_sec())
+                                        }),
+                                )
                             }
-                            _ => calculate_backoff_with_jitter(
-                                attempt - 1,
-                                initial_backoff,
-                                max_backoff,
+                            _ => crate::services::network_settings::delay(
+                                calculate_backoff_with_jitter(
+                                    attempt - 1,
+                                    initial_backoff,
+                                    max_backoff,
+                                ),
                             ),
                         };
                         warn!(
@@ -1753,7 +1759,8 @@ impl QobuzDownloader {
                     };
                     attempt += 1;
                     let _ = tokio::fs::remove_file(staging_path).await;
-                    let max_attempts = taxonomy.max_attempts();
+                    let max_attempts =
+                        crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                     if attempt >= max_attempts {
                         return Err(anyhow!(
@@ -1763,8 +1770,9 @@ impl QobuzDownloader {
                         ));
                     }
 
-                    let backoff =
-                        calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                    let backoff = crate::services::network_settings::delay(
+                        calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                    );
                     warn!(
                         "[Qobuz] {} for item {}. Retrying in {:?} (attempt {}/{})",
                         taxonomy.ui_message(),
@@ -1847,7 +1855,8 @@ impl QobuzDownloader {
                 };
                 attempt += 1;
                 let _ = tokio::fs::remove_file(staging_path).await;
-                let max_attempts = taxonomy.max_attempts();
+                let max_attempts =
+                    crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                 if attempt >= max_attempts {
                     return Err(anyhow!(
@@ -1857,8 +1866,9 @@ impl QobuzDownloader {
                     ));
                 }
 
-                let backoff =
-                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                let backoff = crate::services::network_settings::delay(
+                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                );
                 warn!(
                     "[Qobuz] {} for item {}. Retrying in {:?} (attempt {}/{})",
                     taxonomy.ui_message(),
@@ -1889,7 +1899,8 @@ impl QobuzDownloader {
                 };
                 attempt += 1;
                 let _ = tokio::fs::remove_file(staging_path).await;
-                let max_attempts = taxonomy.max_attempts();
+                let max_attempts =
+                    crate::services::network_settings::max_attempts(taxonomy.max_attempts());
                 if attempt >= max_attempts {
                     return Err(anyhow!(
                         "NetworkExhausted: {} after {} attempts",
@@ -1897,8 +1908,9 @@ impl QobuzDownloader {
                         attempt
                     ));
                 }
-                let backoff =
-                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                let backoff = crate::services::network_settings::delay(
+                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                );
                 tokio::time::sleep(backoff).await;
                 continue;
             }

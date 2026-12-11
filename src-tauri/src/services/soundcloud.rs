@@ -540,14 +540,17 @@ impl SoundCloudClient {
                 )
                 .await
                 .is_some();
-                if rate_limited && attempt + 1 < MAX_429_ATTEMPTS {
+                if rate_limited
+                    && attempt + 1
+                        < crate::services::network_settings::max_attempts(MAX_429_ATTEMPTS)
+                {
                     attempt += 1;
                     // No se duerme aquí: la penalización ya quedó en el
                     // limitador compartido y el siguiente `acquire` la espera.
                     tracing::warn!(
                         "[#412][soundcloud] rate limited (attempt {}/{}), waiting out Retry-After",
                         attempt,
-                        MAX_429_ATTEMPTS
+                        crate::services::network_settings::max_attempts(MAX_429_ATTEMPTS)
                     );
                     continue;
                 }
@@ -759,10 +762,10 @@ impl SoundCloudClient {
             self.api_base, user_id, track_id
         );
 
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             crate::services::rate_limiter::GLOBAL_RATE_LIMITER
                 .acquire("soundcloud")
                 .await;
@@ -824,15 +827,18 @@ impl SoundCloudClient {
                 }
             }
 
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Track like failed after {} retries: {}",
-            max_retries, last_error
+            "Track like failed after {} attempts: {}",
+            max_attempts, last_error
         ))
     }
 }

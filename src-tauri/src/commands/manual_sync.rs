@@ -142,6 +142,44 @@ async fn run_or_queue<E: SyncProgressEmitter>(
     .await
 }
 
+/// «Auto-import favorites» (#782): al conectar o reconectar una cuenta se
+/// importan sus pistas favoritas. Devuelve `Ok(None)` sin pedir nada al
+/// proveedor si el servicio lo tiene apagado en Ajustes, si su «Sync
+/// favorites» está apagado o si la cuenta no participa en las corridas
+/// automáticas.
+pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    emitter: Option<&E>,
+) -> Result<Option<ServiceSyncResult>, String> {
+    let service = service_of_account(db, account_id).await?;
+    // Sin fila (servicios fuera de la lista de prioridad) vale la fábrica:
+    // activado.
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "SELECT auto_import_enabled FROM service_preferences WHERE LOWER(service_name) = ?",
+    )
+    .bind(&service)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Database error reading auto-import: {}", e))?;
+    if !enabled.unwrap_or(true)
+        || !crate::sync::profile::is_account_participating(db, account_id).await?
+        || !perform_get_service_import_preferences(db, &service)
+            .await?
+            .favorite_tracks
+    {
+        return Ok(None);
+    }
+    perform_sync_account_scope(
+        db,
+        account_id,
+        ManualSyncScope::Collection(SyncScope::Favorites),
+        emitter,
+    )
+    .await
+    .map(Some)
+}
+
 /// Sincroniza una cuenta con el alcance pedido. La participación de la
 /// cuenta no se consulta: un sync manual siempre puede forzar una corrida
 /// (ADR-0006, decisión 4).

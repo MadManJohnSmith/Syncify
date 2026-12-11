@@ -10,10 +10,12 @@
 
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    perform_refresh_playlist, perform_sync_account_scope, upsert_playlist_and_source,
-    ManualSyncScope, SyncProgressEmitter, SyncProgressEvent,
+    perform_auto_import_after_login, perform_refresh_playlist, perform_sync_account_scope,
+    perform_update_advanced_settings, perform_update_service_preference,
+    upsert_playlist_and_source, ManualSyncScope, SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::crypto;
+use syncify_tauri_lib::models::AdvancedSettings;
 use syncify_tauri_lib::sync::source::SyncScope;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -353,6 +355,137 @@ async fn alcance_parcial_comparte_setup_sin_barrer_la_cuenta() {
             "2026-01-01 00:00:00".to_string()
         ),
         "refrescar una playlist no certifica ni degrada la colección"
+    );
+
+    std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
+}
+
+/// #782 — «Auto-import favorites»: conectar una cuenta importa sus favoritos,
+/// salvo que el servicio, «Sync favorites» o la cuenta lo tengan apagado.
+#[tokio::test]
+async fn auto_import_importa_los_favoritos_al_conectar_la_cuenta() {
+    let _env = lock_env();
+    let (pool, account_id) = setup().await;
+    let mock = spawn_mock().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &mock.base,
+    );
+
+    perform_update_service_preference(&pool, "qobuz", false)
+        .await
+        .expect("turn auto-import off");
+    let skipped = perform_auto_import_after_login::<Collector>(&pool, account_id, None)
+        .await
+        .expect("auto-import disabled");
+    assert!(skipped.is_none());
+
+    perform_update_service_preference(&pool, "qobuz", true)
+        .await
+        .expect("turn auto-import on");
+    sqlx::query(
+        "INSERT INTO service_sync_settings (service_name, sync_favorites) VALUES ('qobuz', 0)
+         ON CONFLICT(service_name) DO UPDATE SET sync_favorites = 0",
+    )
+    .execute(&pool)
+    .await
+    .expect("turn sync favorites off");
+    let skipped = perform_auto_import_after_login::<Collector>(&pool, account_id, None)
+        .await
+        .expect("favorites sync disabled");
+    assert!(skipped.is_none());
+    assert!(mock.paths().is_empty(), "{:?}", mock.paths());
+
+    sqlx::query("UPDATE service_sync_settings SET sync_favorites = 1 WHERE service_name = 'qobuz'")
+        .execute(&pool)
+        .await
+        .expect("turn sync favorites on");
+    let imported = perform_auto_import_after_login::<Collector>(&pool, account_id, None)
+        .await
+        .expect("auto-import")
+        .expect("the import runs");
+    assert_eq!(imported.favorite_tracks_total, 1);
+    assert_eq!(imported.playlists_total, 0);
+
+    std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
+}
+
+/// #782 — «Retries» y «Delay» de Ajustes avanzados gobiernan las peticiones
+/// al proveedor.
+#[tokio::test]
+async fn reintentos_y_pausa_guardados_gobiernan_la_sincronizacion() {
+    let _env = lock_env();
+
+    // Un proveedor que siempre responde 503 y cuenta las peticiones.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_for_accept = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 32768];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            seen_for_accept
+                .lock()
+                .expect("mock recorder")
+                .push(request.lines().next().unwrap_or("").to_string());
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\
+                      Connection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &base,
+    );
+
+    let mut requests = Vec::new();
+    let mut elapsed = Vec::new();
+    for (max_retries, delay_secs) in [(0, 0), (1, 1)] {
+        let (pool, account_id) = setup().await;
+        let mut settings: AdvancedSettings =
+            sqlx::query_as("SELECT * FROM advanced_settings WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .expect("advanced settings");
+        settings.max_retries = max_retries;
+        settings.retry_delay_seconds = delay_secs;
+        perform_update_advanced_settings(&pool, &settings)
+            .await
+            .expect("save advanced settings");
+
+        seen.lock().expect("mock recorder").clear();
+        let began = std::time::Instant::now();
+        let _ = perform_sync_account_scope::<Collector>(
+            &pool,
+            account_id,
+            ManualSyncScope::Collection(SyncScope::Favorites),
+            None,
+        )
+        .await;
+        elapsed.push(began.elapsed());
+        requests.push(
+            seen.lock()
+                .expect("mock recorder")
+                .iter()
+                .filter(|line| line.contains("favorite/getUserFavorites"))
+                .count(),
+        );
+    }
+
+    assert!(requests[0] > 0, "the provider is asked at least once");
+    assert_eq!(
+        requests[1],
+        requests[0] * 2,
+        "one retry doubles every request: {requests:?}"
+    );
+    assert!(
+        elapsed[1] >= std::time::Duration::from_secs(1),
+        "the saved pause is honoured: {elapsed:?}"
     );
 
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
