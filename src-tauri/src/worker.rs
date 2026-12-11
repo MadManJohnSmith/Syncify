@@ -669,6 +669,30 @@ pub struct DownloadProgressEvent {
 }
 
 /// The background download worker
+/// Ruta que se intentó para un ítem de la cola (#664): sobrevive al fallo en la
+/// fila, no solo en los logs. `None` significa «no se sabe» y conserva lo que
+/// la fila ya tuviera.
+#[derive(Debug, Clone, Default)]
+pub struct AttemptedRoute {
+    pub effective_service: Option<String>,
+    pub effective_service_track_id: Option<String>,
+    pub match_method: Option<String>,
+    pub release_id: Option<String>,
+    pub release_title: Option<String>,
+}
+
+impl AttemptedRoute {
+    fn from_result(res: &crate::download::DownloadResult) -> Self {
+        Self {
+            effective_service: res.effective_service.clone(),
+            effective_service_track_id: res.effective_service_track_id.clone(),
+            match_method: res.match_method.clone(),
+            release_id: res.item_release_id.clone(),
+            release_title: res.item_release_id.as_ref().map(|_| res.album.clone()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DownloadWorker {
     db: SqlitePool,
@@ -1506,7 +1530,8 @@ impl DownloadWorker {
                     qd.reason.clone().unwrap_or_else(|| qd.decision.to_string())
                 );
                 tracing::warn!(queue_id, "{}", err_msg);
-                self.mark_permanent_failure(queue_id, "failed", &err_msg)
+                let route = AttemptedRoute::from_result(res);
+                self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &route)
                     .await;
                 return CompletionOutcome::Completed;
             }
@@ -1594,6 +1619,8 @@ impl DownloadWorker {
                 fallback_reason = ?,
                 match_method = ?,
                 match_confidence = ?,
+                effective_release_id = ?,
+                effective_release_title = ?,
                 requested_quality = COALESCE(requested_quality, ?),
                 effective_quality = ?,
                 requested_format = COALESCE(requested_format, ?),
@@ -1612,6 +1639,8 @@ impl DownloadWorker {
         .bind(&res.fallback_reason)
         .bind(&res.match_method)
         .bind(res.match_confidence)
+        .bind(&res.item_release_id)
+        .bind(res.item_release_id.as_ref().map(|_| &res.album))
         .bind(&req_q)
         .bind(&eff_q)
         .bind(&req_fmt)
@@ -2113,6 +2142,19 @@ impl DownloadWorker {
 
     /// Mark item as permanently failed (non-retryable: requires auth, rejected quality, ambiguous source, identity conflict)
     pub async fn mark_permanent_failure(&self, queue_id: i64, status: &str, error: &str) {
+        self.mark_permanent_failure_with_route(queue_id, status, error, &Default::default())
+            .await;
+    }
+
+    /// [`Self::mark_permanent_failure`] que además deja en la fila la ruta
+    /// intentada (#664).
+    pub async fn mark_permanent_failure_with_route(
+        &self,
+        queue_id: i64,
+        status: &str,
+        error: &str,
+        route: &AttemptedRoute,
+    ) {
         let is_rejected_q = status == "rejected_quality"
             || error.contains("RejectedQuality")
             || error.contains("Quality rejection");
@@ -2179,7 +2221,7 @@ impl DownloadWorker {
         }
 
         if let Err(e) = sqlx::query(
-            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason) WHERE id = ? AND status = 'downloading'"
+            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason), effective_service = COALESCE(?, effective_service), effective_service_track_id = COALESCE(?, effective_service_track_id), match_method = COALESCE(?, match_method), effective_release_id = COALESCE(?, effective_release_id), effective_release_title = COALESCE(?, effective_release_title) WHERE id = ? AND status = 'downloading'"
         )
         .bind(status)
         .bind(error)
@@ -2187,6 +2229,11 @@ impl DownloadWorker {
         .bind(failure_class)
         .bind(q_decision)
         .bind(dec_reason)
+        .bind(&route.effective_service)
+        .bind(&route.effective_service_track_id)
+        .bind(&route.match_method)
+        .bind(&route.release_id)
+        .bind(&route.release_title)
         .bind(queue_id)
         .execute(&self.db)
         .await
@@ -2925,9 +2972,23 @@ impl DownloadWorker {
                     candidate.service_track_id.clone(),
                 )
             });
+        let dispatch_method = if live_dispatch_identity.is_some() {
+            "catalog_search"
+        } else {
+            "exact_locked_source"
+        };
         let (s_name, s_track_id) = match live_dispatch_identity.or(plan_dispatch_identity) {
             Some((service_name, service_track_id)) => (Some(service_name), Some(service_track_id)),
             None => (s_name, s_track_id),
+        };
+
+        // #664: la ruta que se va a intentar, por si el proveedor falla.
+        let dispatched_route = AttemptedRoute {
+            effective_service: s_name.clone(),
+            effective_service_track_id: s_track_id.clone(),
+            match_method: s_track_id.as_ref().map(|_| dispatch_method.to_string()),
+            release_id: s_album_id.clone(),
+            release_title: None,
         };
 
         let output_dir = self.resolve_download_output_dir().await;
@@ -3163,7 +3224,8 @@ impl DownloadWorker {
                         file_path
                     );
                     tracing::error!(queue_id, "{}", err_msg);
-                    self.mark_permanent_failure(queue_id, "failed", &err_msg)
+                    let route = AttemptedRoute::from_result(&download_result);
+                    self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &route)
                         .await;
                     self.emit_progress(DownloadProgressEvent {
                         queue_id,
@@ -3219,8 +3281,11 @@ impl DownloadWorker {
                     Err(reason) => {
                         let err_msg = format!("DeliveryVerificationFailed: {}", reason);
                         tracing::error!(queue_id, "{}", err_msg);
-                        self.mark_permanent_failure(queue_id, "failed", &err_msg)
-                            .await;
+                        let route = AttemptedRoute::from_result(&download_result);
+                        self.mark_permanent_failure_with_route(
+                            queue_id, "failed", &err_msg, &route,
+                        )
+                        .await;
                         self.emit_progress(DownloadProgressEvent {
                             queue_id,
                             track_id,
@@ -3529,8 +3594,13 @@ impl DownloadWorker {
                 );
 
                 if is_permanent {
-                    self.mark_permanent_failure(queue_id, "failed", &error)
-                        .await;
+                    self.mark_permanent_failure_with_route(
+                        queue_id,
+                        "failed",
+                        &error,
+                        &dispatched_route,
+                    )
+                    .await;
                 } else {
                     self.mark_failed(queue_id, &error).await;
                 }
