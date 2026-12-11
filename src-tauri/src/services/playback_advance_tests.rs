@@ -504,6 +504,69 @@ async fn una_carga_mas_nueva_retira_el_avance_automatico() {
     assert_eq!(snapshot.pending.len(), 1, "B sigue pendiente");
 }
 
+#[tokio::test]
+async fn el_fin_de_cola_emite_player_queue_ended() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    let ids = perform_enqueue(&db, &[a], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    load_playing(&app, a).await;
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
+
+    let (tx, rx) = std::sync::mpsc::channel::<u64>();
+    app.listen("player:queue-ended", move |event| {
+        let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+        tx.send(payload["seq"].as_u64().unwrap()).unwrap();
+    });
+
+    super::spawn_auto_advance(app.handle().clone(), ended.seq);
+
+    let seq = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("evento player:queue-ended");
+    assert_eq!(
+        seq, ended.seq,
+        "la generación es la de la pista que terminó"
+    );
+}
+
+#[tokio::test]
+async fn una_carga_mas_nueva_no_emite_player_queue_ended() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let c = seed_track_with_file(&db, dir.path(), "C", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+
+    let ids = perform_enqueue(&db, &[a], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    let seq_a = load_playing(&app, a).await;
+    // La UI cargó otra pista: el avance de la generación de A se retira y no
+    // es un fin de cola.
+    let _seq_c = load_playing(&app, c).await;
+
+    let (tx, rx) = std::sync::mpsc::channel::<u64>();
+    app.listen("player:queue-ended", move |event| {
+        let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+        tx.send(payload["seq"].as_u64().unwrap()).unwrap();
+    });
+
+    super::spawn_auto_advance(app.handle().clone(), seq_a);
+
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "una generación superada no es un fin de cola"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 3. Crédito de escucha: 30 s reales acumulados por Rust, una vez por sesión
 // ---------------------------------------------------------------------------

@@ -711,6 +711,16 @@
             <span class="flex-1 text-left">Play Now</span>
             <span class="text-[10px] text-gray-500">Space</span>
           </button>
+          <!-- #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta. -->
+          <button
+            v-if="groupBy === 'none'"
+            data-testid="context-play-from-here"
+            @click="handlePlayFromHere(contextMenu.track!)"
+            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors"
+          >
+            <span class="material-symbols-outlined text-[16px]">playlist_play</span>
+            <span class="flex-1 text-left">Play From Here</span>
+          </button>
           <button @click="handlePlayNext(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
             <span class="material-symbols-outlined text-[16px]">queue_play_next</span>
             <span class="flex-1 text-left">Play Next</span>
@@ -1645,6 +1655,7 @@ import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
+import { createQueryFeeder, PLAY_FROM_HERE_FIRST_WINDOW } from '@/composables/libraryPlayFromHere'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
 import { invalidateLibraryPages, onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { useLibraryCacheInvalidation, isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
@@ -2774,7 +2785,7 @@ function handleCheckboxClick(id: number, event: MouseEvent) {
   (event.target as HTMLInputElement).checked = isTrackSelected(id);
 }
 
-const { play, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
+const { play, playFrom, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
 
 async function handleTrackPlay(track: Track) {
   try {
@@ -2787,6 +2798,47 @@ async function handleTrackPlay(track: Track) {
     });
   } catch (error: any) {
     console.error('Failed to play track:', error);
+    surfacePlayFailure(track, error);
+  }
+}
+
+function toPlayerTrack(track: Track) {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album ?? null,
+    coverUrl: track.coverUrl ?? null,
+  };
+}
+
+/**
+ * #798: «Reproducir desde aquí» encola la biblioteca con el filtro y el orden
+ * actuales a partir de la pista. La primera ventana sale de las filas ya
+ * cargadas y el resto se pide por páginas a la consulta del momento del clic
+ * (no se carga la biblioteca entera). Una pista que falla se salta.
+ */
+async function handlePlayFromHere(track: Track) {
+  closeContextMenu();
+  const index = tracks.value.findIndex(t => t.id === track.id);
+  if (index < 0) {
+    void handleTrackPlay(track);
+    return;
+  }
+  const first = tracks.value
+    .slice(index, index + PLAY_FROM_HERE_FIRST_WINDOW)
+    .map(toPlayerTrack);
+  // La consulta se congela ahora: cambiar filtro u orden después no altera la cola.
+  const query = buildLibraryQuery(0, null);
+  const loadMore = createQueryFeeder({
+    fetchPage: (offset, limit) => libraryApi.queryLibrary({ ...query, offset, limit }),
+    startOffset: index + first.length,
+    toPlayerTrack: item => toPlayerTrack(mapToTrack(item, 0)),
+  });
+  try {
+    await playFrom(first, { loadMore });
+  } catch (error: any) {
+    console.error('Failed to play from here:', error);
     surfacePlayFailure(track, error);
   }
 }

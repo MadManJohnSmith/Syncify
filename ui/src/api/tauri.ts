@@ -299,6 +299,8 @@ export const TauriEvents = {
     PLAYER_ADVANCED: 'player:advanced',
     // #492: el avance automático falló y la reproducción quedó parada
     PLAYER_ADVANCE_FAILED: 'player:advance-failed',
+    // #799: la pista terminó y la cola no tiene nada más que reproducir
+    PLAYER_QUEUE_ENDED: 'player:queue-ended',
     // P02 (#133): modos persistidos por el backend (MPRIS reordena la cola)
     PLAYER_MODES_CHANGED: 'player:modes-changed',
     // P03 (#134): una entrada efímera cambió de identidad o de promoción
