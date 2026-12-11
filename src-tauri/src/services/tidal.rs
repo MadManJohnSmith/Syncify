@@ -110,6 +110,20 @@ impl TidalAlbum {
                 .unwrap_or(false)
     }
 
+    /// Artista que firma el release; «Various Artists» si cualquiera lo es.
+    pub fn release_artist(&self) -> Option<String> {
+        let all = || {
+            self.artist
+                .iter()
+                .chain(self.artists.iter().flatten())
+                .map(|a| a.name.as_str())
+        };
+        all()
+            .find(|name| syncify_core_domain::metadata::is_various_artists_variant(name))
+            .or_else(|| all().next())
+            .map(str::to_string)
+    }
+
     /// Return the high-resolution cover URL (standard 1280x1280 high-res)
     pub fn cover_url(&self) -> Option<String> {
         self.cover_url_with_dimensions(1280, 1280)
@@ -445,6 +459,14 @@ pub struct TidalSearchResult {
     pub hires: bool,
     #[serde(default)]
     pub version: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<i64>,
+    /// `album.type` y artista del álbum, si la respuesta los trae (#664). La
+    /// búsqueda de pistas suele omitirlos: `get_album` los completa.
+    #[serde(default)]
+    pub release_type: Option<String>,
+    #[serde(default)]
+    pub release_artist: Option<String>,
 }
 
 /// Detailed report for single playlist scoped import (S164)
@@ -1161,6 +1183,28 @@ impl TidalClient {
             .json::<TidalTrack>()
             .await
             .map_err(|e| format!("Failed to parse track: {}", e))
+    }
+
+    /// El release completo: la búsqueda de pistas no dice si es recopilación.
+    pub async fn get_album(&self, album_id: i64) -> Result<TidalAlbum, String> {
+        let url = format!("{}/albums/{}", self.base_url, album_id);
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.access_token)
+            .query(&[("countryCode", self.country_code.as_str())])
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Self::handle_api_error(status, &body, &url));
+        }
+        response
+            .json::<TidalAlbum>()
+            .await
+            .map_err(|e| format!("Failed to parse album: {}", e))
     }
 
     /// Get tracks in an album (paginated)
@@ -2821,7 +2865,13 @@ impl TidalClient {
             .into_iter()
             .map(|track| {
                 let hires = track.is_hires_lossless();
+                let release_type = track.album.as_ref().and_then(|a| a.album_type.clone());
+                let release_artist = track.album.as_ref().and_then(TidalAlbum::release_artist);
+                let album_id = track.album.as_ref().map(|a| a.tidal_id);
                 TidalSearchResult {
+                    album_id,
+                    release_type,
+                    release_artist,
                     track_id: track.id.to_string(),
                     title: track.title.clone(),
                     version: track.version.clone(),

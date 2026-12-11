@@ -203,10 +203,10 @@ async fn the_copy_on_the_library_album_wins_over_a_compilation_listed_first() {
     assert_eq!(locked.as_deref(), Some("2"));
 }
 
-/// Caracterización previa a ED-03: una única copia en una recopilación ajena se
-/// fija aunque la biblioteca sitúe la pista en otro álbum.
+/// La única copia está en una recopilación ajena al álbum de la biblioteca: no
+/// se descarga sola (la caracterización previa la fijaba).
 #[tokio::test]
-async fn a_lone_compilation_of_another_release_is_locked() {
+async fn a_lone_compilation_of_another_release_is_not_locked() {
     let locked = locked_item(vec![copy(
         1,
         "Now 62",
@@ -214,17 +214,52 @@ async fn a_lone_compilation_of_another_release_is_locked() {
         Some("COMPILATION"),
     )])
     .await;
-    assert_eq!(locked.as_deref(), Some("1"));
+    assert_eq!(locked, None);
 }
 
-/// Caracterización previa a ED-03: entre un single y una recopilación, sin el
-/// álbum de la biblioteca, decide el orden del catálogo.
+/// Sin el álbum de la biblioteca, un single se prefiere a la recopilación
+/// aunque el catálogo la liste antes.
 #[tokio::test]
-async fn without_the_library_album_catalogue_order_decides() {
+async fn without_the_library_album_a_single_beats_a_compilation() {
     let locked = locked_item(vec![
         copy(1, "Now 62", "Various Artists", Some("COMPILATION")),
         copy(2, "Number 1", "Goldfrapp", Some("SINGLE")),
     ])
     .await;
-    assert_eq!(locked.as_deref(), Some("1"));
+    assert_eq!(locked.as_deref(), Some("2"));
+}
+
+/// La búsqueda de pistas de Tidal no dice qué release es: se consulta el álbum.
+#[tokio::test]
+async fn an_unlabelled_compilation_is_identified_by_looking_up_its_album() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    let mut listing = copy(1, "Now 62", "Various Artists", None);
+    listing["album"] = serde_json::json!({"id": 1001, "title": "Now 62"});
+    let body = page(vec![listing]);
+    let (base, requests) = spawn_mock(Arc::new(move |target: &str| {
+        if target.starts_with("/albums/1001") {
+            let album = serde_json::json!({"id": 1001, "title": "Now 62", "type": "ALBUM",
+                "artist": {"id": 2935, "name": "Various Artists"}});
+            (200, album.to_string())
+        } else {
+            (200, body.clone())
+        }
+    }))
+    .await;
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base);
+
+    let db = fresh_db().await;
+    add_tidal_account(&db).await;
+    let track = library_track(&db).await;
+    let result = evaluate_track_preflight(&db, track, None, None, false, true)
+        .await
+        .unwrap();
+
+    assert_eq!(result.resolved_service_track_id, None);
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|t| t.starts_with("/albums/1001")));
 }

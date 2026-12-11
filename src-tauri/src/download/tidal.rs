@@ -1,9 +1,12 @@
 //! Tidal Downloader for `src-tauri` — re-exported from `syncify-tidal-downloader`.
 
+use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, CatalogProof};
+use crate::download::identity::IdentityCandidate;
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
 };
 use crate::download::qobuz::derive_acoustid_id;
+use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use anyhow::{anyhow, Result};
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags_with_options, FlacMetadata};
@@ -34,6 +37,130 @@ pub fn planned_tidal_account(request: &DownloadRequest) -> Result<Option<i64>> {
         .map(|a| a.account_id)
         .map(Some)
         .ok_or_else(|| anyhow!("RequiresAuth: Tidal plan has no selected account"))
+}
+
+/// Page size of the catalogue search; a full page may hide further copies.
+const SEARCH_PAGE: usize = 50;
+
+/// The copy among `tracks` that the identity and edition gate accepts (#664).
+fn pick_tidal_edition(
+    expected: &IdentityCandidate,
+    proof: CatalogProof,
+    mut tracks: Vec<TidalTrack>,
+    coverage: DiscoveryCoverage,
+) -> Option<TidalTrack> {
+    let editions: Vec<CatalogEdition> = tracks
+        .iter()
+        .map(|track| {
+            let mut identity = IdentityCandidate::new(
+                track.title.clone(),
+                track.artist_name().unwrap_or_default(),
+                i64::from(track.duration).saturating_mul(1000),
+            )
+            .with_release(
+                track.album.as_ref().map(|a| a.title.clone()),
+                track.track_number,
+            );
+            // A text hit must show "Live" or "Acoustic" to the identity gate.
+            if proof == CatalogProof::Text {
+                if let Some(version) = track.version.as_deref().filter(|v| !v.trim().is_empty()) {
+                    identity.title = format!("{} ({})", identity.title, version.trim());
+                }
+            }
+            let album = track.album.as_ref();
+            CatalogEdition {
+                service_track_id: track.id.to_string(),
+                identity,
+                release_kind: ReleaseKind::from_provider_evidence(
+                    album.and_then(|a| a.album_type.as_deref()),
+                    album.and_then(|a| a.release_artist()).as_deref(),
+                ),
+            }
+        })
+        .collect();
+    match rank_editions(expected, proof, &editions, coverage) {
+        Ok(ranked) => ranked.first().map(|&index| tracks.swap_remove(index)),
+        Err(reason) => {
+            if !editions.is_empty() {
+                tracing::warn!(
+                    "[Tidal] {} hit(s) for '{}' but no edition can be chosen: {:?}",
+                    editions.len(),
+                    expected.title,
+                    reason
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Exact `isrc` field and, when the duration is known, within 10 s of it.
+fn exact_isrc_hits(tracks: Vec<TidalTrack>, isrc: &str, duration_ms: i64) -> Vec<TidalTrack> {
+    tracks
+        .into_iter()
+        .filter(|track| {
+            track
+                .isrc
+                .as_deref()
+                .is_some_and(|found| found.eq_ignore_ascii_case(isrc))
+                && (duration_ms <= 0
+                    || (i64::from(track.duration) * 1000 - duration_ms).abs() <= 10_000)
+        })
+        .collect()
+}
+
+/// #664 / ADR-0003: the Tidal copy of a request without a usable locked item
+/// that the identity and edition gate accepts: by exact `isrc` first, then by
+/// title, artist and duration. There is no «first search result».
+pub async fn discover_tidal_edition(
+    downloader: &TidalDownloader,
+    expected: &IdentityCandidate,
+    isrc: Option<&str>,
+) -> Result<TidalTrack> {
+    let text = format!(
+        "{} {}",
+        syncify_core_domain::metadata::strip_artist_role_annotations(&expected.artist),
+        expected.title
+    );
+    if let Some(isrc) = isrc.map(str::trim).filter(|s| !s.is_empty()) {
+        let (mut raw, mut failed) = match downloader.search_candidates(isrc).await {
+            Ok(raw) => (raw, false),
+            Err(e) => {
+                tracing::warn!("[Tidal] ISRC discovery failed: {}", e);
+                (Vec::new(), true)
+            }
+        };
+        let mut returned = raw.len();
+        raw = exact_isrc_hits(raw, isrc, expected.duration_ms);
+        // The bare ISRC is not indexed for every track: ask by text too.
+        if raw.is_empty() && !expected.title.trim().is_empty() {
+            let by_text = downloader.search_candidates(&text).await?;
+            returned = by_text.len();
+            failed = false;
+            raw = exact_isrc_hits(by_text, isrc, expected.duration_ms);
+        }
+        let coverage = if failed {
+            DiscoveryCoverage::Failed
+        } else {
+            coverage_of(returned, SEARCH_PAGE)
+        };
+        if let Some(track) = pick_tidal_edition(expected, CatalogProof::Isrc, raw, coverage) {
+            return Ok(track);
+        }
+    }
+
+    if !expected.title.trim().is_empty() {
+        let tracks = downloader.search_candidates(&text).await?;
+        let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
+        if let Some(track) = pick_tidal_edition(expected, CatalogProof::Text, tracks, coverage) {
+            return Ok(track);
+        }
+    }
+    Err(anyhow!(
+        "SourceIdentityMissing: no Tidal edition of '{} - {}' can be proven",
+        expected.artist,
+        expected.title
+    ))
 }
 
 pub trait TidalOrchestratorExt {
@@ -182,102 +309,24 @@ impl TidalOrchestratorExt for TidalDownloader {
         }
 
         // Fallback if no DB is attached
-        let (track_id, _track_title, _artist_name, _album_name) =
-            if let Some(ref s_track_id) = request.service_track_id {
-                if let Ok(tid) = s_track_id.parse::<i64>() {
-                    (
-                        tid,
-                        request.track_name.clone(),
-                        request.artist_name.clone(),
-                        request.album_name.clone(),
-                    )
-                } else if let Some(ref isrc) = request.isrc {
-                    let t = self
-                        .search_by_isrc_verified(
-                            isrc,
-                            &request.track_name,
-                            &request.artist_name,
-                            (request.duration_ms / 1000) as i32,
-                        )
-                        .await?;
-                    (
-                        t.id,
-                        t.title,
-                        t.artist
-                            .map(|a| a.name)
-                            .unwrap_or_else(|| request.artist_name.clone()),
-                        t.album
-                            .map(|a| a.title)
-                            .unwrap_or_else(|| request.album_name.clone()),
-                    )
-                } else {
-                    let t = self
-                        .search_by_metadata(
-                            &request.track_name,
-                            &request.artist_name,
-                            (request.duration_ms / 1000) as i32,
-                        )
-                        .await?;
-                    (
-                        t.id,
-                        t.title,
-                        t.artist
-                            .map(|a| a.name)
-                            .unwrap_or_else(|| request.artist_name.clone()),
-                        t.album
-                            .map(|a| a.title)
-                            .unwrap_or_else(|| request.album_name.clone()),
-                    )
-                }
-            } else if let Some(ref isrc) = request.isrc {
-                let t = match self
-                    .search_by_isrc_verified(
-                        isrc,
-                        &request.track_name,
-                        &request.artist_name,
-                        (request.duration_ms / 1000) as i32,
-                    )
-                    .await
-                {
-                    Ok(t) => t,
-                    Err(_) => {
-                        self.search_by_metadata(
-                            &request.track_name,
-                            &request.artist_name,
-                            (request.duration_ms / 1000) as i32,
-                        )
-                        .await?
-                    }
-                };
-                (
-                    t.id,
-                    t.title,
-                    t.artist
-                        .map(|a| a.name)
-                        .unwrap_or_else(|| request.artist_name.clone()),
-                    t.album
-                        .map(|a| a.title)
-                        .unwrap_or_else(|| request.album_name.clone()),
+        let locked_id = request
+            .service_track_id
+            .as_deref()
+            .and_then(|id| id.parse::<i64>().ok());
+        let track_id = match locked_id {
+            Some(id) => id,
+            None => {
+                let expected = IdentityCandidate::new(
+                    request.track_name.clone(),
+                    request.artist_name.clone(),
+                    request.duration_ms,
                 )
-            } else {
-                let t = self
-                    .search_by_metadata(
-                        &request.track_name,
-                        &request.artist_name,
-                        (request.duration_ms / 1000) as i32,
-                    )
-                    .await?;
-                (
-                    t.id,
-                    t.title,
-                    t.artist
-                        .map(|a| a.name)
-                        .unwrap_or_else(|| request.artist_name.clone()),
-                    t.album
-                        .map(|a| a.title)
-                        .unwrap_or_else(|| request.album_name.clone()),
-                )
-            };
+                .with_release(Some(request.album_name.clone()), Some(request.track_number));
+                discover_tidal_edition(self, &expected, request.isrc.as_deref())
+                    .await?
+                    .id
+            }
+        };
 
         let stream_res = self
             .get_stream_resolution(

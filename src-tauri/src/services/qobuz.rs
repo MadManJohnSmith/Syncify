@@ -365,6 +365,8 @@ pub struct QobuzAlbum {
     pub upc: Option<String>,
     #[serde(default, deserialize_with = "deserialize_artist")]
     pub artist: Option<QobuzArtist>,
+    #[serde(default)]
+    pub release_type: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tracks_container")]
     pub tracks: Option<QobuzTracksContainer>,
     // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
@@ -518,6 +520,9 @@ pub struct QobuzSearchResponse {
 /// Simplified search result for migration matching
 #[derive(Debug, Clone, Serialize)]
 pub struct QobuzSearchResult {
+    /// Tipo y artista del álbum según Qobuz (#664).
+    pub release_type: Option<String>,
+    pub release_artist: Option<String>,
     pub track_id: String,
     pub title: String,
     pub artist: String,
@@ -1752,6 +1757,12 @@ impl QobuzClient {
                     .performer
                     .and_then(|p| p.name.clone())
                     .unwrap_or_default(),
+                release_type: track.album.as_ref().and_then(|a| a.release_type.clone()),
+                release_artist: track
+                    .album
+                    .as_ref()
+                    .and_then(|a| a.artist.as_ref())
+                    .and_then(|a| a.name.clone()),
                 album: track.album.and_then(|a| a.title.clone()),
                 isrc: track.isrc,
                 duration_ms: track.duration * 1000,

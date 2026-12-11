@@ -27,6 +27,7 @@ fn candidate(id: &str, version: Option<&str>, kind: ReleaseKind) -> EditionCandi
         facts: facts(version),
         verified_release_id: Some(id.into()),
         release_kind: kind,
+        release_title: None,
         available: true,
         advertised_tier: Some(AudioTier::HiRes),
         accounts: vec![account(12), account(13)],
@@ -171,4 +172,63 @@ fn paged_discovery_and_detail_calls_have_hard_limits() {
     assert!(!ledger.reserve_detail(true));
     ledger.fail();
     assert_eq!(ledger.coverage, DiscoveryCoverage::Failed);
+}
+
+#[test]
+fn discovered_copies_prefer_the_library_release_over_catalogue_order() {
+    let on = |id: &str, album: &str, kind: ReleaseKind| EditionCandidate {
+        release_title: Some(album.to_string()),
+        ..candidate(id, None, kind)
+    };
+    let request = intent(EditionScope::Discovered {
+        release_title: Some("Supernature".into()),
+    });
+    let chosen =
+        |coverage, pool: &[EditionCandidate]| match select_edition(&request, coverage, pool) {
+            EditionDecision::Chosen { item, .. } => Some(item.service_track_id),
+            _ => None,
+        };
+    let compilation = on("comp", "Now 62", ReleaseKind::Compilation);
+    let single = on("single", "Number 1", ReleaseKind::Single);
+    let reissue = on("deluxe", "Supernature (Deluxe Edition)", ReleaseKind::Album);
+    let own = on("own", "Supernature", ReleaseKind::Unknown);
+
+    let all = [compilation.clone(), single.clone(), reissue.clone(), own];
+    assert_eq!(
+        chosen(DiscoveryCoverage::Complete, &all).as_deref(),
+        Some("own")
+    );
+    assert_eq!(
+        chosen(DiscoveryCoverage::Complete, &all[..3]).as_deref(),
+        Some("deluxe")
+    );
+    // Con cobertura parcial un release que no es recopilación sigue valiendo.
+    assert_eq!(
+        chosen(DiscoveryCoverage::Partial, &all[..2]).as_deref(),
+        Some("single")
+    );
+    assert_eq!(
+        select_edition(&request, DiscoveryCoverage::Complete, &[compilation]),
+        EditionDecision::NeedsReview {
+            reason: EditionRejection::AmbiguousSource
+        }
+    );
+}
+
+#[test]
+fn a_compilation_is_chosen_only_without_a_library_release_and_with_full_coverage() {
+    let request = intent(EditionScope::Discovered {
+        release_title: None,
+    });
+    let pool = [candidate("comp", None, ReleaseKind::Compilation)];
+    assert!(matches!(
+        select_edition(&request, DiscoveryCoverage::Complete, &pool),
+        EditionDecision::Chosen { .. }
+    ));
+    assert_eq!(
+        select_edition(&request, DiscoveryCoverage::Partial, &pool),
+        EditionDecision::NeedsReview {
+            reason: EditionRejection::PartialCoverage
+        }
+    );
 }

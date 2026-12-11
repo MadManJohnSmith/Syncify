@@ -1036,83 +1036,27 @@ async fn verify_or_recover_numeric_track(
         fetched.id, fetched.title, fetched.duration, expected_title, expected_duration_ms
     );
 
-    let expected_duration_sec = (expected_duration_ms / 1000) as i32;
-
-    let isrc = request
-        .hint_isrc
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(isrc) = isrc {
-        if let Ok(track) = downloader
-            .search_by_isrc_verified(
-                isrc,
-                expected_title,
-                request.hint_artist.as_deref().unwrap_or(""),
-                expected_duration_sec,
-            )
-            .await
-        {
-            if !crate::download::identity::identity_conflicts(
-                expected_title,
-                expected_duration_ms,
-                &tidal_identity_candidate(&track),
-            ) {
-                info!(
-                    "[Tidal] ✓ Re-resolved locked source to ISRC match '{}' (ID: {})",
-                    track.title, track.id
-                );
-                return Ok(track);
-            }
+    let expected = crate::download::identity::IdentityCandidate::new(
+        expected_title,
+        request.hint_artist.as_deref().unwrap_or(""),
+        expected_duration_ms,
+    )
+    .with_release(request.hint_album.clone(), request.hint_track_number);
+    match crate::download::tidal::discover_tidal_edition(
+        downloader,
+        &expected,
+        request.hint_isrc.as_deref(),
+    )
+    .await
+    {
+        Ok(track) => {
+            info!(
+                "[Tidal] ✓ Re-resolved locked source to '{}' (ID: {})",
+                track.title, track.id
+            );
+            return Ok(track);
         }
-        if let (Some(track_name), Some(artist_name)) = (
-            request.hint_title.as_deref(),
-            request.hint_artist.as_deref(),
-        ) {
-            if let Ok(track) = downloader
-                .search_by_isrc_broad(isrc, track_name, artist_name, expected_duration_sec)
-                .await
-            {
-                if !crate::download::identity::identity_conflicts(
-                    expected_title,
-                    expected_duration_ms,
-                    &tidal_identity_candidate(&track),
-                ) {
-                    info!(
-                        "[Tidal] ✓ Re-resolved locked source to broad ISRC match '{}' (ID: {})",
-                        track.title, track.id
-                    );
-                    return Ok(track);
-                }
-            }
-        }
-    }
-
-    if let (Some(track_name), Some(artist_name)) = (
-        request.hint_title.as_deref(),
-        request.hint_artist.as_deref(),
-    ) {
-        if let Ok(track) = downloader
-            .search_by_metadata_with_studio_option(
-                track_name,
-                artist_name,
-                expected_duration_sec,
-                true,
-            )
-            .await
-        {
-            if !crate::download::identity::identity_conflicts(
-                expected_title,
-                expected_duration_ms,
-                &tidal_identity_candidate(&track),
-            ) {
-                info!(
-                    "[Tidal] ✓ Re-resolved locked source to metadata match '{}' (ID: {})",
-                    track.title, track.id
-                );
-                return Ok(track);
-            }
-        }
+        Err(e) => warn!("[Tidal] No replacement for the locked source: {}", e),
     }
 
     Err(format!(
@@ -1522,22 +1466,34 @@ where
                 ("", target)
             };
 
-            if target.len() == 12 && target.chars().all(|c| c.is_ascii_alphanumeric()) {
-                downloader
-                    .search_by_isrc_verified(
-                        target,
-                        request.hint_title.as_deref().unwrap_or(""),
-                        request.hint_artist.as_deref().unwrap_or(""),
-                        0,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())
+            // The target only names what to look for; the request hints, when
+            // present, say which recording and release.
+            let is_isrc = target.len() == 12 && target.chars().all(|c| c.is_ascii_alphanumeric());
+            let hint = |value: &Option<String>, fallback: &str| {
+                value
+                    .clone()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| fallback.to_string())
+            };
+            let (title_part, artist_part) = if is_isrc {
+                ("", "")
             } else {
-                downloader
-                    .search_by_metadata_with_studio_option(title_part, artist_part, 0, true)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
+                (title_part, artist_part)
+            };
+            let expected = crate::download::identity::IdentityCandidate::new(
+                hint(&request.hint_title, title_part),
+                hint(&request.hint_artist, artist_part),
+                request.hint_duration_ms.unwrap_or(0),
+            )
+            .with_release(request.hint_album.clone(), request.hint_track_number);
+            let isrc = if is_isrc {
+                Some(target)
+            } else {
+                request.hint_isrc.as_deref()
+            };
+            crate::download::tidal::discover_tidal_edition(&downloader, &expected, isrc)
+                .await
+                .map_err(|e| e.to_string())
         };
 
         let track = match track_result {
