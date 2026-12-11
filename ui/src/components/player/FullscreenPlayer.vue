@@ -423,6 +423,8 @@
               v-if="lyricsDocument.quality !== 'none'"
               :lyrics-document="lyricsDocument"
               :position-sec="positionSec"
+              :playing="isPlaying"
+              :playback-rate="playbackRate"
               @seek="seek"
             />
 
@@ -829,6 +831,7 @@ const current = player.current ?? ref(null)
 const isPlaying = player.isPlaying ?? ref(false)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
+const playbackRate = player.playbackRate ?? ref(1)
 const shuffle = player.shuffle ?? ref(false)
 const repeat = player.repeat ?? ref('off')
 const volume = player.volume ?? ref(1)

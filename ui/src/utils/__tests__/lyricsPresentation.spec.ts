@@ -6,10 +6,12 @@ import {
   centeredScrollTop,
   findActiveItemIndex,
   findInstrumentalBreak,
+  interpolatePosition,
   itemDistance,
   itemState,
   LYRIC_MIN_OPACITY,
   lyricOpacity,
+  MAX_EXTRAPOLATION_SEC,
   splitPlainStanzas,
   wordFill,
   wordState,
@@ -112,6 +114,66 @@ describe('relleno por sílaba o palabra en un instante dado', () => {
   it('con movimiento reducido no hay barrido: la palabra pasa de 0 a 100', () => {
     expect(wordFill(words, 0, 12.2, nextLine, true)).toBe(100)
     expect(wordFill(words, 1, 12.2, nextLine, true)).toBe(0)
+  })
+})
+
+// #823: la posición llega por tick unas pocas veces por segundo; entre ticks el
+// relleno se interpola con el reloj local y se ancla al tick real.
+describe('interpolación de la posición entre ticks (#823)', () => {
+  const words = parseLrc(ELRC)[0].words // Hel 12.0 · lo 12.4 · world 13.0
+  const anchor = { positionSec: 12, atMs: 1000 }
+
+  it('avanza con el tiempo local transcurrido desde el último tick', () => {
+    expect(interpolatePosition(anchor, 1000, true)).toBe(12)
+    expect(interpolatePosition(anchor, 1100, true)).toBeCloseTo(12.1, 6)
+    expect(interpolatePosition(anchor, 1300, true)).toBeCloseTo(12.3, 6)
+  })
+
+  it('respeta la velocidad de reproducción y descarta valores no válidos', () => {
+    expect(interpolatePosition(anchor, 1200, true, 1.5)).toBeCloseTo(12.3, 6)
+    expect(interpolatePosition(anchor, 1200, true, 0)).toBeCloseTo(12.2, 6)
+    expect(interpolatePosition(anchor, 1200, true, Number.NaN)).toBeCloseTo(12.2, 6)
+  })
+
+  it('en pausa se queda en el tick real, pase el tiempo que pase', () => {
+    expect(interpolatePosition(anchor, 5000, false)).toBe(12)
+  })
+
+  it('un reloj que retrocede no mueve la posición hacia atrás del tick', () => {
+    expect(interpolatePosition(anchor, 900, true)).toBe(12)
+  })
+
+  it('no extrapola indefinidamente si los ticks se paran', () => {
+    expect(interpolatePosition(anchor, 60_000, true)).toBeCloseTo(12 + MAX_EXTRAPOLATION_SEC, 6)
+  })
+
+  it('no pasa del final de la pista', () => {
+    expect(interpolatePosition({ positionSec: 229.9, atMs: 0 }, 500, true, 1, 230)).toBe(230)
+  })
+
+  it('seek hacia atrás: el tick nuevo re-ancla y el relleno retrocede', () => {
+    const before = interpolatePosition(anchor, 1300, true) // 12.3
+    const afterSeek = interpolatePosition({ positionSec: 5, atMs: 1300 }, 1400, true)
+    expect(afterSeek).toBeCloseTo(5.1, 6)
+    expect(afterSeek).toBeLessThan(before)
+    expect(wordFill(words, 0, afterSeek, 20, false, 2)).toBe(0)
+  })
+
+  it('el relleno crece de forma continua entre ticks, con decimales', () => {
+    const fills = [1000, 1040, 1080, 1120, 1160].map(t =>
+      wordFill(words, 0, interpolatePosition(anchor, t, true), 20, false, 2),
+    )
+    // 12.0→12.4: 10 % cada 40 ms; sin decimales saltaría de entero en entero.
+    expect(fills).toEqual([0, 10, 20, 30, 40])
+    expect(wordFill(words, 0, 12.0123, 20, false, 2)).toBe(3.07)
+    expect(wordFill(words, 0, 12.0123, 20)).toBe(3)
+  })
+
+  it('al final de la sílaba el relleno se queda en 100 y no se pasa', () => {
+    const atEnd = interpolatePosition(anchor, 1400, true) // 12.4
+    expect(wordFill(words, 0, atEnd, 20, false, 2)).toBe(100)
+    expect(wordFill(words, 0, interpolatePosition(anchor, 1700, true), 20, false, 2)).toBe(100)
+    expect(wordState(words, 0, 12.5)).toBe('sung')
   })
 })
 
