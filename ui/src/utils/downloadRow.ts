@@ -1,0 +1,262 @@
+/** Una fila de la cola, tal como la pintan la lista y el panel de Descargas. */
+import type { QueueItem } from '@/api/types'
+import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatDownloadPhase } from '@/utils/downloadPhase'
+import { deliveredSpec, formatQualityLabel } from '@/utils/downloadQuality'
+import { describeFailure, type FailureAction, type FailureInfo } from '@/utils/downloadFailure'
+
+export interface DownloadTimelineEntry {
+    phase: string
+    timestamp: number
+    message?: string | null
+}
+
+export interface PhaseTimings {
+    transfer_ms?: number
+    validate_audio_ms?: number
+    metadata_duration_ms?: number
+    lyrics_duration_ms?: number
+    cover_duration_ms?: number
+    tagging_duration_ms?: number
+    total_duration_ms?: number
+    throughput_mibps?: number
+    [key: string]: number | undefined
+}
+
+/** La fila de `get_queue` más lo que traen los eventos de progreso. */
+export interface EnrichedQueueItem extends QueueItem {
+    percent?: number | null
+    bytes_downloaded?: number | null
+    total_bytes?: number | null
+    instant_kbps?: number | null
+    average_kbps?: number | null
+    phase?: string | null
+    message?: string | null
+    timeline?: DownloadTimelineEntry[]
+    phase_timings?: PhaseTimings | null
+    /** Filled by `get_queue` when the backend resolves the cover art from disk. */
+    cover_art_url?: string | null
+}
+
+export type RowStatus = 'downloading' | 'queued' | 'failed' | 'complete' | 'skipped' | 'cancelled'
+
+const STATUS_LABEL: Record<RowStatus, string> = {
+    downloading: 'Downloading',
+    queued: 'Queued',
+    failed: 'Failed',
+    complete: 'Done',
+    skipped: 'Skipped',
+    cancelled: 'Cancelled',
+}
+
+export function rowStatus(item: EnrichedQueueItem): RowStatus | null {
+    switch (item.status) {
+        case 'downloading':
+        case 'queued':
+        case 'failed':
+            return item.status
+        case 'complete':
+        case 'completed':
+            return 'complete'
+        case 'cancelled':
+            return item.failure_class === 'no_provider' ? 'skipped' : 'cancelled'
+        default:
+            return null
+    }
+}
+
+export interface DownloadRow {
+    id: number
+    trackId: number
+    status: RowStatus
+    statusLabel: string
+    title: string
+    artist: string
+    album: string
+    serviceLabel: string
+    requestedLabel: string
+    /** Del fichero verificado; `null` mientras no conste. */
+    deliveredLabel: string | null
+    /** La entrega quedó por debajo de lo pedido. */
+    belowRequest: boolean
+    accountLabel: string
+    jobId: number | null
+    failure: FailureInfo | null
+    /** Columna «Progress / what to do». */
+    note: string
+    percent: number | null
+    resultLabel: string | null
+}
+
+export interface RowContext {
+    accountLabel: (item: EnrichedQueueItem) => string
+    /** Velocidad global, para filas cuyo aviso no trae la suya. */
+    throughputKbps: number
+    paused: boolean
+}
+
+export function formatBytes(bytes: number | undefined | null): string {
+    if (!bytes || bytes <= 0) return '0 B'
+    const kb = bytes / 1024
+    if (kb < 1024) return `${kb.toFixed(1)} KB`
+    const mb = kb / 1024
+    if (mb < 1024) return `${mb.toFixed(1)} MB`
+    return `${(mb / 1024).toFixed(2)} GB`
+}
+
+export function formatSpeed(kbps: number | undefined | null): string {
+    if (!kbps || kbps <= 0) return '0 KB/s'
+    if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`
+    return `${Math.round(kbps)} KB/s`
+}
+
+export function itemTitle(item: EnrichedQueueItem): string {
+    return item.target_title || item.title || 'Unknown Track'
+}
+
+export function itemArtist(item: EnrichedQueueItem): string {
+    return item.target_artist || item.artist || 'Unknown Artist'
+}
+
+export function itemAlbum(item: EnrichedQueueItem): string {
+    return item.album || item.target_album || ''
+}
+
+export function itemService(item: EnrichedQueueItem): string {
+    return item.effective_service || item.service_name || item.service || ''
+}
+
+function resultLabel(item: EnrichedQueueItem, providerFallback: boolean, belowRequest: boolean): string {
+    const decision = item.quality_decision
+    if (decision === 'CompletedWithQualityFallback') return 'Completed with quality fallback'
+    if (decision === 'CompletedWithProviderFallback') return 'Completed with provider fallback'
+    if (decision === 'CompletedExactQuality') return 'Completed exact quality'
+    if (decision === 'CompletedWithQualityShortfall') return 'Completed below requested quality'
+    if (belowRequest) return 'Completed with quality fallback'
+    if (providerFallback) return 'Completed with provider fallback'
+    return 'Completed exact quality'
+}
+
+export function usedProviderFallback(item: EnrichedQueueItem): boolean {
+    const effective = itemService(item)
+    const original = item.original_service || item.service_name || item.service || effective
+    return Boolean(item.provider_fallback_used) || original.toLowerCase() !== effective.toLowerCase()
+}
+
+function activeNote(item: EnrichedQueueItem, context: RowContext): string {
+    const speed = formatSpeed(item.instant_kbps || context.throughputKbps)
+    if (item.total_bytes) {
+        return `${formatBytes(item.bytes_downloaded)} / ${formatBytes(item.total_bytes)} • ${speed}`
+    }
+    if (item.bytes_downloaded) return `${formatBytes(item.bytes_downloaded)} downloaded • ${speed}`
+    return formatDownloadPhase(item.phase || 'downloading', {
+        status: item.status,
+        message: item.message,
+        instantKbps: item.instant_kbps || context.throughputKbps,
+    })
+}
+
+function queuedNote(item: EnrichedQueueItem, context: RowContext): string {
+    if (item.next_attempt_at) return 'Retries automatically'
+    if (item.error_message) return `Waiting: ${item.error_message}`
+    return context.paused ? 'Queue paused' : 'Waiting for a slot'
+}
+
+export function toDownloadRow(item: EnrichedQueueItem, status: RowStatus, context: RowContext): DownloadRow {
+    const service = itemService(item)
+    const serviceLabel = service ? formatServiceName(service) : 'Auto'
+    const requestedLabel = formatQualityLabel(item.requested_quality || item.quality_preference || item.quality)
+    const deliveredLabel = deliveredSpec(item)
+    // `quality_fallback_used` también marca un FLAC por debajo de lo pedido:
+    // «con pérdida» lo dice el formato entregado, no esa bandera.
+    const lossyFallback = item.effective_format === 'AAC' || item.quality_decision === 'CompletedWithQualityFallback'
+    const belowRequest =
+        status === 'complete' && (lossyFallback || item.quality_decision === 'CompletedWithQualityShortfall')
+    const failure =
+        status === 'failed' || status === 'skipped'
+            ? describeFailure(item.failure_class, {
+                  service: service ? formatServiceName(service) : 'Provider',
+                  requested: requestedLabel,
+                  message: item.error_message,
+              })
+            : null
+    const result = status === 'complete' ? resultLabel(item, usedProviderFallback(item), lossyFallback) : null
+    const percent =
+        status !== 'downloading'
+            ? null
+            : item.percent !== undefined
+              ? item.percent
+              : item.total_bytes
+                ? item.progress_percent
+                : null
+
+    let note = ''
+    if (failure) note = failure.title
+    else if (status === 'downloading') note = activeNote(item, context)
+    else if (status === 'queued') note = queuedNote(item, context)
+    else if (status === 'cancelled') note = 'Cancelled'
+    else note = result ?? ''
+
+    return {
+        id: item.id,
+        trackId: item.track_id,
+        status,
+        statusLabel: STATUS_LABEL[status],
+        title: itemTitle(item),
+        artist: itemArtist(item),
+        album: itemAlbum(item),
+        serviceLabel,
+        requestedLabel,
+        deliveredLabel,
+        belowRequest,
+        accountLabel: context.accountLabel(item),
+        jobId: item.job_id ?? null,
+        failure,
+        note,
+        percent,
+        resultLabel: result,
+    }
+}
+
+export function actionLabel(action: FailureAction, row: DownloadRow): string {
+    switch (action) {
+        case 'retry':
+            return 'Retry'
+        case 'accounts':
+            return row.failure?.cause === 'auth' && row.serviceLabel !== 'Auto'
+                ? `Reconnect ${row.serviceLabel}`
+                : 'Open Accounts'
+        case 'search':
+            return 'Search library'
+        case 'settings':
+            return 'Download settings'
+    }
+}
+
+export function attemptsLabel(item: EnrichedQueueItem): string {
+    const count = item.retry_count ?? 0
+    return count < 99 ? String(count) : 'Stopped after a terminal failure (attempt count unavailable)'
+}
+
+/** «Copy report»: sin cuenta ni rutas, que se puede pegar en un issue. */
+export function buildDownloadReport(row: DownloadRow, item: EnrichedQueueItem): string {
+    const lines: Array<[string, string | null | undefined]> = [
+        ['Track', `${row.artist} - ${row.title}`],
+        ['Album', row.album],
+        ['Status', row.statusLabel],
+        ['Problem', row.failure?.title],
+        ['Failure class', item.failure_class],
+        ['Service', row.serviceLabel],
+        ['Asked for', row.requestedLabel],
+        ['Delivered', row.deliveredLabel],
+        ['Attempts', attemptsLabel(item)],
+        ['Error', item.error_message],
+        ['Last error', item.last_error],
+        ['Decision', item.decision_reason],
+        ['Timeline', item.timeline?.map((step) => step.phase).join(' > ')],
+    ]
+    return lines
+        .filter(([, value]) => Boolean(value))
+        .map(([label, value]) => `${label}: ${value}`)
+        .join('\n')
+}

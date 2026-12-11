@@ -159,7 +159,7 @@ def run(session, app):
     detail["render_lite"] = app.eval("return document.documentElement.classList.contains('render-lite')")
 
     app.goto("/downloads")
-    app.wait_for("return document.querySelectorAll('.completed-item').length > 10",
+    app.wait_for("return document.querySelectorAll('.queue-row').length > 10",
                  timeout=30, what="el historial de Downloads")
     app.settle(1.0)
     _probe(app, [], "downloads_idle", metrics, detail)

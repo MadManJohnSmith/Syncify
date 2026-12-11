@@ -27,7 +27,9 @@ import {
   estimateDownloadJob,
   type DownloadJobRequest,
 } from '@/api/downloadJobs'
-import { enqueueDownloads } from '@/api/downloadEnqueue'
+import { enqueueDownloads, isAlreadyQueued } from '@/api/downloadEnqueue'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import type { JobQuality } from '@/utils/downloadQuality'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
@@ -242,7 +244,7 @@ async function queueAlbum(album: FavoriteAlbumItem): Promise<void> {
  * importada sigue siendo un stub; el derecho por cuenta lo aplica el flujo de
  * descargas al resolver la entrega.
  */
-async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
+async function downloadAlbum(album: FavoriteAlbumItem, quality?: JobQuality): Promise<void> {
   if (downloadingAlbumId.value === album.id) return
   downloadingAlbumId.value = album.id
   downloadError.value = null
@@ -251,7 +253,7 @@ async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
   // para cada pista; el `service` del favorito no siempre es su fuente. Se
   // pide el techo global del usuario y el resto lo recorta el tope de cada
   // servicio en el worker (S203); nunca se fija `lossless` a mano.
-  const qualityPreference = downloadQualityLabelForCaps(await getGlobalMaxQuality())
+  const qualityPreference = quality ?? downloadQualityLabelForCaps(await getGlobalMaxQuality())
   const request: DownloadJobRequest = {
     kind: 'album',
     label,
@@ -277,6 +279,10 @@ async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
       `Job #${created.jobId} · ${estimate.total.toLocaleString()} tracks.`,
     )
   } catch (error) {
+    if (isAlreadyQueued(error)) {
+      toast.info('Already in the queue', `Every track of "${label}" is already queued or downloading.`)
+      return
+    }
     const message = error instanceof Error ? error.message : String(error)
     downloadError.value = message
     toast.error('Could not create the download job', message)
@@ -443,19 +449,21 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   >
                     <span class="material-symbols-outlined text-[18px]">playlist_add</span>
                   </button>
-                  <button
-                    type="button"
-                    data-testid="favorites-album-download"
-                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    :disabled="downloadingAlbumId === album.id"
-                    title="Download album"
-                    @click.stop="downloadAlbum(album)"
-                  >
-                    <span
-                      class="material-symbols-outlined text-[18px]"
-                      :class="{ 'animate-spin': downloadingAlbumId === album.id }"
-                    >{{ downloadingAlbumId === album.id ? 'progress_activity' : 'download' }}</span>
-                  </button>
+                  <span @click.stop>
+                    <QualitySplitButton
+                      testid="favorites-album-download"
+                      title="Download album"
+                      placement="up"
+                      :disabled="downloadingAlbumId === album.id"
+                      button-class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      @choose="downloadAlbum(album, $event)"
+                    >
+                      <span
+                        class="material-symbols-outlined text-[18px]"
+                        :class="{ 'animate-spin': downloadingAlbumId === album.id }"
+                      >{{ downloadingAlbumId === album.id ? 'progress_activity' : 'download' }}</span>
+                    </QualitySplitButton>
+                  </span>
                 </span>
               </div>
             </div>

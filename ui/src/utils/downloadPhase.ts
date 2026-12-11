@@ -5,8 +5,6 @@
  * and accessible UI status strings.
  */
 
-import { classifyFailureReason } from '@/api/queue';
-
 export interface PhaseFormatOptions {
   status?: string | null;
   percent?: number | null;
@@ -28,7 +26,6 @@ export function formatDownloadPhase(
   const status = (options?.status || '').toLowerCase();
   const rawPhase = (phase || '').toLowerCase().replace(/[_\s-]/g, '');
   const message = options?.message || '';
-  const errorMessage = options?.errorMessage || '';
 
   // Terminal Cancelled
   if (status === 'cancelled' || rawPhase === 'cancelled') {
@@ -44,8 +41,7 @@ export function formatDownloadPhase(
     status === 'requires_auth' ||
     rawPhase === 'failed'
   ) {
-    const failureInfo = classifyFailureReason(errorMessage || message || status);
-    return `Failed: ${failureInfo.label}`;
+    return 'Failed';
   }
 
   // Terminal Completed

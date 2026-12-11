@@ -271,6 +271,10 @@ fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'stati
         "network_exhausted"
     } else if error.starts_with("NoDownloadableSource:") {
         "no_downloadable_source"
+    } else if error.starts_with("DeliveryVerificationFailed:") {
+        "delivery_verification_failed"
+    } else if error.starts_with("FileVerificationFailed:") {
+        "file_verification_failed"
     } else if error.contains("AmbiguousSource")
         || error.contains("SourceIdentityMissing")
         || error.contains("IdentityConflict")
@@ -2111,6 +2115,24 @@ impl DownloadWorker {
 
     /// Mark item as permanently failed (non-retryable: requires auth, rejected quality, ambiguous source, identity conflict)
     pub async fn mark_permanent_failure(&self, queue_id: i64, status: &str, error: &str) {
+        self.persist_permanent_failure(queue_id, status, error, None)
+            .await;
+    }
+
+    /// La pista tiene fuente, pero ninguna cuenta puede enrutarla (#545). El
+    /// motivo es una frase para la persona; la clase la fija quien lo sabe.
+    async fn mark_account_unavailable(&self, queue_id: i64, reason: &str) {
+        self.persist_permanent_failure(queue_id, "failed", reason, Some("account_unavailable"))
+            .await;
+    }
+
+    async fn persist_permanent_failure(
+        &self,
+        queue_id: i64,
+        status: &str,
+        error: &str,
+        class_override: Option<&'static str>,
+    ) {
         let is_rejected_q = status == "rejected_quality"
             || error.contains("RejectedQuality")
             || error.contains("Quality rejection");
@@ -2134,7 +2156,8 @@ impl DownloadWorker {
         let dec_reason = Some(error);
 
         let taxonomy = classify_operation_error(download_operation_type(None), "unknown", error);
-        let failure_class = permanent_failure_class_for(error, &taxonomy);
+        let failure_class =
+            class_override.unwrap_or_else(|| permanent_failure_class_for(error, &taxonomy));
 
         // D04: un 401/403 o un rechazo de calidad es evidencia `denied` durante
         // una hora para esa pista y cuenta. El resolver la lee y no vuelve a
@@ -2606,9 +2629,13 @@ impl DownloadWorker {
             .is_some_and(|(v,)| v.trim().eq_ignore_ascii_case("skip"));
         let strict_quality = strict_from_settings || !is_allowed_fallback;
 
+        // Solo es un lock roto si la fila nombra un proveedor sin identidad en
+        // él. Las filas de job no fijan fuente: el resolver la elige.
+        let names_provider = s_name.as_deref().is_some_and(|s| !s.trim().is_empty());
         if !is_allowed_fallback
             && !is_smart_studio
-            && (s_track_id.is_none() || s_track_id.as_deref().unwrap_or("").trim().is_empty())
+            && names_provider
+            && s_track_id.as_deref().unwrap_or("").trim().is_empty()
         {
             let err_msg =
                 "SourceIdentityMissing: No locked service_track_id and allow_fallback=false"
@@ -2834,8 +2861,7 @@ impl DownloadWorker {
                         let account_blocked =
                             skip_is_account_blocked(&resolution_error, live_error.as_ref());
                         if account_blocked {
-                            self.mark_permanent_failure(queue_id, "failed", reason)
-                                .await;
+                            self.mark_account_unavailable(queue_id, reason).await;
                         } else {
                             self.mark_no_provider(queue_id, job_id, reason).await;
                         }
@@ -3949,9 +3975,10 @@ impl DownloadWorker {
 
     /// Quarantine any legacy queue rows that have NULL or empty service_track_id
     pub async fn repair_unresolved_queue_sources(db: &sqlx::SqlitePool) {
-        // Find queued items with missing service_track_id where allow_fallback is false
+        // Find queued items that lock a provider without its service_track_id and
+        // do not allow fallback. Job rows name no provider and are resolved later.
         let unresolved_items: Vec<(i64, i64, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT id, track_id, service_name, allow_fallback FROM download_queue WHERE status = 'queued' AND (service_track_id IS NULL OR TRIM(service_track_id) = '')"
+            "SELECT id, track_id, service_name, allow_fallback FROM download_queue WHERE status = 'queued' AND (service_track_id IS NULL OR TRIM(service_track_id) = '') AND TRIM(COALESCE(service_name, '')) != ''"
         )
         .fetch_all(db)
         .await

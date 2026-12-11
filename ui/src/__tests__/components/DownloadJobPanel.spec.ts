@@ -59,6 +59,18 @@ describe('DownloadJobPanel (D08, #120)', () => {
         // Nothing global to reset: the panel is a pure presentational component.
     });
 
+    it('#766: dice que la cola está en pausa, aunque no haya trabajos, y deja reanudar', async () => {
+        const wrapper = mount(DownloadJobPanel, {
+            props: { jobs: [], progress: {}, accountLabels: {}, paused: true },
+        });
+        expect(wrapper.find('[data-testid="queue-paused-banner"]').text()).toContain('paused');
+        await wrapper.find('[data-testid="queue-resume"]').trigger('click');
+        expect(wrapper.emitted('resume')).toHaveLength(1);
+
+        await wrapper.setProps({ paused: false });
+        expect(wrapper.find('[data-testid="download-jobs-panel"]').exists()).toBe(false);
+    });
+
     it('clears finished jobs only when at least one is terminal', async () => {
         const running = mount(DownloadJobPanel, {
             props: {

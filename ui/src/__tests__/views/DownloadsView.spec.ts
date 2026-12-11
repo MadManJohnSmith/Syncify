@@ -118,39 +118,36 @@ describe('DownloadsView.vue', () => {
     })
     const wrapper = mount(DownloadsView)
     await flushPromises()
-    const clear = wrapper.find('.completed-section button:last-child')
-    expect(clear).toBeDefined()
+    const clear = wrapper.find('[data-testid="clear-completed"]')
     confirmMock.mockResolvedValue(false)
-    await clear!.trigger('click')
+    await clear.trigger('click')
     await flushPromises()
     expect(confirmMock).toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalledWith('clear_queue', expect.anything())
     confirmMock.mockResolvedValue(true)
-    await clear!.trigger('click')
+    await clear.trigger('click')
     await flushPromises()
     expect(invoke).toHaveBeenCalledWith('clear_queue', { status: 'complete' })
     wrapper.unmount()
   })
 
-  it('allows live concurrency switching between 1 and 10 threads', async () => {
+  it('steps parallel downloads live, between 1 and 10', async () => {
     mockInvoke((command) => {
       if (command === 'get_queue') return mockQueueItems
       if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
+      if (command === 'get_worker_status') return { ...mockWorkerStatus, max_concurrent: 9 }
     })
 
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    // S203: concurrency buttons are now 1,2,3,4,5,6,8,10
-    const buttons = wrapper.findAll('.downloads-page button[title*="concurrent download thread"]')
-    expect(buttons.length).toBe(8)
-
-    // Click on 10 threads (last button)
-    await buttons[buttons.length - 1].trigger('click')
+    const more = wrapper.find('[data-testid="concurrency-more"]')
+    await more.trigger('click')
     await flushPromises()
 
     expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 10 })
+    expect(wrapper.find('[data-testid="concurrency-value"]').text()).toBe('10 parallel')
+    expect(more.attributes('disabled')).toBeDefined()
   })
 
   it('handles virtual rendering slice for mass batches', async () => {
@@ -204,10 +201,11 @@ describe('DownloadsView.vue', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    // Status cards show full totals, not 2
-    expect(wrapper.text()).toContain('1200')
-    expect(wrapper.text()).toContain('280')
-    expect(wrapper.text()).toContain('15')
+    // Los contadores muestran el total real, no las 2 filas cargadas.
+    const counts = wrapper.find('[data-testid="queue-counts"]').text()
+    expect(counts).toContain(`${(1200).toLocaleString()} queued`)
+    expect(counts).toContain('280 done')
+    expect(counts).toContain('15 failed')
   })
 
   it('marks a terminal sentinel retry count instead of showing 99 attempts', async () => {
@@ -227,6 +225,7 @@ describe('DownloadsView.vue', () => {
           error_message: 'SourceIdentityMissing: No equivalent Tidal source found for edition identity',
           last_error: 'identity fallback refused: multiple matches',
           retry_count: 99,
+          failure_class: 'identity_conflict',
           allow_fallback: false,
           created_at: '2026-08-17T04:00:00Z',
           started_at: '2026-08-17T04:01:00Z',
@@ -239,15 +238,14 @@ describe('DownloadsView.vue', () => {
 
     const wrapper = mount(DownloadsView)
     await flushPromises()
-    expect(wrapper.text()).toContain('Source identity missing')
-    expect(wrapper.text()).not.toContain('Attempts: 99')
-    expect(wrapper.find('.failed-item').text()).toContain('Review source')
-    expect(wrapper.find('.failed-item').text()).not.toContain('Retry with Fallback')
+    const row = wrapper.find('.failed-item')
+    expect(row.text()).toContain('No certain edition match')
+    expect(row.text()).toContain('Search library')
 
-    const reviewButton = wrapper.findAll('.failed-item button').find(b => b.text().includes('Review source'))
-    expect(reviewButton).toBeDefined()
-    await reviewButton!.trigger('click')
-    expect(wrapper.text()).toContain('Stopped after a terminal failure')
+    await row.trigger('click')
+    const panel = wrapper.find('[data-testid="download-detail"]')
+    expect(panel.text()).toContain('Stopped after a terminal failure')
+    expect(panel.text()).not.toContain('99')
   })
 
   it('renders differentiated failure categories with metadata, provenance, and contextual retry buttons', async () => {
@@ -260,6 +258,7 @@ describe('DownloadsView.vue', () => {
         target_album: 'Lost Packets',
         service_name: 'qobuz',
         quality_preference: 'hires',
+        failure_class: 'network_exhausted',
         status: 'failed',
         priority: 50,
         progress_percent: 0,
@@ -280,6 +279,7 @@ describe('DownloadsView.vue', () => {
         service_name: 'spotify',
         effective_service: 'tidal',
         quality_preference: 'lossless',
+        failure_class: 'unavailable_from_provider',
         status: 'failed',
         priority: 50,
         progress_percent: 0,
@@ -299,6 +299,7 @@ describe('DownloadsView.vue', () => {
         target_album: 'Protected Vault',
         service_name: 'tidal',
         quality_preference: 'hires',
+        failure_class: 'auth_invalid',
         status: 'failed',
         priority: 50,
         progress_percent: 0,
@@ -318,6 +319,7 @@ describe('DownloadsView.vue', () => {
         target_album: 'Ultra Fidelity',
         service_name: 'qobuz',
         quality_preference: 'lossless',
+        failure_class: 'rejected_quality',
         status: 'failed',
         priority: 50,
         progress_percent: 0,
@@ -340,59 +342,27 @@ describe('DownloadsView.vue', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    const text = wrapper.text()
+    const rows = wrapper.findAll('.failed-item')
+    expect(rows).toHaveLength(4)
+    expect(rows[0].text()).toContain('Connection dropped')
+    expect(rows[0].text()).toContain('Retry')
+    expect(rows[1].text()).toContain('Removed from Tidal')
+    expect(rows[1].text()).toContain('Search library')
+    expect(rows[2].text()).toContain('Tidal sign-in expired')
+    expect(rows[2].text()).toContain('Reconnect Tidal')
+    expect(rows[3].text()).toContain('Not available in Lossless')
+    expect(rows[3].text()).toContain('Download settings')
 
-    // 1. Check classified failure badges
-    expect(text).toContain('Network retry exhausted')
-    expect(text).toContain('Stale source / 404')
-    expect(text).toContain('Requires authentication')
-    expect(text).toContain('Rejected quality')
-
-    // 2. Metadata is collapsed by default; expanding the row reveals attempts,
-    //    provenance, fallback flag and the quality decision.
-    expect(text).not.toContain('Attempts: 3')
-    expect(text).not.toContain('Attempts: 1')
-
-    const expandButtons = wrapper.findAll('button').filter(b => b.text().includes('Show details'))
-    expect(expandButtons.length).toBeGreaterThan(0)
-    await expandButtons[0].trigger('click')
-
-    const expandedText = wrapper.text()
-    expect(expandedText).toContain('Attempts: 3')
-    expect(expandedText).toContain('Network retry exhausted')
-    expect(expandedText).toContain('Qobuz download failed: error decoding response body')
-    expect(expandedText).toContain('stream timeout after 3 retries')
-
-    const staleCard = expandButtons[1]
-    await staleCard.trigger('click')
-    expect(wrapper.text()).toContain('Origin: Spotify')
-    expect(wrapper.text()).toContain('Effective: Tidal')
-    expect(wrapper.text()).toContain('Fallback Allowed')
-
-    // 3. Check contextual buttons:
-    // Network error: "Retry original source" present; NO generic "Try another service"
-    const retryOriginalBtn = wrapper.findAll('button').find(b => b.text().includes('Retry original source'))
-    expect(retryOriginalBtn).toBeDefined()
-    expect(text).not.toContain('Try another service')
-
-    // Auth error: "Check Account" present; NO fallback UI
-    const checkAccountBtn = wrapper.findAll('button').find(b => b.text().includes('Check Account'))
-    expect(checkAccountBtn).toBeDefined()
-
-    // Stale source with allowFallback: "Retry with Fallback"
-    const retryFallbackBtn = wrapper.findAll('button').find(b => b.text().includes('Retry with Fallback'))
-    expect(retryFallbackBtn).toBeDefined()
-
-    // Rejected quality: "Retry Quality"
-    const retryQualityBtn = wrapper.findAll('button').find(b => b.text().includes('Retry Quality'))
-    expect(retryQualityBtn).toBeDefined()
-
-    // 4. Verify failed rows are not in active section
-    const activeSection = wrapper.find('.active-downloads-section')
-    if (activeSection.exists()) {
-      expect(activeSection.text()).not.toContain('Network Fail Track')
-      expect(activeSection.text()).not.toContain('Stale Source Track')
-    }
+    // El texto crudo queda en el panel, no en la fila.
+    expect(rows[0].text()).not.toContain('error decoding response body')
+    await rows[0].trigger('click')
+    const panel = wrapper.find('[data-testid="download-detail"]')
+    expect(panel.text()).toContain('Every automatic retry failed.')
+    expect(panel.find('[data-testid="detail-technical"]').text()).toContain('Qobuz download failed: error decoding response body')
+    expect(panel.find('[data-testid="detail-technical"]').text()).toContain('stream timeout after 3 retries')
+    await panel.find('[data-testid="detail-action-retry"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('retry_queue_item', expect.objectContaining({ queueId: 10 }))
   })
 
   it('renders byte-level progress and throughput dynamically', async () => {
@@ -429,7 +399,7 @@ describe('DownloadsView.vue', () => {
     const cancelledCandidate = { ...mockQueueItems[0], id: 99, status: 'downloading' }
     mockInvoke((command) => {
       if (command === 'get_queue') return [cancelledCandidate]
-      if (command === 'get_queue_stats') return mockStats
+      if (command === 'get_queue_stats') return { ...mockStats, failed: 0 }
       if (command === 'get_worker_status') return mockWorkerStatus
     })
 
@@ -446,16 +416,12 @@ describe('DownloadsView.vue', () => {
     })
     await flushPromises()
 
-    // ADR-0022: una cancelación no se contabiliza como fallo. Se busca la
-    // pestaña (icono error + etiqueta Failed + contador), no la píldora de stats.
-    const failedTab = wrapper
-      .findAll('button')
-      .find((button) => button.text().startsWith('errorFailed'))
-    expect(failedTab).toBeDefined()
-    expect(failedTab?.text()).toMatch(/Failed\s*0$/)
+    // ADR-0022: una cancelación no se contabiliza como fallo.
+    expect(wrapper.findAll('.failed-item')).toHaveLength(0)
+    expect(wrapper.find('.cancelled-item').text()).toContain('Cancelled')
   })
 
-  it('renders indeterminate pulse bar and bytes when Content-Length is missing', async () => {
+  it('renders a still indeterminate bar and bytes when Content-Length is missing', async () => {
     mockInvoke((command) => {
       if (command === 'get_queue') return mockQueueItems
       if (command === 'get_queue_stats') return mockStats
@@ -484,8 +450,9 @@ describe('DownloadsView.vue', () => {
     expect(text).toContain('-- %')
     expect(text).not.toContain('45%') // Did not retain old percentage or invent a fake one
 
-    const pulseBar = wrapper.find('.animate-pulse')
-    expect(pulseBar.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="progress-indeterminate"]').exists()).toBe(true)
+    // #770: ninguna animación por fila.
+    expect(wrapper.find('.download-list [class*="animate-"]').exists()).toBe(false)
   })
 })
 
@@ -518,9 +485,7 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
   }]
 
   function findClearAllButton(wrapper: ReturnType<typeof mount>) {
-    const failedHeader = wrapper.find('.failed-section')?.findAll('button')
-      .find(b => b.text().trim() === 'Clear All')
-    return failedHeader
+    return wrapper.find('[data-testid="clear-failed"]')
   }
 
   beforeEach(() => {
@@ -546,7 +511,7 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     await searchInput.setValue('Auth Expired')
     await flushPromises()
 
-    await findClearAllButton(wrapper)!.trigger('click')
+    await findClearAllButton(wrapper).trigger('click')
     await flushPromises()
 
     // El borrado es total: el diálogo y el aviso citan las 2 fallidas
@@ -571,23 +536,22 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    expect(wrapper.find('.failed-section').exists()).toBe(true)
     expect(wrapper.text()).toContain('Corrupted Source')
 
-    await findClearAllButton(wrapper)!.trigger('click')
+    await findClearAllButton(wrapper).trigger('click')
     await flushPromises()
 
     expect(cleared).toBe(true)
 
-    const failedSection = wrapper.find('.failed-section')
-    // Las fallidas desaparecen de la sección Failed…
-    expect(failedSection.text()).not.toContain('Corrupted Source')
-    expect(failedSection.text()).not.toContain('Auth Expired Track')
-    expect(failedSection.text()).toContain('No failed downloads')
+    // Las fallidas desaparecen de la lista…
+    expect(wrapper.findAll('.failed-item')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('Corrupted Source')
     // …y ni completadas ni en curso ni encoladas se han borrado.
     expect(wrapper.text()).toContain('Finished Track 3')
     expect(wrapper.text()).toContain('Synchronize')
     expect(wrapper.text()).toContain('Mass Track 2')
+    await wrapper.find('[data-testid="tab-failed"]').trigger('click')
+    expect(wrapper.text()).toContain('No failed downloads')
   })
 
   it.each([
@@ -608,7 +572,7 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    const clearBtn = findClearAllButton(wrapper)!
+    const clearBtn = findClearAllButton(wrapper)
     await clearBtn.trigger('click')
     await flushPromises()
 
@@ -622,11 +586,131 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
 
     // Mientras opera: botón deshabilitado (sin doble clic) y Retry All también.
     expect(clearBtn.attributes('disabled')).toBeDefined()
-    const retryBtn = wrapper.findAll('.failed-section button').find(b => b.text().includes('Retry All'))
-    expect(retryBtn!.attributes('disabled')).toBeDefined()
+    const retryBtn = wrapper.find('[data-testid="retry-all-failed"]')
+    expect(retryBtn.attributes('disabled')).toBeDefined()
 
     releaseClear?.()
     await flushPromises()
     expect(clearBtn.attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('DownloadsView — rediseño (#766)', () => {
+  const row = (id: number, status: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    track_id: 100 + id,
+    target_title: `Row ${id}`,
+    target_artist: 'Artist',
+    service_name: 'qobuz',
+    status,
+    progress_percent: 0,
+    error_message: null,
+    created_at: '2026-08-17T04:00:00Z',
+    ...extra,
+  })
+
+  const rows = [
+    row(1, 'queued', { job_id: 8, album: 'First Album' }),
+    row(2, 'queued'),
+    row(3, 'queued'),
+    row(4, 'failed', { failure_class: 'timeout', job_id: 8 }),
+    row(5, 'failed', { failure_class: 'auth_invalid' }),
+  ]
+
+  function install(overrides: (cmd: string) => unknown = () => undefined) {
+    mockInvoke((command) => {
+      const custom = overrides(command)
+      if (custom !== undefined) return custom
+      if (command === 'get_queue') return rows.map((r) => ({ ...r }))
+      // El recuento es de toda la cola, no de la ventana cargada.
+      if (command === 'get_queue_stats') {
+        return { total: 45, queued: 3, downloading: 0, completed: 0, failed: 42, failure_classes: { timeout: 3, auth_invalid: 12, network_exhausted: 27 } }
+      }
+      if (command === 'get_worker_status') return mockWorkerStatus
+      if (command === 'get_download_jobs') return [{ id: 8, kind: 'album', label: 'Album job', status: 'running', requestedCount: 2 }]
+      return undefined
+    })
+  }
+
+  async function mountView() {
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    return wrapper
+  }
+
+  const shownIds = (wrapper: ReturnType<typeof mount>) =>
+    wrapper.findAll('.queue-row[data-testid]').map((r) => Number(r.attributes('data-testid')!.split('-').pop()))
+
+  beforeEach(() => resetMocks())
+
+  it('agrupa los fallos por causa, filtra y reintenta los de esa causa', async () => {
+    install((command) => (command === 'retry_failed_by_class' ? 27 : undefined))
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-testid="cause-auth"]').text()).toContain('12')
+    expect(wrapper.find('[data-testid="retry-cause"]').text()).toContain('Retry network failures (27)')
+
+    await wrapper.find('[data-testid="cause-timeout"]').trigger('click')
+    await flushPromises()
+    expect(shownIds(wrapper)).toEqual([4])
+    expect(wrapper.find('[data-testid="retry-cause"]').text()).toContain('Retry these (3)')
+
+    await wrapper.find('[data-testid="retry-cause"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('retry_failed_by_class', { classes: ['timeout'] })
+    wrapper.unmount()
+  })
+
+  it('filtra por trabajo desde su fila', async () => {
+    install()
+    const wrapper = await mountView()
+
+    await wrapper.find('[data-testid="job-select"]').trigger('click')
+    expect(shownIds(wrapper)).toEqual([4, 1])
+    await wrapper.find('[data-testid="job-select"]').trigger('click')
+    expect(shownIds(wrapper)).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('con la cola en pausa lo dice y «Resume» la reanuda', async () => {
+    install((command) => (command === 'get_worker_status' ? { ...mockWorkerStatus, paused: true } : undefined))
+    const wrapper = await mountView()
+
+    await wrapper.find('[data-testid="queue-resume"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('resume_worker')
+    expect(wrapper.find('[data-testid="queue-paused-banner"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('reordena la cola por id aunque la lista esté filtrada', async () => {
+    install()
+    const wrapper = await mountView()
+    await wrapper.find('input[placeholder*="Filter queue"]').setValue('Row 3')
+    await flushPromises()
+    const third = wrapper.find('[data-testid="download-row-3"]')
+    await third.trigger('dragstart')
+    await wrapper.find('input[placeholder*="Filter queue"]').setValue('')
+    await flushPromises()
+    await wrapper.find('[data-testid="download-row-1"]').trigger('drop')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('reorder_queue', expect.objectContaining({ queueIds: [3, 1, 2] }))
+    wrapper.unmount()
+  })
+
+  it('una omisión en vivo no se queda como descarga activa', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_queue') return [row(9, 'downloading')]
+      if (command === 'get_worker_status') return mockWorkerStatus
+      return undefined
+    })
+    const wrapper = await mountView()
+
+    emitMockEvent('syncify:download_progress', { queue_id: 9, status: 'skipped', terminal: true, message: 'Only on a catalogue service' })
+    await flushPromises()
+
+    expect(wrapper.find('.download-item').exists()).toBe(false)
+    expect(wrapper.find('.skipped-item').text()).toContain('Skipped')
+    wrapper.unmount()
   })
 })

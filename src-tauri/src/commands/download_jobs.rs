@@ -28,7 +28,7 @@ pub async fn create_download_job(
     state: State<'_, AppState>,
     request: DownloadJobRequest,
 ) -> Result<CreateDownloadJobResponse, String> {
-    let job_id = jobs::create_job(&state.db, &request)
+    let (job_id, enqueue_turn) = jobs::create_job_unless_pending(&state.db, &request)
         .await
         .map_err(|e| e.to_string())?;
     tracing::info!(
@@ -44,7 +44,9 @@ pub async fn create_download_job(
     let db = state.db.clone();
     let worker_state = state.worker_state.clone();
     tauri::async_runtime::spawn(async move {
-        match jobs::run_job(&db, job_id, &request).await {
+        let outcome = jobs::run_job(&db, job_id, &request).await;
+        drop(enqueue_turn);
+        match outcome {
             Ok(outcome) => {
                 tracing::info!(
                     "[create_download_job] job {} enqueued={} already_queued={} duplicate_input={}",
