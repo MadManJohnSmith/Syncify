@@ -271,15 +271,17 @@ fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'stati
         "network_exhausted"
     } else if error.starts_with("NoDownloadableSource:") {
         "no_downloadable_source"
-    } else if error.starts_with("DeliveryVerificationFailed:") {
-        "delivery_verification_failed"
-    } else if error.starts_with("FileVerificationFailed:") {
-        "file_verification_failed"
     } else if error.contains("AmbiguousSource")
         || error.contains("SourceIdentityMissing")
         || error.contains("IdentityConflict")
     {
+        // Antes que las clases de verificación: un gate que manda la entrega
+        // a revisión por identidad la envuelve en `DeliveryVerificationFailed`.
         "identity_conflict"
+    } else if error.starts_with("DeliveryVerificationFailed:") {
+        "delivery_verification_failed"
+    } else if error.starts_with("FileVerificationFailed:") {
+        "file_verification_failed"
     } else if error.contains("RequiresAuth") {
         "auth_invalid"
     } else if error.contains("RejectedQuality") || error.contains("Quality rejection") {
@@ -4597,7 +4599,7 @@ mod embed_preferences_tests {
     #[tokio::test]
     async fn catalog_only_terminal_queue_does_not_rearm_on_restart() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, next_attempt_at TEXT)")
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, next_attempt_at TEXT, effective_service TEXT, effective_service_track_id TEXT, match_method TEXT, effective_release_id TEXT, effective_release_title TEXT)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO download_queue (id, status) VALUES (7, 'downloading')")
             .execute(&pool)

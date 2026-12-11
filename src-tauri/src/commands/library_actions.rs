@@ -69,7 +69,8 @@ pub enum LibrarySelection {
     /// Todo el filtro del servidor, menos las exclusiones. `offset`/`limit`
     /// del filtro se ignoran: la selección no es la página cargada.
     Filter {
-        query: LibraryQuery,
+        // En caja: `LibraryQuery` es grande y clippy pide no inflar la variante.
+        query: Box<LibraryQuery>,
         #[serde(default)]
         excluded_ids: Vec<i64>,
     },
@@ -368,7 +369,7 @@ pub async fn preview_library_action_inner(
             query,
             excluded_ids,
         } => {
-            let mut query = query.clone();
+            let mut query: LibraryQuery = (**query).clone();
             if query.duplicates.is_some() {
                 fill_identity_duplicates(&mut conn, &mut query).await?;
             }
@@ -465,7 +466,7 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
                 .acquire()
                 .await
                 .map_err(|e| format!("run_library_action: no se pudo abrir conexión: {e}"))?;
-            let mut query = query.clone();
+            let mut query: LibraryQuery = (**query).clone();
             if query.duplicates.is_some() {
                 fill_identity_duplicates(&mut conn, &mut query).await?;
             }

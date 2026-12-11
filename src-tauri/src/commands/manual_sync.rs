@@ -170,12 +170,14 @@ pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     {
         return Ok(None);
     }
-    perform_sync_account_scope(
+    // En el montón: el futuro del sync es enorme y, sumado a las consultas
+    // previas, desborda la pila de 2 MiB de un hilo de tokio.
+    Box::pin(perform_sync_account_scope(
         db,
         account_id,
         ManualSyncScope::Collection(SyncScope::Favorites),
         emitter,
-    )
+    ))
     .await
     .map(Some)
 }

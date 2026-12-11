@@ -127,10 +127,10 @@ async fn seed() -> SqlitePool {
 
 fn filter_selection(limit: Option<i64>, excluded_ids: Vec<i64>) -> LibrarySelection {
     LibrarySelection::Filter {
-        query: LibraryQuery {
+        query: Box::new(LibraryQuery {
             limit,
             ..Default::default()
-        },
+        }),
         excluded_ids,
     }
 }
