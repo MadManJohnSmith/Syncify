@@ -1402,6 +1402,38 @@ pub async fn fetch_migration_source_artists(
     Ok(artists)
 }
 
+/// #577: un ISRC exacto no prueba la identidad. Los catálogos etiquetan a veces
+/// el mismo ISRC en dos grabaciones distintas y `search_by_isrc` devuelve la
+/// primera: sin comprobarla se añadía la pista equivocada a favoritos con
+/// confianza 1.0.
+///
+/// Devuelve la confianza del acierto o `None` si el catálogo lo contradice
+/// (título Y artista no casan: en tal caso se descarta y se cae a la búsqueda
+/// por metadatos). Las pistas de origen de la migración no llevan duración, así
+/// que la contradicción por duración (`download::identity`) no se aplica aquí.
+///   * título y artista concuerdan → 1.0;
+///   * solo uno concuerda (ediciones, créditos distintos) → 0.9, por encima del
+///     umbral habitual pero sin la certeza de una identidad completa;
+///   * sin datos que juzgar (título vacío) → 1.0, la tolerancia de siempre.
+fn verified_isrc_hit(
+    expected_title: &str,
+    expected_artist: &str,
+    hit_title: &str,
+    hit_artist: &str,
+) -> Option<f64> {
+    use syncify_core_domain::metadata::{artist_matches, title_matches};
+    if expected_title.trim().is_empty() || hit_title.trim().is_empty() {
+        return Some(1.0);
+    }
+    let title_ok = title_matches(expected_title, hit_title);
+    let artist_ok = artist_matches(expected_artist, hit_artist);
+    match (title_ok, artist_ok) {
+        (true, true) => Some(1.0),
+        (true, false) | (false, true) => Some(0.9),
+        (false, false) => None,
+    }
+}
+
 /// Destination clients used by the migration engine to match and transfer
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
@@ -1686,8 +1718,13 @@ impl DestinationClients {
             // Real Qobuz matching
             if let Some(track_isrc) = isrc {
                 // Try ISRC match first (most reliable)
-                match client.search_by_isrc(track_isrc).await {
-                    Ok(Some(result)) => (1.0, "isrc", Some(result.track_id), None),
+                match client.search_by_isrc(track_isrc).await.map(|hit| {
+                    hit.and_then(|r| {
+                        verified_isrc_hit(title, artist, &r.title, &r.artist)
+                            .map(|confidence| (confidence, r.track_id))
+                    })
+                }) {
+                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => {
                         // ISRC not found, try metadata
                         match client.match_by_metadata(title, artist).await {
@@ -1715,8 +1752,13 @@ impl DestinationClients {
         } else if let Some(ref client) = self.tidal {
             // Real Tidal matching
             if let Some(track_isrc) = isrc {
-                match client.search_by_isrc(track_isrc).await {
-                    Ok(Some(result)) => (1.0, "isrc", Some(result.track_id), None),
+                match client.search_by_isrc(track_isrc).await.map(|hit| {
+                    hit.and_then(|r| {
+                        verified_isrc_hit(title, artist, &r.title, &r.artist)
+                            .map(|confidence| (confidence, r.track_id))
+                    })
+                }) {
+                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
                         _ => (0.0, "none", None, None),
@@ -1740,8 +1782,13 @@ impl DestinationClients {
         } else if let Some(ref client) = self.spotify {
             // Real Spotify matching
             if let Some(track_isrc) = isrc {
-                match client.search_by_isrc(track_isrc).await {
-                    Ok(Some(result)) => (1.0, "isrc", Some(result.track_id), None),
+                match client.search_by_isrc(track_isrc).await.map(|hit| {
+                    hit.and_then(|r| {
+                        verified_isrc_hit(title, artist, &r.title, &r.artist)
+                            .map(|confidence| (confidence, r.track_id))
+                    })
+                }) {
+                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
                         _ => (0.0, "none", None, None),
@@ -1765,8 +1812,13 @@ impl DestinationClients {
         } else if let Some(ref client) = self.deezer {
             // Real Deezer matching
             if let Some(track_isrc) = isrc {
-                match client.search_by_isrc(track_isrc).await {
-                    Ok(Some(result)) => (1.0, "isrc", Some(result.track_id), None),
+                match client.search_by_isrc(track_isrc).await.map(|hit| {
+                    hit.and_then(|r| {
+                        verified_isrc_hit(title, artist, &r.title, &r.artist)
+                            .map(|confidence| (confidence, r.track_id))
+                    })
+                }) {
+                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
                         _ => (0.0, "none", None, None),
@@ -1796,8 +1848,13 @@ impl DestinationClients {
         } else if let Some(ref client) = self.apple_music {
             // Real Apple Music matching (ISRC-first, text search fallback)
             if let Some(track_isrc) = isrc {
-                match client.search_by_isrc(track_isrc).await {
-                    Ok(Some(result)) => (1.0, "isrc", Some(result.track_id), None),
+                match client.search_by_isrc(track_isrc).await.map(|hit| {
+                    hit.and_then(|r| {
+                        verified_isrc_hit(title, artist, &r.title, &r.artist)
+                            .map(|confidence| (confidence, r.track_id))
+                    })
+                }) {
+                    Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
                         _ => (0.0, "none", None, None),
@@ -5672,6 +5729,114 @@ mod migration_tests {
         .expect("Failed to create accounts table");
 
         pool
+    }
+
+    // ===== #577: un ISRC exacto no prueba la identidad =====
+
+    #[test]
+    fn verified_isrc_hit_rejects_a_different_recording_and_grades_partial_agreement() {
+        // Mismo caso real que #607/#577: «After Dark» y «Run River» comparten ISRC.
+        assert_eq!(
+            verified_isrc_hit("After Dark", "Mang Dynasty", "Run River", "Mozez"),
+            None
+        );
+        assert_eq!(
+            verified_isrc_hit("After Dark", "Mang Dynasty", "After Dark", "Mang Dynasty"),
+            Some(1.0)
+        );
+        // Una edición con otro título pero el mismo artista no es contradicción,
+        // aunque tampoco merece la confianza completa.
+        assert_eq!(
+            verified_isrc_hit("After Dark", "Mang Dynasty", "Run River", "Mang Dynasty"),
+            Some(0.9)
+        );
+        // Sin título que juzgar se conserva la tolerancia de siempre.
+        assert_eq!(verified_isrc_hit("", "x", "Run River", "Mozez"), Some(1.0));
+    }
+
+    /// Servidor Tidal mínimo: el filtro `isrc=` devuelve siempre «Run River»
+    /// (Mozez); la búsqueda de texto no encuentra nada.
+    async fn spawn_duplicate_isrc_tidal() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string();
+                    let body = if target.contains("isrc=") {
+                        serde_json::json!({"items": [{
+                            "id": 111, "title": "Run River", "duration": 459,
+                            "isrc": "GB53R1200006", "audioQuality": "LOSSLESS",
+                            "artist": {"id": 1, "name": "Mozez"},
+                            "album": {"id": 2, "title": "Compilation"},
+                            "trackNumber": 1
+                        }]})
+                    } else {
+                        serde_json::json!({"items": []})
+                    }
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn tidal_destination(base: String) -> DestinationClients {
+        DestinationClients {
+            account_id: None,
+            qobuz: None,
+            tidal: Some(
+                crate::services::TidalClient::new("test-token".to_string())
+                    .with_user("1".to_string(), "US".to_string())
+                    .with_base_url(base),
+            ),
+            spotify: None,
+            deezer: None,
+            soundcloud: None,
+            apple_music: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn search_match_does_not_trust_an_isrc_that_returns_another_recording() {
+        let clients = tidal_destination(spawn_duplicate_isrc_tidal().await);
+        let (confidence, method, dest, _error) = clients
+            .search_match(Some("GB53R1200006"), "After Dark", "Mang Dynasty")
+            .await;
+
+        assert!(dest.is_none(), "the wrong recording must not be accepted");
+        assert!(
+            confidence < 0.80,
+            "got confidence {confidence} via {method}"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_match_still_gives_full_confidence_to_the_recording_that_agrees() {
+        let clients = tidal_destination(spawn_duplicate_isrc_tidal().await);
+        let (confidence, method, dest, _error) = clients
+            .search_match(Some("GB53R1200006"), "Run River", "Mozez")
+            .await;
+
+        assert_eq!((confidence, method), (1.0, "isrc"));
+        assert_eq!(dest.as_deref(), Some("111"));
     }
 
     // ===== M00: capability matrix and gating =====
