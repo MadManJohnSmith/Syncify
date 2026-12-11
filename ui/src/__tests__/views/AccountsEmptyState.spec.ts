@@ -81,6 +81,8 @@ function installBackend(state: {
   savedOnRefresh?: Account
   /** Desenlace guardado por el backend para un intento ya cerrado (#576). */
   recordedOutcome?: { outcome: string; payload: Record<string, unknown> } | null
+  /** El backend ya ofreció el navegador del sistema para Tidal (#765). */
+  tidalFallbackOffered?: boolean
 }) {
   let accountsReads = 0
   mockInvoke((command, args) => {
@@ -134,6 +136,8 @@ function installBackend(state: {
     if (command === 'account_login_outcome') return state.recordedOutcome ?? null
     if (command === 'get_tidal_login_link') return 'https://login.tidal.com/authorize?client_id=test'
     if (command === 'submit_tidal_login_redirect') return null
+    if (command === 'open_tidal_login_in_browser') return null
+    if (command === 'tidal_login_fallback_offered') return state.tidalFallbackOffered ?? false
     if (command === 'cancel_account_login') {
       // Igual que el backend: cancelar un intento ya terminado NO es un error,
       // responde `cancelled: false` (#565).
@@ -515,7 +519,7 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     wrapper.unmount()
   })
 
-  it('#662: el panel de pegado de Tidal envía la dirección y «Cancel» cierra el intento', async () => {
+  it('#765: Tidal termina solo en su ventana; el navegador y el pegado aparecen tras 60 s sin avanzar', async () => {
     const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
     installBackend(state)
     const wrapper = await mountAccounts()
@@ -523,13 +527,27 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     await wrapper.find('[data-testid="connect-service-tidal"]').trigger('click')
     await flushPromises()
 
+    // Sin oferta: solo la pista de la ventana, nada que copiar ni pegar.
+    expect(wrapper.find('[data-testid="login-browser-hint-tidal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(false)
+
+    // El backend ofrece el respaldo (la ventana no avanzó en 60 s).
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_FALLBACK, { service: 'tidal', profile_key: 'pk-empty-state' })
+    await flushPromises()
+
     const panel = wrapper.find('[data-testid="tidal-login-browser"]')
     expect(panel.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="login-browser-hint-tidal"]').exists()).toBe(false)
     expect((wrapper.find('[data-testid="tidal-login-link"]').element as HTMLInputElement).value)
       .toBe('https://login.tidal.com/authorize?client_id=test')
+
+    await wrapper.find('[data-testid="tidal-login-open-browser"]').trigger('click')
+    await flushPromises()
+    expect(state.calls.find(call => call.command === 'open_tidal_login_in_browser')?.args)
+      .toEqual({ profileKey: 'pk-empty-state' })
+
     const submit = wrapper.find('[data-testid="tidal-login-submit"]')
     expect(submit.attributes('disabled')).toBeDefined()
-
     const redirect = 'https://tidal.com/android/login/auth?code=abc'
     await wrapper.find('[data-testid="tidal-login-redirect"]').setValue(redirect)
     await submit.trigger('click')
@@ -543,6 +561,24 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
       .toEqual({ profileKey: 'pk-empty-state' })
     expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="cancel-login-tidal"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('#765: una oferta que salió antes de escuchar (sin ventana) se recupera al preguntar', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      tidalFallbackOffered: true,
+    }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    await wrapper.find('[data-testid="connect-service-tidal"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(true)
+    expect(state.calls.some(call => call.command === 'tidal_login_fallback_offered')).toBe(true)
     wrapper.unmount()
   })
 })

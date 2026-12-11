@@ -604,28 +604,36 @@
                 Cancel
               </button>
             </div>
-            <!-- Tidal verifica en el navegador del sistema (enmienda de ADR-0007). -->
+            <!-- #765: Tidal termina solo en su ventana; el navegador es el respaldo. -->
             <p
-              v-if="authLoading === service.id && service.id === 'tidal' && !tidalLoginLink"
+              v-if="authLoading === service.id && service.id === 'tidal' && !tidalFallbackOffered"
               :data-testid="`login-browser-hint-${service.id}`"
               class="mt-2 text-xs text-gray-500 dark:text-gray-400"
             >
-              Continue in your browser: approve the device on the TIDAL page that just opened.
+              Finish signing in on the TIDAL page that just opened. Syncify completes the connection by itself.
             </p>
-            <!-- #546: el login PKCE de Tidal se puede terminar en cualquier navegador -->
+            <!-- #546/#765: pasados 60 s sin avanzar, el login PKCE se termina en cualquier navegador -->
             <div
-              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
+              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalFallbackOffered && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
               class="mt-3 space-y-2 text-xs text-text-secondary"
               data-testid="tidal-login-browser"
             >
               <p>
-                Tidal sign-in opened in your browser. After signing in you land on a page that says
+                The TIDAL window is taking too long. You can keep using it, or finish in your browser:
+                open the sign-in there. After signing in you land on a page that says
                 “Page not found”: that is expected. Copy its address (it starts with
                 <code>https://tidal.com/android/login/auth</code>) and paste it below.
-                If no browser opened, copy this link and open it in any browser (your phone works too).
                 Adding a second Tidal account? Open the link in a private window, or the browser may
                 sign you in as the account it already has.
               </p>
+              <button
+                type="button"
+                @click="openTidalLoginInBrowser"
+                class="px-3 py-1.5 rounded bg-primary text-on-accent"
+                data-testid="tidal-login-open-browser"
+              >
+                Open in my browser
+              </button>
               <div class="flex gap-2">
                 <input
                   :value="tidalLoginLink"
@@ -2098,6 +2106,8 @@ async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boole
 const tidalLoginLink = ref<string | null>(null)
 const tidalRedirectInput = ref('')
 const tidalRedirectError = ref<string | null>(null)
+/** #765: el backend ofrece el navegador del sistema (la ventana no avanzó en 60 s). */
+const tidalFallbackOffered = ref(false)
 /** Dueño del enlace mostrado y generación del intento: una respuesta tardía de
  *  un intento anterior (aunque sea del mismo perfil) no pisa al actual. */
 const tidalLoginLinkOwner = ref<string | null>(null)
@@ -2109,6 +2119,7 @@ function resetTidalLoginPanel() {
   tidalLoginLinkOwner.value = null
   tidalRedirectInput.value = ''
   tidalRedirectError.value = null
+  tidalFallbackOffered.value = false
 }
 
 async function loadTidalLoginLink(profileKey: string) {
@@ -2128,6 +2139,20 @@ async function loadTidalLoginLink(profileKey: string) {
     }
   }
   // Sin enlace (device code con SYNCIFY_TIDAL_DEVICE_LOGIN=1): no hay nada que mostrar.
+}
+
+async function openTidalLoginInBrowser() {
+  const profileKey = activeLoginProfileKey.value
+  if (!profileKey) return
+  const generation = tidalLoginGeneration
+  tidalRedirectError.value = null
+  try {
+    await accountsApi.openTidalLoginInBrowser(profileKey)
+  } catch (e) {
+    if (generation === tidalLoginGeneration) {
+      tidalRedirectError.value = `Could not open the browser: ${safeAuthError(e)}. Copy the link below and open it by hand.`
+    }
+  }
 }
 
 async function copyTidalLoginLink() {
@@ -2211,8 +2236,20 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
       register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
       register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+      listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FALLBACK, event => {
+        if (event?.payload?.profile_key && event.payload.profile_key !== profileKey) return
+        tidalFallbackOffered.value = true
+      }).then(unlisten => {
+        if (settled) unlisten()
+        else loginOutcomeUnlisteners.push(unlisten)
+      }),
     ]).then(async () => {
       if (settled) return
+      if (authLoading.value === 'tidal') {
+        // #765: la oferta del navegador pudo salir antes de que escucháramos.
+        const offered = await accountsApi.isTidalFallbackOffered(profileKey).catch(() => false)
+        if (offered === true) tidalFallbackOffered.value = true
+      }
       const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
       if (settled || alive) return
       // Ya no está vivo y su evento se perdió. #576: el backend guarda el

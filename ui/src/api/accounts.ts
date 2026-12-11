@@ -467,6 +467,23 @@ export async function getTidalLoginLink(profileKey: string): Promise<string> {
 }
 
 /**
+ * #765: opens the running Tidal PKCE login in the system browser. Offered as a
+ * fallback when the app's own window did not finish within 60 s.
+ */
+export async function openTidalLoginInBrowser(profileKey: string): Promise<void> {
+    return invokeCommand<void>('open_tidal_login_in_browser', { profileKey });
+}
+
+/**
+ * #765: whether the backend already offered the browser fallback for this
+ * attempt. The offer event is not replayed, so the view asks once its listener
+ * is installed.
+ */
+export async function isTidalFallbackOffered(profileKey: string): Promise<boolean> {
+    return invokeCommand<boolean>('tidal_login_fallback_offered', { profileKey });
+}
+
+/**
  * #546: finishes the running Tidal PKCE login with the address the browser
  * landed on (`https://tidal.com/android/login/auth?code=…`).
  */
@@ -762,6 +779,8 @@ export const accountsApi = {
     isAccountLoginActive,
     getAccountLoginOutcome,
     getTidalLoginLink,
+    openTidalLoginInBrowser,
+    isTidalFallbackOffered,
     submitTidalLoginRedirect,
     getSpotifyApiConfig,
     saveSpotifyApiConfig,

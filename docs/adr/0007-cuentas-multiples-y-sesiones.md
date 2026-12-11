@@ -150,3 +150,16 @@ lo indica junto al enlace.
 redirect sin pegar nada donde la página sí carga. Con
 `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda anterior (device
 code en el navegador del sistema, sondeo del puente).
+
+## Enmienda 2026-12-11: ventanas de login (#763, #764, #765)
+
+- **Tidal** (decisión del dueño en #765): el login PKCE vuelve a la ventana
+  propia, que corta el redirect y captura el código sola. Si en 60 s no avanza,
+  Cuentas ofrece el navegador del sistema con el pegado de la dirección; la
+  ventana sigue viva. `SYNCIFY_TIDAL_BROWSER_LOGIN=1` salta la ventana;
+  `SYNCIFY_TIDAL_WEBVIEW_LOGIN` (enmienda 2026-12-02) ya no existe.
+- **SoundCloud**: un intento que no completa conserva su perfil de webview
+  cifrado (`device-profiles/`) para que el reintento no parezca un equipo
+  nuevo; al completar se descarta, y «añadir otra cuenta» no hereda la sesión.
+- **Apple Music**: se permiten las ventanas emergentes de `apple.com`, porque
+  MusicKit autoriza con `window.open`.

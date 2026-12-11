@@ -1326,6 +1326,8 @@ fn main() {
             commands::account_login_active,
             commands::account_login_outcome,
             commands::get_tidal_login_link,
+            commands::open_tidal_login_in_browser,
+            commands::tidal_login_fallback_offered,
             commands::submit_tidal_login_redirect,
             // #449: reautenticar UNA cuenta desde su ficha (mismo webview).
             commands::reauthenticate_account,
