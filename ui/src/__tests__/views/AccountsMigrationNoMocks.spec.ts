@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import AccountsView from '@/views/AccountsView.vue'
+import { openAccountDetails } from '../helpers/accountDetails'
 import MigrationView from '@/views/MigrationView.vue'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 import type { MigrationJob } from '@/api/types'
@@ -89,11 +90,12 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
         if (cmd === 'logout_account') return { account_id: 10, service_id: 1, service: 'spotify', state: 'enabled', is_active: false, new_active_account_id: 11, remaining_accounts: 1, profiles_deleted: 1 }
         return null
       })
-      const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } } })
+      const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } }, attachTo: document.body })
       await flushPromises()
-      const accountRow = wrapper.findAll('[data-testid^="account-row-"]').find(row => row.text().includes('Old') && row.find('button').exists())
+      const accountRow = wrapper.findAll('[data-testid^="account-row-"]').find(row => row.text().includes('Old'))
       expect(accountRow).toBeDefined()
-      await accountRow!.findAll('button').find(button => button.text() === 'Disconnect')!.trigger('click')
+      const dialog = await openAccountDetails(wrapper, 10)
+      await dialog.findAll('button').find(button => button.text() === 'Disconnect')!.trigger('click')
       await flushPromises()
       expect(calls.find(call => call.cmd === 'logout_account')?.args).toEqual({ accountId: 10 })
       expect(calls.filter(call => call.cmd === 'remove_account')).toHaveLength(0)

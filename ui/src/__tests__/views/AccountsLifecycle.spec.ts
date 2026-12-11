@@ -18,6 +18,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
 import type { Account, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
+import { openAccountDetails } from '../helpers/accountDetails'
 
 function buildService(): Service[] {
   return [{ id: 2, name: 'qobuz', supports_download: 1, max_quality: 'hires' }]
@@ -134,15 +135,21 @@ beforeEach(() => {
 
 describe('lifecycle states on the account card', () => {
 
-  it('hides archived rows from the main list but keeps them under Manage accounts', async () => {
+  it('keeps archived accounts in the compact list, dimmed and badged, with Enable in their details', async () => {
     installBackend(buildAccounts())
     const wrapper = await mountAccounts()
 
-    expect(wrapper.find('[data-testid="account-row-202"]').exists()).toBe(false)
-    const manageRow = wrapper.find('[data-testid="manage-account-row-202"]')
-    expect(manageRow.exists()).toBe(true)
-    expect(manageRow.text()).toContain('Archived')
-    expect(manageRow.text()).toContain('Enable')
+    const row = wrapper.find('[data-testid="account-row-202"]')
+    expect(row.exists()).toBe(true)
+    expect(row.attributes('data-state')).toBe('archived')
+    expect(row.find('[data-testid="account-state-badge"]').text()).toBe('Archived')
+    // Sin el «Manage accounts» duplicado: una sola fila por cuenta.
+    expect(wrapper.find('[data-testid="manage-account-row-202"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="account-row-202"]')).toHaveLength(1)
+
+    const dialog = await openAccountDetails(wrapper, 202)
+    expect(dialog.find('[data-testid="account-enable"]').exists()).toBe(true)
+    expect(dialog.find('[data-testid="account-archive"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
@@ -163,20 +170,21 @@ describe('account actions while they run', () => {
       return defaultInvokeHandler(command)
     })
     const wrapper = await mountAccounts()
-    const disconnect = () => wrapper
-      .find('[data-testid="account-row-201"]')
+    const dialog = await openAccountDetails(wrapper, 201)
+    const disconnect = () => dialog
       .findAll('button')
       .find(b => b.text() === 'Disconnect')!
     await disconnect().trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="account-busy-201"]').exists()).toBe(true)
+    expect(dialog.find('[data-testid="account-busy-201"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="account-row-busy-201"]').exists()).toBe(true)
     await disconnect().trigger('click')
     await disconnect().trigger('click')
     await flushPromises()
     expect(invokedCommands.filter(c => c.command === 'logout_account')).toHaveLength(1)
     release!()
     await flushPromises()
-    expect(wrapper.find('[data-testid="account-busy-201"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-row-busy-201"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
@@ -185,8 +193,8 @@ describe('the delete dialog', () => {
   it('explains consequences, keeps audio unless the checkbox is set, and calls delete_account', async () => {
     installBackend(buildAccounts().filter(a => a.id === 201))
     const stopped = await mountAccounts()
-    const removeButton = stopped
-      .find('[data-testid="account-row-201"]')
+    const details = await openAccountDetails(stopped, 201)
+    const removeButton = details
       .findAll('button')
       .find(b => b.text() === 'Remove')
     expect(removeButton).toBeDefined()
@@ -213,8 +221,7 @@ describe('the delete dialog', () => {
   it('sends one delete_account however many times the button is clicked while it runs', async () => {
     installBackend(buildAccounts().filter(a => a.id === 201))
     const stopped = await mountAccounts()
-    await stopped
-      .find('[data-testid="account-row-201"]')
+    await (await openAccountDetails(stopped, 201))
       .findAll('button')
       .find(b => b.text() === 'Remove')!
       .trigger('click')
