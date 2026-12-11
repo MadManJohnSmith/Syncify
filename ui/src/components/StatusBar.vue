@@ -288,6 +288,21 @@ Open Accounts to Sync
         {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
       </span>
 
+      <!-- #735: with the volume at 0 the track "plays" and nothing sounds. The
+           state is always visible here and one click gets the sound back. -->
+      <button
+        type="button"
+        @click="toggleSilence"
+        class="flex items-center gap-1 p-0.5 rounded hover:bg-elevated transition-colors shrink-0"
+        :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
+        :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
+        :aria-label="isSilent ? 'Restore sound' : 'Mute'"
+        data-testid="status-bar-volume"
+      >
+        <span class="material-symbols-outlined text-sm">{{ isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up' }}</span>
+        <span class="font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
+      </button>
+
       <!-- Explicit button to expand to fullscreen -->
       <button
         @click="openFullscreen"
@@ -488,6 +503,21 @@ const openFullscreen = player.openFullscreen ?? (() => {
     window.dispatchEvent(new CustomEvent('syncify:open-fullscreen-player'))
   }
 })
+
+const volume = player.volume ?? ref(1)
+const muted = player.muted ?? ref(false)
+const volumePercent = computed(() => Math.round(volume.value * 100))
+const isSilent = computed(() => muted.value || volumePercent.value === 0)
+
+function toggleSilence() {
+  if (!isSilent.value) {
+    player.setMuted(true)
+    return
+  }
+  // At volume 0 unmuting alone would stay silent.
+  if (volumePercent.value === 0) player.setVolume(1)
+  player.setMuted(false)
+}
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'
