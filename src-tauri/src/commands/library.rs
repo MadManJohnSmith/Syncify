@@ -1091,9 +1091,8 @@ pub async fn fetch_album(
         Option<String>,
         Option<i64>,
         Option<String>,
-        i64,
-        Option<i64>,
         Option<String>,
+        Option<i64>,
     ) = sqlx::query_as(
         r#"
         SELECT
@@ -1105,9 +1104,8 @@ pub async fn fetch_album(
              WHERE aa.album_id = al.id) as artist_name,
             CAST(SUBSTR(al.release_date, 1, 4) AS INTEGER) as release_year,
             al.cover_art_url,
-            (SELECT COUNT(*) FROM tracks WHERE album_id = al.id) as track_count,
-            (SELECT SUM(duration_ms) FROM tracks WHERE album_id = al.id) as total_duration_ms,
-            (SELECT genre FROM tracks WHERE album_id = al.id LIMIT 1) as genre
+            al.upc,
+            al.total_tracks
         FROM albums al
         WHERE al.id = ?
         "#,
@@ -1118,8 +1116,126 @@ pub async fn fetch_album(
     .map_err(|e| format!("Database error fetching album: {}", e))?
     .ok_or_else(|| "Album not found".to_string())?;
 
-    // Fetch album tracks
-    let tracks: Vec<AlbumTrack> = sqlx::query_as(
+    let (tracks, genre) = fetch_release_tracks(db, album_id, &album.1, album.5.as_deref(), album.6)
+        .await
+        .map_err(|e| format!("Database error fetching album tracks: {}", e))?;
+
+    Ok(LibraryAlbumDetail {
+        id: album.0,
+        title: album.1,
+        artist_name: album.2,
+        release_year: album.3,
+        cover_art_url: album.4,
+        track_count: tracks.len() as i64,
+        total_duration_ms: tracks.iter().filter_map(|t| t.duration_ms).sum(),
+        genre,
+        tracks,
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct ReleaseTrackRow {
+    #[sqlx(flatten)]
+    track: AlbumTrack,
+    genre: Option<String>,
+}
+
+/// Pistas del lanzamiento que representa una fila de `albums` (#742).
+///
+/// Una pista canónica solo apunta a UN álbum: si la grabación ya existía por
+/// otro servicio, el álbum guardado quedaba como fila vacía. Se leen, por este
+/// orden de evidencia:
+/// 1. las propias y las de las filas con el mismo UPC (mismo lanzamiento; el
+///    relleno de ceros cambia según el proveedor);
+/// 2. sin ninguna, las del álbum de igual título y artista cuyo número de
+///    pistas más se acerca al declarado;
+/// 3. sin ninguna y declarando una sola (single), la pista de igual título y
+///    artista, aunque cuelgue de un álbum.
+async fn fetch_release_tracks(
+    db: &sqlx::SqlitePool,
+    album_id: i64,
+    title: &str,
+    upc: Option<&str>,
+    declared: Option<i64>,
+) -> Result<(Vec<AlbumTrack>, Option<String>), sqlx::Error> {
+    let mut album_ids = vec![album_id];
+    let upc = upc.map(|u| u.trim().trim_start_matches('0')).unwrap_or("");
+    if !upc.is_empty() {
+        album_ids.extend(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM albums WHERE LTRIM(TRIM(upc), '0') = ? AND id != ?",
+            )
+            .bind(upc)
+            .bind(album_id)
+            .fetch_all(db)
+            .await?,
+        );
+    }
+
+    let mut rows = release_track_rows(db, &album_ids, None).await?;
+
+    if rows.is_empty() {
+        let sibling: Option<i64> = sqlx::query_scalar(
+            r#"
+            SELECT o.id
+            FROM albums o
+            JOIN album_artists oa ON oa.album_id = o.id
+            WHERE o.id != ?1
+              AND o.title = ?2 COLLATE NOCASE
+              AND oa.artist_id IN (SELECT artist_id FROM album_artists WHERE album_id = ?1)
+              AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = o.id)
+            ORDER BY ABS((SELECT COUNT(*) FROM tracks t WHERE t.album_id = o.id) - ?3), o.id
+            LIMIT 1
+            "#,
+        )
+        .bind(album_id)
+        .bind(title)
+        .bind(declared.unwrap_or(0))
+        .fetch_optional(db)
+        .await?;
+        if let Some(sibling) = sibling {
+            rows = release_track_rows(db, &[sibling], None).await?;
+        }
+    }
+
+    if rows.is_empty() && declared == Some(1) {
+        let single: Option<i64> = sqlx::query_scalar(
+            r#"
+            SELECT t.id
+            FROM track_artists ta
+            JOIN tracks t ON t.id = ta.track_id
+            WHERE ta.artist_id IN (SELECT artist_id FROM album_artists WHERE album_id = ?1)
+              AND t.title = ?2 COLLATE NOCASE
+            ORDER BY t.id
+            LIMIT 1
+            "#,
+        )
+        .bind(album_id)
+        .bind(title)
+        .fetch_optional(db)
+        .await?;
+        if let Some(single) = single {
+            rows = release_track_rows(db, &[], Some(single)).await?;
+        }
+    }
+
+    let genre = rows.iter().find_map(|row| row.genre.clone());
+    Ok((rows.into_iter().map(|row| row.track).collect(), genre))
+}
+
+/// Filas de pista de unos álbumes (o de una pista suelta), en orden de disco.
+async fn release_track_rows(
+    db: &sqlx::SqlitePool,
+    album_ids: &[i64],
+    track_id: Option<i64>,
+) -> Result<Vec<ReleaseTrackRow>, sqlx::Error> {
+    // Solo ids enteros leídos de la BD: seguros de interpolar.
+    let ids = album_ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
         r#"
         SELECT
             t.id,
@@ -1130,28 +1246,14 @@ pub async fn fetch_album(
              WHERE ta.track_id = t.id) as artist_name,
             t.duration_ms,
             t.track_number,
-            t.disc_number
+            t.disc_number,
+            t.genre
         FROM tracks t
-        WHERE t.album_id = ?
+        WHERE t.album_id IN ({ids}) OR t.id = ?
         ORDER BY COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 999) ASC, t.title ASC
-        "#,
-    )
-    .bind(album_id)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Database error fetching album tracks: {}", e))?;
-
-    Ok(LibraryAlbumDetail {
-        id: album.0,
-        title: album.1,
-        artist_name: album.2,
-        release_year: album.3,
-        cover_art_url: album.4,
-        track_count: album.5,
-        total_duration_ms: album.6.unwrap_or(0),
-        genre: album.7,
-        tracks,
-    })
+        "#
+    );
+    sqlx::query_as(&sql).bind(track_id).fetch_all(db).await
 }
 
 /// Get tracks in a playlist - paginated
@@ -1826,10 +1928,14 @@ async fn search_tracks_inner(
 
     // Get total count of matching tracks
     let pattern = format!("%{}%", query);
+    // Misma semántica que el filtro de biblioteca (#745). `""` no casa nada:
+    // un texto sin letras ni cifras solo queda en el LIKE del título.
+    let fts_query = crate::commands::library_query::build_fts_match_query(query)
+        .unwrap_or_else(|| "\"\"".to_owned());
     let total: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM tracks WHERE id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR display_title LIKE ? OR title LIKE ?"
     )
-    .bind(query)
+    .bind(&fts_query)
     .bind(&pattern)
     .bind(&pattern)
     .fetch_one(db)
@@ -1927,7 +2033,7 @@ async fn search_tracks_inner(
         "#,
     );
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
-        .bind(query)
+        .bind(&fts_query)
         .bind(&pattern)
         .bind(&pattern)
         .bind(limit)
@@ -2890,6 +2996,37 @@ mod library_tests {
         assert_eq!(bucket("CD Song").as_deref(), Some("CD Quality"));
         assert_eq!(bucket("Lossy Song").as_deref(), Some("Lossy"));
         assert_eq!(bucket("Stream Only").as_deref(), None);
+    }
+
+    /// #745: la paleta y la búsqueda global siguen la misma semántica que el
+    /// filtro de biblioteca: un prefijo halla lo que halla la palabra.
+    #[tokio::test]
+    async fn search_tracks_un_prefijo_encuentra_lo_mismo_que_la_palabra() {
+        let pool = setup_test_db().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Amsterdam')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Nothing But Thieves')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'primary')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // La paleta manda «palabra*»; la búsqueda global, el texto tal cual.
+        for text in ["nothing", "nothin", "nothin*", "noth thie", "nothin (", "("] {
+            let found = search_tracks_inner(&pool, text, None, None)
+                .await
+                .unwrap_or_else(|e| panic!("{text:?}: {e}"));
+            let expected = i64::from(text != "(");
+            assert_eq!(found.total, expected, "{text:?}");
+            assert_eq!(found.tracks.len() as i64, expected, "{text:?}");
+        }
     }
 
     // ADR-0025 (decisión 5): search_tracks and get_favorite_tracks must expose

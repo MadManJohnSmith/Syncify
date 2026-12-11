@@ -226,3 +226,51 @@ async fn el_upgrade_a_0107_sobre_base_0105_reconstruye_el_indice() {
         .await
         .expect("migración completa desde cero con 0107 incluida");
 }
+
+/// #745: el upgrade 0142 quita el stemmer sin perder filas ni triggers.
+#[tokio::test]
+async fn el_upgrade_a_0142_reindexa_sin_stemmer() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("BD en memoria");
+
+    apply_migrations_through(&pool, 141).await;
+    seed_tracks(&pool).await;
+    sqlx::query("UPDATE tracks SET title = 'Nothing' WHERE id = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        fts_ids(&pool, "\"nothin\"*").await.is_empty(),
+        "el fallo que se corrige"
+    );
+
+    let migration = MIGRATOR
+        .iter()
+        .find(|m| m.version == 142)
+        .expect("la migración 0142 está en el árbol");
+    sqlx::raw_sql(&migration.sql)
+        .execute(&pool)
+        .await
+        .expect("el upgrade a 0142 aplica sobre la base anterior");
+
+    assert_eq!(fts_ids(&pool, "\"nothin\"*").await, vec![2]);
+    assert_eq!(fts_ids(&pool, "\"nothing\"*").await, vec![2]);
+    assert_eq!(fts_ids(&pool, "\"alpha\"").await, vec![1], "artista");
+    assert_eq!(fts_ids(&pool, "\"nightfall\"").await, vec![1], "álbum");
+    assert_eq!(fts_ids(&pool, "\"usum71712345\"").await, vec![1], "ISRC");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_fts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 3);
+
+    // Los triggers de 0107 siguen escribiendo en la tabla recreada.
+    sqlx::query("UPDATE albums SET title = 'Daybreak' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(fts_ids(&pool, "\"daybr\"*").await, vec![1]);
+}

@@ -2,8 +2,9 @@
 /**
  * FavoritesView.vue — P16 (#147, spec #130): vista de Favoritos.
  *
- * Dos rejillas sobre los favoritos reales del backend (`get_favorites_albums`
- * / `get_favorites_artists`): álbumes (reproducir, encolar, abrir ficha) y
+ * Dos pestañas (#743, la activa vive en `?tab=`) sobre los favoritos reales
+ * del backend (`get_favorites_albums` / `get_favorites_artists`): álbumes
+ * (reproducir, encolar, abrir ficha) y
  * artistas (abrir detalle; sin top-tracks inventados: el detalle pide los
  * suyos al servidor, L08). El filtro por servicio viaja al backend (los
  * comandos ya filtran por nombre de servicio); la paginación también
@@ -15,7 +16,7 @@
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 import { getServices } from '@/api/accounts'
@@ -39,6 +40,7 @@ defineOptions({ name: 'FavoritesView' })
 
 const PAGE_SIZE = 100
 
+const route = useRoute()
 const router = useRouter()
 const player = usePlayer()
 const toast = useToast()
@@ -151,6 +153,23 @@ const albumsCountLabel = computed(() =>
 const artistsCountLabel = computed(() =>
   artistsMayHaveMore.value ? `${artists.value.length}+` : String(artists.value.length),
 )
+
+// La pestaña activa vive en la URL: esta vista no está en KeepAlive y sin
+// esto volver desde la ficha de un artista caía otra vez en «Albums».
+type FavoritesTab = 'albums' | 'artists'
+const activeTab = ref<FavoritesTab>(route.query.tab === 'artists' ? 'artists' : 'albums')
+const scroller = ref<HTMLElement | null>(null)
+const tabs = computed(() => [
+  { id: 'albums' as const, label: 'Albums', count: albumsCountLabel.value },
+  { id: 'artists' as const, label: 'Artists', count: artistsCountLabel.value },
+])
+
+function selectTab(tab: FavoritesTab): void {
+  if (activeTab.value === tab) return
+  activeTab.value = tab
+  if (scroller.value) scroller.value.scrollTop = 0
+  void router.replace({ query: { ...route.query, tab } })
+}
 
 function toPlayerTrack(track: { id: number; title: string }, album: FavoriteAlbumItem): PlayerTrack {
   return {
@@ -314,7 +333,25 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       </select>
     </header>
 
-    <main class="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+    <div role="tablist" aria-label="Favorites sections" class="px-8 shrink-0 flex gap-2 border-b border-gray-200 dark:border-border-dark">
+      <button
+        v-for="tab in tabs"
+        :id="`favorites-tab-${tab.id}`"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.id"
+        :aria-controls="`favorites-panel-${tab.id}`"
+        :data-testid="`favorites-tab-${tab.id}`"
+        class="px-3 py-2 -mb-px border-b-2 text-sm font-medium transition-colors"
+        :class="activeTab === tab.id ? 'border-primary text-primary' : 'border-transparent text-text-secondary hover:text-ink'"
+        @click="selectTab(tab.id)"
+      >
+        {{ tab.label }} ({{ tab.count }})
+      </button>
+    </div>
+
+    <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
       <div class="px-8 pt-3">
         <DownloadJobStatusList
           v-if="trackedDownloads.length"
@@ -329,8 +366,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       </div>
 
       <!-- Albums -->
-      <section class="px-8 py-4" data-testid="favorites-albums-section">
-        <h2 class="text-lg font-semibold text-ink mb-3">Albums</h2>
+      <section
+        v-show="activeTab === 'albums'"
+        id="favorites-panel-albums"
+        role="tabpanel"
+        aria-labelledby="favorites-tab-albums"
+        class="px-8 py-4"
+        data-testid="favorites-albums-section"
+      >
 
         <div v-if="albumsError" class="py-4" data-testid="favorites-albums-error">
           <p class="text-sm font-medium text-error">Could not load favorite albums</p>
@@ -432,8 +475,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       </section>
 
       <!-- Artists -->
-      <section class="px-8 py-4" data-testid="favorites-artists-section">
-        <h2 class="text-lg font-semibold text-ink mb-3">Artists</h2>
+      <section
+        v-show="activeTab === 'artists'"
+        id="favorites-panel-artists"
+        role="tabpanel"
+        aria-labelledby="favorites-tab-artists"
+        class="px-8 py-4"
+        data-testid="favorites-artists-section"
+      >
 
         <div v-if="artistsError" class="py-4" data-testid="favorites-artists-error">
           <p class="text-sm font-medium text-error">Could not load favorite artists</p>
