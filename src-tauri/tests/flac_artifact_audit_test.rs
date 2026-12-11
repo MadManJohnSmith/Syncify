@@ -35,8 +35,10 @@ fn animated_webp_bytes() -> Vec<u8> {
     data.extend_from_slice(&6u32.to_le_bytes());
     data.extend_from_slice(&[0u8; 6]);
     data.extend_from_slice(b"ANMF");
-    data.extend_from_slice(&16u32.to_le_bytes());
-    data.extend_from_slice(&[0u8; 16]);
+    data.extend_from_slice(&24u32.to_le_bytes());
+    data.extend_from_slice(&[0u8; 16]); // cabecera del fotograma
+    data.extend_from_slice(b"VP8L");
+    data.extend_from_slice(&0u32.to_le_bytes());
     data
 }
 

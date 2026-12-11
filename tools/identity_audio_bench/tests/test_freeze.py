@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from identity_audio_bench import freeze
+from identity_audio_bench import freeze, protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -70,3 +70,7 @@ class FreezeFormatTests(unittest.TestCase):
             digest, relative = line.split("  ", 1)
             self.assertEqual(len(digest), 64)
             self.assertIn(relative, freeze.manifest_paths(REPO_ROOT))
+
+    def test_manifest_header_names_the_current_protocol_version(self):
+        text = freeze.render(REPO_ROOT, "2026-12-10")
+        self.assertIn(f"# {protocol.PROTOCOL_VERSION} — hashes congelados", text)
