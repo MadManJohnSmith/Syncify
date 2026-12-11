@@ -1955,6 +1955,13 @@ where
     #[allow(unused_assignments)]
     let mut tagging_result_str = "None".to_string();
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
+    // #761: lyric to record when `storage_format` asks for no `.lrc`.
+    let mut db_only_lyrics: Option<(LyricsResolution, bool)> = None;
+    // #760: lo que la verificación de etiquetas confirmó incrustado en el
+    // audio; decide si el .lrc y cover.jpg aparte sobran.
+    let mut lyrics_embedded_in_tags = false;
+    // Cada rama de etiquetado (FLAC o MP4) lo asigna antes de leerlo.
+    let cover_embedded_in_tags: bool;
 
     let track_total = track
         .album
@@ -2152,7 +2159,15 @@ where
         );
 
         let lyrics_service = crate::download::lyrics::pipeline_from_db(db).await;
+        let lyrics_storage = lyrics_service.storage_policy();
         let duration_sec = track.duration as f64;
+        // #762: Tidal's own lyrics endpoint, with the token of the account that
+        // is downloading. The token never leaves this struct's header use.
+        let tidal_native_access = syncify_lyrics_engine::TidalNativeAccess::new(
+            downloader.user_token().unwrap_or_default(),
+            Some(country_code.clone()),
+            track.id,
+        );
         let mut resolved_lyrics_res: Option<LyricsResolution> = None;
 
         // LY07 (#180): consult the deletion marks with the validated library
@@ -2168,7 +2183,8 @@ where
             info!("[Pipeline §6b] Lyrics resolution skipped: deletion mark standing (LY-12b)");
         } else {
             match lyrics_service
-                .resolve_lyrics_and_sidecar(
+                .resolve_lyrics_and_sidecar_with_tidal(
+                    &tidal_native_access,
                     &artist_name,
                     &track.title,
                     Some(&album_title),
@@ -2196,11 +2212,13 @@ where
                             );
                         } else {
                             let tags = res.to_tag_contract();
-                            if let Some(ref lyr) = tags.lyrics {
-                                flac_meta.lyrics_lrc = Some(lyr.clone());
-                            }
-                            if let Some(ref src) = tags.source {
-                                flac_meta.lyrics_source = Some(src.clone());
+                            if lyrics_storage.embed_in_tags {
+                                if let Some(ref lyr) = tags.lyrics {
+                                    flac_meta.lyrics_lrc = Some(lyr.clone());
+                                }
+                                if let Some(ref src) = tags.source {
+                                    flac_meta.lyrics_source = Some(src.clone());
+                                }
                             }
                             lyrics_result_str = format!("{}_{:?}", res.provider, res.sync_type);
 
@@ -2225,6 +2243,9 @@ where
                                 info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Plain lyrics acquired (no sidecar created)");
                             }
 
+                            if !lyrics_storage.write_sidecar {
+                                db_only_lyrics = Some((res.clone(), lyrics_storage.embed_in_tags));
+                            }
                             resolved_lyrics_res = Some(res);
                         }
                     } else {
@@ -2460,6 +2481,8 @@ where
                     mismatches = ?verified.mismatches,
                     "[Pipeline §6] FLAC tagging completed and verified once"
                 );
+                lyrics_embedded_in_tags = verified.synced_lyrics_present;
+                cover_embedded_in_tags = verified.cover_present;
 
                 // If plain lyrics resolved (no LRC timestamp), embed UNSYNCEDLYRICS & SYNCIFY_LYRICS_SOURCE
                 if let Some(ref res) = resolved_lyrics_res {
@@ -2642,7 +2665,13 @@ where
 
         let mut m4a_lyrics_str: Option<String> = None;
         let lyrics_service = crate::download::lyrics::pipeline_from_db(db).await;
+        let lyrics_storage = lyrics_service.storage_policy();
         let duration_sec = track.duration as f64;
+        let tidal_native_access = syncify_lyrics_engine::TidalNativeAccess::new(
+            downloader.user_token().unwrap_or_default(),
+            Some(country_code.clone()),
+            track.id,
+        );
         // LY07 (#180): same deletion-mark gate as the FLAC path, with the
         // validated library identity resolved before any write.
         let m4a_mark_track =
@@ -2656,7 +2685,8 @@ where
             info!("[Pipeline §6b] Lyrics resolution skipped: deletion mark standing (LY-12b, M4A)");
         } else {
             match lyrics_service
-                .resolve_lyrics_and_sidecar(
+                .resolve_lyrics_and_sidecar_with_tidal(
+                    &tidal_native_access,
                     &artist_name,
                     &track.title,
                     Some(&album_title),
@@ -2683,7 +2713,11 @@ where
                             );
                         } else {
                             let tags = res.to_tag_contract();
-                            m4a_lyrics_str = tags.unsynced_lyrics.clone().or(tags.lyrics.clone());
+                            m4a_lyrics_str = if lyrics_storage.embed_in_tags {
+                                tags.unsynced_lyrics.clone().or(tags.lyrics.clone())
+                            } else {
+                                None
+                            };
                             lyrics_result_str = format!("{}_{:?}", res.provider, res.sync_type);
 
                             // Sidecar .lrc ONLY if valid synced lyrics exist (KaraokeWordSynced or LineSynced)
@@ -2706,6 +2740,9 @@ where
                                 ));
                             } else {
                                 info!(provider = %res.provider, "[Pipeline §6b] Plain lyrics acquired for M4A (no sidecar created)");
+                            }
+                            if !lyrics_storage.write_sidecar {
+                                db_only_lyrics = Some((res, false));
                             }
                         }
                     } else {
@@ -2909,6 +2946,10 @@ where
                     lyrics = report.lyrics_present,
                     "[Pipeline §6d] ✓ Real MP4/M4A tags written and verified successfully"
                 );
+                // #760: solo la portada. El M4A incrusta la letra sin tiempos
+                // (`unsynced_lyrics`), así que su .lrc sigue siendo la única
+                // copia sincronizada en disco y nunca se omite.
+                cover_embedded_in_tags = report.cover_present;
             }
             Err(e) => {
                 if let Err(clean_err) = tokio::fs::remove_dir_all(&temp_staging_dir).await {
@@ -3093,6 +3134,9 @@ where
 
     // 8. Move audio file and sidecars from staging to library — BEFORE database persistence
     phase_tracker.start_phase(DownloadPhase::Promotion);
+    let artifact_policy = request
+        .artifact_policy
+        .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
     on_prog_arc(
         PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::StagingCompleted)
             .with_resolved_track(resolved_info.clone())
@@ -3160,7 +3204,7 @@ where
                 if entry_path.is_file() {
                     let file_name = entry.file_name();
                     let file_name_str = file_name.to_string_lossy();
-                    if !request.artifact_policy.permits_sidecar(&file_name_str) {
+                    if !artifact_policy.permits_sidecar(&file_name_str) {
                         continue;
                     }
                     if file_name_str.ends_with(".lrc") {
@@ -3321,7 +3365,7 @@ where
         .map(|e| e.eq_ignore_ascii_case("flac"))
         .unwrap_or(false)
     {
-        if request.artifact_policy.cover_art {
+        if artifact_policy.cover_art {
             if let Ok(repaired) =
                 crate::services::flac_picture::ensure_flac_sidecars_intact(&final_path, &target_dir)
             {
@@ -3330,7 +3374,7 @@ where
                 }
             }
         }
-    } else if request.artifact_policy.cover_art
+    } else if artifact_policy.cover_art
         && final_path
             .extension()
             .and_then(|e| e.to_str())
@@ -3844,7 +3888,12 @@ where
             debug!(path = %final_lrc_path.display(), "[Pipeline §9] Sidecar removed: deletion mark standing (LY-12b)");
         }
     }
-    if !lyrics_persist_blocked && !final_lrc_path.exists() {
+    // #760: con el ajuste activo y la letra ya incrustada, el .lrc aparte no
+    // se materializa; la letra se sigue persistiendo en BD desde el staging.
+    let lrc_skipped_as_embedded = request
+        .artifact_policy
+        .lrc_redundant(lyrics_embedded_in_tags);
+    if !lyrics_persist_blocked && !lrc_skipped_as_embedded && !final_lrc_path.exists() {
         if let Some((ref c, _, _, _)) = staged_lrc_info {
             if !c.trim().is_empty() {
                 if let Err(w_err) = tokio::fs::write(&final_lrc_path, c).await {
@@ -3855,7 +3904,9 @@ where
             }
         }
     }
-    if !lyrics_persist_blocked && final_lrc_path.exists() {
+    if !lyrics_persist_blocked
+        && (final_lrc_path.exists() || (lrc_skipped_as_embedded && staged_lrc_info.is_some()))
+    {
         let (content, sync_level, source, embedded) =
             if let Some((c, s, prov, emb)) = staged_lrc_info {
                 (c, s, prov, emb)
@@ -3912,6 +3963,14 @@ where
             "PersistenceError: Failed to commit database transaction: {}",
             e
         ));
+    }
+
+    if let Some((res, embedded)) = db_only_lyrics {
+        if let Err(e) =
+            crate::commands::lyrics::persist_pipeline_lyrics(db, track_db_id, &res, embedded).await
+        {
+            warn!(error = %e, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to persist lyrics record in DB");
+        }
     }
 
     info!(
@@ -4947,6 +5006,7 @@ pub async fn reenrich_download_file_with_baseline(
     let repair_lyrics_allowed = !lyrics_total_mark_blocks(db, old_track_id).await;
 
     let lyrics_service = crate::download::lyrics::pipeline_from_db(db).await;
+    let lyrics_storage = lyrics_service.storage_policy();
     let lyrics_res = if repair_lyrics_allowed {
         lyrics_service
             .resolve_lyrics_and_sidecar(&final_artist, &final_title, Some(&final_album), 180.0)
@@ -4978,8 +5038,10 @@ pub async fn reenrich_download_file_with_baseline(
                 );
             } else {
                 let tags = res.to_tag_contract();
-                lyrics_lrc = tags.lyrics;
-                lyrics_src = tags.source;
+                if lyrics_storage.embed_in_tags {
+                    lyrics_lrc = tags.lyrics;
+                    lyrics_src = tags.source;
+                }
                 lyrics_applied = true;
 
                 if let Some(ref lrc_content) = sidecar_opt {

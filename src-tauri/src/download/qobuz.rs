@@ -2377,6 +2377,10 @@ impl QobuzDownloader {
 
             // 7. Tagging with metaflac (VORBIS_COMMENT and PICTURE) + Full Enrichment
             let mut staged_lrc_path: Option<PathBuf> = None;
+            // #760: lo que la verificación de etiquetas confirmó incrustado en
+            // el audio; decide si los sidecars aparte sobran.
+            let mut lyrics_embedded_in_tags = false;
+            let mut cover_embedded_in_tags = false;
             let mut resolved_lyrics_res: Option<LyricsResolution> = None;
             let mut staged_cover_jpg_path: Option<PathBuf> = None;
             let mut staged_cover_webp_path: Option<PathBuf> = None;
@@ -2452,6 +2456,9 @@ impl QobuzDownloader {
             let mut resolved_barcode = barcode_val.clone();
 
             let mut has_lyrics_cached = false;
+            // #761: set when `storage_format` asks for no `.lrc`; carries
+            // whether the lyric still goes into the tags.
+            let mut lyrics_db_only: Option<bool> = None;
             let mut has_cover_cached = false;
             let mut has_mb_cached = false;
 
@@ -2598,6 +2605,12 @@ impl QobuzDownloader {
                     Some(pool) => crate::download::lyrics::pipeline_from_db(pool).await,
                     None => crate::download::lyrics::pipeline_default(),
                 };
+                // #761: `storage_format` may switch tag embedding off.
+                let lyrics_storage = lyrics_service.storage_policy();
+                let lyrics_embed_allowed = lyrics_storage.embed_in_tags;
+                if !lyrics_storage.write_sidecar {
+                    lyrics_db_only = Some(lyrics_embed_allowed);
+                }
                 let duration_sec = if track.duration > 0 {
                     track.duration as f64
                 } else {
@@ -2641,11 +2654,13 @@ impl QobuzDownloader {
                                 debug!("[Qobuz] Skipping automatically resolved lyrics for deleted or unattributed track");
                             } else {
                                 let tags = res.to_tag_contract();
-                                if let Some(ref lyr) = tags.lyrics {
-                                    flac_meta.lyrics_lrc = Some(lyr.clone());
-                                }
-                                if let Some(ref src) = tags.source {
-                                    flac_meta.lyrics_source = Some(src.clone());
+                                if lyrics_embed_allowed {
+                                    if let Some(ref lyr) = tags.lyrics {
+                                        flac_meta.lyrics_lrc = Some(lyr.clone());
+                                    }
+                                    if let Some(ref src) = tags.source {
+                                        flac_meta.lyrics_source = Some(src.clone());
+                                    }
                                 }
 
                                 if let Some(ref lrc_content) = sidecar_opt {
@@ -2972,9 +2987,11 @@ impl QobuzDownloader {
                         "[Qobuz] Tagged and verified FLAC (flac_valid: {}, tags_match: {}, cover: {}, lyrics: {})",
                         verified.flac_valid, verified.tags_match, verified.cover_present, verified.lyrics_present
                     );
+                        lyrics_embedded_in_tags = verified.synced_lyrics_present;
+                        cover_embedded_in_tags = verified.cover_present;
 
                         if let Some(ref res) = resolved_lyrics_res {
-                            if res.sync_type == LyricsSyncType::Plain {
+                            if lyrics_embed_allowed && res.sync_type == LyricsSyncType::Plain {
                                 let _ = validate_and_embed_flac_lyrics(&staging_path, res);
                             }
                         }
@@ -3135,20 +3152,36 @@ impl QobuzDownloader {
 
             // 9. Promote sidecars (lyrics, cover artwork, booklets)
             // The tagging-phase guard remains held through this promotion.
+            // #760: con el ajuste activo, el .lrc y cover.jpg aparte no se
+            // escriben si lo incrustado ya los cubre.
+            let artifact_policy = request
+                .artifact_policy
+                .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
             if request.artifact_policy.lyrics_lrc {
                 if let Some(ref lrc_staged) = staged_lrc_path {
                     let final_lrc = layout.lyrics_path_for_track(&final_path);
-                    if let Err(_) = tokio::fs::rename(lrc_staged, &final_lrc).await {
-                        let _ = tokio::fs::copy(lrc_staged, &final_lrc).await;
-                    }
-                    let _ = tokio::fs::remove_file(lrc_staged).await;
+                    // La letra se persiste en BD aunque el .lrc aparte se omita:
+                    // el contenido se lee del sidecar promovido o, si no se
+                    // promueve, del staging.
+                    let lrc_source: &std::path::Path = if artifact_policy.lyrics_lrc {
+                        if let Err(_) = tokio::fs::rename(lrc_staged, &final_lrc).await {
+                            let _ = tokio::fs::copy(lrc_staged, &final_lrc).await;
+                            let _ = tokio::fs::remove_file(lrc_staged).await;
+                        }
+                        &final_lrc
+                    } else {
+                        debug!(
+                            "[Qobuz] Synced lyrics already embedded: separate .lrc skipped (#760)"
+                        );
+                        lrc_staged
+                    };
 
                     // F5.3: Persist synced lyrics (.lrc) in the database upon physical promotion (mitiga A11)
                     if let Some(pool) = db_opt {
                         let track_id_opt = lyrics_identity.track_id();
 
                         if let Some(tid) = track_id_opt {
-                            let content = tokio::fs::read_to_string(&final_lrc)
+                            let content = tokio::fs::read_to_string(lrc_source)
                                 .await
                                 .unwrap_or_default();
                             if !content.is_empty() {
@@ -3202,6 +3235,25 @@ impl QobuzDownloader {
                             }
                         }
                     }
+                    if !artifact_policy.lyrics_lrc {
+                        let _ = tokio::fs::remove_file(lrc_staged).await;
+                    }
+                }
+            }
+
+            // #761: with no `.lrc` to promote, the database row comes from here.
+            if let Some(embedded) = lyrics_db_only {
+                if let (Some(pool), Some(tid), Some(res)) = (
+                    db_opt,
+                    lyrics_identity.track_id(),
+                    resolved_lyrics_res.as_ref(),
+                ) {
+                    if let Err(e) =
+                        crate::commands::lyrics::persist_pipeline_lyrics(pool, tid, res, embedded)
+                            .await
+                    {
+                        warn!(error = %e, track_id = tid, "[Qobuz] Non-fatal: failed to persist lyrics in DB");
+                    }
                 }
             }
 
@@ -3209,7 +3261,7 @@ impl QobuzDownloader {
                 p.exists() && p.metadata().map(|m| m.len() > 0).unwrap_or(false)
             };
 
-            if request.artifact_policy.cover_art {
+            if artifact_policy.cover_art {
                 if let Some(ref cov_staged) = staged_cover_jpg_path {
                     let final_cover = target_dir.join("cover.jpg");
                     if !is_valid_file(&final_cover) {
@@ -3287,7 +3339,7 @@ impl QobuzDownloader {
                         warn!(error = %sanitize_err, path = %final_path.display(), "[Qobuz] FLAC cover sanitization failed (non-fatal)");
                     }
                 }
-                if request.artifact_policy.cover_art {
+                if artifact_policy.cover_art {
                     if let Ok(repaired) = crate::services::flac_picture::ensure_flac_sidecars_intact(
                         &final_path,
                         target_dir,

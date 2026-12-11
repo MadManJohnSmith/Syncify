@@ -31,6 +31,8 @@ const settings = reactive<MetadataPreferences>({
     write_not_available_streaming: false,
     write_quality_score: false,
     write_lyrics_tags: true,
+    write_enriched_tags_to_downloads: true,
+    write_enriched_tags_to_external: false,
     weight_album: 1,
     weight_isrc: 1,
     weight_mb_id: 1,

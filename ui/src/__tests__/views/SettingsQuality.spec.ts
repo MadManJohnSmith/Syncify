@@ -78,8 +78,11 @@ describe('SettingsQuality.vue (AQ-01, FS-02)', () => {
     const wrapper = mount(SettingsQuality)
     await flushPromises()
 
+    // El preset global (#759) también ofrece `inherit`; aquí solo cuentan los
+    // selectores por servicio.
     const serviceSelects = wrapper.findAll('select').filter(select =>
       select.find('option[value="inherit"]').exists()
+      && select.attributes('data-testid') !== 'quality-preset-select'
     )
     expect(serviceSelects).toHaveLength(2)
 

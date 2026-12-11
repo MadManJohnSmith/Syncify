@@ -1,0 +1,671 @@
+//! Escribe en el fichero las etiquetas que el enriquecimiento dejó en la BD (#673).
+//!
+//! Antes el enriquecimiento actualizaba `tracks` pero el fichero conservaba lo que trajo
+//! la descarga: género 93/100 en BD y 21/100 en ficheros, ReplayGain calculado y no
+//! persistido. Este módulo cierra ese hueco con tres garantías:
+//!
+//! * **Solo rellena huecos.** Un valor que el fichero ya tiene no se pisa (el género
+//!   multivalor del proveedor no se degrada al género primario de la BD).
+//! * **Atómico y sin tocar el audio.** Las etiquetas se escriben en una copia temporal
+//!   del mismo directorio, se releen, se comprueba que el hash del audio no cambió y
+//!   solo entonces la copia sustituye al original. Cualquier fallo deja el original
+//!   intacto.
+//! * **Gobernado por ajustes.** `write_enriched_tags_to_downloads` (fábrica: activado)
+//!   para lo que descargó Syncify; `write_enriched_tags_to_external` (fábrica: apagado)
+//!   para ficheros importados (`downloads.effective_service = 'local'`). Los flags
+//!   `write_*` de `metadata_preferences` siguen filtrando qué etiquetas se emiten.
+//!
+//! FLAC y M4A. MP3 queda fuera: su escritor ID3 no tiene género, sello ni MBID.
+
+use crate::models::MetadataPreferences;
+use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
+use crate::services::repair_guardrail::{
+    compute_bytes_sha256, extract_audio_content_hash_from_bytes,
+};
+use crate::services::tag_writer::{
+    apply_flac_tags_with_options, apply_tag_policy, load_tag_policy, verify_flac_tags,
+    FlacMetadata, TagWriteOptions,
+};
+use sqlx::{Row, SqlitePool};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use syncify_metadata_domain::scoring::{
+    calculate_metadata_score, ScoringWeights, TrackMetadataScoreInput,
+};
+use tracing::{debug, info, warn};
+
+/// Qué pasó con el fichero de una pista.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetagOutcome {
+    /// Se escribieron estas etiquetas (nombres lógicos, no claves del contenedor).
+    Written { fields: Vec<&'static str> },
+    /// El fichero ya tenía todo lo que la BD podía aportar.
+    AlreadyUpToDate,
+    /// No se tocó el fichero; el motivo es estable para tests y logs.
+    Skipped(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Container {
+    Flac,
+    Mp4,
+}
+
+/// Valores que la BD aporta, ya saneados (sin centinelas ni vacíos).
+#[derive(Debug, Clone, Default)]
+struct DbValues {
+    genre: Option<String>,
+    label: Option<String>,
+    year: Option<i32>,
+    isrc: Option<String>,
+    track_mbid: Option<String>,
+    album_mbid: Option<String>,
+    bpm: Option<u32>,
+    key: Option<String>,
+    energy: Option<f64>,
+    loudness: Option<f64>,
+    rg_track_gain: Option<String>,
+    rg_track_peak: Option<String>,
+    rg_album_gain: Option<String>,
+    rg_album_peak: Option<String>,
+}
+
+fn clean(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// El MBID de la BD solo vale si es un UUID: `NOT_FOUND`/`MISMATCH` son centinelas.
+fn clean_mbid(value: Option<String>) -> Option<String> {
+    clean(value).filter(|v| {
+        crate::services::uuid_rename_revert::is_canonical_uuid(v)
+            && v != "00000000-0000-0000-0000-000000000000"
+    })
+}
+
+fn container_of(path: &Path) -> Option<Container> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("flac") => Some(Container::Flac),
+        Some("m4a") | Some("mp4") => Some(Container::Mp4),
+        _ => None,
+    }
+}
+
+struct TrackFile {
+    download_id: i64,
+    path: PathBuf,
+    external: bool,
+    values: DbValues,
+}
+
+async fn load_track_file(db: &SqlitePool, track_id: i64) -> Result<Option<TrackFile>, String> {
+    let row = sqlx::query(
+        "SELECT d.id AS download_id, d.file_path, d.effective_service,
+                t.genre, t.record_label, t.release_year, t.isrc, t.musicbrainz_id,
+                al.musicbrainz_id AS album_mbid,
+                t.bpm, t.musical_key, t.energy, t.loudness,
+                t.replaygain_track_gain, t.replaygain_track_peak,
+                t.replaygain_album_gain, t.replaygain_album_peak
+         FROM downloads d
+         JOIN tracks t ON t.id = d.track_id
+         LEFT JOIN albums al ON al.id = t.album_id
+         WHERE d.track_id = ? AND d.file_path IS NOT NULL AND TRIM(d.file_path) != ''
+         ORDER BY d.id DESC LIMIT 1",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read track #{track_id} for tag write: {e}"))?;
+    let Some(row) = row else { return Ok(None) };
+
+    let get_s =
+        |col: &str| -> Option<String> { row.try_get::<Option<String>, _>(col).ok().flatten() };
+    let get_f = |col: &str| -> Option<f64> { row.try_get::<Option<f64>, _>(col).ok().flatten() };
+    let service = get_s("effective_service");
+    let values = DbValues {
+        genre: clean(get_s("genre")),
+        label: clean(get_s("record_label")),
+        year: row
+            .try_get::<Option<i32>, _>("release_year")
+            .ok()
+            .flatten()
+            .filter(|y| *y > 0),
+        isrc: clean(get_s("isrc")),
+        track_mbid: clean_mbid(get_s("musicbrainz_id")),
+        album_mbid: clean_mbid(get_s("album_mbid")),
+        bpm: get_f("bpm").filter(|b| *b > 0.0).map(|b| b.round() as u32),
+        key: clean(get_s("musical_key")),
+        energy: get_f("energy"),
+        loudness: get_f("loudness"),
+        rg_track_gain: clean(get_s("replaygain_track_gain")),
+        rg_track_peak: clean(get_s("replaygain_track_peak")),
+        rg_album_gain: clean(get_s("replaygain_album_gain")),
+        rg_album_peak: clean(get_s("replaygain_album_peak")),
+    };
+    Ok(Some(TrackFile {
+        download_id: row.get("download_id"),
+        path: PathBuf::from(row.get::<String, _>("file_path")),
+        external: service
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("local")),
+        values,
+    }))
+}
+
+/// ReplayGain real (ffmpeg EBU R128) cuando la BD no lo tiene. Sin medición no se
+/// inventa nada: el campo queda vacío.
+async fn ensure_replaygain(db: &SqlitePool, track_id: i64, path: &Path, values: &mut DbValues) {
+    if values.rg_track_gain.is_some() {
+        return;
+    }
+    let analysis =
+        match crate::services::enrichment::AudioAnalyzer::calculate_replaygain(path).await {
+            Ok(a) => a,
+            Err(error) => {
+                debug!(track_id, %error, "ReplayGain analysis unavailable; leaving it empty");
+                return;
+            }
+        };
+    let (Some(gain), Some(peak)) = (clean(analysis.track_gain), clean(analysis.track_peak)) else {
+        return;
+    };
+    let persisted = sqlx::query(
+        "UPDATE tracks SET replaygain_track_gain = ?, replaygain_track_peak = ?,
+                loudness = COALESCE(loudness, ?) WHERE id = ?",
+    )
+    .bind(&gain)
+    .bind(&peak)
+    .bind(analysis.loudness_lufs)
+    .bind(track_id)
+    .execute(db)
+    .await;
+    if let Err(error) = persisted {
+        warn!(track_id, %error, "Could not persist the measured ReplayGain");
+        return;
+    }
+    values.rg_track_gain = Some(gain);
+    values.rg_track_peak = Some(peak);
+    values.loudness = values.loudness.or(analysis.loudness_lufs);
+}
+
+fn has_any(keys: &HashSet<String>, names: &[&str]) -> bool {
+    names.iter().any(|n| keys.contains(*n))
+}
+
+/// Claves Vorbis con valor no vacío que el fichero ya tiene.
+fn existing_flac_keys(path: &Path) -> Result<HashSet<String>, String> {
+    let tag = metaflac::Tag::read_from_path(path)
+        .map_err(|e| format!("Failed to read FLAC tags from {path:?}: {e}"))?;
+    let mut keys = HashSet::new();
+    if let Some(vorbis) = tag.vorbis_comments() {
+        for (key, values) in &vorbis.comments {
+            if values.iter().any(|v| !v.trim().is_empty()) {
+                keys.insert(key.to_ascii_uppercase());
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// Parche FLAC con solo lo que el fichero no tiene. Devuelve también los nombres lógicos.
+fn flac_patch(values: &DbValues, existing: &HashSet<String>) -> (FlacMetadata, Vec<&'static str>) {
+    let mut meta = FlacMetadata::default();
+    let mut fields = Vec::new();
+    if let Some(v) = &values.genre {
+        if !has_any(existing, &["GENRE"]) {
+            meta.genre = Some(v.clone());
+            fields.push("genre");
+        }
+    }
+    if let Some(v) = &values.label {
+        if !has_any(existing, &["LABEL", "RECORDLABEL", "ORGANIZATION"]) {
+            meta.label = Some(v.clone());
+            fields.push("label");
+        }
+    }
+    if let Some(v) = values.year {
+        if !has_any(existing, &["YEAR", "DATE"]) {
+            meta.release_year = Some(v.to_string());
+            fields.push("year");
+        }
+    }
+    if let Some(v) = &values.isrc {
+        if !has_any(existing, &["ISRC"]) {
+            meta.isrc = Some(v.clone());
+            fields.push("isrc");
+        }
+    }
+    if let Some(v) = &values.track_mbid {
+        if !has_any(
+            existing,
+            &["MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RECORDINGID"],
+        ) {
+            meta.musicbrainz_track_id = Some(v.clone());
+            fields.push("musicbrainz_track_id");
+        }
+    }
+    if let Some(v) = &values.album_mbid {
+        if !has_any(existing, &["MUSICBRAINZ_ALBUMID"]) {
+            meta.musicbrainz_album_id = Some(v.clone());
+            fields.push("musicbrainz_album_id");
+        }
+    }
+    if let Some(v) = values.bpm {
+        if !has_any(existing, &["BPM", "TEMPO", "TBPM"]) {
+            meta.bpm = Some(v);
+            fields.push("bpm");
+        }
+    }
+    if let Some(v) = &values.key {
+        if !has_any(existing, &["INITIALKEY", "KEY"]) {
+            meta.initial_key = Some(v.clone());
+            fields.push("initial_key");
+        }
+    }
+    if let Some(v) = values.energy {
+        if !has_any(existing, &["ENERGY"]) {
+            meta.energy = Some(v);
+            fields.push("energy");
+        }
+    }
+    if let Some(v) = values.loudness {
+        if !has_any(existing, &["LOUDNESS"]) {
+            meta.loudness = Some(v);
+            fields.push("loudness");
+        }
+    }
+    if let Some(v) = &values.rg_track_gain {
+        if !has_any(existing, &["REPLAYGAIN_TRACK_GAIN"]) {
+            meta.replaygain_track_gain = Some(v.clone());
+            fields.push("replaygain_track_gain");
+        }
+    }
+    if let Some(v) = &values.rg_track_peak {
+        if !has_any(existing, &["REPLAYGAIN_TRACK_PEAK"]) {
+            meta.replaygain_track_peak = Some(v.clone());
+            fields.push("replaygain_track_peak");
+        }
+    }
+    if let Some(v) = &values.rg_album_gain {
+        if !has_any(existing, &["REPLAYGAIN_ALBUM_GAIN"]) {
+            meta.replaygain_album_gain = Some(v.clone());
+            fields.push("replaygain_album_gain");
+        }
+    }
+    if let Some(v) = &values.rg_album_peak {
+        if !has_any(existing, &["REPLAYGAIN_ALBUM_PEAK"]) {
+            meta.replaygain_album_peak = Some(v.clone());
+            fields.push("replaygain_album_peak");
+        }
+    }
+    (meta, fields)
+}
+
+/// Los `write_*` de preferencias filtran el parche igual que en una descarga.
+fn flac_fields_after_policy(meta: &FlacMetadata, fields: Vec<&'static str>) -> Vec<&'static str> {
+    fields
+        .into_iter()
+        .filter(|f| match *f {
+            "label" => meta.label.is_some(),
+            "musicbrainz_track_id" => meta.musicbrainz_track_id.is_some(),
+            "musicbrainz_album_id" => meta.musicbrainz_album_id.is_some(),
+            _ => true,
+        })
+        .collect()
+}
+
+fn mp4_has(tag: &mp4ameta::Tag, name: &str) -> bool {
+    let ident = mp4ameta::FreeformIdent::new_borrowed("com.apple.iTunes", name);
+    let found = tag.strings_of(&ident).any(|s| !s.trim().is_empty());
+    found
+}
+
+/// Parche M4A. `Mp4Metadata` no tiene energía ni loudness: solo lo que el contenedor
+/// puede llevar de verdad.
+fn mp4_patch(
+    values: &DbValues,
+    path: &Path,
+    prefs: &MetadataPreferences,
+) -> Result<(Mp4Metadata, Vec<&'static str>), String> {
+    let tag = mp4ameta::Tag::read_from_path(path)
+        .map_err(|e| format!("Failed to read MP4 tags from {path:?}: {e}"))?;
+    let mut meta = Mp4Metadata::default();
+    let mut fields = Vec::new();
+    if let Some(v) = &values.genre {
+        if tag.genre().is_none_or(|g| g.trim().is_empty()) {
+            meta.genre = Some(v.clone());
+            fields.push("genre");
+        }
+    }
+    if let Some(v) = &values.label {
+        if prefs.write_label && !mp4_has(&tag, "LABEL") && !mp4_has(&tag, "RECORDLABEL") {
+            meta.label = Some(v.clone());
+            fields.push("label");
+        }
+    }
+    if let Some(v) = values.year {
+        // ©day es un único campo y puede llevar la fecha completa: solo si está vacío.
+        if tag.year().is_none_or(|y| y.trim().is_empty()) {
+            meta.release_year = Some(v.to_string());
+            fields.push("year");
+        }
+    }
+    if let Some(v) = &values.isrc {
+        if !mp4_has(&tag, "ISRC") {
+            meta.isrc = Some(v.clone());
+            fields.push("isrc");
+        }
+    }
+    if prefs.write_musicbrainz_ids {
+        if let Some(v) = &values.track_mbid {
+            if !mp4_has(&tag, "MusicBrainz Track Id") {
+                meta.musicbrainz_track_id = Some(v.clone());
+                fields.push("musicbrainz_track_id");
+            }
+        }
+        if let Some(v) = &values.album_mbid {
+            if !mp4_has(&tag, "MusicBrainz Album Id") {
+                meta.musicbrainz_album_id = Some(v.clone());
+                fields.push("musicbrainz_album_id");
+            }
+        }
+    }
+    if let Some(v) = values.bpm {
+        if tag.bpm().is_none() {
+            meta.bpm = Some(v);
+            fields.push("bpm");
+        }
+    }
+    if let Some(v) = &values.key {
+        if !mp4_has(&tag, "INITIALKEY") && !mp4_has(&tag, "KEY") {
+            meta.initial_key = Some(v.clone());
+            fields.push("initial_key");
+        }
+    }
+    if let Some(v) = &values.rg_track_gain {
+        if !mp4_has(&tag, "replaygain_track_gain") {
+            meta.replaygain_track_gain = Some(v.clone());
+            fields.push("replaygain_track_gain");
+        }
+    }
+    if let Some(v) = &values.rg_track_peak {
+        if !mp4_has(&tag, "replaygain_track_peak") {
+            meta.replaygain_track_peak = Some(v.clone());
+            fields.push("replaygain_track_peak");
+        }
+    }
+    if let Some(v) = &values.rg_album_gain {
+        if !mp4_has(&tag, "replaygain_album_gain") {
+            meta.replaygain_album_gain = Some(v.clone());
+            fields.push("replaygain_album_gain");
+        }
+    }
+    if let Some(v) = &values.rg_album_peak {
+        if !mp4_has(&tag, "replaygain_album_peak") {
+            meta.replaygain_album_peak = Some(v.clone());
+            fields.push("replaygain_album_peak");
+        }
+    }
+    Ok((meta, fields))
+}
+
+/// Escribe `apply` sobre una copia del fichero y la intercambia por el original solo si
+/// el audio salió idéntico. El original nunca queda a medias.
+fn replace_atomically(
+    path: &Path,
+    apply: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = std::fs::read(path).map_err(|e| format!("Failed to read {path:?}: {e}"))?;
+    let audio_before = extract_audio_content_hash_from_bytes(&before)?;
+    drop(before);
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{path:?} has no file name"))?;
+    let tmp = path.with_file_name(format!(".{file_name}.syncify-retag"));
+    std::fs::copy(path, &tmp).map_err(|e| format!("Failed to stage a copy of {path:?}: {e}"))?;
+
+    let outcome = (|| {
+        apply(&tmp)?;
+        let after = std::fs::read(&tmp).map_err(|e| format!("Failed to re-read {tmp:?}: {e}"))?;
+        if extract_audio_content_hash_from_bytes(&after)? != audio_before {
+            return Err("the audio payload changed while tagging; discarded".to_string());
+        }
+        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {path:?}: {e}"))
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    outcome
+}
+
+/// Tras escribir, el ledger describe el fichero nuevo (tamaño y hash).
+async fn refresh_file_fingerprint(db: &SqlitePool, download_id: i64, path: &Path) {
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return;
+    };
+    let hash = compute_bytes_sha256(&bytes);
+    let result = sqlx::query(
+        "UPDATE downloads SET file_size_bytes = ?,
+             file_hash = CASE WHEN file_hash IS NULL OR file_hash = '' THEN file_hash ELSE ? END
+         WHERE id = ?",
+    )
+    .bind(bytes.len() as i64)
+    .bind(&hash)
+    .bind(download_id)
+    .execute(db)
+    .await;
+    if let Err(error) = result {
+        warn!(download_id, %error, "Could not refresh the ledger after retagging");
+    }
+}
+
+/// Reescribe en el fichero de `track_id` lo que la BD sabe y el fichero no.
+pub async fn retag_file_from_db(db: &SqlitePool, track_id: i64) -> Result<RetagOutcome, String> {
+    let prefs = load_tag_policy(db).await;
+    if !prefs.write_enriched_tags_to_downloads && !prefs.write_enriched_tags_to_external {
+        return Ok(RetagOutcome::Skipped("disabled"));
+    }
+    let Some(mut file) = load_track_file(db, track_id).await? else {
+        return Ok(RetagOutcome::Skipped("no_download"));
+    };
+    let allowed = if file.external {
+        prefs.write_enriched_tags_to_external
+    } else {
+        prefs.write_enriched_tags_to_downloads
+    };
+    if !allowed {
+        return Ok(RetagOutcome::Skipped(if file.external {
+            "external_disabled"
+        } else {
+            "disabled"
+        }));
+    }
+    let Some(container) = container_of(&file.path) else {
+        return Ok(RetagOutcome::Skipped("unsupported_format"));
+    };
+    if !file.path.is_file() {
+        return Ok(RetagOutcome::Skipped("file_missing"));
+    }
+
+    ensure_replaygain(db, track_id, &file.path, &mut file.values).await;
+
+    let path = file.path.clone();
+    let values = file.values.clone();
+    let write_prefs = prefs.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<RetagOutcome, String> {
+        match container {
+            Container::Flac => {
+                let existing = existing_flac_keys(&path)?;
+                let (mut meta, fields) = flac_patch(&values, &existing);
+                apply_tag_policy(&mut meta, &write_prefs);
+                let fields = flac_fields_after_policy(&meta, fields);
+                if fields.is_empty() {
+                    return Ok(RetagOutcome::AlreadyUpToDate);
+                }
+                // Enriquecer nunca borra etiquetas ajenas, diga lo que diga el ajuste.
+                let options = TagWriteOptions {
+                    preserve_custom_tags: true,
+                };
+                replace_atomically(&path, |tmp| {
+                    apply_flac_tags_with_options(tmp, &meta, &options)?;
+                    let verification = verify_flac_tags(tmp, &meta)?;
+                    if !verification.tags_match {
+                        return Err(format!(
+                            "FLAC re-read verification failed: {:?}",
+                            verification.mismatches
+                        ));
+                    }
+                    Ok(())
+                })?;
+                Ok(RetagOutcome::Written { fields })
+            }
+            Container::Mp4 => {
+                let (meta, fields) = mp4_patch(&values, &path, &write_prefs)?;
+                if fields.is_empty() {
+                    return Ok(RetagOutcome::AlreadyUpToDate);
+                }
+                replace_atomically(&path, |tmp| {
+                    apply_and_verify_mp4_tags(tmp, &meta).map(|_| ())
+                })?;
+                Ok(RetagOutcome::Written { fields })
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Tag write task failed: {e}"))??;
+
+    if matches!(outcome, RetagOutcome::Written { .. }) {
+        refresh_file_fingerprint(db, file.download_id, &file.path).await;
+    }
+    Ok(outcome)
+}
+
+/// `metadata_completeness` medida con la fórmula ponderada del dominio, en vez del 100
+/// binario que escribían los pipelines. Los ficheros importados (`local`) conservan la
+/// puntuación que calculó su escaneo.
+pub async fn refresh_download_completeness(db: &SqlitePool, track_id: i64) -> Result<(), String> {
+    let row = sqlx::query(
+        "SELECT t.title, t.isrc, t.musicbrainz_id, t.release_year, t.genre,
+                al.title AS album, al.cover_art_url,
+                (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                 WHERE ta.track_id = t.id ORDER BY (ta.role IN ('main','primary')) DESC, a.id
+                 LIMIT 1) AS artist
+         FROM tracks t LEFT JOIN albums al ON al.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read track #{track_id} for completeness: {e}"))?;
+    let Some(row) = row else { return Ok(()) };
+    let get = |col: &str| row.try_get::<Option<String>, _>(col).ok().flatten();
+
+    let weights = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
+        "SELECT weight_album, weight_isrc, weight_mb_id, weight_cover, weight_year, weight_genre
+         FROM metadata_preferences WHERE id = 1",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(
+        |(weight_album, weight_isrc, weight_mb_id, weight_cover, weight_year, weight_genre)| {
+            ScoringWeights {
+                weight_album,
+                weight_isrc,
+                weight_mb_id,
+                weight_cover,
+                weight_year,
+                weight_genre,
+            }
+        },
+    )
+    .unwrap_or_default();
+
+    let input = TrackMetadataScoreInput {
+        title: get("title"),
+        artist: get("artist"),
+        album: get("album"),
+        isrc: get("isrc"),
+        musicbrainz_id: get("musicbrainz_id"),
+        cover_art_url: get("cover_art_url"),
+        release_year: row.try_get::<Option<i32>, _>("release_year").ok().flatten(),
+        genre: get("genre"),
+        file_path: None,
+        is_local: false,
+    };
+    let score = calculate_metadata_score(&weights, &input).min(100) as i64;
+    sqlx::query(
+        "UPDATE downloads SET metadata_completeness = ?
+         WHERE track_id = ? AND LOWER(COALESCE(effective_service, '')) != 'local'",
+    )
+    .bind(score)
+    .bind(track_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to update completeness: {e}"))?;
+    Ok(())
+}
+
+/// Gancho de los flujos de enriquecimiento: nunca falla el enriquecimiento por una
+/// etiqueta que no se pudo escribir; el fallo queda en el log y el fichero intacto.
+pub async fn sync_after_enrichment(db: &SqlitePool, track_id: i64) {
+    match retag_file_from_db(db, track_id).await {
+        Ok(RetagOutcome::Written { fields }) => {
+            info!(track_id, ?fields, "Enriched tags written to the file");
+        }
+        Ok(other) => debug!(track_id, ?other, "No enriched tags written"),
+        Err(error) => warn!(track_id, %error, "Could not write enriched tags to the file"),
+    }
+    if let Err(error) = refresh_download_completeness(db, track_id).await {
+        warn!(track_id, %error, "Could not refresh metadata_completeness");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentinels_and_blanks_are_not_values() {
+        assert_eq!(clean_mbid(Some("NOT_FOUND".into())), None);
+        assert_eq!(clean_mbid(Some("MISMATCH".into())), None);
+        assert_eq!(clean_mbid(Some("  ".into())), None);
+        assert_eq!(
+            clean_mbid(Some("00000000-0000-0000-0000-000000000000".into())),
+            None
+        );
+        assert_eq!(
+            clean_mbid(Some(" 5441c29d-3602-4898-b1a1-b77fa23b8e50 ".into())).as_deref(),
+            Some("5441c29d-3602-4898-b1a1-b77fa23b8e50")
+        );
+    }
+
+    #[test]
+    fn existing_values_are_never_overwritten() {
+        let values = DbValues {
+            genre: Some("Rock".into()),
+            label: Some("RCA".into()),
+            ..Default::default()
+        };
+        let existing: HashSet<String> = ["GENRE".to_string()].into();
+        let (meta, fields) = flac_patch(&values, &existing);
+        assert_eq!(fields, vec!["label"]);
+        assert_eq!(meta.genre, None);
+        assert_eq!(meta.label.as_deref(), Some("RCA"));
+    }
+
+    #[test]
+    fn containers_follow_the_extension() {
+        assert_eq!(container_of(Path::new("a/b.FLAC")), Some(Container::Flac));
+        assert_eq!(container_of(Path::new("a/b.m4a")), Some(Container::Mp4));
+        assert_eq!(container_of(Path::new("a/b.mp3")), None);
+    }
+}

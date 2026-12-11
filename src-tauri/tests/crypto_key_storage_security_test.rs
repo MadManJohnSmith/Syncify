@@ -18,8 +18,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use syncify_tauri_lib::crypto::{
-    generate_random_key, load_fallback_key, resolve_or_create_key_with_persistence,
-    write_fallback_key,
+    generate_random_key, load_fallback_key, relocate_legacy_fallback_key,
+    resolve_or_create_key_with_persistence, write_fallback_key,
 };
 
 #[test]
@@ -274,4 +274,57 @@ fn test_fallback_migration_keeps_file_when_keychain_cannot_read_back() {
         load_fallback_key(&fallback_key_path).expect("fallback file must remain readable"),
         fallback_key
     );
+}
+
+/// #672 B5: el fichero de clave deja la carpeta de la base de datos. Se mueve
+/// a la ruta nueva con 0600, sin perder la clave ni dejar copia junto a la BD.
+#[test]
+fn test_legacy_key_file_next_to_the_db_is_relocated_with_0600() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let config_dir = tempfile::tempdir().expect("config dir");
+    let legacy = data_dir.path().join(".crypto_key");
+    let new = config_dir
+        .path()
+        .join("com.syncify.app")
+        .join(".crypto_key");
+    let key = generate_random_key();
+    write_fallback_key(&legacy, &key).expect("seed legacy key");
+
+    let moved = relocate_legacy_fallback_key(&legacy, &new).expect("relocation");
+
+    assert!(moved);
+    assert!(
+        !legacy.exists(),
+        "no key copy may stay next to the database"
+    );
+    assert_eq!(load_fallback_key(&new).expect("new key readable"), key);
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&new).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Idempotente: sin fichero antiguo no hay nada que hacer.
+    assert!(!relocate_legacy_fallback_key(&legacy, &new).unwrap());
+    assert_eq!(load_fallback_key(&new).unwrap(), key);
+}
+
+/// Si ya hay una clave distinta en la ruta nueva no se pisa ni se borra la
+/// antigua: perder una de las dos haría ilegibles las credenciales.
+#[test]
+fn test_relocation_never_overwrites_a_different_key() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let config_dir = tempfile::tempdir().expect("config dir");
+    let legacy = data_dir.path().join(".crypto_key");
+    let new = config_dir.path().join(".crypto_key");
+    let legacy_key = generate_random_key();
+    let new_key = generate_random_key();
+    write_fallback_key(&legacy, &legacy_key).unwrap();
+    write_fallback_key(&new, &new_key).unwrap();
+
+    let moved = relocate_legacy_fallback_key(&legacy, &new).unwrap();
+
+    assert!(!moved);
+    assert_eq!(load_fallback_key(&legacy).unwrap(), legacy_key);
+    assert_eq!(load_fallback_key(&new).unwrap(), new_key);
 }

@@ -1283,6 +1283,7 @@ export interface PhysicalQualityItem {
   bitDepth?: number | null
   sample_rate?: number | null
   sampleRate?: number | null
+  file_format?: string | null
 }
 
 export interface SearchableItem {
@@ -1392,6 +1393,7 @@ function formatQualityDecisionResult(item: QualityDecisionItem): string {
   if (dec === 'CompletedWithQualityFallback') return 'Completed with quality fallback'
   if (dec === 'CompletedWithProviderFallback') return 'Completed with provider fallback'
   if (dec === 'CompletedExactQuality') return 'Completed exact quality'
+  if (dec === 'CompletedWithQualityShortfall') return 'Completed below requested quality'
   if (dec === 'RejectedQuality' || item.failure?.reason === 'rejected_quality') return 'Rejected quality'
   if (item.quality_fallback_used || item.qualityFallbackUsed) return 'Completed with quality fallback'
   if (item.provider_fallback_used || item.providerFallbackUsed) return 'Completed with provider fallback'
@@ -1414,19 +1416,28 @@ function formatQualityLabel(q: string | null | undefined): string {
   return q
 }
 
-function formatPhysicalQualitySpec(item: PhysicalQualityItem): string {
-  const effQ = item.effective_quality || item.effectiveQuality
-  if (effQ && effQ.includes('bit')) return effQ
-  const effFmt = item.effective_format || item.effectiveFormat
-  if (effFmt === 'AAC' || item.quality_fallback_used || item.qualityFallbackUsed) {
-    return 'AAC 320 kbps'
+const LOSSY_FORMATS = ['AAC', 'MP3', 'OGG', 'OPUS']
+
+/**
+ * #736: lo que hay en el fichero entregado, o `null` si no consta. La fila
+ * puede traer aún la etiqueta despachada (la petición recortada) en
+ * `effective_quality`: solo se acepta si describe un fichero; si no, manda el
+ * libro de entregas (`file_format`, `bit_depth`, `sample_rate`).
+ */
+function deliveredSpec(item: PhysicalQualityItem): string | null {
+  const effQ = item.effective_quality || item.effectiveQuality || ''
+  const effFmt = (item.effective_format || item.effectiveFormat || '').toUpperCase()
+  if (/\d+-bit/i.test(effQ)) return effQ
+  const kbps = effQ.match(/(\d+)\s*kbps/i)
+  if (kbps || LOSSY_FORMATS.includes(effFmt)) {
+    const format = effFmt || 'AAC'
+    return kbps ? `${format} ${kbps[1]} kbps` : format
   }
-  if (effFmt === 'FLAC' || !effFmt) {
-    const bitDepth = item.bit_depth || item.bitDepth || 16
-    const sampleRate = item.sample_rate || item.sampleRate || 44.1
-    return `FLAC ${bitDepth}-bit / ${typeof sampleRate === 'number' && sampleRate > 1000 ? (sampleRate / 1000).toFixed(1) : sampleRate} kHz`
-  }
-  return effQ || 'FLAC 16-bit / 44.1 kHz'
+  const bitDepth = item.bit_depth || item.bitDepth
+  const sampleRate = item.sample_rate || item.sampleRate
+  if (!bitDepth || !sampleRate) return null
+  const khz = sampleRate > 1000 ? (sampleRate / 1000).toFixed(1) : sampleRate
+  return `${item.file_format || effFmt || 'FLAC'} ${bitDepth}-bit / ${khz}kHz`
 }
 
 // Event bus for real-time updates
@@ -1517,6 +1528,10 @@ function resetJobProgress(jobId: number) {
 
 function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefined) {
   if (!payload || typeof payload.job_id !== 'number') return
+  if (!viewActive) {
+    hiddenJobProgress.set(payload.job_id, payload)
+    return
+  }
 
   jobProgress.value = { ...jobProgress.value, [payload.job_id]: payload }
 
@@ -1700,6 +1715,38 @@ const isPaused = computed(() => workerStatus.value?.paused ?? workerStatus.value
 // Timestamp map for progress event throttling
 const lastProgressTimestamps = new Map<number | string, number>()
 
+// #753: los avisos llegan hasta 4 veces por segundo y por descarga, y cada
+// cambio reactivo repinta la vista entera (también oculta en KeepAlive, mientras
+// se mira otra pantalla). Los datos se aplican según llegan; el aviso a Vue es
+// uno por ventana, y ninguno con la vista oculta.
+const UI_FLUSH_MS = 250
+let lastFlushAt = 0
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+let throughputSample = 0
+const hiddenJobProgress = new Map<number, DownloadJobProgress>()
+
+function flushProgress() {
+  cancelProgressFlush()
+  lastFlushAt = Date.now()
+  if (!rawQueueItems.value.some(item => item.status === 'downloading')) throughputSample = 0
+  throughputKbps.value = throughputSample
+  progressTick.value += 1
+}
+
+function scheduleProgressFlush(immediate: boolean) {
+  if (!viewActive) return
+  const wait = Math.min(UI_FLUSH_MS, lastFlushAt + UI_FLUSH_MS - Date.now())
+  if (immediate || wait <= 0) flushProgress()
+  else flushTimer ??= setTimeout(flushProgress, wait)
+}
+
+function cancelProgressFlush() {
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+}
+
 // Helper for search matching
 function matchesSearch(item: SearchableItem): boolean {
   if (!searchQuery.value || !searchQuery.value.trim()) return true
@@ -1732,7 +1779,7 @@ const activeDownloads = computed(() => {
         serviceBadgeClass: getServiceBadgeClass(sName),
         accountLabel: accountLabelForItem(item),
         requestedQualityLabel: formatQualityLabel(rawQuality),
-        deliveredQualityLabel: item.effective_quality ? formatQualityLabel(item.effective_quality) : null,
+        deliveredQualityLabel: deliveredSpec(item),
         quality: rawQuality.startsWith('Declared') ? rawQuality : `Declared ${rawQuality}`,
         qualityBadgeClass: 'bg-primary/10 text-primary border border-primary/20',
         progress: item.progress_percent || 0,
@@ -1773,7 +1820,7 @@ function mapQueueItem(item: EnrichedQueueItem) {
     serviceBadgeClass: getServiceBadgeClass(sName),
     accountLabel: accountLabelForItem(item),
     requestedQualityLabel: formatQualityLabel(rawQuality),
-    deliveredQualityLabel: item.effective_quality ? formatQualityLabel(item.effective_quality) : null,
+    deliveredQualityLabel: deliveredSpec(item),
     quality: rawQuality.startsWith('Declared') ? rawQuality : `Declared ${rawQuality}`,
     qualityBadgeClass: 'bg-gray-100 dark:bg-surface-highlight text-text-secondary border border-gray-200 dark:border-border-dark',
     progress: item.progress_percent || 0,
@@ -1790,15 +1837,18 @@ const filteredQueueItems = computed(() => queuedItemsRaw.value.filter(matchesSea
 // R11: the mapped object is built only for the rows that are painted;
 // `completedItemsCount` feeds the counters without materializing 50,000 objects.
 function mapCompletedItem(item: EnrichedQueueItem) {
-    const originalService = item.original_service || item.service_name || item.service || 'Unknown'
     const effectiveService = item.effective_service || item.service_name || item.service || 'Unknown'
-    const rawQuality = item.quality_preference || item.quality || 'FLAC'
+    const originalService = item.original_service || item.service_name || item.service || effectiveService
     const providerFallbackUsed = Boolean(item.provider_fallback_used || (originalService.toLowerCase() !== effectiveService.toLowerCase()))
-    const qualityFallbackUsed = Boolean(item.quality_fallback_used || item.effective_format === 'AAC' || item.quality_decision === 'CompletedWithQualityFallback')
+    // `quality_fallback_used` también marca un FLAC por debajo de lo pedido:
+    // «con pérdida» lo dice el formato entregado, no esa bandera.
+    const qualityFallbackUsed = item.effective_format === 'AAC' || item.quality_decision === 'CompletedWithQualityFallback'
+    const belowRequest = qualityFallbackUsed || item.quality_decision === 'CompletedWithQualityShortfall'
     const requestedQualityLabel = formatQualityLabel(item.requested_quality || item.quality_preference || item.quality)
-    const effectiveQualityLabel = qualityFallbackUsed ? 'AAC 320 kbps' : formatPhysicalQualitySpec(item)
+    const spec = deliveredSpec(item)
+    const effectiveQualityLabel = spec ?? '—'
     const resultLabel = formatQualityDecisionResult({ ...item, provider_fallback_used: providerFallbackUsed, quality_fallback_used: qualityFallbackUsed })
-    const resultClass = qualityFallbackUsed ? 'text-amber-500 font-semibold' : (providerFallbackUsed ? 'text-blue-400 font-semibold' : 'text-emerald-400 font-semibold')
+    const resultClass = belowRequest ? 'text-amber-500 font-semibold' : (providerFallbackUsed ? 'text-blue-400 font-semibold' : 'text-emerald-400 font-semibold')
     const decisionReason = item.decision_reason || (qualityFallbackUsed ? 'Provider returned AAC; lossy fallback is enabled' : null)
 
     return {
@@ -1813,12 +1863,9 @@ function mapCompletedItem(item: EnrichedQueueItem) {
       effectiveService,
       serviceBadgeClass: getServiceBadgeClass(effectiveService),
       accountLabel: accountLabelForItem(item),
-      // #493: la insignia dice lo ENTREGADO, no lo pedido: una pista AAC con
-      // fallback de calidad salía «Downloaded lossless» en verde.
-      quality: qualityFallbackUsed
-        ? `Downloaded ${effectiveQualityLabel}`
-        : (rawQuality.startsWith('Downloaded') ? rawQuality : `Downloaded ${rawQuality}`),
-      qualityBadgeClass: qualityFallbackUsed
+      // #493/#736: la insignia dice lo ENTREGADO, no lo pedido.
+      quality: spec ? `Downloaded ${spec}` : 'Downloaded',
+      qualityBadgeClass: belowRequest
         ? 'bg-amber-500/10 text-amber-500 border border-amber-500/30'
         : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20',
       completedAt: formatTime(item.completed_at ?? undefined),
@@ -1884,7 +1931,7 @@ function mapFailedItem(item: EnrichedQueueItem) {
       isRejectedQuality,
       requestedQualityLabel,
       receivedQualityLabel,
-      deliveredQualityLabel: item.effective_quality ? formatQualityLabel(item.effective_quality) : null,
+      deliveredQualityLabel: deliveredSpec(item),
       resultLabel,
       decisionReason,
     }
@@ -2189,9 +2236,32 @@ function applyTerminalSeen<T extends { id: number; status: string; error_message
   return rows
 }
 
+/** Filas completadas en vivo cuya calidad y fuente aún no se han releído. */
+const completedToReload = new Set<number>()
+
+/** Relee esas filas con lo que el backend verificó en disco. */
+async function reloadCompletedRows() {
+  if (completedToReload.size === 0) return
+  const ids = [...completedToReload]
+  completedToReload.clear()
+  try {
+    const fresh = new Map((await queueApi.getQueueRows(ids)).map(row => [row.id, row]))
+    for (const item of rawQueueItems.value) {
+      const row = fresh.get(item.id)
+      if (row) Object.assign(item, row)
+    }
+    progressTick.value += 1
+  } catch (e) {
+    console.error('Failed to reload completed rows:', e)
+  }
+}
+
 async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
+  // Una lectura completa ya trae esas filas; las demás no releen el historial.
+  if (kind === 'full') completedToReload.clear()
+  else await reloadCompletedRows()
   if (kind === 'full') await fetchData()
   else if (kind === 'new' || kind === 'new-work') await fetchNewRows(kind === 'new-work')
   else if (kind === 'stats') await refreshStats()
@@ -2438,16 +2508,14 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
   // Calculate instant throughput in KB/s
   if (typeof event.instant_kbps === 'number' && event.instant_kbps > 0) {
-    throughputKbps.value = Math.round(event.instant_kbps)
+    throughputSample = Math.round(event.instant_kbps)
   } else if (progressSamples.length > 1) {
     const durationSec = Math.max(0.5, (now - progressSamples[0].time) / 1000)
     const totalBytesInWindow = progressSamples.reduce((sum, s) => sum + s.bytes, 0)
     const instantKbps = (totalBytesInWindow / durationSec) / 1024
-    throughputKbps.value = Math.round(
-      throughputKbps.value === 0 ? instantKbps : (throughputKbps.value * 0.65 + instantKbps * 0.35)
+    throughputSample = Math.round(
+      throughputSample === 0 ? instantKbps : (throughputSample * 0.65 + instantKbps * 0.35)
     )
-  } else if (activeDownloads.value.length === 0) {
-    throughputKbps.value = 0
   }
 
   if (isTerminal) {
@@ -2538,6 +2606,8 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       item.progress_percent = 100
       item.percent = 100
       item.completed_at = new Date().toISOString()
+      // #736/#737: el evento no trae calidad ni fuente; salen de la fila.
+      completedToReload.add(queueId)
       artifactCounters.value.audio += 1
       artifactCounters.value.lrc += 1
       artifactCounters.value.covers += 1
@@ -2557,11 +2627,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
     // Items are plain: a single notification invalidates the derived values that
     // read `currentQueueItems()`, instead of depending on each reactive field.
-    progressTick.value += 1
-  }
-
-  if (activeDownloads.value.length === 0) {
-    throughputKbps.value = 0
+    scheduleProgressFlush(isTerminal || isPhaseChange)
   }
 }
 
@@ -2899,6 +2965,10 @@ onActivated(() => {
     if (pendingRefresh) requestRefresh(pendingRefresh)
     return
   }
+  // Pintar lo aplicado mientras estaba oculta, antes de releer.
+  flushProgress()
+  for (const payload of hiddenJobProgress.values()) handleDownloadJobProgress(payload)
+  hiddenJobProgress.clear()
   pendingRefresh = null
   void fetchData()
 })
@@ -2906,12 +2976,14 @@ onActivated(() => {
 onDeactivated(() => {
   viewActive = false
   cancelScheduledRefresh()
+  cancelProgressFlush()
   // La siguiente activación relee todo; nada pendiente que conservar.
 })
 
 onUnmounted(() => {
   viewActive = false
   cancelScheduledRefresh()
+  cancelProgressFlush()
   if (unlistenProgress) {
     unlistenProgress()
     unlistenProgress = null

@@ -34,7 +34,7 @@
              ficha se quedaría sin Save ni Close. -->
         <p
           v-if="error"
-          class="text-error"
+          class="select-text text-error"
           :data-testid="`sync-profile-error-${accountId}`"
         >{{ error }}</p>
 
@@ -152,7 +152,7 @@
       </template>
 
       <div v-else class="space-y-2">
-        <p class="text-error" :data-testid="`sync-profile-error-${accountId}`">
+        <p class="select-text text-error" :data-testid="`sync-profile-error-${accountId}`">
           {{ error ?? 'Sync profile unavailable' }}
         </p>
         <button

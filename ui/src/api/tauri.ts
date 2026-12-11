@@ -256,6 +256,8 @@ export const TauriEvents = {
     ACCOUNT_LOGIN_COMPLETED: 'account-login-completed',
     ACCOUNT_LOGIN_FAILED: 'account-login-failed',
     ACCOUNT_LOGIN_CANCELLED: 'account-login-cancelled',
+    /** #765: la ventana de login de Tidal no avanzó en 60 s; ofrecer el navegador del sistema. */
+    ACCOUNT_LOGIN_FALLBACK: 'account-login-fallback',
 
     // Enrichment events.
     ENRICHMENT_PROGRESS: 'enrichment-progress',
@@ -276,8 +278,6 @@ export const TauriEvents = {
 
     // Migration & System events
     MIGRATION_PROGRESS: 'migration-progress',
-    CREDENTIAL_MIGRATION_PARTIAL: 'credential_migration_partial',
-    STALE_CREDENTIALS_PURGED: 'stale_credentials_purged',
     NOTIFICATION: 'syncify:notification',
     SERVICE_NOTIFICATION: 'service-notification',
     LOG_EVENT: 'syncify:log_event',

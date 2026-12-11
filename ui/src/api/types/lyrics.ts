@@ -114,6 +114,8 @@ export interface LyricsConfig {
     auto_fetch_on_import: boolean;
     retry_failed: boolean;
     retry_frequency: string;
+    /** Tidal's own lyrics endpoint competes during Tidal downloads (#762). */
+    tidal_native_enabled?: boolean;
 }
 
 // ==============================================

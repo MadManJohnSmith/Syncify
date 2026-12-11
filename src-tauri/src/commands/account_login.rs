@@ -21,10 +21,15 @@
 //! Los puentes Python dejan de lanzar navegadores EN ESTE CAMINO: aquí no se
 //! invoca ningún flujo de Playwright; el único puente involucrado es el
 //! device-code de Tidal (sus tokens no viven en el webview) dividido en
-//! `login_start`/`login_poll`. Su URL de verificación se abre en el navegador
-//! del sistema: dentro de WebKitGTK la página de Tidal se congela (enmienda de
-//! ADR-0007 del 2026-12-01). Playwright sigue en el camino histórico
-//! (`start_auth_and_save`) hasta la migración completa (#62).
+//! `login_start`/`login_poll`, y solo con `SYNCIFY_TIDAL_DEVICE_LOGIN=1`.
+//! Playwright sigue en el camino histórico (`start_auth_and_save`) hasta la
+//! migración completa (#62).
+//!
+//! Tidal (#765, decisión del dueño 2026-12-11): ventana interna que captura
+//! sola la dirección final del redirect PKCE; si en [`TIDAL_FALLBACK_AFTER`]
+//! no avanza (dentro de WebKitGTK la página llegó a congelarse en «Verifying
+//! the device…»), Cuentas ofrece el navegador del sistema con el pegado de la
+//! dirección como respaldo.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -41,10 +46,12 @@ use super::auth::run_auth_bridge_subprocess;
 /// cerrar la ventana.
 pub const LOGIN_PROFILE_BASE: &str = "login-profiles";
 
-/// Prefijo que delimita el eco del artefacto en el título de la ventana: el
-/// bucle de captura sondea JavaScript con `eval` y lee el título; una página
+/// Prefijo que delimita el eco del artefacto en `document.title`: el bucle de
+/// captura sondea JavaScript con `eval` y recoge el eco que el manejador de
+/// cambio de título guarda en memoria ([`note_document_title`]); una página
 /// honesta nunca produce este prefijo, así que un título propio del proveedor
-/// no puede falsear un artefacto.
+/// no puede falsear un artefacto. El eco NUNCA llega al título nativo de la
+/// ventana (#764): sería visible en la barra de tareas y en capturas.
 pub const ARTIFACT_TITLE_PREFIX: &str = "SYNCIFY_ARTIFACT::";
 
 /// Ventana abierta durante el sondeo de cookies/JS. También marca el ritmo con
@@ -73,7 +80,9 @@ pub enum ArtifactSpec {
     /// sondeo también mira el `localStorage` del proveedor. El resultado viaja
     /// por el eco del título ([`ARTIFACT_TITLE_PREFIX`]).
     JavaScript {
-        init_script: &'static str,
+        /// Hook de inicialización. `None` = la página no recibe ningún script
+        /// nuestro (SoundCloud, #763: un `fetch` envuelto es una señal de bot).
+        init_script: Option<&'static str>,
         poll_script: &'static str,
     },
     /// Cookie requerida del jar nativo más un valor opcional capturado por
@@ -96,14 +105,60 @@ pub enum ArtifactSpec {
     PkceOAuth,
 }
 
+/// Lo que la app controla del webview de un proveedor frente a un muro
+/// anti-bot o a un flujo con ventanas emergentes (#763, #764).
+pub struct WebviewTraits {
+    /// User agent coherente con el motor ([`engine_user_agent`]): el de
+    /// WebKitGTK sin ajustar anuncia un `Version/` inexistente.
+    pub engine_user_agent: bool,
+    /// Perfil de dispositivo persistente por servicio, cifrado en reposo: los
+    /// intentos que NO completan lo conservan para que el reintento no parezca
+    /// un equipo nuevo; completar lo descarta (la sesión vive en el perfil de
+    /// la cuenta, #86) para que «añadir otra cuenta» no herede la anterior.
+    pub device_profile: bool,
+    /// Dominios (y subdominios) cuyas ventanas emergentes se permiten; vacío =
+    /// ninguna. MusicKit abre su autorización con `window.open` (#764).
+    pub popup_hosts: &'static [&'static str],
+}
+
+impl WebviewTraits {
+    pub const PLAIN: Self = Self {
+        engine_user_agent: false,
+        device_profile: false,
+        popup_hosts: &[],
+    };
+}
+
 /// Descriptor de login de un proveedor (issue #62, decisión de implementación).
 pub struct LoginDescriptor {
     pub service: &'static str,
     pub window_title: &'static str,
-    /// URL de entrada del login. Para `TidalPkce` es informativa: la URL real
-    /// la emite el puente (`verification_url` completa con el código).
+    /// URL de entrada del login. Para `TidalPkce` es la URL de autorización
+    /// base: la completa (con el desafío PKCE) se arma por intento.
     pub entry_url: &'static str,
     pub artifact: ArtifactSpec,
+    pub webview: WebviewTraits,
+}
+
+/// User agent de WebKitGTK tal como lo anuncia Safari de escritorio. Sin
+/// ajuste, WebKitGTK lleva un `Version/` que ningún Safari real ha tenido
+/// (p. ej. 60.5) y los muros anti-bot lo leen como motor embebido (#763).
+pub const LINUX_WEBKIT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+/// Ídem para WKWebView, que de serie omite `Version/` y `Safari/`.
+pub const MACOS_WEBKIT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+/// User agent a fijar en los webviews que lo piden, o `None` si el motor ya
+/// anuncia el suyo (WebView2 manda el Edge real y fijar una versión de
+/// Chromium lo desincronizaría de sus Client Hints).
+pub fn engine_user_agent() -> Option<&'static str> {
+    if cfg!(target_os = "linux") {
+        Some(LINUX_WEBKIT_USER_AGENT)
+    } else if cfg!(target_os = "macos") {
+        Some(MACOS_WEBKIT_USER_AGENT)
+    } else {
+        None
+    }
 }
 
 /// Script de inicialización compartido: engancha `fetch` y
@@ -207,26 +262,32 @@ const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
     } catch (e) {}
 })();"#;
 
-/// Sondeo SoundCloud: token OAuth de las peticiones API o del `localStorage`
-/// del reproductor (`V2::oauth::token`), igual que hacía la captura del puente.
+/// Sondeo SoundCloud: token OAuth del `localStorage` del reproductor
+/// (`V2::oauth::token`) o de la cookie `oauth_token` legible por la página. No
+/// hay hook de red (#763): `fetch` envuelto sería detectable.
 const SOUNDCLOUD_POLL_SCRIPT: &str = r#"(() => {
     try {
-        const cap = window.__syncifyCapture || {};
-        let tok = typeof cap.token === 'string' ? cap.token.trim() : null;
-        if (!tok && window.localStorage) {
+        let tok = null;
+        if (window.localStorage) {
             const raw = localStorage.getItem('V2::oauth::token');
             if (raw) {
                 try {
                     const parsed = JSON.parse(raw);
-                    if (parsed && typeof parsed.access_token === 'string') tok = 'OAuth ' + parsed.access_token;
+                    if (parsed && typeof parsed.access_token === 'string') tok = parsed.access_token;
                 } catch (e) {}
             }
         }
+        if (!tok && typeof document.cookie === 'string') {
+            const m = document.cookie.match(/(?:^|;\s*)oauth_token=([^;]+)/);
+            if (m) {
+                try { tok = decodeURIComponent(m[1]); } catch (e) { tok = m[1]; }
+            }
+        }
         if (tok) {
-            if (!tok.startsWith('OAuth ')) tok = 'OAuth ' + tok;
-            const bare = tok.slice(6);
-            if (bare.length >= 20 && !/\s/.test(bare)) {
-                document.title = 'SYNCIFY_ARTIFACT::' + JSON.stringify({ oauth_token: tok, access_token: bare });
+            tok = tok.trim();
+            if (tok.startsWith('OAuth ')) tok = tok.slice(6).trim();
+            if (tok.length >= 20 && !/\s/.test(tok)) {
+                document.title = 'SYNCIFY_ARTIFACT::' + JSON.stringify({ oauth_token: 'OAuth ' + tok, access_token: tok });
             }
         }
     } catch (e) {}
@@ -254,21 +315,27 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
         window_title: "Connect Spotify",
         entry_url: "https://accounts.spotify.com/authorize",
         artifact: ArtifactSpec::PkceOAuth,
+        webview: WebviewTraits::PLAIN,
     },
     LoginDescriptor {
         service: "qobuz",
         window_title: "Connect Qobuz",
         entry_url: "https://play.qobuz.com/login",
         artifact: ArtifactSpec::JavaScript {
-            init_script: AUTH_HEADER_HOOK_INIT,
+            init_script: Some(AUTH_HEADER_HOOK_INIT),
             poll_script: QOBUZ_POLL_SCRIPT,
         },
+        webview: WebviewTraits::PLAIN,
     },
     LoginDescriptor {
         service: "tidal",
         window_title: "Connect Tidal",
         entry_url: crate::services::tidal_pkce::AUTHORIZE_URL,
         artifact: ArtifactSpec::TidalPkce,
+        webview: WebviewTraits {
+            engine_user_agent: true,
+            ..WebviewTraits::PLAIN
+        },
     },
     LoginDescriptor {
         service: "deezer",
@@ -279,14 +346,22 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
             scope_url: "https://www.deezer.com/",
             min_len: 101,
         },
+        webview: WebviewTraits::PLAIN,
     },
     LoginDescriptor {
         service: "soundcloud",
         window_title: "Connect SoundCloud",
         entry_url: "https://soundcloud.com/signin",
+        // #763: sin script de inicialización (nada detectable en la página),
+        // user agent del motor y perfil de dispositivo entre intentos.
         artifact: ArtifactSpec::JavaScript {
-            init_script: AUTH_HEADER_HOOK_INIT,
+            init_script: None,
             poll_script: SOUNDCLOUD_POLL_SCRIPT,
+        },
+        webview: WebviewTraits {
+            engine_user_agent: true,
+            device_profile: true,
+            popup_hosts: &[],
         },
     },
     LoginDescriptor {
@@ -299,6 +374,13 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
             scope_url: "https://music.apple.com/",
             min_len: 20,
             poll_script: APPLE_POLL_SCRIPT,
+        },
+        // #764: la autorización de MusicKit abre `authorize.music.apple.com`
+        // con `window.open`; sin ventana emergente la web muestra
+        // «Authorization failed».
+        webview: WebviewTraits {
+            popup_hosts: &["apple.com"],
+            ..WebviewTraits::PLAIN
         },
     },
 ];
@@ -444,6 +526,9 @@ static TIDAL_PKCE_LINKS: LazyLock<Mutex<HashMap<String, TidalPkceLink>>> =
 struct TidalPkceLink {
     authorize_url: String,
     redirects: tokio::sync::mpsc::UnboundedSender<crate::services::tidal_pkce::RedirectOutcome>,
+    /// El respaldo del navegador ya se ofreció (#765): Cuentas lo consulta al
+    /// ponerse a escuchar porque el evento no se repite.
+    fallback_offered: bool,
 }
 
 /// Retira el enlace al terminar el intento, por cualquier camino.
@@ -467,6 +552,16 @@ pub fn get_tidal_login_link(profile_key: String) -> Result<String, String> {
         .get(&profile_key)
         .map(|link| link.authorize_url.clone())
         .ok_or_else(|| format!("No active Tidal login for profile_key '{profile_key}'"))
+}
+
+/// `true` si el respaldo del navegador ya se ofreció en este intento (#765).
+/// Cuentas lo pregunta nada más ponerse a escuchar: con la ventana sin crear
+/// la oferta sale al instante y su evento llegaría antes que los oyentes.
+#[tauri::command]
+pub fn tidal_login_fallback_offered(profile_key: String) -> bool {
+    TIDAL_PKCE_LINKS
+        .lock()
+        .is_ok_and(|links| links.get(&profile_key).is_some_and(|l| l.fallback_offered))
 }
 
 /// Completa el intento PKCE con la dirección final que el usuario pega
@@ -515,6 +610,9 @@ struct AttemptRecord {
     /// (issue #86): `profile-archives/<profile_key>.syncprof`.
     archive_path: PathBuf,
     service_id: i64,
+    /// Archivo cifrado del perfil de dispositivo del servicio (#763), si su
+    /// descriptor lo pide: ver [`WebviewTraits::device_profile`].
+    device_archive: Option<PathBuf>,
     /// El intento es dueño de su escritura en BD (`login_attempts`,
     /// `account_profiles`): `cancel_account_login` no necesita `State`.
     db: sqlx::SqlitePool,
@@ -543,6 +641,7 @@ async fn begin_attempt(
     app: &tauri::AppHandle,
     db: &sqlx::SqlitePool,
     service_id: i64,
+    device_archive: Option<PathBuf>,
 ) -> Result<(String, PathBuf, String), String> {
     {
         let attempts = ATTEMPTS
@@ -579,12 +678,81 @@ async fn begin_attempt(
                 profile_dir: profile_dir.clone(),
                 archive_path,
                 service_id,
+                device_archive,
                 db: db.clone(),
                 committing: false,
                 cancelling: false,
             },
         );
     Ok((profile_key, profile_dir, window_label))
+}
+
+/// Directorio base de los perfiles de dispositivo, relativo al
+/// app_local_data_dir. Separado de `profile-archives/`: la higiene de arranque
+/// borra ahí todo archivo sin fila en `account_profiles`.
+pub const DEVICE_PROFILE_BASE: &str = "device-profiles";
+
+fn device_profile_path(app: &tauri::AppHandle, service: &str) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| {
+            dir.join(DEVICE_PROFILE_BASE).join(format!(
+                "{service}.{}",
+                super::account_profiles::PROFILE_ARCHIVE_EXT
+            ))
+        })
+        .map_err(|e| format!("Failed to resolve app local data dir: {}", e))
+}
+
+/// Siembra el perfil provisional de un intento con el perfil de dispositivo del
+/// servicio. `true` si se restauró algo. Un archivo que no descifra se borra:
+/// el intento sigue con un perfil limpio, nunca falla por esto.
+fn seed_device_profile(archive: &std::path::Path, dest: &std::path::Path, key: &[u8; 32]) -> bool {
+    if !archive.is_file() {
+        return false;
+    }
+    match super::account_profiles::restore_profile_dir_from_file(archive, dest, key) {
+        Ok(files) => files > 0,
+        Err(e) => {
+            tracing::warn!(
+                "Device profile {} is unreadable and is discarded: {}",
+                archive.display(),
+                e
+            );
+            let _ = std::fs::remove_file(archive);
+            false
+        }
+    }
+}
+
+/// Fin de un intento con perfil de dispositivo: el que no completó lo conserva
+/// cifrado; el que completó lo descarta (la sesión ya vive en el perfil de la
+/// cuenta). Best-effort: un fallo se registra y no cambia el desenlace.
+fn settle_device_profile(record: &AttemptRecord, outcome: AttemptOutcome) {
+    let Some(archive) = &record.device_archive else {
+        return;
+    };
+    if matches!(outcome, AttemptOutcome::Completed) {
+        match std::fs::remove_file(archive) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                "Failed to remove device profile {}: {}",
+                archive.display(),
+                e
+            ),
+        }
+        return;
+    }
+    if !record.profile_dir.is_dir() {
+        return;
+    }
+    let stored = crate::crypto::key().and_then(|key| {
+        super::account_profiles::archive_profile_dir_to_file(&record.profile_dir, archive, key)
+    });
+    if let Err(e) = stored {
+        tracing::warn!("Failed to keep the device profile: {}", e);
+    }
 }
 
 /// Borra el perfil provisional de un intento. Best-effort: un fallo de borrado
@@ -697,6 +865,8 @@ async fn finalize_attempt(
         }
     }
 
+    settle_device_profile(&record, outcome);
+    clear_title_echo(&record.window_label);
     cleanup_profile_dir(&record.profile_dir);
 
     let mut payload = serde_json::json!({
@@ -853,11 +1023,14 @@ fn attempt_alive(app: &tauri::AppHandle, label: &str, deadline: tokio::time::Ins
     true
 }
 
-/// Cierra la ventana de un intento si sigue abierta.
+/// Cierra la ventana de un intento y sus ventanas emergentes si siguen abiertas.
 fn close_attempt_window(app: &tauri::AppHandle, label: &str) {
     use tauri::Manager;
-    if let Some(window) = app.get_webview_window(label) {
-        let _ = window.close();
+    let popup_prefix = format!("{label}-popup-");
+    for (candidate, window) in app.webview_windows() {
+        if candidate == label || candidate.starts_with(&popup_prefix) {
+            let _ = window.close();
+        }
     }
 }
 
@@ -865,13 +1038,51 @@ fn close_attempt_window(app: &tauri::AppHandle, label: &str) {
 // BUCLES DE CAPTURA
 // ==============================================
 
+/// Eco del título: los ecos del artefacto, por etiqueta de ventana. Los escribe
+/// el manejador de cambio de `document.title` y los lee el sondeo; el título
+/// nativo de la ventana no interviene (#764).
+static TITLE_ECHOES: LazyLock<Mutex<HashMap<String, Value>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Registra el eco si `document_title` lo es. Nunca devuelve un título nativo:
+/// el título de la ventana no cambia con el artefacto.
+fn note_document_title(label: &str, document_title: &str) {
+    let Some(raw) = document_title.strip_prefix(ARTIFACT_TITLE_PREFIX) else {
+        return;
+    };
+    let Ok(echo) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    if let Ok(mut echoes) = TITLE_ECHOES.lock() {
+        echoes.insert(label.to_string(), echo);
+    }
+}
+
+fn title_echo(label: &str) -> Option<Value> {
+    TITLE_ECHOES.lock().ok()?.get(label).cloned()
+}
+
+fn clear_title_echo(label: &str) {
+    if let Ok(mut echoes) = TITLE_ECHOES.lock() {
+        echoes.remove(label);
+    }
+}
+
+/// Manejador de cambio de título de las ventanas de login (#599, #764): sin
+/// manejador Tauri no enseña el `document.title` a Rust y el sondeo no ve el
+/// eco. Lo guarda en memoria y deja el título nativo como estaba.
+fn on_login_title_changed<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    document_title: String,
+) {
+    note_document_title(window.label(), &document_title);
+}
+
 /// Eco del título: ejecuta el script de sondeo y lee el resultado si apareció.
 async fn poll_js_artifact(window: &tauri::WebviewWindow, poll_script: &str) -> Option<Value> {
     window.eval(poll_script).ok()?;
     tokio::time::sleep(EVAL_ECHO_INTERVAL).await;
-    let title = window.title().ok()?;
-    let raw = title.strip_prefix(ARTIFACT_TITLE_PREFIX)?;
-    serde_json::from_str::<Value>(raw).ok()
+    title_echo(window.label())
 }
 
 /// Captura de una cookie del jar nativo. `None` = la ventana se cerró antes de
@@ -1124,10 +1335,11 @@ async fn capture_cookie_with_js(
     }
 }
 
-/// `SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` usa la ventana propia para el login PKCE en
-/// vez del navegador del sistema.
-fn tidal_webview_login_requested() -> bool {
-    std::env::var("SYNCIFY_TIDAL_WEBVIEW_LOGIN").is_ok_and(|v| v.trim() == "1")
+/// `SYNCIFY_TIDAL_BROWSER_LOGIN=1` salta la ventana propia y abre el login en
+/// el navegador del sistema desde el primer momento (vía de escape si la
+/// página de Tidal no funciona en el webview del equipo).
+fn tidal_browser_login_requested() -> bool {
+    std::env::var("SYNCIFY_TIDAL_BROWSER_LOGIN").is_ok_and(|v| v.trim() == "1")
 }
 
 /// `SYNCIFY_TIDAL_DEVICE_LOGIN=1` devuelve Tidal al device code del puente.
@@ -1138,10 +1350,94 @@ fn tidal_device_login_requested() -> bool {
 /// Tiempo máximo de un intento PKCE de Tidal, como el del device code.
 const TIDAL_PKCE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Tidal por PKCE (#546): la ventana abre `login.tidal.com/authorize` con el
-/// perfil del intento; al navegar al redirect del cliente Android, la ventana
-/// corta la navegación y entrega el código, que se canjea aquí. Ningún campo
-/// del formulario pasa por la app: solo el código del redirect.
+/// Cuánto espera la ventana propia de Tidal a capturar el redirect antes de
+/// ofrecer el navegador del sistema (#765, decisión del dueño 2026-12-11). La
+/// ventana sigue viva: es una oferta, no un cambio forzado.
+pub const TIDAL_FALLBACK_AFTER: Duration = Duration::from_secs(60);
+
+/// Evento con el que el backend ofrece el respaldo del navegador del sistema.
+const TIDAL_FALLBACK_EVENT: &str = "account-login-fallback";
+
+/// Decisión de navegación de la ventana de Tidal: el redirect del cliente
+/// Android se CORTA (no se carga) y su resultado viaja por `redirects`; todo lo
+/// demás navega con normalidad.
+fn tidal_navigation_allowed(
+    url: &tauri::Url,
+    redirects: &tokio::sync::mpsc::UnboundedSender<crate::services::tidal_pkce::RedirectOutcome>,
+) -> bool {
+    use crate::services::tidal_pkce::{authorization_code_from_redirect, RedirectOutcome};
+    match authorization_code_from_redirect(url) {
+        RedirectOutcome::Continue => true,
+        outcome => {
+            let _ = redirects.send(outcome);
+            false
+        }
+    }
+}
+
+/// Cómo terminó la espera del redirect de Tidal.
+#[derive(Debug, PartialEq, Eq)]
+enum TidalWaitEnd {
+    /// Llegó un resultado (`None` = el canal se cerró sin resultado).
+    Redirect(Option<crate::services::tidal_pkce::RedirectOutcome>),
+    /// El intento dejó de estar registrado (cancelado desde Cuentas).
+    AttemptGone,
+    TimedOut,
+}
+
+/// Espera el redirect de Tidal sea cual sea su origen (ventana propia o
+/// dirección pegada). Pasado `offer_after` sin resultado llama UNA vez a
+/// `offer` y sigue esperando: el respaldo se ofrece, la ventana no se cierra.
+async fn wait_for_tidal_redirect(
+    redirects: &mut tokio::sync::mpsc::UnboundedReceiver<
+        crate::services::tidal_pkce::RedirectOutcome,
+    >,
+    gone: impl std::future::Future<Output = ()>,
+    deadline: tokio::time::Instant,
+    offer_after: Duration,
+    mut offer: impl FnMut(),
+) -> TidalWaitEnd {
+    let offer_at = tokio::time::Instant::now() + offer_after;
+    let mut offered = false;
+    tokio::pin!(gone);
+    loop {
+        tokio::select! {
+            outcome = redirects.recv() => return TidalWaitEnd::Redirect(outcome),
+            _ = &mut gone => return TidalWaitEnd::AttemptGone,
+            _ = tokio::time::sleep_until(deadline) => return TidalWaitEnd::TimedOut,
+            _ = tokio::time::sleep_until(offer_at), if !offered => {
+                offered = true;
+                offer();
+            }
+        }
+    }
+}
+
+/// Marca el respaldo como ofrecido y lo anuncia a Cuentas.
+fn emit_login_fallback(service: &str, profile_key: &str) {
+    if let Ok(mut links) = TIDAL_PKCE_LINKS.lock() {
+        if let Some(link) = links.get_mut(profile_key) {
+            link.fallback_offered = true;
+        }
+    }
+    if let Some(app) = super::get_global_app_handle() {
+        let _ = app.emit(
+            TIDAL_FALLBACK_EVENT,
+            serde_json::json!({ "service": service, "profile_key": profile_key }),
+        );
+    }
+}
+
+/// Tidal por PKCE (#546, #765): la ventana abre `login.tidal.com/authorize` con
+/// el perfil del intento; al navegar al redirect del cliente Android, la
+/// ventana corta la navegación y entrega el código, que se canjea aquí. Ningún
+/// campo del formulario pasa por la app: solo el código del redirect.
+///
+/// Si en [`TIDAL_FALLBACK_AFTER`] no hay redirect (la página llegó a congelarse
+/// en «Verifying the device…» dentro de WebKitGTK), Cuentas ofrece abrir el
+/// navegador del sistema y pegar la dirección final: ambos caminos alimentan el
+/// mismo canal. Sin ventana (error al crearla o `SYNCIFY_TIDAL_BROWSER_LOGIN=1`)
+/// el navegador se abre ya y el respaldo se ofrece de inmediato.
 async fn run_tidal_pkce_attempt(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
@@ -1149,9 +1445,7 @@ async fn run_tidal_pkce_attempt(
     window_label: String,
     profile_dir: PathBuf,
 ) {
-    use crate::services::tidal_pkce::{
-        authorization_code_from_redirect, PkceAttempt, RedirectOutcome,
-    };
+    use crate::services::tidal_pkce::{PkceAttempt, RedirectOutcome};
 
     let attempt = PkceAttempt::generate();
     let url = match attempt.authorize_url() {
@@ -1169,82 +1463,112 @@ async fn run_tidal_pkce_attempt(
             TidalPkceLink {
                 authorize_url: url.to_string(),
                 redirects: tx.clone(),
+                fallback_offered: false,
             },
         );
     }
     let _link_guard = TidalPkceLinkGuard(profile_key.clone());
-    // La página de Tidal se queda en «Verifying the device…» dentro de
-    // WebKitGTK (escritorio del propietario, 2026-12-01, dos veces): por
-    // defecto el login va al navegador del sistema y Cuentas recibe la
-    // dirección final pegada. `SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` vuelve a la
-    // ventana propia, que sí captura el redirect sola donde funciona.
-    if !tidal_webview_login_requested() {
-        if let Err(error) = opener::open_browser(url.as_str()) {
-            // Sin navegador el intento sigue vivo: Cuentas muestra el enlace
-            // para copiarlo a mano.
-            tracing::warn!("Could not open the system browser for the Tidal login: {error}");
-        }
-        emit_login_started("tidal", &profile_key);
-        let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
-        let outcome = tokio::select! {
-            outcome = rx.recv() => outcome,
-            _ = wait_attempt_gone(profile_key.clone()) => return,
-            _ = tokio::time::sleep_until(deadline) => {
-                finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some("Tidal login timed out")).await;
-                return;
-            }
-        };
-        finish_tidal_pkce_attempt(&db, &profile_key, &attempt, outcome, deadline).await;
-        return;
-    }
-    let built =
-        tauri::WebviewWindowBuilder::new(&app, &window_label, tauri::WebviewUrl::External(url))
-            .title("Connect Tidal")
-            // El reto anti-bot de Tidal (deslizador) queda bajo los 700 px: con una
-            // ventana fija de 500×700 parecía congelada. Más alta y redimensionable.
-            .inner_size(520.0, 980.0)
-            .resizable(true)
-            .closable(true)
-            .data_directory(profile_dir.clone())
-            .on_navigation(move |nav| match authorization_code_from_redirect(nav) {
-                RedirectOutcome::Continue => true,
-                outcome => {
-                    let _ = tx.send(outcome);
-                    false
-                }
-            })
-            .build();
-    let Ok(window) = built else {
-        finalize_attempt(
-            &profile_key,
-            AttemptOutcome::Failed,
-            None,
-            Some("Failed to create Tidal login window"),
+
+    let mut has_window = false;
+    if !tidal_browser_login_requested() {
+        let redirects = tx.clone();
+        let mut builder = tauri::WebviewWindowBuilder::new(
+            &app,
+            &window_label,
+            tauri::WebviewUrl::External(url.clone()),
         )
-        .await;
-        return;
-    };
-    present_login_window(&window);
+        .title("Connect Tidal")
+        // El reto anti-bot de Tidal (deslizador) queda bajo los 700 px: con una
+        // ventana fija de 500×700 parecía congelada. Más alta y redimensionable.
+        .inner_size(520.0, 980.0)
+        .resizable(true)
+        .closable(true)
+        .data_directory(profile_dir.clone())
+        .on_navigation(move |nav| tidal_navigation_allowed(nav, &redirects));
+        if let Some(user_agent) = engine_user_agent() {
+            builder = builder.user_agent(user_agent);
+        }
+        match builder.build() {
+            Ok(window) => {
+                present_login_window(&window);
+                has_window = true;
+            }
+            Err(e) => {
+                tracing::warn!("Could not create the Tidal login window: {e}");
+            }
+        }
+    }
+    if !has_window {
+        open_tidal_link_in_browser(&url);
+    }
     emit_login_started("tidal", &profile_key);
     let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
 
     // Cerrar la ventana NO cancela: el usuario puede terminar en otro navegador
-    // y pegar la dirección (la página se congela a veces dentro de WebKitGTK).
-    // El intento termina con «Cancel» en Cuentas o al vencer el plazo.
-    let outcome = tokio::select! {
-        outcome = rx.recv() => outcome,
-        _ = wait_attempt_gone(profile_key.clone()) => {
-            close_attempt_window(&app, &window_label);
-            return;
-        }
-        _ = tokio::time::sleep_until(deadline) => {
-            close_attempt_window(&app, &window_label);
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some("Tidal login timed out")).await;
-            return;
-        }
+    // y pegar la dirección. El intento termina con «Cancel» en Cuentas o al
+    // vencer el plazo.
+    let offer_after = if has_window {
+        TIDAL_FALLBACK_AFTER
+    } else {
+        Duration::ZERO
     };
-    close_attempt_window(&app, &window_label);
-    finish_tidal_pkce_attempt(&db, &profile_key, &attempt, outcome, deadline).await;
+    let end = wait_for_tidal_redirect(
+        &mut rx,
+        wait_attempt_gone(profile_key.clone()),
+        deadline,
+        offer_after,
+        || emit_login_fallback("tidal", &profile_key),
+    )
+    .await;
+    if has_window {
+        close_attempt_window(&app, &window_label);
+    }
+    match end {
+        TidalWaitEnd::Redirect(outcome) => {
+            finish_tidal_pkce_attempt(&db, &profile_key, &attempt, outcome, deadline).await;
+        }
+        TidalWaitEnd::AttemptGone => {}
+        TidalWaitEnd::TimedOut => {
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Failed,
+                None,
+                Some("Tidal login timed out"),
+            )
+            .await;
+        }
+    }
+}
+
+/// Abre el enlace de autorización en el navegador del sistema. Sin navegador el
+/// intento sigue vivo: Cuentas muestra el enlace para copiarlo a mano.
+fn open_tidal_link_in_browser(url: &tauri::Url) {
+    if let Err(error) = opener::open_browser(url.as_str()) {
+        tracing::warn!("Could not open the system browser for the Tidal login: {error}");
+    }
+}
+
+/// Abre en el navegador del sistema el login de Tidal en curso (el respaldo que
+/// Cuentas ofrece pasado [`TIDAL_FALLBACK_AFTER`]). El enlace es el del propio
+/// intento, así que el redirect que llegue por ahí lo recibe el mismo canal.
+#[tauri::command]
+pub fn open_tidal_login_in_browser(profile_key: String) -> Result<(), String> {
+    open_tidal_login_with(&profile_key, |url| {
+        opener::open_browser(url.as_str())
+            .map_err(|e| format!("Could not open the system browser: {e}"))
+    })
+}
+
+fn open_tidal_login_with(
+    profile_key: &str,
+    open: impl FnOnce(&tauri::Url) -> Result<(), String>,
+) -> Result<(), String> {
+    let link = get_tidal_login_link(profile_key.to_string())?;
+    let url = tauri::Url::parse(&link).map_err(|e| format!("Invalid Tidal login link: {e}"))?;
+    if !is_tidal_browser_url(&url) {
+        return Err("The Tidal login link is not an https tidal.com address".into());
+    }
+    open(&url)
 }
 
 /// Parte común de las dos vías del login PKCE: canjear el código recibido
@@ -1514,18 +1838,6 @@ async fn run_spotify_attempt(
 pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 1120.0;
 pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 820.0;
 
-/// Título nativo que debe publicar un cambio de `document.title` de la ventana
-/// de login: SOLO el eco del artefacto. Tauri no sincroniza `document.title`
-/// con el título nativo salvo que se registre un manejador
-/// (`on_document_title_changed`); sin él, el sondeo encontraba el token y lo
-/// escribía en `document.title`, pero `window.title()` seguía devolviendo
-/// «Connect Qobuz» y la captura no terminaba nunca (#599).
-fn artifact_native_title(document_title: &str) -> Option<&str> {
-    document_title
-        .starts_with(ARTIFACT_TITLE_PREFIX)
-        .then_some(document_title)
-}
-
 /// Trae al frente la ventana de login recién creada (#600): algunos gestores de
 /// ventanas la abren detrás de la app y el usuario cree que el botón falló.
 pub(crate) fn present_login_window(window: &tauri::WebviewWindow) {
@@ -1533,6 +1845,19 @@ pub(crate) fn present_login_window(window: &tauri::WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.set_focus();
 }
+
+/// `true` si `url` es https y cuelga de alguno de `hosts` (el propio dominio o
+/// un subdominio).
+fn popup_allowed(hosts: &[&str], url: &tauri::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some_and(|host| {
+            hosts
+                .iter()
+                .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
+        })
+}
+
+static POPUP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Abre la ventana de webview del intento con su perfil provisional.
 fn build_login_window(
@@ -1542,6 +1867,7 @@ fn build_login_window(
     url: &tauri::Url,
     data_directory: &std::path::Path,
     init_script: Option<&str>,
+    traits: &WebviewTraits,
 ) -> Result<tauri::WebviewWindow, String> {
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::External(url.clone()))
@@ -1552,15 +1878,46 @@ fn build_login_window(
             .closable(true)
             .data_directory(data_directory.to_path_buf())
             // El eco del artefacto viaja por `document.title`; sin este
-            // manejador el título nativo nunca cambia y `poll_js_artifact`
-            // lee siempre el título inicial de la ventana (#599).
-            .on_document_title_changed(|window, document_title| {
-                if let Some(native_title) = artifact_native_title(&document_title) {
-                    let _ = window.set_title(native_title);
-                }
-            });
+            // manejador Rust nunca se entera del cambio (#599). El título
+            // nativo no se toca: el artefacto no puede verse en la barra de
+            // tareas (#764).
+            .on_document_title_changed(on_login_title_changed);
     if let Some(script) = init_script {
         builder = builder.initialization_script(script);
+    }
+    if traits.engine_user_agent {
+        if let Some(user_agent) = engine_user_agent() {
+            builder = builder.user_agent(user_agent);
+        }
+    }
+    if !traits.popup_hosts.is_empty() {
+        let hosts = traits.popup_hosts;
+        let app = app.clone();
+        let owner = label.to_string();
+        let popup_title = title.to_string();
+        builder = builder.on_new_window(move |url, features| {
+            if !popup_allowed(hosts, &url) {
+                return tauri::webview::NewWindowResponse::Deny;
+            }
+            let seq = POPUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let popup = tauri::WebviewWindowBuilder::new(
+                &app,
+                format!("{owner}-popup-{seq}"),
+                // La emergente nace en blanco: el motor la navega a `url` (o
+                // le envía el formulario) y conserva `window.opener`.
+                tauri::WebviewUrl::External("about:blank".parse().expect("about:blank es una URL")),
+            )
+            .window_features(features)
+            .title(popup_title.as_str())
+            .build();
+            match popup {
+                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                Err(e) => {
+                    tracing::warn!("Could not open the provider's popup window: {}", e);
+                    tauri::webview::NewWindowResponse::Deny
+                }
+            }
+        });
     }
     let window = builder
         .build()
@@ -1647,8 +2004,23 @@ async fn begin_login_for_service(
     };
     let service_static = descriptor.service;
     let service_id = super::account_profiles::resolve_service_id(&state.db, service_static).await?;
+    let device_archive = if descriptor.webview.device_profile {
+        Some(device_profile_path(&app, service_static)?)
+    } else {
+        None
+    };
     let (profile_key, profile_dir, window_label) =
-        begin_attempt(&app, &state.db, service_id).await?;
+        begin_attempt(&app, &state.db, service_id, device_archive.clone()).await?;
+    if let Some(archive) = &device_archive {
+        // #763: el reintento de un intento que no completó vuelve con las
+        // cookies del dispositivo, no como un equipo nuevo.
+        match crate::crypto::key() {
+            Ok(key) => {
+                seed_device_profile(archive, &profile_dir, key);
+            }
+            Err(e) => tracing::warn!("Device profile not restored: {}", e),
+        }
+    }
     let db = state.db.clone();
 
     match &descriptor.artifact {
@@ -1694,7 +2066,7 @@ async fn begin_login_for_service(
                 return Err(message);
             };
             let init_script = match &descriptor.artifact {
-                ArtifactSpec::JavaScript { init_script, .. } => Some(*init_script),
+                ArtifactSpec::JavaScript { init_script, .. } => *init_script,
                 ArtifactSpec::CookieWithJavaScript { init_script, .. } => Some(*init_script),
                 _ => None,
             };
@@ -1705,6 +2077,7 @@ async fn begin_login_for_service(
                 &url,
                 &profile_dir,
                 init_script,
+                &descriptor.webview,
             ) {
                 cleanup_profile_dir(&profile_dir);
                 take_attempt(&profile_key);
@@ -1773,12 +2146,12 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
                 // Reclamo atómico frente a `claim_commit`: el runner que llegue
                 // ahora no puede guardar a espaldas de esta cancelación (#661).
                 record.cancelling = true;
-                Some((record.window_label.clone(), record.profile_dir.clone()))
+                Some(record.window_label.clone())
             }
         }
     };
 
-    let Some((window_label, profile_dir)) = record else {
+    let Some(window_label) = record else {
         // #565: «Cancel» puede llegar sobre un intento que ya terminó (su
         // evento se emitió antes de que la vista lo escuchara, o el usuario
         // pulsó tarde). No queda cuenta ni perfil a medias y no hay nada que
@@ -1792,7 +2165,6 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
     if let Some(app) = super::get_global_app_handle() {
         close_attempt_window(app, &window_label);
     }
-    cleanup_profile_dir(&profile_dir);
     // La transición atómica garantiza un solo evento: si el bucle de captura
     // ya finalizó el intento al ver la ventana cerrada, esto no duplica nada.
     finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
@@ -1851,7 +2223,9 @@ mod tests {
                     init_script,
                     poll_script,
                 } => {
-                    assert!(!init_script.is_empty());
+                    // Qobuz captura cabeceras de red; SoundCloud no instala nada
+                    // en la página (#763): ver `soundcloud_...` más abajo.
+                    assert_eq!(init_script.is_some(), service == "qobuz", "{service}");
                     assert!(poll_script.contains("SYNCIFY_ARTIFACT::"));
                 }
                 _ => panic!("{} debe capturar por JavaScript", service),
@@ -2084,6 +2458,7 @@ mod tests {
                 profile_dir: dir.clone(),
                 archive_path: dir.join("profile.syncprof"),
                 service_id: 1,
+                device_archive: None,
                 db,
                 committing: false,
                 cancelling: false,
@@ -2245,24 +2620,55 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// #764: el eco del artefacto (developer token de Apple, token de Qobuz…)
+    /// llega al sondeo por la memoria de Rust. El título nativo de la ventana
+    /// —visible en la barra de tareas y en capturas— no interviene: antes el
+    /// manejador de título publicaba el eco con `set_title`.
     #[test]
-    fn el_eco_del_artefacto_sube_al_titulo_nativo_y_el_titulo_de_la_pagina_no() {
-        // Fixture: el título que el sondeo escribe al encontrar el token. Es el
-        // único que debe republicarse como título nativo; sin esta publicación
-        // `window.title()` nunca ve el eco y la captura no termina (#599).
+    fn el_eco_del_artefacto_llega_al_sondeo_por_memoria() {
+        let app = tauri::test::mock_app();
+        let window = tauri::WebviewWindowBuilder::new(
+            &app,
+            "login-echo-test",
+            tauri::WebviewUrl::External("https://music.apple.com/".parse().unwrap()),
+        )
+        .title("Connect Apple Music")
+        .build()
+        .expect("ventana falsa");
+        let secret = "d".repeat(60);
         let artifact = format!(
-            "{}{{\"user_auth_token\":\"{}\"}}",
-            ARTIFACT_TITLE_PREFIX,
-            "q".repeat(24)
+            "{}{{\"developer_token\":\"{}\"}}",
+            ARTIFACT_TITLE_PREFIX, secret
         );
-        assert_eq!(artifact_native_title(&artifact), Some(artifact.as_str()));
-        // Un título honesto de Qobuz (o de cualquier página) no se toca.
-        assert_eq!(artifact_native_title("Qobuz — Music"), None);
-        assert_eq!(artifact_native_title(""), None);
-        // Y lo que el sondeo lee del título nativo es el artefacto completo.
-        let echoed: Value =
-            serde_json::from_str(artifact.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
-        assert_eq!(echoed["user_auth_token"], "q".repeat(24));
+
+        on_login_title_changed(window.clone(), artifact);
+        let echo = title_echo("login-echo-test").expect("el sondeo ve el eco");
+        assert_eq!(echo["developer_token"], secret.as_str());
+
+        // Un título honesto de la página no se registra; un prefijo con un
+        // cuerpo que no es JSON tampoco falsea un artefacto.
+        clear_title_echo("login-echo-test");
+        on_login_title_changed(window.clone(), "Apple Music — Web Player".into());
+        on_login_title_changed(window, format!("{ARTIFACT_TITLE_PREFIX}no es json"));
+        assert_eq!(title_echo("login-echo-test"), None);
+    }
+
+    /// #764: el título nativo no se puede observar en la ventana falsa, así que
+    /// la garantía es estructural: ninguna ruta de producción de este módulo
+    /// escribe un título nativo, porque el único dato que cambia de título es
+    /// el eco del artefacto.
+    #[test]
+    fn ninguna_ruta_de_produccion_escribe_el_titulo_nativo() {
+        let source = include_str!("account_login.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("código de producción");
+        assert!(
+            !production.contains(".set_title("),
+            "el título nativo de las ventanas de login no se toca: el eco del \
+             artefacto saldría en la barra de tareas (#764)"
+        );
     }
 
     #[test]
@@ -2275,6 +2681,7 @@ mod tests {
             TidalPkceLink {
                 authorize_url: "https://login.tidal.com/authorize?x=1".into(),
                 redirects: tx,
+                fallback_offered: false,
             },
         );
         let _guard = TidalPkceLinkGuard(key.clone());
@@ -2304,5 +2711,464 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Code(code)) if code == "abc123"));
+    }
+
+    // ── #763: SoundCloud no instala nada detectable y no parece un equipo nuevo ──
+
+    /// Contrato del descriptor: si alguien vuelve a poner un hook en la página
+    /// de SoundCloud, o quita el user agent del motor o el perfil de
+    /// dispositivo, esto falla (el parche anti-bot del login Python se perdió
+    /// una vez al cambiar de mecanismo).
+    #[test]
+    fn soundcloud_declara_su_configuracion_anti_bot() {
+        let descriptor = login_descriptor("soundcloud").unwrap();
+        assert!(
+            matches!(
+                descriptor.artifact,
+                ArtifactSpec::JavaScript {
+                    init_script: None,
+                    ..
+                }
+            ),
+            "SoundCloud no recibe ningún script de inicialización"
+        );
+        assert!(descriptor.webview.engine_user_agent);
+        assert!(descriptor.webview.device_profile);
+        assert!(descriptor.webview.popup_hosts.is_empty());
+        // Los demás servicios con JavaScript siguen con su hook (Qobuz).
+        assert!(matches!(
+            login_descriptor("qobuz").unwrap().artifact,
+            ArtifactSpec::JavaScript {
+                init_script: Some(_),
+                ..
+            }
+        ));
+        // Tidal comparte el user agent del motor; ninguno más persiste perfil.
+        assert!(login_descriptor("tidal").unwrap().webview.engine_user_agent);
+        for descriptor in SERVICE_DESCRIPTORS {
+            assert_eq!(
+                descriptor.webview.device_profile,
+                descriptor.service == "soundcloud",
+                "{}",
+                descriptor.service
+            );
+        }
+    }
+
+    /// El user agent fijado se parece al de un navegador real de ese motor y no
+    /// delata a la app ni al automatizador.
+    #[test]
+    fn el_user_agent_del_motor_es_el_de_un_safari_real() {
+        for ua in [LINUX_WEBKIT_USER_AGENT, MACOS_WEBKIT_USER_AGENT] {
+            assert!(ua.starts_with("Mozilla/5.0 ("), "{ua}");
+            assert!(
+                ua.contains("AppleWebKit/605.1.15 (KHTML, like Gecko)"),
+                "{ua}"
+            );
+            assert!(ua.contains("Version/26.0 Safari/605.1.15"), "{ua}");
+            let lowered = ua.to_ascii_lowercase();
+            for tell in [
+                "syncify",
+                "tauri",
+                "wry",
+                "headless",
+                "playwright",
+                "electron",
+            ] {
+                assert!(!lowered.contains(tell), "{ua} contiene {tell}");
+            }
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(engine_user_agent(), Some(LINUX_WEBKIT_USER_AGENT));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(engine_user_agent(), Some(MACOS_WEBKIT_USER_AGENT));
+        } else {
+            assert_eq!(engine_user_agent(), None);
+        }
+    }
+
+    /// Ejecuta `SOUNDCLOUD_POLL_SCRIPT` con un `localStorage` y una cookie
+    /// falsos (node) y devuelve el título que publicaría.
+    fn soundcloud_poll_title(local_storage: &[(&str, &str)], cookie: &str) -> String {
+        let storage: Vec<(String, String)> = local_storage
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let harness = format!(
+            "const items = {items};\n\
+             const localStorage = {{ getItem: (k) => (items.find((p) => p[0] === k) || [])[1] ?? null }};\n\
+             const window = {{ localStorage }};\n\
+             const document = {{ title: '', cookie: {cookie} }};\n\
+             {script}\n\
+             process.stdout.write(document.title);",
+            items = serde_json::to_string(&storage).unwrap(),
+            cookie = serde_json::to_string(cookie).unwrap(),
+            script = SOUNDCLOUD_POLL_SCRIPT,
+        );
+        let out = std::process::Command::new("node")
+            .args(["-e", &harness])
+            .output()
+            .expect("node debe estar disponible para probar el script de sondeo");
+        assert!(
+            out.status.success(),
+            "node falló: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn el_sondeo_de_soundcloud_lee_localstorage_o_cookie_sin_hook_de_red() {
+        let token = "t".repeat(30);
+        let stored = format!("{{\"access_token\":\"{token}\"}}");
+        let expected = format!(
+            "SYNCIFY_ARTIFACT::{{\"oauth_token\":\"OAuth {token}\",\"access_token\":\"{token}\"}}"
+        );
+        // localStorage del reproductor.
+        assert_eq!(
+            soundcloud_poll_title(&[("V2::oauth::token", stored.as_str())], ""),
+            expected
+        );
+        // Cookie `oauth_token` (con prefijo OAuth ya puesto o sin él).
+        assert_eq!(
+            soundcloud_poll_title(&[], &format!("a=1; oauth_token={token}; b=2")),
+            expected
+        );
+        assert_eq!(
+            soundcloud_poll_title(&[], &format!("oauth_token=OAuth%20{token}")),
+            expected
+        );
+        // Nada, o un valor demasiado corto: no se publica nada.
+        assert_eq!(soundcloud_poll_title(&[], "a=1"), "");
+        assert_eq!(soundcloud_poll_title(&[], "oauth_token=corto"), "");
+        // El script no envuelve `fetch` ni `XMLHttpRequest`.
+        for hook in ["fetch", "XMLHttpRequest", "__syncifyCapture"] {
+            assert!(
+                !SOUNDCLOUD_POLL_SCRIPT.contains(hook),
+                "el sondeo de SoundCloud no debe tocar {hook}"
+            );
+        }
+    }
+
+    /// #763: el perfil de dispositivo sobrevive a un intento que no completa,
+    /// se restaura en el siguiente y desaparece al completar.
+    #[tokio::test]
+    async fn el_perfil_de_dispositivo_sobrevive_a_un_intento_fallido_y_cae_al_completar() {
+        let _ = crate::crypto::init_crypto([7u8; 32]);
+        let root = std::env::temp_dir().join(format!("syncify-device-{}", uuid::Uuid::new_v4()));
+        let archive = root.join("device-profiles").join("soundcloud.syncprof");
+
+        let attempt = |archive: &PathBuf| {
+            let profile_key = format!("device-{}", uuid::Uuid::new_v4().simple());
+            let dir = insert_attempt_for_test(&profile_key);
+            ATTEMPTS
+                .lock()
+                .unwrap()
+                .get_mut(&profile_key)
+                .unwrap()
+                .device_archive = Some(archive.clone());
+            (profile_key, dir)
+        };
+
+        // Intento 1: deja cookies de dispositivo y falla (el muro).
+        let (key1, dir1) = attempt(&archive);
+        std::fs::write(dir1.join("cookies"), b"datadome=fixture").unwrap();
+        assert!(finalize_attempt(&key1, AttemptOutcome::Failed, None, Some("wall")).await);
+        assert!(
+            archive.is_file(),
+            "el perfil de dispositivo se conserva cifrado"
+        );
+        assert!(!dir1.exists(), "el texto plano desaparece siempre");
+        let raw = std::fs::read(&archive).unwrap();
+        assert!(
+            !raw.windows(8).any(|w| w == b"datadome"),
+            "el archivo no contiene texto plano"
+        );
+
+        // Intento 2: arranca sembrado con las cookies del 1.
+        let (key2, dir2) = attempt(&archive);
+        std::fs::remove_dir_all(&dir2).unwrap();
+        assert!(seed_device_profile(
+            &archive,
+            &dir2,
+            crate::crypto::key().unwrap()
+        ));
+        assert_eq!(
+            std::fs::read(dir2.join("cookies")).unwrap(),
+            b"datadome=fixture"
+        );
+
+        // Cancelar tampoco lo pierde; completar lo descarta (la sesión vive en
+        // el perfil de la cuenta y «añadir otra cuenta» no hereda esta).
+        assert!(finalize_attempt(&key2, AttemptOutcome::Cancelled, None, None).await);
+        assert!(archive.is_file());
+        let (key3, _dir3) = attempt(&archive);
+        assert!(
+            finalize_attempt(
+                &key3,
+                AttemptOutcome::Completed,
+                Some(&serde_json::json!({ "service": "soundcloud" })),
+                None
+            )
+            .await
+        );
+        assert!(
+            !archive.exists(),
+            "completar descarta el perfil de dispositivo"
+        );
+
+        // Un archivo ilegible no bloquea el intento: se descarta y se sigue limpio.
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::write(&archive, b"basura").unwrap();
+        let clean = root.join("clean");
+        assert!(!seed_device_profile(
+            &archive,
+            &clean,
+            crate::crypto::key().unwrap()
+        ));
+        assert!(!archive.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── #764: ventanas emergentes de MusicKit ──────────────────────────────────
+
+    #[test]
+    fn apple_music_permite_la_ventana_de_autorizacion_y_nada_mas() {
+        let hosts = login_descriptor("apple_music").unwrap().webview.popup_hosts;
+        assert!(!hosts.is_empty(), "MusicKit autoriza con window.open");
+        let parse = |raw: &str| tauri::Url::parse(raw).expect("url");
+        for ok in [
+            "https://authorize.music.apple.com/woa?a=1",
+            "https://idmsa.apple.com/appleauth/auth/signin",
+            "https://apple.com/",
+        ] {
+            assert!(popup_allowed(hosts, &parse(ok)), "{ok}");
+        }
+        for bad in [
+            "http://authorize.music.apple.com/woa",
+            "https://apple.com.evil.example/woa",
+            "https://evilapple.com/woa",
+            "https://example.com/",
+            "file:///etc/passwd",
+        ] {
+            assert!(!popup_allowed(hosts, &parse(bad)), "{bad}");
+        }
+        // Los demás servicios siguen sin ventanas emergentes.
+        for descriptor in SERVICE_DESCRIPTORS {
+            if descriptor.service != "apple_music" {
+                assert!(descriptor.webview.popup_hosts.is_empty());
+            }
+        }
+    }
+
+    // ── #765: Tidal con ventana propia y respaldo del navegador ─────────────────
+
+    #[test]
+    fn la_ventana_de_tidal_corta_el_redirect_y_deja_pasar_lo_demas() {
+        use crate::services::tidal_pkce::RedirectOutcome;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let parse = |raw: &str| tauri::Url::parse(raw).expect("url");
+
+        for page in [
+            "https://login.tidal.com/authorize?client_id=x",
+            "https://login.tidal.com/challenge",
+            "https://tidal.com/browse",
+        ] {
+            assert!(tidal_navigation_allowed(&parse(page), &tx), "{page}");
+        }
+        assert!(rx.try_recv().is_err(), "nada llegó al intento");
+
+        let redirect = "https://tidal.com/android/login/auth?code=abc123&lang=EN";
+        assert!(
+            !tidal_navigation_allowed(&parse(redirect), &tx),
+            "el redirect no se carga"
+        );
+        assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Code(c)) if c == "abc123"));
+
+        assert!(!tidal_navigation_allowed(
+            &parse("https://tidal.com/android/login/auth?error=access_denied"),
+            &tx
+        ));
+        assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Denied(_))));
+    }
+
+    #[test]
+    fn el_respaldo_de_tidal_se_ofrece_a_los_60_segundos() {
+        // Decisión del dueño (#765, 2026-12-11).
+        assert_eq!(TIDAL_FALLBACK_AFTER, Duration::from_secs(60));
+        assert!(TIDAL_FALLBACK_AFTER < TIDAL_PKCE_TIMEOUT);
+    }
+
+    /// Plazo largo de los tests: nunca debe vencer; cada test fija su propio
+    /// `offer_after` corto en lugar de esperar 60 s reales.
+    fn far_deadline() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_secs(300)
+    }
+
+    #[tokio::test]
+    async fn si_la_ventana_de_tidal_captura_a_tiempo_no_se_ofrece_el_respaldo() {
+        use crate::services::tidal_pkce::RedirectOutcome;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(RedirectOutcome::Code("abc".into())).unwrap();
+        let mut offers = 0;
+        let end = wait_for_tidal_redirect(
+            &mut rx,
+            std::future::pending::<()>(),
+            far_deadline(),
+            Duration::from_secs(30),
+            || offers += 1,
+        )
+        .await;
+        assert_eq!(
+            end,
+            TidalWaitEnd::Redirect(Some(RedirectOutcome::Code("abc".into())))
+        );
+        assert_eq!(offers, 0, "con redirect a tiempo no hay oferta");
+    }
+
+    #[tokio::test]
+    async fn si_la_ventana_de_tidal_no_avanza_se_ofrece_el_respaldo_una_vez() {
+        use crate::services::tidal_pkce::RedirectOutcome;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let offers = std::sync::atomic::AtomicU32::new(0);
+        let seen = || offers.load(std::sync::atomic::Ordering::SeqCst);
+        let waiting = wait_for_tidal_redirect(
+            &mut rx,
+            std::future::pending::<()>(),
+            far_deadline(),
+            Duration::from_millis(40),
+            || {
+                offers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
+        tokio::pin!(waiting);
+        // La oferta sale y la espera sigue viva: el respaldo no cierra el intento.
+        let mut waited = Duration::ZERO;
+        while seen() == 0 {
+            tokio::select! {
+                _ = &mut waiting => panic!("la oferta no cierra el intento"),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+            waited += Duration::from_millis(10);
+            assert!(waited < Duration::from_secs(10), "la oferta nunca salió");
+        }
+        // Pasado un buen rato más no se repite.
+        tokio::select! {
+            _ = &mut waiting => panic!("sigue esperando"),
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+        assert_eq!(seen(), 1);
+        // La dirección pegada (navegador del sistema) termina el intento.
+        tx.send(RedirectOutcome::Code("pegado".into())).unwrap();
+        assert_eq!(
+            waiting.await,
+            TidalWaitEnd::Redirect(Some(RedirectOutcome::Code("pegado".into())))
+        );
+        assert_eq!(seen(), 1);
+    }
+
+    #[tokio::test]
+    async fn la_espera_de_tidal_termina_por_cancelacion_o_plazo() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            wait_for_tidal_redirect(
+                &mut rx,
+                std::future::ready(()),
+                far_deadline(),
+                Duration::from_secs(30),
+                || {}
+            )
+            .await,
+            TidalWaitEnd::AttemptGone
+        );
+        assert_eq!(
+            wait_for_tidal_redirect(
+                &mut rx,
+                std::future::pending::<()>(),
+                tokio::time::Instant::now() + Duration::from_millis(30),
+                Duration::from_secs(30),
+                || {}
+            )
+            .await,
+            TidalWaitEnd::TimedOut
+        );
+    }
+
+    /// La oferta del respaldo es consultable: su evento puede salir antes de
+    /// que Cuentas escuche (ventana sin crear → oferta inmediata).
+    #[test]
+    fn la_oferta_del_respaldo_queda_consultable_aunque_el_evento_se_pierda() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let key = format!("offer-flag-{}", uuid::Uuid::new_v4().simple());
+        assert!(!tidal_login_fallback_offered(key.clone()), "sin intento");
+        TIDAL_PKCE_LINKS.lock().unwrap().insert(
+            key.clone(),
+            TidalPkceLink {
+                authorize_url: "https://login.tidal.com/authorize".into(),
+                redirects: tx,
+                fallback_offered: false,
+            },
+        );
+        let _guard = TidalPkceLinkGuard(key.clone());
+        assert!(!tidal_login_fallback_offered(key.clone()));
+        emit_login_fallback("tidal", &key);
+        assert!(tidal_login_fallback_offered(key.clone()));
+    }
+
+    #[test]
+    fn el_respaldo_abre_el_enlace_del_propio_intento_y_solo_de_tidal() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let key = format!("open-fallback-{}", uuid::Uuid::new_v4().simple());
+        // Sin intento vivo no se abre nada.
+        let mut opened: Vec<String> = Vec::new();
+        assert!(open_tidal_login_with(&key, |u| {
+            opened.push(u.to_string());
+            Ok(())
+        })
+        .is_err());
+        assert!(opened.is_empty());
+
+        TIDAL_PKCE_LINKS.lock().unwrap().insert(
+            key.clone(),
+            TidalPkceLink {
+                authorize_url: "https://login.tidal.com/authorize?code_challenge=x".into(),
+                redirects: tx.clone(),
+                fallback_offered: false,
+            },
+        );
+        let _guard = TidalPkceLinkGuard(key.clone());
+        open_tidal_login_with(&key, |u| {
+            opened.push(u.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            opened,
+            vec!["https://login.tidal.com/authorize?code_challenge=x".to_string()]
+        );
+        // El error del abridor llega a la vista.
+        assert_eq!(
+            open_tidal_login_with(&key, |_| Err("sin navegador".into())).unwrap_err(),
+            "sin navegador"
+        );
+
+        // Un enlace que no es de Tidal no se abre nunca.
+        let evil = format!("open-fallback-evil-{}", uuid::Uuid::new_v4().simple());
+        TIDAL_PKCE_LINKS.lock().unwrap().insert(
+            evil.clone(),
+            TidalPkceLink {
+                authorize_url: "file:///etc/passwd".into(),
+                redirects: tx,
+                fallback_offered: false,
+            },
+        );
+        let _evil_guard = TidalPkceLinkGuard(evil.clone());
+        let before = opened.len();
+        assert!(open_tidal_login_with(&evil, |u| {
+            opened.push(u.to_string());
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(opened.len(), before);
     }
 }

@@ -185,7 +185,7 @@
               v-for="track in visibleTracks"
               :key="track.id"
               :style="{ height: TRACK_ROW_HEIGHT + 'px' }"
-              @click="selectTrack(track)"
+              @click="handleRowClick(track, $event)"
               :class="[
                 'flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2',
                 selectedTrackId === track.id ? 'bg-primary/10 border-l-primary' :
@@ -197,7 +197,7 @@
               <input
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
-                @click.stop="toggleTrackSelection(track.id)"
+                @click.stop="handleCheckboxClick(track.id, $event)"
                 class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0"
               >
 
@@ -255,7 +255,7 @@
               </div>
             </div>
             <div class="flex-1 min-w-0">
-              <h2 class="text-xl font-bold text-gray-900 dark:text-white truncate">{{ currentTrack?.title }}</h2>
+              <h2 class="select-text text-xl font-bold text-gray-900 dark:text-white truncate">{{ currentTrack?.title }}</h2>
               <p class="text-text-secondary truncate">{{ currentTrack?.artist }} · {{ currentTrack?.album }}</p>
             </div>
             <span class="text-lg font-mono text-text-secondary">{{ currentTrack?.duration }}</span>
@@ -346,7 +346,7 @@
           <!-- S192: transient import error banner -->
           <div v-if="importError" class="mx-6 mt-3 px-4 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-500 text-sm flex items-center gap-2">
             <span class="material-symbols-outlined text-[16px]">error</span>
-            {{ importError }}
+            <span class="select-text">{{ importError }}</span>
           </div>
           <!-- Inline action feedback -->
           <div v-if="actionMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-center gap-2 border', actionMessageType === 'error' ? 'bg-red-500/10 border-red-500/30 text-red-500' : actionMessageType === 'success' ? 'bg-green-500/10 border-green-500/30 text-green-500' : 'bg-blue-500/10 border-blue-500/30 text-blue-500']">
@@ -510,7 +510,7 @@
         </div>
 
         <!-- Viewer Mode -->
-        <div v-else class="lyrics-content flex-1 flex flex-col overflow-hidden">
+        <div v-else class="select-text lyrics-content flex-1 flex flex-col overflow-hidden">
           <!-- No Lyrics State -->
           <div v-if="currentTrack?.lyricsStatus === 'none'" class="flex-1 flex flex-col items-center justify-center text-center p-8">
             <div class="h-16 w-16 rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
@@ -549,7 +549,7 @@
                 <p :class="[
                   'text-lg transition-colors',
                   activeLineIndex === index ? 'text-primary font-medium' : 'text-gray-700 dark:text-gray-300'
-                ]">{{ stripWordTimestamps(line.text) || '♪' }}</p>
+                ]">{{ stripWordTimestamps(line.text) || '…' }}</p>
               </div>
             </div>
           </div>
@@ -617,7 +617,7 @@
               <!-- Error -->
               <div v-else-if="searchError" class="mb-4 px-4 py-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm flex items-center gap-2">
                 <span class="material-symbols-outlined text-[16px]">error</span>
-                {{ searchError }}
+                <span class="select-text">{{ searchError }}</span>
               </div>
 
               <!-- Empty -->
@@ -909,8 +909,9 @@
                   <div>
                     <label class="block text-xs text-text-secondary mb-1">Storage format</label>
                     <select v-model="providerForm.storage_format" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                      <option value="lrc">LRC (.lrc) - Compatible standard</option>
-                      <option value="plain">Plain text (.txt)</option>
+                      <option value="lrc">LRC file + embedded in tags</option>
+                      <option value="embedded">Embedded in tags only (no .lrc file)</option>
+                      <option value="database">Database only (no file is written)</option>
                     </select>
                   </div>
                   <div>
@@ -1286,6 +1287,7 @@
 </template>
 
 <script setup lang="ts">
+import { rangeIds } from '@/utils/rangeSelection'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -2331,7 +2333,7 @@ async function applySearchResult(result: LyricsSearchResult) {
         const saved = await lyricsApi.saveLyrics({
           trackId: selectedTrackId.value,
           format: 'plain',
-          content: '♪ Instrumental ♪',
+          content: '[Instrumental]',
           syncLevel: 'none',
           source: result.source,
         })
@@ -2861,7 +2863,8 @@ async function loadProviderSettings() {
     providerForm.value = {
       ...defaultConfig(),
       ...cfg,
-      storage_format: cfg.storage_format === 'ttml' ? 'lrc' : (cfg.storage_format || 'lrc'),
+      // Mismos valores que Ajustes → Letras (#761); los antiguos «ttml»/«plain» se guardaban como LRC.
+      storage_format: ['lrc', 'embedded', 'database'].includes(cfg.storage_format) ? cfg.storage_format : 'lrc',
     }
   } catch (err) {
     console.warn('Lyrics config unavailable, using defaults:', err)
@@ -3095,7 +3098,7 @@ function validateSyncTiming() {
     if (marked[i].line.t < marked[i - 1].line.t) bad++
   }
   notify(bad === 0
-    ? `Valid timing: ${marked.length} marks in monotonic order ✓`
+    ? `Valid timing: ${marked.length} marks in monotonic order`
     : `${bad} backward jump(s) detected — check the marked lines`,
     bad === 0 ? 'success' : 'error')
 }
@@ -3216,6 +3219,32 @@ function toggleTrackSelection(trackId: number) {
 
 function clearSelection() {
   selectedTracks.value = []
+}
+
+// #747: Shift+clic marca desde la última pista marcada; Ctrl/Cmd+clic alterna una.
+let selectionAnchorId: number | null = null
+
+function selectRange(trackId: number) {
+  const ids = rangeIds(filteredTracks.value.map(t => t.id), selectionAnchorId, trackId)
+  ids.filter(id => !selectedTracks.value.includes(id)).forEach(toggleTrackSelection)
+  selectionAnchorId = trackId
+}
+
+function handleRowClick(track: LibraryTrack, event: MouseEvent) {
+  if (event.shiftKey) return selectRange(track.id)
+  if (event.ctrlKey || event.metaKey) toggleTrackSelection(track.id)
+  else selectTrack(track)
+  selectionAnchorId = track.id
+}
+
+// El navegador ya ha volteado la casilla: se repone según la selección.
+function handleCheckboxClick(trackId: number, event: MouseEvent) {
+  if (event.shiftKey) selectRange(trackId)
+  else {
+    toggleTrackSelection(trackId)
+    selectionAnchorId = trackId
+  }
+  ;(event.target as HTMLInputElement).checked = selectedTracks.value.includes(trackId)
 }
 
 function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'none' {

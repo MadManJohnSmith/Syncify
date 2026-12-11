@@ -1,4 +1,5 @@
-"""#599/#600: el login de Qobuz abre su webview al frente y el eco del token llega al título nativo."""
+"""#599/#600/#764: el login de Qobuz abre su webview al frente; el eco del token
+llega a la captura sin aparecer nunca en el título nativo."""
 
 import time
 
@@ -7,10 +8,18 @@ from e2e.client import App, StepFailure
 TAGS = {"smoke"}
 PLATFORMS = {"linux"}  # Xvfb + foco sin gestor de ventanas
 
-# Token de fixture NO viable (menos de 16 caracteres): el eco llega al título
-# nativo, pero la validación de la captura lo descarta y la ventana sigue
-# abierta para observarlo. No hay red ni credenciales.
-TOKEN = "short"
+# Fixtures, sin red ni credenciales. El NO viable (menos de 16 caracteres) lo
+# descarta la validación de la captura y la ventana sigue abierta para mirar su
+# título; el viable la completa, lo que prueba que el eco llegó a Rust.
+SHORT_TOKEN = "short"
+VIABLE_TOKEN = "e2e-fixture-token-0000000000"
+
+
+def _echo(token):
+    return (
+        "document.title = 'SYNCIFY_ARTIFACT::' + "
+        f"JSON.stringify({{ user_auth_token: '{token}' }})"
+    )
 
 
 def _login_windows(app):
@@ -43,21 +52,28 @@ def run(session, app):
     assert not info["minimized"], info
     assert info["focused"], info
 
-    # #599: el sondeo escribe el artefacto en `document.title`. Sin el manejador
-    # `on_document_title_changed` ese eco nunca llegaba al título nativo que lee
-    # `poll_js_artifact`, así que la captura no terminaba. Se usa un token de
-    # fixture no viable para observar el canal sin guardar una cuenta falsa.
+    # #764: el eco se escribe en `document.title` (lo que hace el sondeo) y el
+    # título nativo, visible en la barra de tareas, no puede cambiar.
     target = App(app.bridge, app.artifacts, window=label)
-    target.eval(
-        "document.title = 'SYNCIFY_ARTIFACT::' + "
-        f"JSON.stringify({{ user_auth_token: '{TOKEN}' }}); return document.title"
-    )
-    echoed = _wait_for(
-        app, lambda w: TOKEN in (w["title"] or ""), "el eco del token en el título nativo"
-    )
-    assert echoed["title"].startswith("SYNCIFY_ARTIFACT::"), echoed
+    written = target.eval(_echo(SHORT_TOKEN) + "; return document.title")
+    assert written.startswith("SYNCIFY_ARTIFACT::"), written
+    time.sleep(1.5)
+    after = _wait_for(app, lambda w: w["label"] == label, "la ventana sigue abierta")
+    assert "SYNCIFY_ARTIFACT" not in (after["title"] or ""), after
+    assert after["title"] == "Connect Qobuz", after
 
-    app.eval(
-        "return await window.__TAURI_INTERNALS__.invoke('cancel_account_login', "
-        f"{{ profileKey: '{started['profile_key']}' }})"
+    # #599: el eco sí llega a la captura. Con un token viable el intento
+    # termina solo; sin el manejador de título seguiría vivo hasta el plazo.
+    target.eval(
+        f"setTimeout(() => {{ {_echo(VIABLE_TOKEN)} }}, 500); return true"
     )
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        alive = app.eval(
+            "return await window.__TAURI_INTERNALS__.invoke('account_login_active', "
+            f"{{ profileKey: '{started['profile_key']}' }})"
+        )
+        if not alive:
+            return
+        time.sleep(0.2)
+    raise StepFailure("el eco del artefacto no llegó a la captura")

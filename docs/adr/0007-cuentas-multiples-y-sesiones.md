@@ -150,3 +150,41 @@ lo indica junto al enlace.
 redirect sin pegar nada donde la página sí carga. Con
 `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda anterior (device
 code en el navegador del sistema, sondeo del puente).
+
+## Enmienda 2026-12-11: hasta la 1.0, una cuenta activa por servicio
+
+La decisión 1 («no hay cuenta activa») no se cumple en el código ni se va a
+cumplir antes de la 1.0, y la decisión original se conserva tal cual como
+destino. Hasta la 1.0 rige esto (decisión del propietario, #666):
+
+- **Un servicio tiene una cuenta activa.** Guardar un login deja activa la cuenta
+  guardada y desactiva a sus hermanas (`commands/auth.rs`); la resolución de
+  credenciales para sync, importaciones y descargas solo lee la cuenta activa
+  (`commands/service.rs`, `commands/queue.rs`). `is_active` sigue significando
+  «cuenta con la que opera el servicio».
+- **Las cuentas hermanas se conservan.** Siguen visibles en Cuentas con su
+  biblioteca y su ciclo de vida (decisión 3); lo que no hacen hasta reactivarse es
+  sincronizar ni descargar. Reconectar una cuenta existente la actualiza (decisiones
+  6 y 13).
+- **Se posponen**: la biblioteca agregada sin cuenta activa con filtros por cuenta
+  (decisión 1) y la consecuencia de sustituir `is_active` por el ciclo de vida más
+  el toggle de participación. Entran después de la 1.0 con su propia spec.
+- **No cambian** las decisiones 2 a 16: perfil de webview por cuenta, ciclo de vida,
+  reautenticación con aviso, backup sin secretos y el resto siguen vigentes y se
+  aplican a la cuenta activa y a las hermanas por igual.
+
+Esto no afecta al checklist de salida de beta, que parte de una cuenta por
+servicio (`docs/CHECKLIST_SALIDA_BETA.md`).
+
+## Enmienda 2026-12-11: ventanas de login (#763, #764, #765)
+
+- **Tidal** (decisión del dueño en #765): el login PKCE vuelve a la ventana
+  propia, que corta el redirect y captura el código sola. Si en 60 s no avanza,
+  Cuentas ofrece el navegador del sistema con el pegado de la dirección; la
+  ventana sigue viva. `SYNCIFY_TIDAL_BROWSER_LOGIN=1` salta la ventana;
+  `SYNCIFY_TIDAL_WEBVIEW_LOGIN` (enmienda 2026-12-02) ya no existe.
+- **SoundCloud**: un intento que no completa conserva su perfil de webview
+  cifrado (`device-profiles/`) para que el reintento no parezca un equipo
+  nuevo; al completar se descarta, y «añadir otra cuenta» no hereda la sesión.
+- **Apple Music**: se permiten las ventanas emergentes de `apple.com`, porque
+  MusicKit autoriza con `window.open`.

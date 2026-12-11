@@ -592,7 +592,12 @@ fn main() {
                     || python_cmd.contains(".venv");
 
                 // Distinguir honestamente si falta el venv (S73)
-                if python_cmd == "python" || python_cmd == "python3" {
+                // El intérprete del sistema llega resuelto a ruta absoluta (#672 B4):
+                // ya no basta comparar con el nombre pelado.
+                if !is_venv
+                    && !bundled_python
+                    && !std::path::Path::new(&python_cmd).starts_with(&project_root)
+                {
                     let expected_venv = if cfg!(windows) {
                         project_root.join(".venv").join("Scripts").join("python.exe")
                     } else {
@@ -838,48 +843,13 @@ fn main() {
             });
 
             // ═══════════════════════════════════════════════════════
-            // LEGACY CREDENTIAL MIGRATION (Sprint 01)
-            // Launched as async task — NON-BLOCKING.
-            // init_keychain_crypto() already completed synchronously,
-            // so get_key() returns the new keychain-backed key before
-            // any credential command can execute. The migration runs
-            // in background using decrypt_with_key() for the legacy key.
+            // CREDENCIALES ILEGIBLES AL ARRANQUE
+            // La migración desde la clave derivada de la máquina se retiró
+            // (#672 B6): una cuenta que aún la use no descifra y se detecta
+            // abajo como cualquier otra, con aviso por cuenta.
             // ═══════════════════════════════════════════════════════
             let db_for_migration = db_pool_clone.clone();
-            let migration_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                match crate::crypto::migrate_legacy_credentials(&db_for_migration).await {
-                    Ok((migrated, failed_ids)) => {
-                        if migrated > 0 {
-                            tracing::info!(
-                                "Migrated {} credentials from legacy encryption",
-                                migrated
-                            );
-                        }
-                        if !failed_ids.is_empty() {
-                            tracing::warn!(
-                                "Failed to migrate {} credentials (account IDs: {:?}). \
-                                 These accounts require re-authentication.",
-                                failed_ids.len(),
-                                failed_ids
-                            );
-                            use tauri::Emitter;
-                            let _ = migration_handle.emit(
-                                "credential_migration_partial",
-                                serde_json::json!({
-                                    "failed_count": failed_ids.len(),
-                                    "failed_ids": failed_ids,
-                                    "message": "Some accounts could not be migrated \
-                                                and require re-authentication."
-                                }),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("Legacy credential migration failed: {}", e);
-                    }
-                }
-
                 // ═══════════════════════════════════════════════════════
                 // STALE CREDENTIAL DETECTION
                 // Una clave distinta (base restaurada en otra máquina) o una
@@ -901,6 +871,10 @@ fn main() {
                                 report.recovered_services
                             );
                         }
+                        // El aviso al usuario no sale de aquí: un evento
+                        // emitido en el arranque llega antes de que la webview
+                        // escuche. La UI lo pide al montar con
+                        // `purge_stale_credentials` (#672 B6).
                         if !report.undecryptable_account_ids.is_empty() {
                             tracing::warn!(
                                 "Startup check: {} account(s) are «sin sesión» because their \
@@ -908,15 +882,6 @@ fn main() {
                                  Re-authentication required.",
                                 report.undecryptable_account_ids.len(),
                                 report.undecryptable_services
-                            );
-                            use tauri::Emitter;
-                            let _ = migration_handle.emit(
-                                "stale_credentials_purged",
-                                serde_json::json!({
-                                    "purged_count": report.undecryptable_account_ids.len(),
-                                    "services": report.undecryptable_services,
-                                    "message": "Some service accounts were encrypted with a different machine's key and can no longer be decrypted. They are now without session; reconnect your accounts to keep syncing."
-                                }),
                             );
                         }
                     }
@@ -986,6 +951,12 @@ fn main() {
             });
 
             // ═══════════════════════════════════════════════════════
+            // LYRICS BACKGROUND SWEEP (#761): auto-fetch for new tracks and
+            // retry of expired failed lookups, driven by lyrics_config.
+            // ═══════════════════════════════════════════════════════
+            crate::services::lyrics_sweep::spawn_background_sweep(db_pool_clone.clone());
+
+            // ═══════════════════════════════════════════════════════
             // POST-CRASH OPERATION RECONCILIATION (Sprint 167)
             // Automatically reconciles un-terminated operations from
             // the persistent journal and download_queue.
@@ -1014,6 +985,21 @@ fn main() {
                     Err(e) => tracing::warn!("Failed to list interrupted migration jobs: {}", e),
                 }
             });
+
+            // #738: los jobs que quedaron `running` se cierran ahora, sin
+            // avisos de algo que pasó en otra sesión; desde aquí el barrido
+            // vigila los que sigan vivos, los haya creado quien los haya creado.
+            if let Err(error) = rt.block_on(
+                syncify_tauri_lib::download::jobs::reconcile_running_jobs_at_startup(
+                    &db_pool_clone,
+                ),
+            ) {
+                tracing::warn!(%error, "Could not reconcile running download jobs");
+            }
+            syncify_tauri_lib::download::job_events::spawn_job_sweeper(
+                app.handle().clone(),
+                db_pool_clone.clone(),
+            );
 
             // Start background download worker with supervisor
             let handle = app.handle().clone();
@@ -1229,7 +1215,7 @@ fn main() {
             commands::toggle_album_favorite,
             commands::toggle_artist_favorite,
             commands::push_favorite_to_service,
-            commands::create_download_job,
+            commands::enqueue_downloads,
             commands::estimate_download_job,
             commands::get_download_jobs,
             commands::get_download_job,
@@ -1249,13 +1235,8 @@ fn main() {
             commands::check_track_availability,
             commands::check_tracks_availability,
             // Downloads & Queue Management (Canonical)
-            commands::enqueue_download,
-            commands::enqueue_tracks,
             commands::reconcile_queue,
-            commands::add_to_queue,
-            commands::add_batch_to_queue,
             commands::preflight_download_batch,
-            commands::enqueue_eligible_batch,
             commands::get_queue,
             commands::get_queue_stats,
             commands::audit_download_queue,
@@ -1278,7 +1259,6 @@ fn main() {
             commands::resume_worker,
             commands::pause_worker,
             commands::set_max_concurrent_downloads,
-            commands::queue_downloads,
             commands::get_download_queue,
             commands::get_failed_downloads,
             commands::retry_failed_downloads,
@@ -1299,7 +1279,6 @@ fn main() {
             commands::catalog_album_tracks,
             commands::catalog_artist_albums,
             // P17 (#148): descarga de un resultado de catálogo como job D07.
-            commands::create_catalog_download_job,
             // Tidal
             commands::import_tidal_library,
             // Deezer
@@ -1311,7 +1290,6 @@ fn main() {
             // Services
             commands::get_service_statuses,
             commands::import_service,
-            commands::import_from_url,
             // Python Auth Bridge
             commands::start_auth,
             commands::get_auth_status,
@@ -1326,6 +1304,8 @@ fn main() {
             commands::account_login_active,
             commands::account_login_outcome,
             commands::get_tidal_login_link,
+            commands::open_tidal_login_in_browser,
+            commands::tidal_login_fallback_offered,
             commands::submit_tidal_login_redirect,
             // #449: reautenticar UNA cuenta desde su ficha (mismo webview).
             commands::reauthenticate_account,
@@ -1457,7 +1437,6 @@ fn main() {
             // File export (dialog-resolved text writes)
             commands::write_text_file,
             // Single-Track Direct Pipeline
-            commands::download_tidal_single_track,
 
             // Settings
             commands::get_kv_settings,
@@ -1535,7 +1514,6 @@ fn main() {
             commands::get_effective_download_preferences,
             commands::save_effective_download_preferences,
             commands::update_fallback_action,
-            commands::force_redownload_tracks,
             commands::clear_download_history,
             // Sprint 3: Lyrics Tab + Settings
             commands::get_lyrics_providers,
@@ -1606,6 +1584,8 @@ fn main() {
             // S143B/S159: retroactive track version disambiguation repair
             commands::plan_disambiguation_repair,
             commands::execute_disambiguation_repair,
+            commands::plan_uuid_rename_revert,
+            commands::execute_uuid_rename_revert,
             commands::get_recovery_audit_summary,
             commands::trigger_startup_reconciliation,
             commands::get_concurrency_stats_summary,

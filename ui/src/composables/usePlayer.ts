@@ -1376,6 +1376,12 @@ async function restoreFromPersistence(): Promise<void> {
     repeat.value = isValidRepeat(snap.repeat) ? snap.repeat : 'off';
     volume.value = clampVolume(snap.volume);
     muted.value = !!snap.muted;
+    // Un volumen guardado a 0 deja la app muda sin pista visible (#735):
+    // arranca a 100 % y se persiste; el mute explícito sí se respeta.
+    if (volume.value === 0) {
+        volume.value = 1;
+        persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
+    }
     queue.value = pending.map(mapQueueEntry);
     baseOrder = pending.map(e => e.entry_id);
     history.value = historyRows.map(mapQueueEntry);

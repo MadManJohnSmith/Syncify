@@ -240,7 +240,7 @@
             </span>
 
             <!-- Message -->
-            <span class="text-ink-2 group-hover:text-ink flex-1 break-all leading-relaxed">
+            <span class="select-text text-ink-2 group-hover:text-ink flex-1 break-all leading-relaxed">
               {{ log.message }}
             </span>
 

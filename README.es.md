@@ -222,8 +222,8 @@ Después:
    base de datos SQLite propia de Syncify, dentro de la carpeta de perfil de
    la app. La clave de cifrado vive en el llavero de tu sistema operativo
    cuando hay uno disponible, y si no (Linux sin sesión gráfica, sin Secret
-   Service) cae a un archivo `.crypto_key` con permisos `0600` en esa misma
-   carpeta de perfil: en esos Linux esa es la vía prevista, no un fallo.
+   Service) cae a un archivo `.crypto_key` con permisos `0600` en tu carpeta de
+   configuración, aparte de la base de datos: en esos Linux esa es la vía prevista, no un fallo.
 
 > ¿Compilando desde fuente? Mira
 > [`src-tauri/binaries/README.md`](src-tauri/binaries/README.md) para saber
@@ -245,8 +245,8 @@ de perfil de la app en tu máquina. La clave de cifrado se guarda en el
 llavero de tu sistema operativo cuando hay uno disponible — el Administrador
 de credenciales en Windows, el Secret Service (GNOME Keyring/KWallet) en
 Linux; donde no lo hay (Linux sin sesión gráfica, sin Secret Service), la
-clave cae a un archivo `.crypto_key` con permisos `0600` en esa misma carpeta
-de perfil. Cada login corre en la ventana de login de la app o en tu navegador del sistema y ninguna credencial se escribe
+clave cae a un archivo `.crypto_key` con permisos `0600` en tu carpeta de
+configuración, aparte de la base de datos. Cada login corre en la ventana de login de la app o en tu navegador del sistema y ninguna credencial se escribe
 nunca en un archivo de configuración plano.
 
 **¿Qué calidad puedo esperar?**

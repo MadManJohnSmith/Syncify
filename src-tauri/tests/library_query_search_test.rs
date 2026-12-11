@@ -247,3 +247,33 @@ async fn busqueda_se_combina_con_los_filtros() {
     let counts = query_library_counts(&pool, query).await.unwrap();
     assert_eq!(counts.total, 1);
 }
+
+// ==========================================================================
+// #745: un prefijo encuentra al menos lo mismo que la palabra completa
+// ==========================================================================
+
+#[tokio::test]
+async fn un_prefijo_encuentra_al_menos_lo_mismo_que_la_palabra_completa() {
+    let pool = seed().await;
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (10, 'Nothing Else Matters')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO library_entries (account_id, track_id, added_at, is_liked) \
+         VALUES (1, 10, NULL, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Con el stemmer, «nothing» se indexaba como «noth» y «nothin» no lo hallaba.
+    for word in ["Nothing", "Matters"] {
+        for end in 2..=word.len() {
+            let prefix = &word[..end];
+            assert!(ids(&pool, text(prefix)).await.contains(&10), "{prefix:?}");
+        }
+    }
+    // Todas las palabras son prefijo, no solo la que se está escribiendo.
+    assert_eq!(ids(&pool, text("noth els matt")).await, vec![10]);
+}

@@ -487,3 +487,29 @@ describe('LY09b: persisted version listing and pin', () => {
         expect(rows()).toHaveLength(2);
     });
 });
+
+describe('selección por rango (#747)', () => {
+    it('Shift+clic marca desde la pista abierta hasta la pulsada', async () => {
+        resetMocks();
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                return { tracks: [1, 2, 3].map(id => createTestTrack({ id, title: `Song ${id}` })), total: 3, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        const rows = wrapper.findAll('.lyrics-track-list input[type="checkbox"]').map(box => box.element.parentElement!);
+        const click = async (index: number, init: MouseEventInit = {}) => {
+            rows[index].dispatchEvent(new MouseEvent('click', { bubbles: true, ...init }));
+            await flushPromises();
+        };
+
+        await click(0);
+        await click(2, { shiftKey: true });
+
+        expect(wrapper.text()).toContain('3 tracks selected');
+    });
+});

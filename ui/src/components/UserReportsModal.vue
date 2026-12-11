@@ -191,7 +191,7 @@
               <!-- Validation / submit error -->
               <p v-if="error" data-testid="user-reports-error" role="alert" class="text-sm text-error flex items-start gap-2">
                 <span class="material-symbols-outlined text-[16px] mt-0.5 shrink-0">error</span>
-                <span>{{ error }}</span>
+                <span class="select-text">{{ error }}</span>
               </p>
             </template>
           </div>

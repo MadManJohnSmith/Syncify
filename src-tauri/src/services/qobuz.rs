@@ -298,6 +298,9 @@ pub struct QobuzTrack {
     pub id: i64,
     #[serde(default)]
     pub title: Option<String>,
+    /// Qobuz keeps "Live", "Acoustic", "Remastered"… apart from the title.
+    #[serde(default, deserialize_with = "deserialize_string_or_stringify")]
+    pub version: Option<String>,
     #[serde(default, deserialize_with = "deserialize_duration_secs")]
     pub duration: i64,
     #[serde(default)]
@@ -523,6 +526,8 @@ pub struct QobuzSearchResult {
     pub duration_ms: i64,
     pub bit_depth: Option<i32>,
     pub sample_rate: Option<f64>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Qobuz API client
@@ -1705,7 +1710,7 @@ impl QobuzClient {
             .as_ref()
             .ok_or("Not authenticated - call login() first")?;
 
-        let url = format!("{}/track/search", QOBUZ_API_BASE);
+        let url = format!("{}/track/search", self.base_url);
 
         let response = self
             .client
@@ -1742,6 +1747,7 @@ impl QobuzClient {
             .map(|track| QobuzSearchResult {
                 track_id: track.id.to_string(),
                 title: track.title.clone().unwrap_or_default(),
+                version: track.version.clone(),
                 artist: track
                     .performer
                     .and_then(|p| p.name.clone())

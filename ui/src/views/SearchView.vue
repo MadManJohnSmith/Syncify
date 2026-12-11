@@ -77,7 +77,7 @@
           <div v-else-if="searchError" class="py-10 text-center text-text-secondary" data-testid="search-modal-error">
             <span class="material-symbols-outlined text-5xl mb-4 text-error">cloud_off</span>
             <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Search failed</h3>
-            <p class="mb-4">{{ searchError }}</p>
+            <p class="select-text mb-4">{{ searchError }}</p>
             <button
               v-if="searchQuery"
               @click="performSearch(searchQuery)"
@@ -157,7 +157,7 @@
 
             <p
               v-if="catalogDownloadError"
-              class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+              class="select-text mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
               data-testid="catalog-download-error"
             >{{ catalogDownloadError }}</p>
 
@@ -231,10 +231,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { searchTracks } from '@/api/library'
-import { addToQueue } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { catalogAlbumTracks, catalogArtistAlbums, catalogSearchProviders } from '@/api/catalogSearch'
 import {
-  createCatalogDownloadJob,
   type CatalogDownloadTrack,
 } from '@/api/downloadJobs'
 import { getAccounts } from '@/api/accounts'
@@ -325,15 +324,10 @@ function close() {
 
 async function downloadTrack(track: LibraryTrack) {
   try {
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist_name || undefined,
-      targetAlbum: track.album_name || undefined,
-      targetIsrc: track.isrc || undefined,
-      allowFallback: true,
-    })
-    toast.success('Queued for download', track.title)
+    const res = await enqueueDownloads({ target: 'tracks', trackIds: [track.id], allowFallback: true })
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Not queued', `${track.title}: ${refusal}`)
+    else toast.success('Queued for download', track.title)
   } catch (error: any) {
     const errStr = String(error?.message || error || '')
     if (errStr.includes('SourceIdentityMissing')) {
@@ -665,13 +659,16 @@ async function submitCatalogDownload(
           pref => pref.service_name?.toLowerCase() === provider.provider.toLowerCase(),
         )?.max_quality
       : undefined
-    const created = await createCatalogDownloadJob({
-      serviceId: provider.service_id as number,
-      accountId: provider.account_id ?? undefined,
-      label,
-      qualityPreference: downloadQualityLabelForCaps(globalMaxQuality, serviceCap),
-      allowFallback: true,
-      items,
+    const created = await enqueueDownloads({
+      target: 'catalog',
+      request: {
+        serviceId: provider.service_id as number,
+        accountId: provider.account_id ?? undefined,
+        label,
+        qualityPreference: downloadQualityLabelForCaps(globalMaxQuality, serviceCap),
+        allowFallback: true,
+        items,
+      },
     })
     trackCatalogJob(created.jobId, label)
     toast.success(

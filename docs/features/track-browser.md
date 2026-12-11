@@ -107,10 +107,11 @@ siendo `downloadedCount / trackCount` y es `null` cuando el total es cero (no
 se inventa un porcentaje). Cola, descarga en curso y fallo no cuentan como
 cobertura.
 
-Acciones: encolar usa `add_to_queue` (la cola existente, con su guardrail de
-deduplicación); re-descargar usa `force_redownload_tracks` (limpia las filas
-de cola de esa pista y la vuelve a encolar por `perform_add_to_queue`), no una
-segunda ruta. La fila y el fichero de `downloads` anteriores se conservan
+Acciones: encolar y re-descargar entran por `enqueue_downloads` (único comando
+de la cola, #741; la UI lo llama solo desde `ui/src/api/downloadEnqueue.ts`).
+Encolar pasa por el preflight y su guardrail de deduplicación; re-descargar
+(`target: "redownload"`) limpia las filas de cola de esa pista y la vuelve a
+encolar, no una segunda ruta. La fila y el fichero de `downloads` anteriores se conservan
 hasta que la entrega nueva se promueve: un fallo o cancelación deja la pista
 reproducible en local (#563). Borrar audio elimina el
 Download, sus entradas de cola y el fichero, pero conserva Track, TrackSource,

@@ -437,7 +437,7 @@
               <!-- Mode A: M3U export -->
               <template v-if="downloadResult.mode === 'm3u'">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-gray-700 dark:text-gray-300">
+                  <span class="select-text text-gray-700 dark:text-gray-300">
                     M3U exported · {{ downloadResult.verified }}/{{ downloadResult.total }} tracks verified<template v-if="downloadResult.filePath"> → {{ downloadResult.filePath }}</template>
                   </span>
                   <span class="flex items-center gap-1 shrink-0">
@@ -627,7 +627,7 @@
                 <span class="material-symbols-outlined text-3xl text-error">error</span>
               </div>
               <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">Could not load tracks</h3>
-              <p class="text-gray-500 text-sm mb-4">{{ tracksError }}</p>
+              <p class="select-text text-gray-500 text-sm mb-4">{{ tracksError }}</p>
               <button @click="loadPlaylistTracks" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
                 Try Again
               </button>
@@ -715,7 +715,7 @@
                   Loading more tracks…
                 </div>
                 <div v-else-if="tracksLoadMoreError" class="flex items-center gap-2 min-w-0" data-testid="playlist-tracks-load-more-error">
-                  <span class="truncate">{{ tracksLoadMoreError }}</span>
+                  <span class="select-text truncate">{{ tracksLoadMoreError }}</span>
                   <button @click="loadMorePlaylistTracks" class="shrink-0 px-3 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20">
                     Retry
                   </button>
@@ -991,7 +991,7 @@ import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
 import { playlistsApi, exportPlaylistM3u, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
-import { addToQueue, addBatchToQueue } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import type {
   Playlist,
   LibraryTrack,
@@ -2206,7 +2206,7 @@ async function fetchAllPlaylistTracks(playlistId: number): Promise<LibraryTrack[
 
 /**
  * Mode B "Download missing tracks": locally filters tracks without a current
- * download and queues them via add_batch_to_queue (enqueue_eligible_batch),
+ * download and queues them through enqueueDownloads,
  * with the same priority/quality as manual queueing from Library.
  * The displayed counters come straight from the engine.
  */
@@ -2228,7 +2228,8 @@ async function downloadMissingTracks() {
     }
 
     // Same policy as manual queueing in Library: priority 50, hires, fallback allowed.
-    const res = await addBatchToQueue({
+    const res = await enqueueDownloads({
+      target: 'tracks',
       trackIds: missingIds,
       priority: 50,
       qualityPreference: 'hires',
@@ -2236,12 +2237,12 @@ async function downloadMissingTracks() {
       jobKind: 'playlist',
     })
 
-    const enqueued = res.enqueued ?? res.added
+    const enqueued = res.enqueued
     downloadResult.value = {
       mode: 'queue',
       enqueued,
       deduplicated: res.deduplicated,
-      skipped: res.skipped ?? 0,
+      skipped: res.skipped,
     }
     toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
     showDownloadModal.value = false
@@ -2265,28 +2266,24 @@ function missingReasonLabel(reason: string): string {
 
 async function downloadTrack(track: any) {
   try {
-    // Item 63: a track whose available source is Tidal (and not Qobuz) locks
-    // its source identity to Tidal. The backend only sets the exact Qobuz
-    // source by default (tracks.qobuz_id in perform_add_to_queue), so without
-    // this lock a track with a Tidal source might never download via Tidal.
-    // With the lock the worker processes it through the Tidal pipeline
-    // (orchestrator → TidalDownloader → execute_tidal_single_track_download)
-    // with the same queue, states and progress as a Qobuz download.
+    // Item 63: a track whose available source is Tidal (and not Qobuz) asks
+    // for Tidal, so it downloads through the Tidal pipeline with the same
+    // queue, states and progress as a Qobuz download.
     const availableServices = String(track.available_services || track.services || '')
       .split(',')
       .map(s => s.trim().toLowerCase())
       .filter(Boolean)
     const tidalOnly = availableServices.includes('tidal') && !availableServices.includes('qobuz')
 
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
+    const res = await enqueueDownloads({
+      target: 'tracks',
+      trackIds: [track.id],
       ...(tidalOnly ? { serviceName: 'tidal' } : {}),
       allowFallback: true,
     })
-    toast.success('Queued for download', track.title)
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Not queued', `${track.title}: ${refusal}`)
+    else toast.success('Queued for download', track.title)
   } catch (error: any) {
     const errStr = String(error?.message || error || '')
     if (errStr.includes('SourceIdentityMissing')) {

@@ -153,6 +153,9 @@ pub fn get_tidal_cover_url(cover_id_or_url: &str, width: u32, height: u32) -> St
 pub struct TidalTrack {
     pub id: i64,
     pub title: String,
+    /// "Live", "Acoustic", "Remastered"… when the title does not say it.
+    #[serde(default)]
+    pub version: Option<String>,
     pub duration: i64,
     pub isrc: Option<String>,
     #[serde(rename = "audioQuality")]
@@ -440,6 +443,8 @@ pub struct TidalSearchResult {
     /// Catalogue copy tagged `HIRES_LOSSLESS`.
     #[serde(default)]
     pub hires: bool,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Detailed report for single playlist scoped import (S164)
@@ -2819,6 +2824,7 @@ impl TidalClient {
                 TidalSearchResult {
                     track_id: track.id.to_string(),
                     title: track.title.clone(),
+                    version: track.version.clone(),
                     artist: track.artist.map(|a| a.name).unwrap_or_default(),
                     album: track.album.map(|a| a.title),
                     isrc: track.isrc,

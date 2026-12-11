@@ -4,7 +4,7 @@
     <div v-if="error" class="py-10 text-center text-text-secondary" data-testid="catalog-search-error">
       <span class="material-symbols-outlined text-5xl mb-4 text-error">cloud_off</span>
       <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Catalog search failed</h3>
-      <p class="mb-4">{{ error }}</p>
+      <p class="select-text mb-4">{{ error }}</p>
       <button
         @click="emit('retry')"
         class="px-3 py-1.5 bg-primary text-on-accent rounded-lg text-sm"
@@ -73,7 +73,7 @@
               class="mx-4 mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400"
               data-testid="catalog-section-error"
             >
-              <strong>{{ catalogFailureLabel(sectionError(provider.tracks)!.kind) }}:</strong>
+              <strong class="select-text">{{ catalogFailureLabel(sectionError(provider.tracks)!.kind) }}:</strong>
               {{ sectionError(provider.tracks)!.message }}
             </p>
             <p v-else-if="items(provider.tracks).length === 0" class="px-4 pb-3 text-sm text-text-secondary">
@@ -137,7 +137,7 @@
               class="mx-4 mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400"
               data-testid="catalog-section-error"
             >
-              <strong>{{ catalogFailureLabel(sectionError(provider.albums)!.kind) }}:</strong>
+              <strong class="select-text">{{ catalogFailureLabel(sectionError(provider.albums)!.kind) }}:</strong>
               {{ sectionError(provider.albums)!.message }}
             </p>
             <p v-else-if="items(provider.albums).length === 0" class="px-4 pb-3 text-sm text-text-secondary">
@@ -180,7 +180,7 @@
               class="mx-4 mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400"
               data-testid="catalog-section-error"
             >
-              <strong>{{ catalogFailureLabel(sectionError(provider.artists)!.kind) }}:</strong>
+              <strong class="select-text">{{ catalogFailureLabel(sectionError(provider.artists)!.kind) }}:</strong>
               {{ sectionError(provider.artists)!.message }}
             </p>
             <p v-else-if="items(provider.artists).length === 0" class="px-4 pb-3 text-sm text-text-secondary">

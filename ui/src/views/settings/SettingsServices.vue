@@ -85,8 +85,9 @@
                 >{{ preferredAccountLabel(acct) }}</option>
               </select>
             </div>
-            <!-- Add account button directly for this service (C-09 / Q-01) -->
-            <div class="pt-1 flex items-center gap-2">
+            <!-- #755: «Connect» ya cubre el alta cuando no hay cuenta conectada;
+                 este atajo solo existe para añadir OTRA cuenta a un servicio conectado. -->
+            <div v-if="isServiceConnected(service.name)" class="pt-1 flex items-center gap-2">
               <button
                 type="button"
                 @click="handleConnect(service.name)"
@@ -115,12 +116,10 @@
            :text="formatServiceName(pref.service_name)"
            :index="i+1"
            :total="orderedServicePreferences.length"
-           :autoImport="pref.auto_import_enabled"
            @move-up="movePriorityUp(i)"
            @move-down="movePriorityDown(i)"
            @drag-start="handleDragStart"
            @reorder="handleDragReorder"
-           @toggle-auto-import="toggleAutoImport(pref.service_name)"
          />
        </div>
     </section>
@@ -595,13 +594,6 @@ async function handleDragReorder(toIndex: number) {
   const [moved] = newPreferences.splice(fromIndex, 1)
   newPreferences.splice(toIndex, 0, moved)
   await syncSettings.reorderPriorities(newPreferences.map(p => p.service_name))
-}
-
-async function toggleAutoImport(serviceName: string) {
-  const pref = orderedServicePreferences.value.find(p => p.service_name === serviceName)
-  if (pref) {
-    await handleToggleAutoImport(serviceName, !pref.auto_import_enabled)
-  }
 }
 
 async function handleServiceConnected(serviceName: string, _displayName: string) {

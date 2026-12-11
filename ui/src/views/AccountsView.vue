@@ -252,7 +252,7 @@
               >
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="font-medium truncate text-gray-900 dark:text-white">{{ formatAccountLabel(account) }} <span v-if="accountLabelCollision(service.accounts, account)" class="text-xs text-text-secondary">(account {{ account.id }})</span></div>
+                    <div class="font-medium truncate text-gray-900 dark:text-white"><AccountEmail :text="formatAccountLabel(account)" :account="account" /> <span v-if="accountLabelCollision(service.accounts, account)" class="text-xs text-text-secondary">(account {{ account.id }})</span></div>
                     <div v-if="accountCount(service, account.id)" class="text-xs text-text-secondary" :data-testid="`account-count-${account.id}`">
                       Reported favorites: {{ accountCount(service, account.id)?.reported }} · Imported favorites: {{ accountCount(service, account.id)?.imported }}
                       · {{ accountCount(service, account.id)?.completeness }}<span v-if="accountCount(service, account.id)?.stale"> · stale</span>
@@ -260,7 +260,7 @@
                     </div>
                     <!-- Secondary email, only rendered when it differs from the label's email -->
                     <div v-if="accountRowEmail(account)" class="text-xs text-text-secondary truncate">
-                      {{ accountRowEmail(account) }}
+                      <AccountEmail :text="accountRowEmail(account) ?? ''" :account="account" />
                     </div>
                     <!-- Masked stored-credential state. Only booleans + a kind
                          name from the backend: no password, cookie or token is
@@ -447,8 +447,8 @@
                     :data-testid="`manage-account-row-${account.id}`"
                     :data-active="account.is_active ? 'true' : 'false'"
                   >
-                    <div class="font-medium truncate">{{ formatAccountLabel(account) }}</div>
-                    <div v-if="accountRowEmail(account)" class="text-text-secondary truncate">{{ accountRowEmail(account) }}</div>
+                    <div class="font-medium truncate"><AccountEmail :text="formatAccountLabel(account)" :account="account" /></div>
+                    <div v-if="accountRowEmail(account)" class="text-text-secondary truncate"><AccountEmail :text="accountRowEmail(account) ?? ''" :account="account" /></div>
                     <div v-if="storedCredentialState(account).has_credential" class="flex items-center gap-1 text-text-secondary truncate">
                       <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(account) }}</span>
                       <span class="truncate">{{ describeCredentialState(account) }}</span>
@@ -604,28 +604,36 @@
                 Cancel
               </button>
             </div>
-            <!-- Tidal verifica en el navegador del sistema (enmienda de ADR-0007). -->
+            <!-- #765: Tidal termina solo en su ventana; el navegador es el respaldo. -->
             <p
-              v-if="authLoading === service.id && service.id === 'tidal' && !tidalLoginLink"
+              v-if="authLoading === service.id && service.id === 'tidal' && !tidalFallbackOffered"
               :data-testid="`login-browser-hint-${service.id}`"
               class="mt-2 text-xs text-gray-500 dark:text-gray-400"
             >
-              Continue in your browser: approve the device on the TIDAL page that just opened.
+              Finish signing in on the TIDAL page that just opened. Syncify completes the connection by itself.
             </p>
-            <!-- #546: el login PKCE de Tidal se puede terminar en cualquier navegador -->
+            <!-- #546/#765: pasados 60 s sin avanzar, el login PKCE se termina en cualquier navegador -->
             <div
-              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
+              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalFallbackOffered && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
               class="mt-3 space-y-2 text-xs text-text-secondary"
               data-testid="tidal-login-browser"
             >
               <p>
-                Tidal sign-in opened in your browser. After signing in you land on a page that says
+                The TIDAL window is taking too long. You can keep using it, or finish in your browser:
+                open the sign-in there. After signing in you land on a page that says
                 “Page not found”: that is expected. Copy its address (it starts with
                 <code>https://tidal.com/android/login/auth</code>) and paste it below.
-                If no browser opened, copy this link and open it in any browser (your phone works too).
                 Adding a second Tidal account? Open the link in a private window, or the browser may
                 sign you in as the account it already has.
               </p>
+              <button
+                type="button"
+                @click="openTidalLoginInBrowser"
+                class="px-3 py-1.5 rounded bg-primary text-on-accent"
+                data-testid="tidal-login-open-browser"
+              >
+                Open in my browser
+              </button>
               <div class="flex gap-2">
                 <input
                   :value="tidalLoginLink"
@@ -959,7 +967,7 @@
                   <div class="p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg space-y-3">
                     <div class="flex items-center justify-between">
                       <span class="text-sm text-gray-700 dark:text-gray-300">Connected as:</span>
-                      <span class="text-sm font-medium text-gray-900 dark:text-white">{{ formatAccountUser(selectedService) }}</span>
+                      <span class="text-sm font-medium text-gray-900 dark:text-white"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
                     </div>
 
                     <!-- Accounts list for this service (C-09 / Q-01) -->
@@ -1003,11 +1011,11 @@
                         <template v-else>
                           <div class="flex flex-col truncate mr-2">
                             <span class="font-medium text-gray-900 dark:text-white truncate">
-                              {{ formatAccountLabel(acct) }}
+                              <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
                               <span v-if="acct.is_active" class="ml-1 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
                               <span v-else-if="acct.credentials_invalid" class="ml-1 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">Reauth</span>
                             </span>
-                            <span v-if="accountRowEmail(acct)" class="text-text-secondary truncate">{{ accountRowEmail(acct) }}</span>
+                            <span v-if="accountRowEmail(acct)" class="text-text-secondary truncate"><AccountEmail :text="accountRowEmail(acct) ?? ''" :account="acct" /></span>
                             <!-- Masked stored-credential state: what is on file, never its value. -->
                             <span
                               v-if="storedCredentialState(acct).has_credential"
@@ -1533,11 +1541,13 @@
 </template>
 
 <script setup lang="ts">
+import AccountEmail from '@/components/AccountEmail.vue'
 import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { syncRunsApi } from '@/api/syncRuns'
 import type {
     AccountSyncStatus,
@@ -2098,6 +2108,8 @@ async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boole
 const tidalLoginLink = ref<string | null>(null)
 const tidalRedirectInput = ref('')
 const tidalRedirectError = ref<string | null>(null)
+/** #765: el backend ofrece el navegador del sistema (la ventana no avanzó en 60 s). */
+const tidalFallbackOffered = ref(false)
 /** Dueño del enlace mostrado y generación del intento: una respuesta tardía de
  *  un intento anterior (aunque sea del mismo perfil) no pisa al actual. */
 const tidalLoginLinkOwner = ref<string | null>(null)
@@ -2109,6 +2121,7 @@ function resetTidalLoginPanel() {
   tidalLoginLinkOwner.value = null
   tidalRedirectInput.value = ''
   tidalRedirectError.value = null
+  tidalFallbackOffered.value = false
 }
 
 async function loadTidalLoginLink(profileKey: string) {
@@ -2128,6 +2141,20 @@ async function loadTidalLoginLink(profileKey: string) {
     }
   }
   // Sin enlace (device code con SYNCIFY_TIDAL_DEVICE_LOGIN=1): no hay nada que mostrar.
+}
+
+async function openTidalLoginInBrowser() {
+  const profileKey = activeLoginProfileKey.value
+  if (!profileKey) return
+  const generation = tidalLoginGeneration
+  tidalRedirectError.value = null
+  try {
+    await accountsApi.openTidalLoginInBrowser(profileKey)
+  } catch (e) {
+    if (generation === tidalLoginGeneration) {
+      tidalRedirectError.value = `Could not open the browser: ${safeAuthError(e)}. Copy the link below and open it by hand.`
+    }
+  }
 }
 
 async function copyTidalLoginLink() {
@@ -2211,8 +2238,20 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
       register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
       register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+      listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FALLBACK, event => {
+        if (event?.payload?.profile_key && event.payload.profile_key !== profileKey) return
+        tidalFallbackOffered.value = true
+      }).then(unlisten => {
+        if (settled) unlisten()
+        else loginOutcomeUnlisteners.push(unlisten)
+      }),
     ]).then(async () => {
       if (settled) return
+      if (authLoading.value === 'tidal') {
+        // #765: la oferta del navegador pudo salir antes de que escucháramos.
+        const offered = await accountsApi.isTidalFallbackOffered(profileKey).catch(() => false)
+        if (offered === true) tidalFallbackOffered.value = true
+      }
       const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
       if (settled || alive) return
       // Ya no está vivo y su evento se perdió. #576: el backend guarda el
@@ -2415,7 +2454,7 @@ async function ensureSpotifyApiConfigLoaded(): Promise<SpotifyApiConfig | null> 
 }
 
 function handleSpotifyCredentialsError() {
-  showToast('⚙️ Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.', 'error')
+  showToast('Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.', 'error')
   showSpotifyApiModal.value = true
   spotifyApiCard.value?.openInstructions()
 }
@@ -2906,7 +2945,7 @@ async function handleImportUrl() {
   const rawUrl = importUrl.value.trim()
 
   try {
-    const result = await accountsApi.importFromUrl(rawUrl)
+    const result = await enqueueDownloads({ target: 'url', url: rawUrl })
 
     // Format service name nicely
     const serviceName = result.service.charAt(0).toUpperCase() + result.service.slice(1)
@@ -3010,7 +3049,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       // may carry session/cookie material.
       const safeErr = 'Sync failed — check the service connection'
       globalTasks.completeTask(taskId, false, safeErr)
-      showToast(`❌ ${safeErr}`, 'error')
+      showToast(`${safeErr}`, 'error')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3084,7 +3123,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       const details = summaryParts.length > 0 ? summaryParts.join(', ') : '0 items'
       // Partial results (skipped items) are still a completed sync: they must
       // not surface the connection-failure message reserved for real failures.
-      showToast(skippedCount > 0 ? `⚠️ Synced ${details}` : `Synced ${details}`, skippedCount > 0 ? 'info' : 'success')
+      showToast(skippedCount > 0 ? `Synced ${details}` : `Synced ${details}`, skippedCount > 0 ? 'info' : 'success')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3125,22 +3164,22 @@ async function importFromService(serviceName: string, accountId?: number): Promi
         s.status = 'invalid'
         s.lastAuthError = reportedMsg
       }
-      showToast(`⚠️ ${formattedServiceName} needs reauthentication`, 'error')
+      showToast(`${formattedServiceName} needs reauthentication`, 'error')
     } else if (errorMsg.includes('403') || errorMsg.includes('Forbidden')) {
-      showToast(`🔒 Access denied for ${formattedServiceName} - check your subscription`, 'error')
+      showToast(`Access denied for ${formattedServiceName} - check your subscription`, 'error')
     } else if (errorMsg.includes('network') || errorMsg.includes('fetch')) {
-      showToast(`📡 Network error - check your internet connection`, 'error')
+      showToast(`Network error - check your internet connection`, 'error')
     } else if (errorMsg.includes('timeout')) {
-      showToast(`⏱️ Request timed out - try again later`, 'error')
+      showToast(`Request timed out - try again later`, 'error')
     } else if (errorMsg.includes('Token refresh') || errorMsg.includes('refresh_token') || errorMsg.includes('Missing refresh token')) {
-      showToast(`🔑 ${formattedServiceName} session expired - please reconnect your account`, 'error')
+      showToast(`${formattedServiceName} session expired - please reconnect your account`, 'error')
     } else if (errorMsg.includes('SPOTIFY_CLIENT_ID') || errorMsg.includes('SPOTIFY_CLIENT_SECRET')) {
-      showToast(`⚙️ Missing Spotify API credentials — configure them in the popup`, 'error')
+      showToast(`Missing Spotify API credentials — configure them in the popup`, 'error')
       showSpotifyApiModal.value = true
     } else if (errorMsg.includes('400') || errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient')) {
-      showToast(`🍎 Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
+      showToast(`Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
     } else {
-      showToast(`❌ Sync failed: something went wrong with ${formattedServiceName}`, 'error')
+      showToast(`Sync failed: something went wrong with ${formattedServiceName}`, 'error')
     }
 
     await fetchData()
@@ -3632,7 +3671,7 @@ onMounted(async () => {
       const sName = payload.service.charAt(0).toUpperCase() + payload.service.slice(1)
       // S186: surface the real backend reason instead of always claiming the token expired
       const detail = payload?.message || payload?.error || 'Re-authentication required.'
-      showToast(`⚠️ ${sName}: ${detail}`, 'error')
+      showToast(`${sName}: ${detail}`, 'error')
     }
     await fetchData()
   })

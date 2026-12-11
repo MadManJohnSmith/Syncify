@@ -10,6 +10,7 @@ pub mod catalog_identity_repair;
 pub mod concurrency_manager;
 pub mod deezer;
 pub mod disambiguation_repair;
+pub mod enriched_file_tags;
 pub mod enrichment;
 pub mod flac_cover_sanitizer;
 pub mod flac_picture;
@@ -20,6 +21,7 @@ pub mod lastfm;
 pub mod library_membership;
 pub mod logging;
 pub mod lyrics_negative_cache;
+pub mod lyrics_sweep;
 pub mod lyrics_versions;
 pub mod manifest_writer;
 pub mod mb_dump_import;
@@ -65,6 +67,7 @@ pub mod track_identity;
 pub mod track_identity_review;
 pub mod track_matcher;
 pub mod user_reports;
+pub mod uuid_rename_revert;
 
 pub use apple_music::AppleMusicClient;
 #[allow(unused_imports)]

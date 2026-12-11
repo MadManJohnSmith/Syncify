@@ -17,7 +17,6 @@ import type {
     SessionStatus,
     AuthResult,
     ImportResult,
-    UrlParseResult,
     ImportPreferences,
     ServiceSyncResult,
     ServiceAuthStatus,
@@ -87,6 +86,15 @@ export async function getAccounts(): Promise<Account[]> {
         if (account) account.email = maskEmail(account.email);
     }
     return accounts;
+}
+
+/**
+ * #750: la dirección completa de una cuenta, solo cuando el usuario la pide con
+ * un clic. No se guarda ni se registra.
+ */
+export async function revealAccountEmail(accountId: number): Promise<string | null> {
+    const accounts = asArray<Account>(await invokeCommand<unknown>('get_accounts'));
+    return accounts.find(account => account?.id === accountId)?.email ?? null;
 }
 
 const SUBSCRIPTION_STATUSES: readonly SubscriptionStatus[] = ['unknown', 'active', 'expired']
@@ -467,6 +475,23 @@ export async function getTidalLoginLink(profileKey: string): Promise<string> {
 }
 
 /**
+ * #765: opens the running Tidal PKCE login in the system browser. Offered as a
+ * fallback when the app's own window did not finish within 60 s.
+ */
+export async function openTidalLoginInBrowser(profileKey: string): Promise<void> {
+    return invokeCommand<void>('open_tidal_login_in_browser', { profileKey });
+}
+
+/**
+ * #765: whether the backend already offered the browser fallback for this
+ * attempt. The offer event is not replayed, so the view asks once its listener
+ * is installed.
+ */
+export async function isTidalFallbackOffered(profileKey: string): Promise<boolean> {
+    return invokeCommand<boolean>('tidal_login_fallback_offered', { profileKey });
+}
+
+/**
  * #546: finishes the running Tidal PKCE login with the address the browser
  * landed on (`https://tidal.com/android/login/auth?code=…`).
  */
@@ -604,13 +629,6 @@ export async function importAppleMusicLibrary(): Promise<ImportResult> {
 }
 
 /**
- * Parse a streaming service URL
- */
-export async function importFromUrl(url: string): Promise<UrlParseResult> {
-    return invokeCommand<UrlParseResult>('import_from_url', { url });
-}
-
-/**
  * Perform unified sync for a service with real auth verification and granular preferences
  */
 export async function syncService(
@@ -707,9 +725,15 @@ export async function getServiceAuthStatus(
 }
 
 /** Result of purging accounts with irrecoverable credentials. */
+export interface StaleCredentialAccount {
+    id: number;
+    service: string;
+    label: string;
+}
+
 export interface PurgeStaleCredentialsResult {
     purged_count: number;
-    services: string[];
+    accounts: StaleCredentialAccount[];
 }
 
 /**
@@ -718,11 +742,11 @@ export interface PurgeStaleCredentialsResult {
  */
 export async function purgeStaleCredentials(): Promise<PurgeStaleCredentialsResult> {
     const raw = await invokeCommand<unknown>('purge_stale_credentials');
-    // Rust returns a tuple: (purged_count, Vec<service names>)
+    // Rust returns a tuple: (count, Vec<accounts to reconnect>)
     const arr = Array.isArray(raw) ? raw : [];
     const count = asNumber(arr[0]);
-    const services = Array.isArray(arr[1]) ? (arr[1] as string[]) : [];
-    return { purged_count: count, services };
+    const accounts = Array.isArray(arr[1]) ? (arr[1] as StaleCredentialAccount[]) : [];
+    return { purged_count: count, accounts };
 }
 
 export const accountsApi = {
@@ -731,6 +755,7 @@ export const accountsApi = {
     getServiceStatuses,
     // Accounts
     getAccounts,
+    revealAccountEmail,
     getAccountsSubscriptionValidity,
     getAccountPauses,
     reauthenticateAccount,
@@ -762,6 +787,8 @@ export const accountsApi = {
     isAccountLoginActive,
     getAccountLoginOutcome,
     getTidalLoginLink,
+    openTidalLoginInBrowser,
+    isTidalFallbackOffered,
     submitTidalLoginRedirect,
     getSpotifyApiConfig,
     saveSpotifyApiConfig,
@@ -778,7 +805,6 @@ export const accountsApi = {
     importDeezerLibrary,
     importSoundCloudLibrary,
     importAppleMusicLibrary,
-    importFromUrl,
     // Maintenance
     enrichAlbumMetadata,
     enrichQobuzAlbumMetadata,

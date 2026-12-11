@@ -56,7 +56,7 @@ auditable.
 
 ```json
 {
-  "protocol": "DT-M-audio-identity/v1",
+  "protocol": "DT-M-audio-identity/v2",
   "thresholds": {
     "duration_same_max_s": 0.35,
     "duration_diff_min_s": 0.50,
@@ -153,6 +153,24 @@ implementación **sin cambiar los umbrales ni la versión del protocolo**:
 
 El manifiesto se regenera con `freeze --write` en la misma fecha.
 
+### v2 — alineación sobre el primer núcleo con energía (2026-12-11, #703)
+
+Sigue sin haberse medido ningún par real. `align` refinaba el lag sobre los
+primeros 0,5 s de la ventana de análisis: si el par abría con silencio, ese
+núcleo no tenía energía, ninguna refinación puntuaba y la anulación quedaba en
+`no_overlap` aunque hubiera audio útil justo después. Eso **cambia lo medido**,
+así que el protocolo sube de versión (`DT-M-audio-identity/v2`) y el manifiesto
+se congela de nuevo; los umbrales no cambian.
+
+- `align` busca, dentro de la ventana de energía, el primer núcleo de 0,5 s
+  (paso de 0,1 s) cuyo RMS llega al 50 % del RMS de la ventana y a un suelo
+  de 1e-3 (≈ −60 dBFS), y correlaciona y refina desde ahí. Un par sin ningún
+  núcleo así sigue siendo `no_overlap`: no se elige un lag.
+- Con el núcleo lejos del inicio, `right` se lee desde `núcleo − lag máximo`,
+  de modo que un lag negativo ve el audio previo del otro fichero.
+- Un fichero que empieza con energía mide igual que en v1 (el núcleo es el
+  inicio de la ventana).
+
 ## Aceptación sintética
 
 La regla debe separar estos casos, generados con señales deterministas en
@@ -167,6 +185,7 @@ La regla debe separar estos casos, generados con señales deterministas en
 | Recorte de duración | N | diferencia de duración > 0.5 s |
 | Ruido audible añadido | N | anulación > −8 dB |
 | Huella corta (<40 ítems) | se omite, no 0.0 | `available: false` + `reason` |
+| Mismo contenido con 0,75 s de silencio inicial y desplazado | lag recuperado, anulación medible | `align` arranca en el primer núcleo con energía (v2) |
 
 Los tests propios comprueban además que la salida JSON no contiene rutas ni
 etiquetas, que la medición es determinista y que el manifiesto de freeze

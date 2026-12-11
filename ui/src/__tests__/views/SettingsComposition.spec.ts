@@ -40,4 +40,34 @@ describe('SettingsComposition', () => {
 
     expect(wrapper.get('[data-testid="composition-error"]').text()).toContain('DB locked')
   })
+
+  it('#758: choosing a mode saves it right away, with no extra Save button', async () => {
+    const wrapper = mount(SettingsComposition)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="save-composition-mode"]').exists()).toBe(false)
+    expect(wrapper.findAll('button')).toHaveLength(0)
+
+    await wrapper.get('[data-testid="composition-mode-input-accelerated"]').setValue(true)
+    await flushPromises()
+
+    expect(calls.filter(c => c.cmd === 'set_composition_mode')).toEqual([
+      { cmd: 'set_composition_mode', args: { mode: 'accelerated' } },
+    ])
+    expect(stored).toBe('accelerated')
+    expect(wrapper.find('[data-testid="composition-restart-notice"]').exists()).toBe(true)
+  })
+
+  it('#758: a failed save reports the error and keeps the stored mode', async () => {
+    mockInvoke((cmd) => {
+      if (cmd === 'get_composition_mode') return 'compatible'
+      if (cmd === 'set_composition_mode') throw new Error('disk full')
+      return null
+    })
+    const wrapper = mount(SettingsComposition)
+    await flushPromises()
+    await wrapper.get('[data-testid="composition-mode-input-auto"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="composition-error"]').text()).toContain('disk full')
+    expect(wrapper.get('[data-testid="composition-current-mode"]').text()).toContain('Compatible')
+  })
 })

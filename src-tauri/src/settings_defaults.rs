@@ -22,7 +22,8 @@ use sqlx::Sqlite;
 // Catálogos con defaults por fila (tablas multi-fila)
 // ---------------------------------------------------------------------------
 
-/// Fila de fábrica de `service_preferences` (0007).
+/// Fila de fábrica de `service_preferences` (0007; orden Qobuz, Tidal,
+/// Spotify, Deezer, SoundCloud desde 0139, #756).
 pub struct ServicePreferenceSeed {
     pub service_name: &'static str,
     pub priority: i64,
@@ -30,15 +31,15 @@ pub struct ServicePreferenceSeed {
 
 pub const SERVICE_PREFERENCE_SEEDS: &[ServicePreferenceSeed] = &[
     ServicePreferenceSeed {
-        service_name: "spotify",
+        service_name: "qobuz",
         priority: 1,
     },
     ServicePreferenceSeed {
-        service_name: "qobuz",
+        service_name: "tidal",
         priority: 2,
     },
     ServicePreferenceSeed {
-        service_name: "tidal",
+        service_name: "spotify",
         priority: 3,
     },
     ServicePreferenceSeed {
@@ -57,9 +58,9 @@ pub const SERVICE_PREFERENCE_SEEDS: &[ServicePreferenceSeed] = &[
 /// recién migrada.
 pub const SERVICE_SYNC_SEEDS: &[&str] = &["spotify", "qobuz", "tidal", "deezer", "soundcloud"];
 
-/// Fila de fábrica de `quality_preferences` (0009 + ajustes posteriores; el
-/// valor vigente de soundcloud es el del árbol completo, no el del seed
-/// original de 0009).
+/// Fila de fábrica de `quality_preferences` (0009 + ajustes posteriores). Desde
+/// 0139 (#757) todos los servicios heredan el techo global (`inherit`); el
+/// formato y los fallbacks son los del árbol completo, no los del seed de 0009.
 pub struct QualityPreferenceSeed {
     pub service_name: &'static str,
     pub max_quality: &'static str,
@@ -71,35 +72,35 @@ pub struct QualityPreferenceSeed {
 pub const QUALITY_PREFERENCE_SEEDS: &[QualityPreferenceSeed] = &[
     QualityPreferenceSeed {
         service_name: "spotify",
-        max_quality: "high",
+        max_quality: "inherit",
         preferred_format: "ogg",
         fallback_quality: "medium",
         fallback_format: "ogg",
     },
     QualityPreferenceSeed {
         service_name: "qobuz",
-        max_quality: "hires",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "lossless",
         fallback_format: "flac",
     },
     QualityPreferenceSeed {
         service_name: "tidal",
-        max_quality: "master",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "hifi",
         fallback_format: "flac",
     },
     QualityPreferenceSeed {
         service_name: "deezer",
-        max_quality: "lossless",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "high",
         fallback_format: "mp3",
     },
     QualityPreferenceSeed {
         service_name: "soundcloud",
-        max_quality: "lossy",
+        max_quality: "inherit",
         preferred_format: "mp3",
         fallback_quality: "medium",
         fallback_format: "mp3",
@@ -210,6 +211,8 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_embed_animated_cover",
     "dl_generate_booklet",
     "dl_generate_artist_sidecars",
+    "dl_skip_lrc_when_embedded",
+    "dl_skip_cover_when_embedded",
     "dl_allow_downgrade",
     "dl_analyze_bpm_on_download",
     "preferred_quality",
@@ -304,6 +307,7 @@ impl Default for LyricsConfig {
             auto_fetch_on_import: true,
             retry_failed: true,
             retry_frequency: "weekly".to_string(),
+            tidal_native_enabled: true,
         }
     }
 }
@@ -362,6 +366,8 @@ impl Default for MetadataPreferences {
             write_not_available_streaming: false,
             write_quality_score: false,
             write_lyrics_tags: true,
+            write_enriched_tags_to_downloads: true,
+            write_enriched_tags_to_external: false,
             weight_album: 1,
             weight_isrc: 1,
             weight_mb_id: 1,
@@ -468,8 +474,8 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
         .map_err(err("lyrics_config"))?;
     sqlx::query(
         "INSERT INTO lyrics_config (id, min_sync_level, preferred_language, storage_format,
-         auto_fetch_on_import, retry_failed, retry_frequency, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'))",
+         auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
     )
     .bind(&l.min_sync_level)
     .bind(&l.preferred_language)
@@ -477,6 +483,7 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
     .bind(l.auto_fetch_on_import)
     .bind(l.retry_failed)
     .bind(&l.retry_frequency)
+    .bind(l.tidal_native_enabled)
     .execute(&mut *tx)
     .await
     .map_err(err("lyrics_config"))?;
@@ -505,9 +512,10 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
          overwrite_on_reimport, preserve_custom_tags, multi_value_separator, write_releasetype,
          write_label, write_work_composer, write_musicbrainz_ids, write_download_source,
          write_download_date, write_only_available_on, write_not_available_streaming,
-         write_quality_score, write_lyrics_tags, weight_album, weight_isrc, weight_mb_id,
+         write_quality_score, write_lyrics_tags, write_enriched_tags_to_downloads,
+         write_enriched_tags_to_external, weight_album, weight_isrc, weight_mb_id,
          weight_cover, weight_year, weight_genre)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(m.enable_musicbrainz)
     .bind(m.enable_lastfm)
@@ -525,6 +533,8 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
     .bind(m.write_not_available_streaming)
     .bind(m.write_quality_score)
     .bind(m.write_lyrics_tags)
+    .bind(m.write_enriched_tags_to_downloads)
+    .bind(m.write_enriched_tags_to_external)
     .bind(m.weight_album)
     .bind(m.weight_isrc)
     .bind(m.weight_mb_id)

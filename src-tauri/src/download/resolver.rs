@@ -1298,10 +1298,13 @@ async fn build_candidates(
         FROM track_sources ts
         JOIN services s ON s.id = ts.service_id
         JOIN tracks t ON t.id = ts.track_id
-        WHERE ts.track_id = ?
+        WHERE ts.track_id = ? OR ts.id = ?
         "#,
     )
     .bind(intent.canonical_track_id)
+    // La edición fijada puede ser de otra pista de la misma grabación (#739):
+    // `resolve_locked_track_source_id` es quien lo comprueba.
+    .bind(intent.locked_track_source_id)
     .fetch_all(db)
     .await
     .map_err(|e| ResolutionError::DatabaseError {
@@ -1440,7 +1443,11 @@ async fn build_candidates(
         let mut usable: Vec<CandidateAccount> = ranked
             .into_iter()
             .filter(|account| {
-                !exclusions.excludes_account(row.track_id, row.service_id, account.account_id)
+                !exclusions.excludes_account(
+                    intent.canonical_track_id,
+                    row.service_id,
+                    account.account_id,
+                )
             })
             .take(MAX_ACCOUNTS_PER_DESTINATION)
             .collect();
@@ -1463,7 +1470,7 @@ async fn build_candidates(
             candidate_tier: source.tier,
             identity: CandidateIdentity {
                 track_source_id: row.id,
-                canonical_track_id: row.track_id,
+                canonical_track_id: intent.canonical_track_id,
                 isrc: row.isrc,
             },
             account: Some(primary),
@@ -1582,7 +1589,75 @@ pub async fn resolve_locked_track_source_id(
     .await
     .ok()
     .flatten();
-    row.map(|(id,)| id)
+    if let Some((id,)) = row {
+        return Some(id);
+    }
+
+    // #739: the queue row can name a provider item that another library track
+    // owns (the same recording on another release). It stays that track's
+    // source, and this track may download it.
+    let donor: Option<(i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT ts.id, ts.track_id
+        FROM track_sources ts
+        JOIN services s ON s.id = ts.service_id
+        WHERE LOWER(s.name) = LOWER(?) AND ts.service_track_id = ?
+        LIMIT 1
+        "#,
+    )
+    .bind(svc)
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let (id, owner) = donor?;
+    match same_library_recording(db, canonical_track_id, owner).await {
+        Ok(true) => Some(id),
+        Ok(false) => None,
+        Err(e) => {
+            tracing::warn!(canonical_track_id, owner, error = %e, "Could not compare library tracks");
+            None
+        }
+    }
+}
+
+/// Are two library rows the same recording? Same ISRC, or title, artist and
+/// duration all agreeing (`download::identity`).
+pub(crate) async fn same_library_recording(
+    db: &SqlitePool,
+    track_id: i64,
+    other_track_id: i64,
+) -> Result<bool, sqlx::Error> {
+    const IDENTITY_SQL: &str = r#"
+        SELECT t.title,
+               (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
+                 JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id),
+               t.duration_ms,
+               UPPER(REPLACE(COALESCE(t.isrc, ''), '-', ''))
+        FROM tracks t WHERE t.id = ?
+        "#;
+    let mut rows = Vec::with_capacity(2);
+    for id in [track_id, other_track_id] {
+        let row: Option<(String, Option<String>, Option<i64>, String)> =
+            sqlx::query_as(IDENTITY_SQL)
+                .bind(id)
+                .fetch_optional(db)
+                .await?;
+        let Some((title, artist, duration_ms, isrc)) = row else {
+            return Ok(false);
+        };
+        rows.push((
+            crate::download::identity::IdentityCandidate::new(
+                title,
+                artist.unwrap_or_default(),
+                duration_ms.unwrap_or(0),
+            ),
+            isrc,
+        ));
+    }
+    let same_isrc = !rows[0].1.is_empty() && rows[0].1 == rows[1].1;
+    Ok(same_isrc || crate::download::identity::same_recording_by_metadata(&rows[0].0, &rows[1].0))
 }
 
 /// LA decisión única que comparten preflight y ejecución.

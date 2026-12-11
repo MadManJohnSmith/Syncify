@@ -25,7 +25,7 @@
           
           <!-- Message -->
           <div class="toast-message flex-1 min-w-0">
-            <p class="text-sm font-semibold" :class="toast.type === 'progress' ? 'text-on-accent' : 'text-white'">{{ toast.title }}</p>
+            <p class="select-text text-sm font-semibold" :class="toast.type === 'progress' ? 'text-on-accent' : 'text-white'">{{ toast.title }}</p>
             <p v-if="toast.description" class="text-xs mt-0.5" :class="toast.type === 'progress' ? 'text-on-accent/70' : 'text-white/70'">{{ toast.description }}</p>
 
             <!-- Aggregated counter (NT-02): one popup stands for many events. -->
@@ -124,7 +124,7 @@
             >{{ dialogIcon }}</span>
             <div class="min-w-0 flex-1">
               <p class="text-base font-semibold">{{ activeDialog.title }}</p>
-              <p v-if="activeDialog.message" class="text-sm text-ink-2 mt-1 whitespace-pre-line">
+              <p v-if="activeDialog.message" class="select-text text-sm text-ink-2 mt-1 whitespace-pre-line">
                 {{ activeDialog.message }}
               </p>
             </div>

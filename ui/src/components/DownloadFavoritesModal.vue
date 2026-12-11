@@ -33,7 +33,7 @@
       <!-- Error Banner -->
       <div v-if="error" class="mx-6 mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm flex items-center gap-2">
         <span class="material-symbols-outlined text-[18px]">error</span>
-        <span class="flex-1">{{ error }}</span>
+        <span class="select-text flex-1">{{ error }}</span>
         <button @click="error = null" class="text-red-500 hover:text-red-700">
           <span class="material-symbols-outlined text-[16px]">close</span>
         </button>
@@ -310,11 +310,11 @@
 import { computed, ref, watch } from 'vue'
 import { syncFavorites } from '../api/library'
 import {
-  createDownloadJob,
   estimateDownloadJob,
   type DownloadJobEstimate,
   type DownloadJobRequest,
 } from '../api/downloadJobs'
+import { enqueueDownloads } from '../api/downloadEnqueue'
 import { accountsApi } from '../api/accounts'
 import type { Account } from '../api/types'
 import { useToast } from '../composables/useToast'
@@ -487,7 +487,7 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
 }
 
 function startJob(request: DownloadJobRequest, estimate: DownloadJobEstimate) {
-  const promise = createDownloadJob(request)
+  const promise = enqueueDownloads({ target: 'job', request })
   // The modal closes before the promise resolves; the job continues in the
   // background and the panel picks it up through the job-progress event.
   handleClose()

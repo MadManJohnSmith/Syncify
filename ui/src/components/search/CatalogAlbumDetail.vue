@@ -31,7 +31,7 @@
 
     <div class="flex items-start gap-4 rounded-xl border border-gray-200 dark:border-border-dark p-4">
       <TrackCover :src="album.cover_url" :alt="album.title" size-class="w-24 h-24" />
-      <div class="min-w-0">
+      <div class="select-text min-w-0">
         <h3 class="text-lg font-bold text-gray-900 dark:text-white truncate" data-testid="catalog-album-title">{{ album.title }}</h3>
         <button
           v-if="album.artist"
@@ -58,7 +58,7 @@
       </p>
       <p
         v-else-if="error"
-        class="mx-4 mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+        class="select-text mx-4 mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
         data-testid="catalog-detail-error"
       >{{ error }}</p>
       <p
@@ -66,7 +66,7 @@
         class="mx-4 mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400"
         data-testid="catalog-detail-section-error"
       >
-        <strong>{{ catalogFailureLabel(sectionError.kind) }}:</strong> {{ sectionError.message }}
+        <strong class="select-text">{{ catalogFailureLabel(sectionError.kind) }}:</strong> {{ sectionError.message }}
       </p>
       <p v-else-if="tracks.length === 0" class="px-4 pb-3 text-sm text-text-secondary" data-testid="catalog-detail-empty">
         No tracks for this album were found in the provider.

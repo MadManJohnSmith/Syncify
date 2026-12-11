@@ -955,19 +955,6 @@ pub struct PreflightBatchResponse {
     pub estimated_size_mb: f64,
 }
 
-/// Response returned by safe batch enqueue operations
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BatchEnqueueResult {
-    pub submitted: i64,
-    pub added: i64,
-    pub enqueued: i64,
-    pub deduplicated: i64,
-    pub skipped: i64,
-    pub job_id: i64,
-    pub summary: PreflightSummaryCounts,
-    pub tracks: Vec<TrackPreflightResult>,
-}
-
 /// Detailed information on an excluded track during preflight evaluation
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -996,7 +983,7 @@ pub struct QueueReconciliationSummary {
     pub stale_source: i64,
 }
 
-/// Detailed response from enqueue_tracks
+/// Detailed response of `perform_enqueue_tracks`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnqueueTracksResponse {

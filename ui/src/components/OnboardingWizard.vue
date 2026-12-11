@@ -96,10 +96,10 @@
             <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10">
               <p class="text-sm text-gray-400 mb-3">Your music will be organized like this:</p>
               <div class="font-mono text-sm space-y-1">
-                <p class="text-gray-300">📁 Syncify</p>
-                <p class="text-gray-300 ml-4">└── 📁 Queen</p>
-                <p class="text-gray-300 ml-8">└── 📁 A Night at the Opera</p>
-                <p class="text-gray-400 ml-12">└── 🎵 01 - Bohemian Rhapsody.flac</p>
+                <p class="text-gray-300"><span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Syncify</p>
+                <p class="text-gray-300 ml-4">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Queen</p>
+                <p class="text-gray-300 ml-8">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> A Night at the Opera</p>
+                <p class="text-gray-400 ml-12">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">music_note</span> 01 - Bohemian Rhapsody.flac</p>
               </div>
               <p class="text-xs text-gray-500 mt-4">You can customize this later in Settings</p>
             </div>
@@ -339,7 +339,7 @@
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 5" key="complete" class="wizard-step setup-complete text-center">
             <!-- Celebration -->
-            <div class="text-6xl mb-6 animate-bounce">🎉</div>
+            <div class="mb-6 animate-bounce"><span class="material-symbols-outlined text-[60px] text-primary" aria-hidden="true">celebration</span></div>
             
             <h2 class="text-3xl font-bold text-white mb-2">You're all set!</h2>
             <p class="text-gray-400 mb-10">Syncify is ready to go</p>
@@ -453,6 +453,7 @@
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi } from '@/api/accounts'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
@@ -752,7 +753,7 @@ async function importFromUrlInput() {
   urlImportFailed.value = false
   urlImportStatus.value = null
   try {
-    const res = await accountsApi.importFromUrl(url)
+    const res = await enqueueDownloads({ target: 'url', url })
     urlImportStatus.value = res && res.id
       ? `Parsed ${res.service} ${res.content_type} — find it in Downloads.`
       : 'Import started — find it in Downloads.'

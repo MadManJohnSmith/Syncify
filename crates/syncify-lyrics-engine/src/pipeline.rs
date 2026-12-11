@@ -9,7 +9,8 @@ use syncify_lyrics_domain::{native_candidate_wins, LyricsResolution, ResolutionS
 
 use crate::cache::LYRICS_CACHE;
 use crate::client::{response_sync_level, LyricsClient};
-use crate::config::LyricsEngineConfig;
+use crate::config::{LyricsEngineConfig, LyricsStoragePolicy};
+use crate::native::{fetch_tidal_native_lyrics, TidalNativeAccess};
 use crate::types::LyricsResponse;
 
 /// Generate sidecar `.lrc` file content (only for valid synced lyrics)
@@ -29,6 +30,21 @@ impl LyricsPipelineService {
         Self { client }
     }
 
+    /// Which files the caller may write for the resolved lyric (`storage_format`).
+    pub fn storage_policy(&self) -> LyricsStoragePolicy {
+        self.client.config().storage_policy()
+    }
+
+    /// The sidecar content only leaves the service when the storage format
+    /// asks for a `.lrc` file. The identity cache keeps the unfiltered value.
+    fn apply_storage_policy(
+        &self,
+        (resolution, sidecar): (LyricsResolution, Option<String>),
+    ) -> (LyricsResolution, Option<String>) {
+        let sidecar = sidecar.filter(|_| self.storage_policy().write_sidecar);
+        (resolution, sidecar)
+    }
+
     /// Resolve lyrics and extract optional sidecar LRC content without touching audio files.
     pub async fn resolve_lyrics_and_sidecar(
         &self,
@@ -38,6 +54,39 @@ impl LyricsPipelineService {
         duration_sec: f64,
     ) -> Result<(LyricsResolution, Option<String>), String> {
         self.resolve_generic(artist, title, album, duration_sec)
+            .await
+            .map(|resolved| self.apply_storage_policy(resolved))
+    }
+
+    /// Tidal download pipeline entry point: asks Tidal's own lyrics endpoint
+    /// (unless the user switched it off) and lets the candidate compete with
+    /// the generic engine. A failed or empty request is logged and the generic
+    /// result stands, so enabling the native source can never cost a lyric.
+    pub async fn resolve_lyrics_and_sidecar_with_tidal(
+        &self,
+        access: &TidalNativeAccess,
+        artist: &str,
+        title: &str,
+        album: Option<&str>,
+        duration_sec: f64,
+    ) -> Result<(LyricsResolution, Option<String>), String> {
+        let native = if self.client.config().tidal_native_enabled {
+            let request = fetch_tidal_native_lyrics(&self.client.client, access);
+            match tokio::time::timeout(std::time::Duration::from_secs(10), request).await {
+                Ok(Ok(candidate)) => candidate,
+                Ok(Err(error)) => {
+                    tracing::info!(error = %error, "[LyricsPipeline] Tidal native lyrics unavailable");
+                    None
+                }
+                Err(_) => {
+                    tracing::info!("[LyricsPipeline] Tidal native lyrics request timed out");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.resolve_lyrics_and_sidecar_competing(artist, title, album, duration_sec, native)
             .await
     }
 
@@ -71,7 +120,7 @@ impl LyricsPipelineService {
         } else {
             None
         };
-        Ok((winner, sidecar))
+        Ok(self.apply_storage_policy((winner, sidecar)))
     }
 
     /// Generic cascade with the identity cache. The cache stores this outcome

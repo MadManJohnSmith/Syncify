@@ -17,6 +17,16 @@ use syncify_metadata_domain::FieldValidator;
 
 use crate::services::musicbrainz::{MusicBrainzClient, MusicBrainzRecording, Release};
 
+/// Campos enriquecidos que viven también como etiqueta del fichero (#673).
+const FILE_TAG_FIELDS: &[&str] = &[
+    "musicbrainz_id",
+    "release_year",
+    "record_label",
+    "bpm",
+    "musical_key",
+    "energy",
+];
+
 /// Mode for selecting tracks to enrich
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -396,6 +406,21 @@ impl IncrementalEnrichmentService {
 
             match enrichment_res {
                 Ok(item) => {
+                    // #673: la BD ya tiene los valores nuevos; el fichero los recibe
+                    // aquí (solo huecos, atómico). RevalidateAll además pone al día
+                    // los ficheros cuyo hueco viene de antes del enriquecimiento.
+                    if mode == EnrichmentMode::RevalidateAll
+                        || item
+                            .modified_fields
+                            .iter()
+                            .any(|f| FILE_TAG_FIELDS.contains(&f.as_str()))
+                    {
+                        crate::services::enriched_file_tags::sync_after_enrichment(
+                            db,
+                            candidate.id,
+                        )
+                        .await;
+                    }
                     if !item.modified_fields.is_empty() {
                         summary.modified_tracks += 1;
                     } else if item.status == TrackEnrichmentStatus::SkippedComplete {

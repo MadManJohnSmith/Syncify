@@ -259,7 +259,7 @@ onMounted(() => {
         </p>
       </header>
 
-      <div v-if="error" class="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="duplicates-error">
+      <div v-if="error" class="select-text rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="duplicates-error">
         {{ error }}
       </div>
       <div v-if="notice" class="rounded-lg border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-700" data-testid="duplicates-notice">

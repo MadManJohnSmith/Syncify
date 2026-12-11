@@ -93,6 +93,28 @@ pub fn resolve_tool(name: &str) -> Option<PathBuf> {
         .find(|p| is_executable_file(p))
 }
 
+/// Busca el primer ejecutable `names` en `path_var` y devuelve su ruta
+/// ABSOLUTA, o `None`. Ignora las entradas relativas del PATH (`.`, vacías):
+/// con un nombre pelado, Windows busca primero en el cwd y un PATH con `.`
+/// también lo hace en Unix, de modo que un `python` plantado en la carpeta
+/// desde la que se lanza la app se ejecutaría (#672 B4). Salta también el
+/// redirector `WindowsApps`, que no es un intérprete real.
+pub fn find_program_in_path(names: &[&str], path_var: Option<&OsStr>) -> Option<PathBuf> {
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
+        if !dir.is_absolute() || dir.to_string_lossy().contains("WindowsApps") {
+            continue;
+        }
+        for name in names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// Marker file that identifies the app's Python `scripts/` directory.
 const SCRIPTS_DIR_MARKER: &str = "dependency_manager.py";
 

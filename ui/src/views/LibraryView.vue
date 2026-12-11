@@ -368,36 +368,6 @@
             </button>
           </div>
         </div>
-        
-        <!-- Bulk Actions (L05, #102): selección de ids o de todo el filtro -->
-        <div v-if="selectedCount > 0" class="flex items-center gap-2 relative">
-          <button 
-            @click="showBulkMenu = !showBulkMenu"
-            class="flex items-center gap-2 px-3 py-2 bg-primary text-on-accent rounded-lg text-xs font-semibold shadow-lg shadow-primary/20 hover:bg-primary-hover transition-colors relative"
-          >
-            <span class="material-symbols-outlined text-[16px]">checklist</span>
-            <span>{{ selectAllMatching ? `All ${selectedCount} matching` : `${selectedCount} selected` }}</span>
-            <span class="material-symbols-outlined text-[14px]">expand_more</span>
-          </button>
-          <div v-if="showBulkMenu" class="absolute top-full right-0 mt-1 w-56 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-1">
-            <button @click="openBulkDownload" class="w-full px-3 py-2 text-left text-xs hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-2 text-gray-700 dark:text-gray-300">
-              <span class="material-symbols-outlined text-[16px]">download</span> Add to Downloads
-            </button>
-            <button @click="openBulkFavorite(true)" class="w-full px-3 py-2 text-left text-xs hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-2 text-gray-700 dark:text-gray-300">
-              <span class="material-symbols-outlined text-[16px]">favorite</span> Mark as Favorite
-            </button>
-            <button @click="openBulkFavorite(false)" class="w-full px-3 py-2 text-left text-xs hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-2 text-gray-700 dark:text-gray-300">
-              <span class="material-symbols-outlined text-[16px]">heart_minus</span> Remove from Favorites
-            </button>
-            <hr class="my-1 border-gray-200 dark:border-border-dark">
-            <button v-if="!selectAllMatching" @click="handleBulkRemove" class="w-full px-3 py-2 text-left text-xs hover:bg-error/10 transition-colors flex items-center gap-2 text-error">
-              <span class="material-symbols-outlined text-[16px]">delete</span> Remove from library
-            </button>
-            <p v-else class="px-3 py-2 text-[10px] text-text-secondary leading-snug">
-              Destructive actions are per-track only when selecting all matching tracks.
-            </p>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -423,7 +393,7 @@
         </div>
         <p v-if="mbDumpProgressLine" class="text-xs text-text-secondary">{{ mbDumpProgressLine }}</p>
         <p v-if="mbDumpMessage" :class="['text-xs', mbDumpError ? 'text-error' : 'text-primary']">{{ mbDumpMessage }}</p>
-        <p v-if="!mbDumpMessage && mbDumpState" class="text-xs text-text-secondary">
+        <p v-if="!mbDumpMessage && mbDumpState" class="select-text text-xs text-text-secondary">
           Last import: {{ mbDumpState.status }} · {{ mbDumpState.recording_rows }} recordings · {{ mbDumpState.artist_credit_name_rows }} artist credits · {{ mbDumpState.isrc_rows }} isrcs<template v-if="mbDumpState.error"> · {{ mbDumpState.error }}</template>
         </p>
       </div>
@@ -486,6 +456,10 @@
           <button @click="openBulkFavorite(true)" :disabled="isBulkRunning" class="px-3.5 py-1.5 bg-transparent hover:bg-primary/10 text-primary border border-primary/40 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
             <span class="material-symbols-outlined text-[16px]">favorite</span>
             Favorite
+          </button>
+          <button @click="openBulkFavorite(false)" :disabled="isBulkRunning" class="px-3.5 py-1.5 bg-transparent hover:bg-primary/10 text-primary border border-primary/40 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60" data-testid="library-batch-unfavorite">
+            <span class="material-symbols-outlined text-[16px]">heart_minus</span>
+            Unfavorite
           </button>
           <button
             @click="openBulkMetadataEdit"
@@ -700,7 +674,7 @@
           <div v-if="metadataEditSummary.errors.length" class="space-y-1" data-testid="metadata-edit-summary-errors">
             <p class="text-xs font-semibold text-ink">Block errors</p>
             <ul class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
-              <li v-for="error in metadataEditSummary.errors" :key="`${error.block}-${error.message}`">
+              <li class="select-text" v-for="error in metadataEditSummary.errors" :key="`${error.block}-${error.message}`">
                 Block {{ error.block }}: {{ error.message }} ({{ error.tracks }} tracks)
               </li>
             </ul>
@@ -725,7 +699,7 @@
       <Transition name="fade">
         <div 
           v-if="contextMenu.visible" 
-          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1 overflow-hidden"
+          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
           :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
           @click.stop
         >
@@ -754,7 +728,8 @@
           
           <!-- Download submenu -->
           <div class="menu-item-submenu relative group">
-            <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
+            <!-- #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón. -->
+            <button data-testid="context-download" @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
               <span class="material-symbols-outlined text-[16px]">download</span>
               <span class="flex-1 text-left">Download</span>
               <span class="text-[10px] text-gray-500 mr-1">D</span>
@@ -801,7 +776,7 @@
                 :key="playlist.id" 
                 class="w-full px-4 py-2 text-left text-xs text-gray-200 hover:bg-accent-soft transition-colors"
                 @click="addTrackToPlaylist(playlist.id, contextMenu.track?.id ?? 0)"
-              >📋 {{ playlist.name }}</button>
+              ><span class="material-symbols-outlined text-[14px] align-middle mr-1" aria-hidden="true">queue_music</span>{{ playlist.name }}</button>
               <p v-if="!playlists || playlists.length === 0" class="px-4 py-2 text-xs text-gray-400 italic">No playlists yet</p>
             </div>
           </div>
@@ -930,7 +905,7 @@
         <span class="material-symbols-outlined text-[80px] text-error mb-6">error</span>
         <h3 class="text-2xl font-bold text-ink mb-2">Could not load your library</h3>
         <p class="text-text-secondary mb-2 max-w-md">Your tracks are still there — the app could not read them just now.</p>
-        <p class="text-xs text-text-secondary mb-8 max-w-md break-words">{{ loadError }}</p>
+        <p class="select-text text-xs text-text-secondary mb-8 max-w-md break-words">{{ loadError }}</p>
         <button
           @click="loadLibrary"
           class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2"
@@ -1041,7 +1016,7 @@
                 v-for="(track, index) in visibleTracks"
                 :key="trackRowKey(track)"
                 :data-track-id="track.id"
-                @click="handleTrackClick(track)"
+                @click="handleTrackClick(track, $event)"
                 @dblclick="handleTrackPlay(track)"
                 @contextmenu.prevent="openContextMenu($event, track)"
                 :style="{ height: ROW_HEIGHT + 'px' }"
@@ -1055,7 +1030,7 @@
               >
                 <!-- Checkbox Cell -->
                 <div class="track-cell w-10 flex justify-center shrink-0">
-                  <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="toggleTrackSelection(track.id)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600">
+                  <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="handleCheckboxClick(track.id, $event)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600">
                 </div>
 
                 <!-- Dynamic Cells based on Columns Order -->
@@ -1634,6 +1609,7 @@
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'LibraryView' })
+import { rangeIds } from '@/utils/rangeSelection'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1653,7 +1629,8 @@ import type {
   LibraryMetadataEditFields,
   QuarantineMode,
 } from '@/api/types'
-import { addToQueue, addBatchToQueue, enqueueEligibleBatch, queueApi } from '@/api/queue'
+import { queueApi } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
@@ -1802,7 +1779,6 @@ const groupBy = ref<'none' | 'artist' | 'album' | 'genre' | 'quality'>('none')
 // Dropdowns
 const showGroupDropdown = ref(false)
 const showSortDropdown = ref(false)
-const showBulkMenu = ref(false)
 
 // Keyboard shortcuts modal
 const showShortcutsModal = ref(false)
@@ -2770,8 +2746,28 @@ async function addTrackToPlaylist(playlistId: number, trackId: number) {
 
 // Track selection & downloads. La selección vive en el composable por ids
 // (ADR-0025, decisión 3): el contador se deriva de los ids, no se lleva a mano.
-function handleTrackClick(track: Track) {
-  toggleTrackSelection(track.id);
+// #747: Shift+clic marca desde la última pista marcada; el clic (y Ctrl/Cmd+clic)
+// alterna una sola.
+let selectionAnchorId: number | null = null;
+
+function handleTrackClick(track: Track, event?: MouseEvent) {
+  selectByClick(track.id, event);
+}
+
+function selectByClick(id: number, event?: MouseEvent) {
+  if (event?.shiftKey) {
+    const ids = rangeIds(tracks.value.map(row => row.id), selectionAnchorId, id);
+    ids.filter(rowId => !isTrackSelected(rowId)).forEach(toggleTrackSelection);
+  } else {
+    toggleTrackSelection(id);
+  }
+  selectionAnchorId = id;
+}
+
+// El navegador ya ha volteado la casilla: se repone según la selección.
+function handleCheckboxClick(id: number, event: MouseEvent) {
+  selectByClick(id, event);
+  (event.target as HTMLInputElement).checked = isTrackSelected(id);
 }
 
 const { play, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
@@ -2874,7 +2870,7 @@ async function handleAddToQueue(track: Track) {
 }
 
 /** L14 (#109): re-descargar una pista ya descargada. Reutiliza la única
- * ruta de re-descarga existente (`force_redownload_tracks`: limpia las filas
+ * ruta de re-descarga existente (destino `redownload`: limpia las filas
  * de cola de esa pista y la vuelve a encolar por `perform_add_to_queue`). No
  * es una segunda cola. El Download y el fichero anteriores se conservan
  * hasta que la entrega nueva se promueve (#563). */
@@ -2882,8 +2878,13 @@ async function handleReDownload(track: Track) {
   closeContextMenu()
   try {
     await loadEffectivePrefs()
-    const queued = await queueApi.forceRedownloadTracks([track.id], 50, effectiveMaxQualityLabel())
-    if (queued < 1) {
+    const { jobId } = await enqueueDownloads({
+      target: 'redownload',
+      trackIds: [track.id],
+      priority: 50,
+      qualityPreference: effectiveMaxQualityLabel(),
+    })
+    if (!jobId) {
       toast.error('Could not re-download', `No source could be re-queued for "${track.title}".`)
       return
     }
@@ -2907,30 +2908,35 @@ async function handlePanelDownload(track: Track, alreadyDownloaded: boolean) {
 }
 
 async function handleDownload(track: Track) {
+  await loadEffectivePrefs()
+  await queueTrack(track, {
+    qualityPreference: effectiveMaxQualityLabel(),
+    // TIDAL-QUAL: "best possible quality" means asking for the top tier and
+    // NOT letting Tidal silently hand back AAC in its place. The UI used to
+    // pin allowFallback:true, which inverted the download setting: even with
+    // "skip on downgrade" configured, every Tidal download came back m4a.
+    allowFallback: isDowngradeAllowed(),
+  })
+}
+
+/** Una pista a la cola; lo que no entra dice por qué (#739). */
+async function queueTrack(
+  track: Track,
+  options: { serviceName?: string; qualityPreference: string; allowFallback: boolean },
+) {
+  const from = options.serviceName ? ` from ${options.serviceName}` : ' for download'
   try {
-    await loadEffectivePrefs()
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: effectiveMaxQualityLabel(),
-      // TIDAL-QUAL: "best possible quality" means asking for the top tier and
-      // NOT letting Tidal silently hand back AAC in its place. The UI used to
-      // pin allowFallback:true, which inverted the download setting: even with
-      // "skip on downgrade" configured, every Tidal download came back m4a.
-      allowFallback: isDowngradeAllowed(),
-    });
+    const result = await enqueueDownloads({ target: 'tracks', trackIds: [track.id], ...options })
+    const refusal = enqueueRefusal(result)
+    if (refusal) {
+      toast.error(`"${track.title}" was not queued`, refusal)
+      return
+    }
     track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" for download`);
+    toast.success(`Enqueued "${track.title}"${from}`)
   } catch (error: any) {
     console.error('Failed to queue download:', error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
+    toast.error(`Failed to enqueue: ${String(error?.message || error || '')}`);
   }
 }
 
@@ -2995,18 +3001,15 @@ async function openBulkAction(action: LibraryBatchAction) {
 }
 
 async function openBulkDownload() {
-  showBulkMenu.value = false
   await loadEffectivePrefs()
   await openBulkAction(bulkDownloadAction())
 }
 
 async function openBulkFavorite(favorite: boolean) {
-  showBulkMenu.value = false
   await openBulkAction({ action: 'set_favorite', favorite })
 }
 
 async function openBulkAddToPlaylist() {
-  showBulkMenu.value = false
   if (bulkPlaylistId.value === null) return
   await openBulkAction({ action: 'add_to_playlist', playlistId: bulkPlaylistId.value })
 }
@@ -3045,7 +3048,6 @@ async function confirmBulkAction() {
     }
     bulkDialog.value = null
     clearSelection()
-    showBulkMenu.value = false
     await loadLibrary()
   } catch (error) {
     console.error('Failed to run library action:', error)
@@ -3150,7 +3152,6 @@ function collectMetadataEditFields(): LibraryMetadataEditFields {
 
 function openBulkMetadataEdit(): void {
   if (isBulkRunning.value) return
-  showBulkMenu.value = false
   metadataEditEnabled.value = emptyMetadataEditEnabled()
   metadataEditValues.value = emptyMetadataEditValues()
   metadataEditFields.value = null
@@ -3244,6 +3245,7 @@ function closeMetadataEdit(): void {
 }
 
 function clearSelection() {
+  selectionAnchorId = null;
   selectAllMatching.value = false
   excludedIds.value = []
   selection.clear()
@@ -3274,53 +3276,17 @@ function closeContextMenu() {
 
 // Action Handlers
 async function handleDownloadBestQuality(track: Track) {
-  try {
-    await loadEffectivePrefs()
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: effectiveMaxQualityLabel(),
-      allowFallback: isDowngradeAllowed(),
-    });
-    track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" for download`);
-    closeContextMenu();
-  } catch (error: any) {
-    console.error('Failed to queue download:', error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
-  }
+  closeContextMenu()
+  await handleDownload(track)
 }
 
 async function handleDownloadFromService(track: Track, service: string, tidalQuality?: 'HI_RES_LOSSLESS' | 'LOSSLESS' | 'HIGH') {
-  try {
-    await addToQueue({
-      trackId: track.id,
-      serviceName: service.toLowerCase(),
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
-      allowFallback: false,
-    });
-    track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" from ${service}`);
-    closeContextMenu();
-  } catch (error: any) {
-    console.error(`Failed to queue download from ${service}:`, error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available source for ${service}.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
-  }
+  closeContextMenu()
+  await queueTrack(track, {
+    serviceName: service.toLowerCase(),
+    qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
+    allowFallback: false,
+  })
 }
 
 async function handleToggleFavorite(track: Track) {
@@ -3432,7 +3398,6 @@ async function handleBulkRemove() {
     const removed = await libraryApi.bulkRemoveTracks(ids);
     tracks.value = tracks.value.filter(t => !selection.isSelected(t.id));
     clearSelection();
-    showBulkMenu.value = false;
     await reconcilePlaylistCounts();
     toast.success('Tracks removed', `${removed} tracks removed from library`);
   } catch (error) {
@@ -3476,7 +3441,7 @@ function getServiceIcon(service: string): string {
     'Tidal': 'T',
     'Deezer': 'D',
     'SoundCloud': 'SC',
-    'Apple Music': '♪',
+    'Apple Music': 'AM',
     'Local': 'L',
   };
   return short[canonical] || canonical.charAt(0).toUpperCase() || '?';

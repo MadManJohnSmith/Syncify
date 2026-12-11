@@ -44,20 +44,35 @@
         @click="metadataSettings.settings.preserve_custom_tags = !metadataSettings.settings.preserve_custom_tags; metadataSettings.saveSettings()"
       />
 
+      <BaseToggle
+        title="Write enriched tags to downloaded files"
+        subtitle="After enrichment, update genre, label, MusicBrainz ID, ReplayGain and similar tags in files Syncify downloaded"
+        tooltip="The audio is never touched: Syncify writes the tags to a temporary copy, verifies them and only then replaces the file. Supported for FLAC and M4A."
+        :checked="metadataSettings.settings.write_enriched_tags_to_downloads"
+        @click="metadataSettings.settings.write_enriched_tags_to_downloads = !metadataSettings.settings.write_enriched_tags_to_downloads; metadataSettings.saveSettings()"
+      />
+      <BaseToggle
+        title="Also write enriched tags to external files"
+        subtitle="Files imported from your own library folders (off by default)"
+        tooltip="Applies the same safe write to files Syncify did not download. Leave it off if another tool manages those tags."
+        :checked="metadataSettings.settings.write_enriched_tags_to_external"
+        @click="metadataSettings.settings.write_enriched_tags_to_external = !metadataSettings.settings.write_enriched_tags_to_external; metadataSettings.saveSettings()"
+      />
+
       <div class="max-w-md">
         <div class="flex items-center gap-1.5 mb-2">
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Multi-value separator</label>
           <span
             class="relative group/sep-tip inline-flex items-center"
-            title="Separator for multi-value tags."
           >
             <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-            <span role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+            <span id="multi-value-separator-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
               Separator character used when writing multi-value tags (for example, multiple artists or genres) into audio files.
             </span>
           </span>
         </div>
         <select
+          aria-describedby="multi-value-separator-tip"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
           class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
@@ -479,6 +494,25 @@
       </div>
     </section>
 
+    <!-- #716: files renamed to `NN - Title [<uuid>].ext` by the #712 bug -->
+    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+            <span>Files Renamed With a MusicBrainz ID</span>
+          </h3>
+          <p class="text-xs text-text-secondary">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
+        </div>
+        <button
+          @click="showUuidRenameRevertModal = true"
+          class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shrink-0 shadow-xs"
+        >
+          <span class="material-symbols-outlined text-[16px]">undo</span>
+          Find Renamed Files
+        </button>
+      </div>
+    </section>
+
     <!-- S173: Local BPM & TEMPO Analysis -->
     <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
       <div class="flex items-center justify-between">
@@ -492,6 +526,7 @@
       </div>
 
       <div class="p-4 bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl space-y-4">
+        <AnalyzeBpmOnDownloadToggle />
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <BaseToggle 
             title="Only analyze missing BPM" 
@@ -573,6 +608,9 @@
     <!-- S143B/S159: Track Version Disambiguation Repair Review Modal -->
     <DisambiguationRepairReviewModal v-model="showDisambiguationRepairModal" />
 
+    <!-- #716: restore files renamed with a MusicBrainz ID -->
+    <UuidRenameRevertModal v-model="showUuidRenameRevertModal" />
+
     <!-- S163: Applied Repairs History Modal -->
     <RepairHistoryModal v-model="showRepairHistoryModal" />
   </div>
@@ -585,13 +623,16 @@ import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment
 import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
 import type { EnrichmentMode } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
+import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
 import SliderInput from './SliderInput.vue'
 import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
 import DisambiguationRepairReviewModal from '@/components/DisambiguationRepairReviewModal.vue'
 import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
+import UuidRenameRevertModal from '@/components/UuidRenameRevertModal.vue'
 
 const showTidalRepairModal = ref(false)
 const showDisambiguationRepairModal = ref(false)
+const showUuidRenameRevertModal = ref(false)
 const showRepairHistoryModal = ref(false)
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()

@@ -98,7 +98,7 @@
         <button @click="dismissHint" class="absolute -top-2 -right-2 w-6 h-6 bg-surface text-ink-2 rounded-full shadow flex items-center justify-center hover:bg-elevated">
           <span class="material-symbols-outlined text-[14px]">close</span>
         </button>
-        <p class="text-sm font-medium mb-1">💡 Pro tip</p>
+        <p class="text-sm font-medium mb-1">Pro tip</p>
         <p class="text-xs text-on-accent/80">Press <kbd class="keyboard-key keyboard-key-sm">?</kbd> anytime to see all keyboard shortcuts</p>
         <div class="absolute -bottom-2 right-8 w-4 h-4 bg-accent transform rotate-45"></div>
       </div>

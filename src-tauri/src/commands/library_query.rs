@@ -44,14 +44,15 @@
 //! leen `track_duplicate_clusters` (migración 0131), la MISMA vista que
 //! `/library/duplicates`; la agrupación no se reimplementa aquí.
 //!
-//! Búsqueda de texto (L02, issue #99): FTS5 sobre `library_fts` (migración
-//! 0107: título, artista, álbum, género e ISRC) combinada con los filtros
-//! (no los sustituye). Relevancia `bm25` ponderada — título > artista >
+//! Búsqueda de texto (L02, issue #99): FTS5 sobre `library_fts` (columnas de
+//! 0107: título, artista, álbum, género e ISRC; sin stemmer desde 0142)
+//! combinada con los filtros (no los sustituye). Relevancia `bm25` ponderada — título > artista >
 //! álbum > género > ISRC —; si el texto tiene forma de ISRC (12 caracteres
 //! normalizados sin guiones), las coincidencias exactas por ISRC van
 //! DELANTE de las de relevancia y el ISRC no se busca solo por prefijo.
-//! Los caracteres especiales de FTS se escapan y el último token va en modo
-//! prefijo (escritura incremental). Con texto vacío se usa el orden elegido.
+//! Los caracteres especiales de FTS se escapan y cada token va en modo
+//! prefijo (#745: alargar el texto nunca añade resultados). Con texto vacío se
+//! usa el orden elegido.
 //!
 //! Descargas y calidad (L14, issue #109): la fila resuelve en la MISMA
 //! consulta de página los cinco estados de descarga (`downloaded`, `queued`,
@@ -434,36 +435,31 @@ fn looks_like_isrc(normalized: &str) -> bool {
 /// Consulta MATCH de FTS5 desde el texto del usuario:
 /// - cada token se envuelve entre comillas (los caracteres especiales de
 ///   FTS5 no se interpretan; `"` interna se duplica);
-/// - el último token va en modo prefijo (`"tok"*`) para la escritura
-///   incremental;
+/// - cada token va en modo prefijo (`"tok"*`): cada palabra escrita es el
+///   comienzo de una palabra de la pista (AND entre ellas). El índice no lleva
+///   stemmer (0142), así que un prefijo halla al menos lo que halla la palabra;
 /// - si el texto completo tiene forma de ISRC, es un token EXACTO sin
 ///   prefijo (un ISRC no se busca solo por prefijo);
 /// - los tokens sin ningún alfanumérico se descartan. `None` = texto sin
 ///   tokens de búsqueda: se comporta como texto vacío.
-fn build_fts_match_query(raw: &str) -> Option<String> {
+pub(crate) fn build_fts_match_query(raw: &str) -> Option<String> {
     let normalized = normalize_isrc(raw);
     if looks_like_isrc(&normalized) {
         return Some(format!("\"{normalized}\""));
     }
-    let mut parts: Vec<String> = raw
+    let parts: Vec<String> = raw
         .split_whitespace()
         .filter(|t| t.chars().any(char::is_alphanumeric))
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .map(|t| format!("\"{}\"*", t.replace('"', "\"\"")))
         .collect();
-    if parts.is_empty() {
-        return None;
-    }
-    if let Some(last) = parts.last_mut() {
-        last.push('*');
-    }
-    Some(parts.join(" "))
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Plan de búsqueda derivado del texto: la consulta MATCH ya construida y el
 /// ISRC exacto si el texto tiene forma de ISRC. `None` = sin búsqueda activa
 /// (texto vacío o sin tokens de búsqueda): manda el orden elegido.
 struct SearchPlan {
-    /// Consulta MATCH ya construida (escape + prefijo en el último token).
+    /// Consulta MATCH ya construida (escape + prefijo en cada token).
     fts_query: String,
     /// ISRC normalizado del texto, si tiene forma de ISRC. Con `Some`, los
     /// tracks con ese ISRC exacto van delante de las coincidencias por
@@ -640,7 +636,7 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
 
     // Texto: FTS5 sobre library_fts (título, artista, álbum, género, ISRC).
     // Se COMBINA con los filtros (no sustituye la lista). Los caracteres
-    // especiales de FTS van escapados y el último token en prefijo; un texto
+    // especiales de FTS van escapados y cada token en prefijo; un texto
     // sin tokens de búsqueda se comporta como texto vacío.
     if let Some(plan) = search_plan(query) {
         w.push_binds(

@@ -502,31 +502,14 @@ async fn seed_offline_edges(pool: &SqlitePool) {
     set_cached_animated_cover_bytes(ARTIST, ALBUM, b"offline".to_vec());
 }
 
-// ============================================================
-// Prueba
-// ============================================================
-
-#[tokio::test]
-async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
-    let _ = crypto::init_crypto([42u8; 32]);
-    // Este binario tiene un solo test: las variables de proceso no compiten.
-    // Se limpian para que un entorno de CI no cambie app id/secreto/base.
-    std::env::remove_var("QOBUZ_APP_ID");
-    std::env::remove_var("QOBUZ_APP_SECRET");
-    std::env::remove_var("QOBUZ_USER_TOKEN");
-
-    let pool = migrated_pool().await;
-    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
-    seed_offline_edges(&pool).await;
-
-    let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
-    let flac = build_flac(total_samples);
-    let jpeg = build_jpeg();
-    let mock = spawn_mock(flac, jpeg).await;
-    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
-
-    let output_dir = TempDir::new().expect("output dir");
-    let request = DownloadRequest {
+/// Petición de entrega de la pista simulada, con la política de sidecars dada.
+fn delivery_request(
+    queue_id: i64,
+    track_id: i64,
+    output_dir: &TempDir,
+    artifact_policy: ArtifactPolicy,
+) -> DownloadRequest {
+    DownloadRequest {
         item_id: queue_id.to_string(),
         canonical_track_id: Some(track_id),
         queue_id: Some(queue_id),
@@ -547,19 +530,55 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
         quality: "LOSSLESS".to_string(),
         embed_lyrics: false,
         embed_artwork: true,
-        artifact_policy: ArtifactPolicy {
+        artifact_policy,
+        smart_studio_origin: false,
+        allow_fallback: false,
+        strict_quality: false,
+        resolution_plan: None,
+        ..Default::default()
+    }
+}
+
+// ============================================================
+// Prueba
+// ============================================================
+
+/// Variables de entorno y cachés en memoria son de proceso: los tests de este
+/// binario se serializan con esta cerradura para no pisarse.
+static PROCESS_STATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    // Se limpian para que un entorno de CI no cambie app id/secreto/base.
+    std::env::remove_var("QOBUZ_APP_ID");
+    std::env::remove_var("QOBUZ_APP_SECRET");
+    std::env::remove_var("QOBUZ_USER_TOKEN");
+
+    let pool = migrated_pool().await;
+    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+    seed_offline_edges(&pool).await;
+
+    let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
+    let flac = build_flac(total_samples);
+    let jpeg = build_jpeg();
+    let mock = spawn_mock(flac, jpeg).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+
+    let output_dir = TempDir::new().expect("output dir");
+    let request = delivery_request(
+        queue_id,
+        track_id,
+        &output_dir,
+        ArtifactPolicy {
             lyrics_lrc: false,
             animated_cover: false,
             booklet: false,
             artist_sidecars: false,
             ..Default::default()
         },
-        smart_studio_origin: false,
-        allow_fallback: false,
-        strict_quality: false,
-        resolution_plan: None,
-        ..Default::default()
-    };
+    );
 
     let downloader = QobuzDownloader::new();
     let result = downloader
@@ -661,6 +680,171 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
     assert_eq!(ledger_track_id, track_id);
     assert_eq!(ledger_path, result.file_path);
     assert!(ledger_size > 0, "file_size registrado: {ledger_size}");
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ============================================================
+// #760 — no duplicar en sidecars lo que ya está incrustado en el audio
+// ============================================================
+
+const LRC_TEXT: &str = "[00:00.00]Una linea sincronizada\n[00:00.50]Otra linea\n";
+
+/// Ficheros bajo `root` (sin el staging) cuyo nombre cumple `matches`.
+fn find_files(root: &std::path::Path, matches: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if name != ".staging" {
+                    pending.push(path);
+                }
+            } else if matches(&name) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+struct EmbeddedDelivery {
+    output_dir: TempDir,
+    final_path: PathBuf,
+    pool: SqlitePool,
+    track_id: i64,
+}
+
+/// Una entrega completa de Qobuz con letra sincronizada resuelta (sembrada en
+/// la caché por identidad, sin red) y la política de sidecars indicada.
+async fn deliver_with_synced_lyrics(artifact_policy: ArtifactPolicy) -> EmbeddedDelivery {
+    let pool = migrated_pool().await;
+    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+    seed_offline_edges(&pool).await;
+
+    let resolution = syncify_tauri_lib::download::lyrics::LyricsResolution::new_resolved(
+        "offline-fixture",
+        "fixture",
+        syncify_tauri_lib::download::lyrics::LyricsSyncType::LineSynced,
+        Some(LRC_TEXT.to_string()),
+        None,
+        Vec::new(),
+        false,
+        "fixture",
+    );
+    syncify_tauri_lib::download::lyrics::clear_lyrics_cache();
+    syncify_tauri_lib::download::lyrics::set_cached_lyrics(
+        ARTIST,
+        TITLE,
+        Some(ALBUM),
+        resolution,
+        Some(LRC_TEXT.to_string()),
+    );
+
+    let mock = spawn_mock(
+        build_flac(DURATION_SECS as u64 * SAMPLE_RATE as u64),
+        build_jpeg(),
+    )
+    .await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+
+    let output_dir = TempDir::new().expect("output dir");
+    let request = delivery_request(queue_id, track_id, &output_dir, artifact_policy);
+    let result = QobuzDownloader::new()
+        .download_track(&request, Some(&pool), None)
+        .await
+        .expect("la descarga completa contra el proveedor simulado");
+
+    EmbeddedDelivery {
+        output_dir,
+        final_path: PathBuf::from(&result.file_path),
+        pool,
+        track_id,
+    }
+}
+
+fn embedded_lyrics_and_cover(final_path: &std::path::Path) -> (Option<String>, bool) {
+    let tag = metaflac::Tag::read_from_path(final_path).expect("FLAC releído por metaflac");
+    let lyrics = tag
+        .vorbis_comments()
+        .and_then(|comments| comments.get("LYRICS"))
+        .and_then(|values| values.first().cloned());
+    let cover = tag
+        .pictures()
+        .any(|picture| picture.picture_type == metaflac::block::PictureType::CoverFront);
+    (lyrics, cover)
+}
+
+#[tokio::test]
+async fn qobuz_embedded_lyrics_and_cover_skip_their_sidecars_only_when_asked() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
+        std::env::remove_var(var);
+    }
+    let is_lrc = |name: &str| name.ends_with(".lrc");
+    let is_cover = |name: &str| name == "cover.jpg";
+    let base_policy = ArtifactPolicy {
+        animated_cover: false,
+        booklet: false,
+        artist_sidecars: false,
+        ..Default::default()
+    };
+
+    // Ajustes apagados (por defecto): el comportamiento histórico escribe
+    // el .lrc y cover.jpg aparte, además de incrustarlos.
+    let default_run = deliver_with_synced_lyrics(base_policy).await;
+    let (lyrics, cover) = embedded_lyrics_and_cover(&default_run.final_path);
+    assert!(lyrics.is_some() && cover, "letra y portada incrustadas");
+    assert_eq!(find_files(default_run.output_dir.path(), &is_lrc).len(), 1);
+    assert_eq!(
+        find_files(default_run.output_dir.path(), &is_cover).len(),
+        1
+    );
+
+    // Ajustes activos: con letra y portada realmente incrustadas, ni .lrc ni
+    // cover.jpg aparte; la letra sigue persistida en la BD.
+    let skipping = deliver_with_synced_lyrics(ArtifactPolicy {
+        skip_lrc_when_lyrics_embedded: true,
+        skip_cover_when_embedded: true,
+        ..base_policy
+    })
+    .await;
+    let (lyrics, cover) = embedded_lyrics_and_cover(&skipping.final_path);
+    assert!(lyrics.is_some() && cover, "lo incrustado se conserva");
+    assert!(
+        find_files(skipping.output_dir.path(), &is_lrc).is_empty(),
+        "sin .lrc aparte si la letra va incrustada"
+    );
+    assert!(
+        find_files(skipping.output_dir.path(), &is_cover).is_empty(),
+        "sin cover.jpg aparte si la portada va incrustada"
+    );
+    let persisted: Option<String> =
+        sqlx::query_scalar("SELECT content FROM lyrics WHERE track_id = ? AND format = 'lrc'")
+            .bind(skipping.track_id)
+            .fetch_optional(&skipping.pool)
+            .await
+            .expect("lectura de letras");
+    assert_eq!(
+        persisted.as_deref(),
+        Some(LRC_TEXT),
+        "la letra se persiste en BD aunque no se escriba el .lrc"
+    );
+
+    // Los dos ajustes son independientes: solo el de la letra.
+    let lyrics_only = deliver_with_synced_lyrics(ArtifactPolicy {
+        skip_lrc_when_lyrics_embedded: true,
+        ..base_policy
+    })
+    .await;
+    assert!(find_files(lyrics_only.output_dir.path(), &is_lrc).is_empty());
+    assert_eq!(
+        find_files(lyrics_only.output_dir.path(), &is_cover).len(),
+        1
+    );
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }

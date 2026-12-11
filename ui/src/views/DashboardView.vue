@@ -29,7 +29,7 @@
     <div v-else-if="error" class="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
       <span class="material-symbols-outlined text-4xl text-red-500 mb-3">error</span>
       <h3 class="text-base font-semibold text-ink mb-1">Failed to load dashboard</h3>
-      <p class="text-sm text-gray-400 max-w-md mb-4">{{ error }}</p>
+      <p class="select-text text-sm text-gray-400 max-w-md mb-4">{{ error }}</p>
       <button @click="fetchData" class="px-4 py-1.5 bg-surface-highlight hover:bg-surface-highlight/80 text-ink rounded-lg text-sm">
         Try Again
       </button>
@@ -811,7 +811,7 @@ async function exportReport() {
 === Syncify Dashboard Report ===
 Generated: ${new Date().toLocaleString()}
 
-📊 LIBRARY STATS
+LIBRARY STATS
 Total Tracks: ${stats.value.totalTracks.toLocaleString()}
 Albums: ${stats.value.totalAlbums.toLocaleString()}
 Artists: ${stats.value.totalArtists.toLocaleString()}
@@ -819,13 +819,13 @@ Playlists: ${stats.value.totalPlaylists.toLocaleString()}
 Downloaded: ${stats.value.downloadedTracks.toLocaleString()} (${stats.value.downloadedPercent}%)
 Streaming Only: ${stats.value.streamingTracks.toLocaleString()}
 
-📥 DOWNLOAD QUEUE
+DOWNLOAD QUEUE
 Queued: ${(queueStats.value?.queued ?? 0).toLocaleString()}
 Downloading: ${(queueStats.value?.downloading ?? 0).toLocaleString()}
 Completed: ${(queueStats.value?.completed ?? 0).toLocaleString()}
 Failed: ${(queueStats.value?.failed ?? 0).toLocaleString()}
 
-🔗 CONNECTED SERVICES
+CONNECTED SERVICES
 ${serviceStatuses.value.map(s => `- ${formatServiceName(s.name)}: ${s.connected ? 'Connected' : 'Disconnected'} (${s.library_count.toLocaleString()} tracks)`).join('\n')}
 `.trim()
 

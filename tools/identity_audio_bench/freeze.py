@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from .protocol import PROTOCOL_VERSION
+
 PROTOCOL_REL = "docs/DT-M-protocolo-audio-identidad.md"
 FREEZE_REL = "docs/DT-M-protocolo-audio-identidad.sha256"
 TOOL_REL = "tools/identity_audio_bench"
@@ -57,7 +59,7 @@ def manifest_paths(root: Path) -> list[str]:
 
 def render(root: Path, date: str) -> str:
     lines = [
-        "# DT-M-audio-identity/v1 — hashes congelados antes de medir pares reales.",
+        f"# {PROTOCOL_VERSION} — hashes congelados antes de medir pares reales.",
         f"# Generado por tools/identity_audio_bench/freeze.py el {date}.",
         "# Regenerar solo con una versión nueva del protocolo.",
     ]

@@ -2,7 +2,7 @@
  * AlbumArtistDetail.spec.ts
  * Verifies interactive buttons in AlbumDetailView and ArtistDetailView (TASK-24):
  * - "Play Album" in AlbumDetailView plays the first track and queues the rest
- * - "Download All" in AlbumDetailView still calls add_batch_to_queue
+ * - "Download All" in AlbumDetailView still enqueues the album tracks
  * - "Shuffle Play" in ArtistDetailView triggers shufflePlay -> player.play
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -109,15 +109,15 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
                 },
             ]);
             // Reproducir no es descargar: el botón no debe encolar descargas.
-            expect(invokeCalls.find(c => c.cmd === 'add_batch_to_queue')).toBeUndefined();
+            expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
         });
 
-        it('"Download All" still calls add_batch_to_queue with track IDs', async () => {
+        it('"Download All" enqueues the album track IDs', async () => {
             const invokeCalls: { cmd: string; args: any }[] = [];
             mockInvoke((cmd, args) => {
                 invokeCalls.push({ cmd, args });
                 if (cmd === 'get_album') return mockAlbum;
-                if (cmd === 'add_batch_to_queue') return { added: 2, skipped: 0 };
+                if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
                 return null;
             });
 
@@ -130,12 +130,10 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
             await downloadBtn!.trigger('click');
             await flushPromises();
 
-            const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
+            const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
             expect(batchCall).toBeDefined();
             expect(batchCall?.args).toEqual({
-                trackIds: [201, 202],
-                allowFallback: true,
-                jobKind: 'album',
+                request: { target: 'tracks', trackIds: [201, 202], allowFallback: true, jobKind: 'album' },
             });
         });
     });

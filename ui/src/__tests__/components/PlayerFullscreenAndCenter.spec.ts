@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import FullscreenPlayer from '@/components/player/FullscreenPlayer.vue'
 import { usePlayer } from '@/composables/usePlayer'
+import { invoke } from '@tauri-apps/api/core'
 import { mockInvoke } from '../setup'
 
 beforeAll(() => {
@@ -472,5 +473,76 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 
       wrapper.unmount()
     })
+  })
+})
+
+/**
+ * #735: «figura como reproduciéndose pero no suena nada». `ArrowDown` era un
+ * atajo global de volumen: unas pulsaciones (pensadas para bajar por una lista)
+ * dejan el volumen en 0, persistido, y la barra no decía nada.
+ */
+describe('#735: el mini reproductor avisa de que no hay sonido y lo recupera', () => {
+  const player = usePlayer()
+
+  beforeEach(() => {
+    mockInvoke(() => null)
+    player.stop()
+    player.setMuted(false)
+    player.setVolume(1)
+  })
+
+  async function mountPlaying() {
+    const wrapper = mount(StatusBar)
+    await paint()
+    player.current.value = sampleTrack
+    await paint()
+    return wrapper
+  }
+
+  function lastArgs(cmd: string) {
+    const calls = vi.mocked(invoke).mock.calls.filter(call => call[0] === cmd)
+    return calls[calls.length - 1]?.[1]
+  }
+
+  it('bajar el volumen a 0 con Ctrl+ArrowDown queda a la vista y un clic devuelve el sonido', async () => {
+    const wrapper = await mountPlaying()
+    const control = () => wrapper.get('[data-testid="status-bar-volume"]')
+    expect(control().text()).toContain('100%')
+
+    for (let i = 0; i < 21; i++) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
+    }
+    await paint()
+
+    expect(lastArgs('player_set_volume')).toEqual({ volume: 0 })
+    expect(control().text()).toContain('Muted')
+
+    await control().trigger('click')
+    await paint()
+
+    expect(lastArgs('player_set_volume')).toEqual({ volume: 1 })
+    expect(lastArgs('playback_state_set_volume')).toEqual({ volume: 1, muted: false })
+    expect(control().text()).toContain('100%')
+
+    wrapper.unmount()
+  })
+
+  it('un clic silencia y el siguiente recupera el volumen que había', async () => {
+    const wrapper = await mountPlaying()
+    const control = () => wrapper.get('[data-testid="status-bar-volume"]')
+    player.setVolume(0.4)
+    await paint()
+
+    await control().trigger('click')
+    await paint()
+    expect(lastArgs('player_set_volume')).toEqual({ volume: 0 })
+    expect(control().text()).toContain('Muted')
+
+    await control().trigger('click')
+    await paint()
+    expect(lastArgs('player_set_volume')).toEqual({ volume: 0.4 })
+    expect(control().text()).toContain('40%')
+
+    wrapper.unmount()
   })
 })

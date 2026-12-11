@@ -10,7 +10,7 @@
       <p v-if="readyHint" class="text-xs text-text-secondary mb-6">{{ readyHint }}</p>
 
       <!-- Start failure (backend refused the migration) -->
-      <div v-if="error" data-testid="transfer-error" class="mb-6 mx-auto max-w-md rounded-lg border border-error/30 bg-error/5 p-4 text-sm text-error">
+      <div v-if="error" data-testid="transfer-error" class="select-text mb-6 mx-auto max-w-md rounded-lg border border-error/30 bg-error/5 p-4 text-sm text-error">
         {{ error }}
       </div>
 
@@ -64,7 +64,7 @@
             class="log-entry flex items-start gap-2 py-1"
           >
             <span class="text-gray-500 shrink-0">{{ log.time }}</span>
-            <span :class="log.status === 'ok' ? 'text-green-400' : log.status === 'failed' ? 'text-red-400' : 'text-amber-400'">{{ log.status === 'ok' ? '✓' : log.status === 'failed' ? '✗' : '−' }}</span>
+            <span :class="log.status === 'ok' ? 'text-green-400' : log.status === 'failed' ? 'text-red-400' : 'text-amber-400'"><span class="material-symbols-outlined text-[14px]" :aria-label="log.status">{{ log.status === 'ok' ? 'check' : log.status === 'failed' ? 'close' : 'remove' }}</span></span>
             <span class="text-gray-300">{{ log.message }}</span>
           </div>
         </div>
@@ -104,7 +104,7 @@
       <div class="w-24 h-24 mx-auto rounded-full bg-success/10 flex items-center justify-center mb-6 relative">
         <span class="material-symbols-outlined text-5xl text-success">celebration</span>
       </div>
-      <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Transfer complete! 🎉</h2>
+      <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Transfer complete!</h2>
       <p class="text-text-secondary mb-8">{{ progress.failed > 0 ? 'The migration finished, but some tracks could not be transferred' : 'Your music has been migrated successfully' }}</p>
 
       <!-- Summary (real final counts) -->

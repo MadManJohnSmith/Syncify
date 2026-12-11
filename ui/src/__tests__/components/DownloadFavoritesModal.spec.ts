@@ -48,7 +48,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'estimate_download_job') return estimateFixture(estimate);
-            if (cmd === 'create_download_job') {
+            if (cmd === 'enqueue_downloads') {
                 createCalled = true;
                 // Keep the promise pending; the modal must close anyway.
                 return new Promise(() => {});
@@ -78,12 +78,12 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         expect(confirmation.text()).toContain('Sources');
         expect(confirmation.text()).toContain('Destinations');
         expect(wrapper.emitted('update:modelValue')).toBeUndefined();
-        expect(invokeCalls.some(c => c.cmd === 'create_download_job')).toBe(false);
+        expect(invokeCalls.some(c => c.cmd === 'enqueue_downloads')).toBe(false);
 
         await wrapper.find('[data-testid="job-confirm"]').trigger('click');
         await flushPromises();
 
-        expect(invokeCalls.some(c => c.cmd === 'create_download_job')).toBe(true);
+        expect(invokeCalls.some(c => c.cmd === 'enqueue_downloads')).toBe(true);
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
     });
 
@@ -105,7 +105,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         expect(wrapper.text()).toContain('No tracks match these criteria');
         expect(wrapper.emitted('update:modelValue')).toBeUndefined();
-        expect(invokeCalls.some(c => c.cmd === 'create_download_job')).toBe(false);
+        expect(invokeCalls.some(c => c.cmd === 'enqueue_downloads')).toBe(false);
     });
 
     it('shows the estimate error and stays open when the backend rejects', async () => {

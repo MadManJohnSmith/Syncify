@@ -312,7 +312,7 @@ fn test_sanitize_flac_pictures_remediates_legacy_corrupt_blocks() {
     legacy_pic.mime_type = "image/webp".to_string();
     legacy_pic.width = 0; // Legacy 0x0 bug
     legacy_pic.height = 0;
-    legacy_pic.data = anim_webp.clone(); // kept to probe the transcoder below
+    legacy_pic.data = anim_webp.clone();
     tag.push_block(metaflac::Block::Picture(legacy_pic));
     tag.write_to_path(&flac_path).expect("write legacy FLAC");
 
@@ -327,83 +327,41 @@ fn test_sanitize_flac_pictures_remediates_legacy_corrupt_blocks() {
     let report = sanitize_flac_pictures(&flac_path).expect("sanitize_flac_pictures must succeed");
     assert!(report.modified, "Sanitizer must report modification/repair");
 
-    if report.repaired_blocks > 0 {
-        // Repair path: the legacy block was transcoded, so it must be a valid, bounded
-        // JPEG and nothing may have been lost along the way.
-        assert!(
-            report.dropped_unrepairable_blocks.is_empty(),
-            "A repaired run must not also drop blocks: {:?}",
-            report.dropped_unrepairable_blocks
-        );
-
-        // Verify repaired file has valid dimensions and JPEG mime type
-        let cleaned_tag = Tag::read_from_path(&flac_path).expect("read cleaned FLAC");
-        let cleaned_pics: Vec<_> = cleaned_tag.pictures().collect();
-        assert_eq!(cleaned_pics.len(), 1);
-        let clean = cleaned_pics[0];
-        assert!(clean.width > 0, "Repaired width must be > 0");
-        assert!(clean.height > 0, "Repaired height must be > 0");
-        assert_eq!(clean.mime_type, "image/jpeg");
-        assert!(clean.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
-
-        // Idempotence test
-        let second_run = sanitize_flac_pictures(&flac_path).expect("second sanitize run");
-        assert!(
-            !second_run.modified,
-            "Second run on already compliant file must report no modification"
-        );
-        return;
-    }
-
-    // Nothing was repaired: this runner cannot transcode the legacy payload. That is a
-    // capability gap, not a defect, and the contract here is the one that must hold on
-    // EVERY runner: the block leaves the file and the loss is reported, never silent
-    // (SYNC-AUD-066). Demanding a repair unconditionally is what broke the Ubuntu
-    // runner, whose FFmpeg 6.1.1 fails this webp -> mjpeg conversion.
-    eprintln!(
-        "skipping legacy block repair assertions: this runner cannot transcode the legacy WebP \
-         (CI preflight gate {}, measured conversion failed); asserting the reporting contract",
-        animated_webp_decode_available()
+    // CONTRACT CHANGE (#635, owner decision 2026-12-11): this case used to demand a static
+    // JPEG transcode (or a reported drop on runners that cannot transcode). A CoverFront
+    // that is a valid animated WebP with a 0x0 header is now healed instead: the PICTURE
+    // header takes the VP8X canvas size and the payload stays byte for byte, so the
+    // animation survives and no runner capability (FFmpeg WebP -> mjpeg) is involved.
+    // The other cases of this contract (corrupt WebP, oversized, 0x0 JPEG) are unchanged.
+    assert_eq!(report.repaired_blocks, 1);
+    assert!(
+        report.dropped_unrepairable_blocks.is_empty(),
+        "A healed run must not also drop blocks: {:?}",
+        report.dropped_unrepairable_blocks
     );
 
-    // A drop is only forgivable while the payload is genuinely not transcodable here.
-    if animated_webp_decode_available() && prepare_flac_picture(&anim_webp).is_ok() {
-        panic!(
-            "the payload transcodes on this runner, so it must be repaired, never dropped: {:?}",
-            report.dropped_unrepairable_blocks
-        );
-    }
-
-    assert_eq!(report.repaired_blocks, 0);
-    assert!(
-        report.dropped_cover_art(),
-        "the lost cover art must be visible to the caller: {:?}",
-        report.dropped_unrepairable_blocks
+    let cleaned_tag = Tag::read_from_path(&flac_path).expect("read cleaned FLAC");
+    let cleaned_pics: Vec<_> = cleaned_tag.pictures().collect();
+    assert_eq!(cleaned_pics.len(), 1);
+    let clean = cleaned_pics[0];
+    assert_eq!(clean.picture_type, PictureType::CoverFront);
+    assert_eq!(clean.mime_type, "image/webp");
+    assert_eq!(
+        (clean.width, clean.height),
+        (32, 32),
+        "the header must carry the VP8X canvas of the fixture"
     );
     assert_eq!(
-        report.dropped_unrepairable_blocks.len(),
-        1,
-        "exactly the injected block must be reported: {:?}",
-        report.dropped_unrepairable_blocks
-    );
-    assert!(
-        report.dropped_unrepairable_blocks[0].contains("CoverFront"),
-        "the report must identify the lost block: {:?}",
-        report.dropped_unrepairable_blocks
+        clean.data, anim_webp,
+        "the animated payload must be preserved intact"
     );
 
-    // The block is gone from the file even though it could not be replaced.
-    let after = Tag::read_from_path(&flac_path).expect("read FLAC after sanitize");
-    assert_eq!(
-        after.pictures().count(),
-        0,
-        "the unrepairable block must not stay embedded"
-    );
-
-    // And the loss does not repeat on a second pass.
+    // Idempotence test
     let second_run = sanitize_flac_pictures(&flac_path).expect("second sanitize run");
-    assert!(!second_run.modified);
-    assert!(second_run.dropped_unrepairable_blocks.is_empty());
+    assert!(
+        !second_run.modified,
+        "Second run on already compliant file must report no modification"
+    );
 }
 
 /// SYNC-AUD-066: an irreparable PICTURE block is removed from the file, and that

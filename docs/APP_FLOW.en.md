@@ -65,7 +65,8 @@ On the Rust side, the legacy path (`src-tauri/src/commands/auth.rs`):
 3. Rust normalizes identity: `display_name`, `email`, `user_id`.
 4. Credentials are encrypted with **AES-256-GCM** (`src-tauri/src/crypto.rs`).
 5. The key lives in the **OS keyring**; if unavailable, a `.crypto_key` file
-   with `0600` permissions in the app profile directory is used.
+   with `0600` permissions in the user config directory (apart from the
+   database folder) is used.
 6. It UPSERTs into `accounts`: the library of other accounts for the same
    service is preserved, this one is marked as the only active account, and the
    encrypted `credentials_json` is stored.
@@ -73,7 +74,7 @@ On the Rust side, the legacy path (`src-tauri/src/commands/auth.rs`):
 | Service | Login mechanism (`start_account_login`) | Credentials stored |
 |---|---|---|
 | **Qobuz** | In-app webview; captures the auth token from XHR/JS | `user_auth_token`, `username`, `password` |
-| **Tidal** | OAuth PKCE (`TidalPkce`); verification URL opens in the system browser (device code only with `SYNCIFY_TIDAL_DEVICE_LOGIN=1`) | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
+| **Tidal** | OAuth PKCE (`TidalPkce`); the app's own window captures the redirect and, if it does not advance within 60 s, Accounts offers the system browser with the paste-the-address fallback (device code only with `SYNCIFY_TIDAL_DEVICE_LOGIN=1`) | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
 | **Spotify** | OAuth PKCE inside the Tauri webview (`PkceOAuth`) | tokens and expiry |
 | **Deezer** | In-app webview; captures the `arl` cookie | `arl` (also used as `access_token`) |
 | **SoundCloud** | In-app webview; captures the OAuth token via JS | `oauth_token`, `access_token`, profile |
@@ -86,9 +87,9 @@ OAuth, Apple Music MUT; Spotify uses `spotify_auth_webview`).
 ### 1.3 What happens at startup and before using an account
 
 - At startup, `main.rs` tries to decrypt every credential. If the keyring key
-  changed or is unavailable, it marks the account as `credentials_invalid` and
-  emits `stale_credentials_purged`; if the key becomes usable again, it
-  recovers the account.
+  changed or is unavailable, it marks the account as `credentials_invalid`; if
+  the key becomes usable again, it recovers the account. Once mounted, the UI
+  calls `purge_stale_credentials` and names each account to reconnect.
 - Before importing or downloading, the active account is resolved and the token
   is refreshed when needed (Spotify, Tidal, Qobuz auto-login).
 - If the provider rejects the session, `auth-session-expired`/
@@ -181,11 +182,12 @@ remove duplicates and renumber.
 
 ### 3.1 Enqueueing
 
-From Library, Search, Album, Artist or Playlist, the UI calls:
-
-- `add_to_queue` for one track,
-- `enqueue_tracks` (in `src-tauri/src/commands/library.rs`) for a multi-selection,
-- `add_batch_to_queue`/`enqueue_eligible_batch` for batches.
+From Library, Favorites, Search, Album, Artist, Playlist, the command palette
+and the URL import, the UI calls one command, `enqueue_downloads`
+(`src-tauri/src/commands/enqueue.rs`), through one wrapper,
+`enqueueDownloads` in `ui/src/api/downloadEnqueue.ts`. Its `target` picks the
+input: `tracks`, `redownload`, `selection` (a library filter), `job`
+(favorites), `catalog` (provider search hits) or `url`.
 
 The backend (`src-tauri/src/commands/queue.rs`):
 

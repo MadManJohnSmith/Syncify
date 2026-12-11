@@ -18,14 +18,17 @@ pub mod types;
 
 pub use cache::{clear_lyrics_cache, set_cached_lyrics};
 pub use client::{is_valid_lyrics, LyricsClient};
-pub use config::{LyricsEngineConfig, LyricsSourceSetting, LYRICS_SOURCE_IDS};
+pub use config::{LyricsEngineConfig, LyricsSourceSetting, LyricsStoragePolicy, LYRICS_SOURCE_IDS};
 pub use failures::{
     classify_failure_message, classify_source_error, redact_failure_detail, LyricsCascadeReport,
     LyricsFailureKind, LyricsResolutionReport, LyricsSourceFailure,
 };
 pub use flac::validate_and_embed_flac_lyrics;
 pub use hooks::{EngineHooks, NoopHooks};
-pub use native::{parse_tidal_native_payload, TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE};
+pub use native::{
+    fetch_tidal_native_lyrics, parse_tidal_native_payload, TidalNativeAccess, TIDAL_API_BASE,
+    TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE,
+};
 pub use pipeline::{compete_with_native, generate_sidecar_lrc, LyricsPipelineService};
 pub use probe::{
     lyrics_source_probe_spec, resolve_probe_credential, LyricsProbeEndpoints, LyricsSourceProbe,

@@ -26,8 +26,8 @@ pub const SIZE_LOSSLESS_MB: i64 = 35;
 pub const SIZE_HIGH_MB: i64 = 10;
 pub const SIZE_LOSSY_MB: i64 = 5;
 
-/// Kinds válidos de `download_jobs`. `url` se crea desde `import_from_url`,
-/// no desde `create_download_job`.
+/// Kinds válidos de `download_jobs`. `url` se crea desde `enqueue_downloads` (`target: "url"`),
+/// no desde el `target: "job"`.
 pub const JOB_KINDS: [&str; 7] = [
     "favorites",
     "album",
@@ -265,7 +265,7 @@ fn validate_request(req: &DownloadJobRequest) -> Result<Option<String>, JobError
         "single" if req.filter.track_id.is_none() => Err(JobError::Invalid(
             "track_id is required for kind=single".into(),
         )),
-        // `url` se crea desde `import_from_url`; no resuelve candidatos aquí.
+        // `url` se crea desde `enqueue_downloads` (`url`); no resuelve candidatos aquí.
         "url" => Ok(quality),
         _ => Ok(quality),
     }
@@ -926,8 +926,13 @@ impl JobQueueCounts {
 }
 
 async fn queue_counts(db: &SqlitePool, job_id: i64) -> Result<JobQueueCounts, JobError> {
+    // #738: una fila cerrada como `no_provider` es una omisión, ya sumada en
+    // `skipped_count`; contarla además como cancelada dejaba «Cancelled» un job
+    // que nadie canceló.
     let rows = sqlx::query(
-        "SELECT status, COUNT(*) AS c FROM download_queue WHERE job_id = ? GROUP BY status",
+        "SELECT status, COUNT(*) AS c FROM download_queue \
+         WHERE job_id = ? AND NOT (status = 'cancelled' AND failure_class IS 'no_provider') \
+         GROUP BY status",
     )
     .bind(job_id)
     .fetch_all(db)
@@ -1011,7 +1016,8 @@ pub async fn refresh_job_status(
              THEN CURRENT_TIMESTAMP \
            WHEN ? = 'running' THEN NULL \
            ELSE completed_at END \
-         WHERE id = ?",
+         WHERE id = ? \
+           AND (status IS NOT ? OR completed_count IS NOT ? OR failed_count IS NOT ?)",
     )
     .bind(&status)
     .bind(counts.completed)
@@ -1019,10 +1025,39 @@ pub async fn refresh_job_status(
     .bind(&status)
     .bind(&status)
     .bind(job_id)
+    .bind(&status)
+    .bind(counts.completed)
+    .bind(counts.failed)
     .execute(db)
     .await?;
 
     find_job(db, job_id).await
+}
+
+/// Ids de los jobs que siguen `running`.
+pub async fn running_job_ids(db: &SqlitePool) -> Result<Vec<i64>, JobError> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM download_jobs WHERE status = 'running' ORDER BY id")
+            .fetch_all(db)
+            .await?,
+    )
+}
+
+/// #738: cierra al arrancar los jobs que un proceso anterior dejó `running`.
+/// Aquí no hay ningún encolado en vuelo, así que un job sin filas y sin
+/// recuento nunca llegó a encolar nada; el resto se deriva de la cola.
+pub async fn reconcile_running_jobs_at_startup(db: &SqlitePool) -> Result<(), JobError> {
+    for job_id in running_job_ids(db).await? {
+        let Some(job) = find_job(db, job_id).await? else {
+            continue;
+        };
+        if job.requested_count == 0 && queue_counts(db, job_id).await?.total_rows() == 0 {
+            mark_job_failed(db, job_id, "Interrupted before any track was queued").await?;
+        } else {
+            refresh_job_status(db, job_id, Some(true)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Snapshot del payload del evento de job. Lee la cola directamente para que

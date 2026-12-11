@@ -210,6 +210,23 @@ describe('usePlayer — persistencia en el backend y restauración (#131)', () =
         expect(player.history.value.map(e => e.trackId)).toEqual([1]);
     });
 
+    it('un volumen guardado a 0 arranca a 100 % y se persiste (#735)', async () => {
+        backend();
+        const player = (await freshPlayer()).usePlayer();
+        mockInvoke().mockImplementation((cmd: string) => {
+            if (cmd === 'playback_queue_get') {
+                return Promise.resolve(snapshot({ volume: 0, muted: false }));
+            }
+            return Promise.resolve(undefined);
+        });
+
+        await player.restoreFromPersistence();
+        await flushPromises();
+
+        expect(player.volume.value).toBe(1);
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_state_set_volume', { volume: 1, muted: false });
+    });
+
     it('restaura una efímera por entry_id sin consultar la biblioteca', async () => {
         backend({
             playback_queue_get: () => Promise.resolve(snapshot({

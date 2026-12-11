@@ -1143,7 +1143,13 @@ mod tests {
         data.extend_from_slice(&[0x0F, 0x00, 0x00]);
         data.extend_from_slice(b"ANMF");
         data.extend_from_slice(&(payload_len as u32).to_le_bytes());
-        data.resize(data.len() + payload_len, 0u8);
+        // Frame header of 16 bytes + a VP8L sub-chunk that fills the rest (>= 24 bytes).
+        let mut frame = vec![0u8; payload_len];
+        if payload_len >= 24 {
+            frame[16..20].copy_from_slice(b"VP8L");
+            frame[20..24].copy_from_slice(&((payload_len - 24) as u32).to_le_bytes());
+        }
+        data.extend_from_slice(&frame);
         data
     }
 

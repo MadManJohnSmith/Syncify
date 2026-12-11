@@ -230,6 +230,8 @@ export interface MetadataPreferences {
     write_not_available_streaming: boolean;
     write_quality_score: boolean;
     write_lyrics_tags: boolean;
+    write_enriched_tags_to_downloads: boolean;
+    write_enriched_tags_to_external: boolean;
     weight_album: number;
     weight_isrc: number;
     weight_mb_id: number;

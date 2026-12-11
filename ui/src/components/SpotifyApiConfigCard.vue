@@ -42,7 +42,7 @@
       class="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm flex items-start gap-2"
     >
       <span class="material-symbols-outlined text-[18px] mt-0.5">error</span>
-      <span class="flex-1">{{ error }}</span>
+      <span class="select-text flex-1">{{ error }}</span>
       <button
         type="button"
         aria-label="Dismiss error"
@@ -237,7 +237,7 @@
         </li>
         <li class="pl-9 pt-1">
           <p class="text-xs text-text-secondary leading-relaxed">
-            🔒 The Client Secret is stored <strong>encrypted</strong> in the app's local database
+            The Client Secret is stored <strong>encrypted</strong> in the app's local database
             and is never shown in full again (only its last 4 characters).
           </p>
         </li>

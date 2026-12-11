@@ -292,7 +292,7 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         mockInvoke((cmd, args) => {
             calls.push({ cmd, args });
             if (cmd === 'get_accounts') return [];
-            if (cmd === 'create_catalog_download_job') {
+            if (cmd === 'enqueue_downloads') {
                 return { jobId: 61, accountId: 7, requested: 1, skipped: 0 };
             }
             return null;
@@ -301,8 +301,9 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         first('catalog-download-track')!.click();
         await flushPromises();
 
-        const jobCall = calls.find(call => call.cmd === 'create_catalog_download_job');
-        expect(jobCall?.args).toEqual({
+        const jobCall = calls.find(call => call.cmd === 'enqueue_downloads');
+        expect(jobCall?.args?.request).toEqual({
+            target: 'catalog',
             request: {
                 serviceId: 2,
                 accountId: 7,
@@ -343,7 +344,7 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
                     { service_name: 'tidal', max_quality: 'master' },
                 ];
             }
-            if (cmd === 'create_catalog_download_job') {
+            if (cmd === 'enqueue_downloads') {
                 return { jobId: 64, accountId: 7, requested: 1, skipped: 0 };
             }
             return null;
@@ -352,8 +353,9 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         first('catalog-download-track')!.click();
         await flushPromises();
 
-        const jobCall = calls.find(call => call.cmd === 'create_catalog_download_job');
-        expect(jobCall?.args).toMatchObject({
+        const jobCall = calls.find(call => call.cmd === 'enqueue_downloads');
+        expect(jobCall?.args?.request).toMatchObject({
+            target: 'catalog',
             request: {
                 serviceId: 2,
                 qualityPreference: 'lossless',

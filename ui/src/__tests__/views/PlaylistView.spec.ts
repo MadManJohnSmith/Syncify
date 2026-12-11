@@ -4,7 +4,7 @@
  *
  * S201: the «Descargar playlist» action opens a two-mode dialog:
  *  - Modo A «Solo las que ya tengo»: save-dialog + export_playlist_m3u (stat real, sin red)
- *  - Modo B «Descargar las pistas faltantes»: add_batch_to_queue solo con ids sin descarga vigente
+ *  - Modo B «Descargar las pistas faltantes»: enqueue_downloads solo con ids sin descarga vigente
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -51,7 +51,7 @@ describe('PlaylistView', () => {
         await flushPromises();
     }
 
-    it('Modo B queues only non-downloaded tracks via add_batch_to_queue with Library defaults', async () => {
+    it('Modo B queues only non-downloaded tracks through enqueue_downloads with Library defaults', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
@@ -63,8 +63,8 @@ describe('PlaylistView', () => {
                     { id: 303, title: 'T3', duration_ms: 3000, download_status: 'queued' }
                 ]);
             }
-            if (cmd === 'add_batch_to_queue') {
-                return { submitted: 2, added: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
+            if (cmd === 'enqueue_downloads') {
+                return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
             }
             return null;
         });
@@ -83,14 +83,17 @@ describe('PlaylistView', () => {
         modeB!.click();
         await flushPromises();
 
-        const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
+        const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall).toBeDefined();
         expect(batchCall?.args).toEqual({
-            trackIds: [302, 303],
-            priority: 50,
-            qualityPreference: 'hires',
-            allowFallback: true,
-            jobKind: 'playlist',
+            request: {
+                target: 'tracks',
+                trackIds: [302, 303],
+                priority: 50,
+                qualityPreference: 'hires',
+                allowFallback: true,
+                jobKind: 'playlist',
+            },
         });
 
         // Banner shows the engine summary as-is
@@ -137,7 +140,7 @@ describe('PlaylistView', () => {
         const exportCall = invokeCalls.find(c => c.cmd === 'export_playlist_m3u');
         expect(exportCall).toBeDefined();
         expect(exportCall?.args).toEqual({ playlistId: 1, filePath: '/Users/tardis/Music/Chill Vibes.m3u' });
-        expect(invokeCalls.find(c => c.cmd === 'add_batch_to_queue')).toBeUndefined();
+        expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
         expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks' && c.args.limit === 100)).toHaveLength(1);
         expect(invokeCalls.filter(c => c.cmd === 'get_local_playlist_tracks' && c.args.limit === 4)).toHaveLength(1);
 

@@ -320,7 +320,7 @@ onMounted(async () => {
 
     <div v-if="error" class="px-8 py-6" data-testid="artists-error">
       <p class="text-sm font-medium text-error">Could not load artists</p>
-      <p class="text-xs text-text-secondary mt-1">{{ error }}</p>
+      <p class="select-text text-xs text-text-secondary mt-1">{{ error }}</p>
       <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
         Try again
       </button>

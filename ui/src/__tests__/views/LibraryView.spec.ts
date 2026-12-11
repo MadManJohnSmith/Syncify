@@ -81,10 +81,8 @@ describe('LibraryView', () => {
                 // and stops allowing a silent downgrade, so a Tidal answer of AAC
                 // fails loudly instead of being written as m4a.
                 expect(args).toEqual({
-                    trackId: 101,
-                    targetTitle: 'Audited Track',
-                    targetArtist: 'Audited Artist',
-                    targetAlbum: 'Audited Album',
+                    target: 'tracks',
+                    trackIds: [101],
                     qualityPreference: 'hires',
                     allowFallback: false,
                 });
@@ -116,7 +114,7 @@ describe('LibraryView', () => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'query_library') return { tracks: [track], total: 1, offset: 0, limit: 50, has_more: false };
             if (cmd === 'get_effective_download_preferences') return preferences;
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -129,9 +127,10 @@ describe('LibraryView', () => {
         await downloadBtn.trigger('click');
         await flushPromises();
 
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
+        const addCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(addCall).toBeDefined();
-        verify(addCall?.args);
+        expect(addCall?.args.request.target).toBe('tracks');
+        verify(addCall?.args.request);
         wrapper.unmount();
     });
 });
@@ -169,7 +168,7 @@ describe('LibraryView context menu playback & shortcuts (FE-9)', () => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'query_library') return { tracks: mockTracks, total: 1, offset: 0, limit: 50, has_more: false };
             if (cmd === 'player_load_track') return { seq: 1, duration_sec: 180, stream: null };
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -411,7 +410,8 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
                     omissions: [],
                 };
             }
-            if (cmd === 'run_library_action') {
+            // #741: la descarga por lotes entra por el comando único de la cola.
+            if (cmd === 'enqueue_downloads') {
                 runCalls += 1;
                 return new Promise((res) => { resolveRun = res; });
             }
@@ -586,5 +586,53 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
         });
         expect(wrapper.get('[data-testid="metadata-edit-preview-count"]').text()).toContain('1 of 1');
         wrapper.unmount();
+    });
+});
+
+describe('LibraryView selección (#746, #747)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    async function mountWithRows() {
+        const tracks = [1, 2, 3, 4].map(id => createTestTrack({ id, title: `Track ${id}` }));
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') return { tracks, total: 4, offset: 0, limit: 100, has_more: false };
+            return null;
+        });
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        return wrapper;
+    }
+
+    const checked = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.findAll('.track-row input[type="checkbox"]').map(box => (box.element as HTMLInputElement).checked);
+
+    it('Shift+clic marca el rango y Ctrl+clic alterna una sola', async () => {
+        const wrapper = await mountWithRows();
+        const rows = wrapper.findAll('.track-row');
+
+        await rows[0].trigger('click');
+        await rows[2].trigger('click', { shiftKey: true });
+        expect(checked(wrapper)).toEqual([true, true, true, false]);
+
+        await rows[1].trigger('click', { ctrlKey: true });
+        expect(checked(wrapper)).toEqual([true, false, true, false]);
+
+        await rows[3].find('input[type="checkbox"]').trigger('click', { shiftKey: true });
+        expect(checked(wrapper)).toEqual([true, true, true, true]);
+    });
+
+    it('seleccionar no añade nada a la barra de filtros', async () => {
+        const wrapper = await mountWithRows();
+        const buttons = () => wrapper.findAll('.library-toolbar button').map(b => b.text());
+        const before = buttons();
+
+        await wrapper.findAll('.track-row')[0].trigger('click');
+
+        expect(wrapper.find('.batch-bar').exists()).toBe(true);
+        expect(buttons()).toEqual(before);
+        expect(wrapper.find('[data-testid="library-batch-unfavorite"]').exists()).toBe(true);
     });
 });

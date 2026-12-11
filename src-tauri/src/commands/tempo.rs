@@ -3,10 +3,9 @@ use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{command, AppHandle};
+use tauri::{command, AppHandle, Runtime};
 use tracing::{info, warn};
 
-use crate::db::DbPool;
 use crate::services::tempo_analyzer::TempoAnalyzer;
 
 static BPM_CANCELLATION_TOKEN: AtomicBool = AtomicBool::new(false);
@@ -59,9 +58,9 @@ pub struct BpmAnalysisBatchSummary {
 }
 
 #[command]
-pub async fn analyze_library_bpm(
-    app: AppHandle,
-    db: State<'_, DbPool>,
+pub async fn analyze_library_bpm<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
     options: Option<BpmAnalysisOptions>,
 ) -> Result<BpmAnalysisBatchSummary, String> {
     // 1. Dependency Preflight: Detect FFmpeg availability
@@ -123,7 +122,7 @@ pub async fn analyze_library_bpm(
     }
 
     let tracks = query
-        .fetch_all(db.inner())
+        .fetch_all(&state.db)
         .await
         .map_err(|e| format!("Failed to fetch tracks for BPM analysis: {}", e))?;
 
@@ -149,7 +148,7 @@ pub async fn analyze_library_bpm(
         }
 
         // 4. Resource Safety: Pause if there are active downloads
-        if TempoAnalyzer::has_active_downloads(db.inner())
+        if TempoAnalyzer::has_active_downloads(&state.db)
             .await
             .unwrap_or(false)
         {
@@ -198,7 +197,7 @@ pub async fn analyze_library_bpm(
         }
 
         match TempoAnalyzer::analyze_and_retag_track(
-            db.inner(),
+            &state.db,
             track_id,
             opts.confidence_threshold,
             opts.force,
@@ -275,9 +274,106 @@ pub async fn cancel_bpm_analysis() -> Result<(), String> {
 
 #[command]
 pub async fn update_track_bpm_manual(
-    db: State<'_, DbPool>,
+    state: State<'_, AppState>,
     track_id: i64,
     bpm: u32,
 ) -> Result<(), String> {
-    TempoAnalyzer::update_track_bpm_manual(db.inner(), track_id, bpm).await
+    TempoAnalyzer::update_track_bpm_manual(&state.db, track_id, bpm).await
+}
+
+#[cfg(test)]
+mod ipc_state_tests {
+    //! #754: los comandos de tempo se invocan por IPC con el mismo estado que
+    //! registra `main.rs` (`AppState`). Llamarlos como funciones no habría
+    //! visto el fallo: el `State<T>` lo resuelve Tauri al invocar.
+
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+
+    fn app_with_real_state(db: crate::DbPool) -> tauri::App<tauri::test::MockRuntime> {
+        mock_builder()
+            .manage(crate::AppState {
+                db,
+                worker_state: crate::worker::DownloadWorkerState::new(1),
+                enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
+                concurrency_manager: std::sync::Arc::new(
+                    crate::services::ConcurrencyManager::new(),
+                ),
+            })
+            .invoke_handler(tauri::generate_handler![
+                super::analyze_library_bpm,
+                super::update_track_bpm_manual
+            ])
+            .build(mock_context(noop_assets()))
+            .expect("mock app")
+    }
+
+    fn invoke(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        args: serde_json::Value,
+    ) -> Result<(), String> {
+        get_ipc_response(
+            webview,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                // Origen local de la app: en Windows (WebView2) es otro.
+                url: if cfg!(any(windows, target_os = "android")) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .expect("url"),
+                body: InvokeBody::Json(args),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn tempo_commands_resolve_the_state_the_app_registers() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let db = runtime.block_on(crate::db::test_migrated_memory_pool());
+        let track_id: i64 = runtime.block_on(async {
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Tempo') RETURNING id")
+                .fetch_one(&db)
+                .await
+                .expect("track")
+        });
+        let app = app_with_real_state(db.clone());
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+
+        invoke(
+            &webview,
+            "update_track_bpm_manual",
+            serde_json::json!({ "trackId": track_id, "bpm": 123 }),
+        )
+        .expect("update_track_bpm_manual");
+        let bpm: f64 = runtime.block_on(async {
+            sqlx::query_scalar("SELECT bpm FROM tracks WHERE id = ?")
+                .bind(track_id)
+                .fetch_one(&db)
+                .await
+                .expect("bpm")
+        });
+        assert_eq!(bpm, 123.0);
+
+        // Sin FFmpeg el análisis falla en el preflight; lo que no puede fallar
+        // es la resolución del estado.
+        if let Err(error) = invoke(&webview, "analyze_library_bpm", serde_json::json!({})) {
+            assert!(error.contains("BPMAnalysisUnavailable"), "{error}");
+        }
+    }
 }

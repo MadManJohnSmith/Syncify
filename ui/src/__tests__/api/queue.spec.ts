@@ -4,10 +4,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    addToQueue,
-    addBatchToQueue,
-    enqueueDownload,
-    forceRedownloadTracks,
     retryItem,
     retryAllFailed,
     clearAllFailed,
@@ -17,11 +13,11 @@ import {
     clearQueue,
     restoreInterrupted,
     preflightDownloadBatch,
-    enqueueEligibleBatch,
     cancelItem,
     queueApi,
     classifyFailureReason,
 } from '@/api/queue';
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue';
 import { mockInvoke, resetMocks } from '../setup';
 
 
@@ -82,3 +78,26 @@ describe('classifyFailureReason precedence', () => {
     expect(info.canUseFallback).toBe(canUseFallback)
   })
 })
+
+describe('enqueueDownloads (#741)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('normaliza la calidad y la respuesta de las pistas, y explica un rechazo', async () => {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            return { jobId: 4, selected: 2, enqueued: 0, deduplicated: 0, skipped: 2, skipReasons: ['No downloadable source'] };
+        });
+
+        const res = await enqueueDownloads({ target: 'tracks', trackIds: [1, 2], qualityPreference: 'HI_RES_LOSSLESS' });
+
+        expect(calls).toEqual([
+            { cmd: 'enqueue_downloads', args: { request: { target: 'tracks', trackIds: [1, 2], qualityPreference: 'hires' } } },
+        ]);
+        expect(res).toMatchObject({ jobId: 4, selected: 2, enqueued: 0, skipped: 2, tracks: [] });
+        expect(enqueueRefusal(res)).toBe('No downloadable source');
+    });
+});

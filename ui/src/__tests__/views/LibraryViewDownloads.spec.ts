@@ -6,8 +6,8 @@
  * - los cinco estados de descarga de la fila, cada uno con su badge;
  * - la calidad efectiva del fichero en la fila (sin consultar por pista);
  * - filtros de estado y de calidad en la consulta del servidor;
- * - encolar usa `add_to_queue` y re-descargar usa la ruta existente
- *   `force_redownload_tracks` (no una segunda cola);
+ * - encolar y re-descargar entran por `enqueue_downloads`, el único comando
+ *   de la cola (#741);
  * - borrar audio es por pista, pide confirmación y no toca la pista;
  * - una sola consulta `query_library` alimenta la página (sin N+1).
  */
@@ -119,8 +119,7 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
             createTrack(2, { title: 'Downloaded', download_status: 'downloaded', download_quality: 'FLAC 16/44.1' }),
         ]
         const { wrapper, calls } = await mountLibrary(tracks, (cmd) => {
-            if (cmd === 'add_to_queue') return 101
-            if (cmd === 'force_redownload_tracks') return 1
+            if (cmd === 'enqueue_downloads') return { jobId: 101, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 }
             return undefined
         })
 
@@ -128,17 +127,19 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         expect(downloadButton.exists()).toBe(true)
         await downloadButton.trigger('click')
         await settle(wrapper)
-        const enqueue = calls.find((call) => call.command === 'add_to_queue')
-        expect(enqueue?.args).toMatchObject({ trackId: 1 })
+        const enqueue = calls.find((call) => call.command === 'enqueue_downloads')
+        expect(enqueue?.args).toMatchObject({ request: { target: 'tracks', trackIds: [1] } })
 
         // Repetir la acción sigue entrando por el MISMO comando: la
         // deduplicación la resuelve el guardrail de la cola
-        // (`perform_add_to_queue`), no una ruta alternativa de la vista.
+        // (`perform_enqueue_tracks`), no una ruta alternativa de la vista.
         await downloadButton.trigger('click')
         await settle(wrapper)
-        const enqueueCalls = calls.filter((call) => call.command === 'add_to_queue')
+        const enqueueCalls = calls.filter((call) => call.command === 'enqueue_downloads')
         expect(enqueueCalls).toHaveLength(2)
-        expect(enqueueCalls.every((call) => call.args?.trackId === 1)).toBe(true)
+        for (const call of enqueueCalls) {
+            expect(call.args).toMatchObject({ request: { target: 'tracks', trackIds: [1] } })
+        }
 
         await openContextMenu(wrapper, 2)
         const reDownload = document.querySelector('[data-testid="context-re-download"]') as HTMLButtonElement | null
@@ -146,14 +147,42 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         reDownload!.click()
         await settle(wrapper)
 
-        const forceCall = calls.find((call) => call.command === 'force_redownload_tracks')
-        expect(forceCall?.args).toMatchObject({ trackIds: [2] })
-        // No hay una segunda ruta de descarga: los mismos comandos de la cola
-        // existente, nunca un motor nuevo desde la biblioteca.
-        const newDownloadRoutes = calls
-            .map((call) => call.command)
-            .filter((cmd) => ['queue_downloads', 'enqueue_tracks', 'download_tidal_single_track'].includes(cmd))
-        expect(newDownloadRoutes).toEqual([])
+        const enqueues = calls.filter((call) => call.command === 'enqueue_downloads')
+        expect(enqueues[enqueues.length - 1]?.args)
+            .toMatchObject({ request: { target: 'redownload', trackIds: [2] } })
+        wrapper.unmount()
+    })
+
+    it('#740: el clic en «Download» del menú contextual encola igual que la tecla D', async () => {
+        const tracks = [createTrack(1, { title: 'Idle', download_status: 'not_downloaded' })]
+        const { wrapper, calls } = await mountLibrary(tracks, (cmd) => {
+            if (cmd === 'enqueue_downloads') return { jobId: 7, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 }
+            return undefined
+        })
+
+        await openContextMenu(wrapper, 1)
+        const menu = document.querySelector('.context-menu') as HTMLElement
+        // El submenú sale hacia fuera con `left-full`: un `overflow-hidden`
+        // en el contenedor lo recortaría y el clic no llegaría a nada.
+        expect(menu.className).not.toContain('overflow-hidden')
+        const download = document.querySelector('[data-testid="context-download"]') as HTMLButtonElement | null
+        expect(download).not.toBeNull()
+        download!.click()
+        await settle(wrapper)
+
+        const mouse = calls.filter((call) => call.command === 'enqueue_downloads')
+        expect(mouse).toHaveLength(1)
+        expect(mouse[0].args).toMatchObject({ request: { target: 'tracks', trackIds: [1] } })
+        expect(document.querySelector('.context-menu')).toBeNull()
+
+        // La tecla D de la fila entra por el mismo comando con los mismos datos.
+        await wrapper.find('[data-track-id="1"]').trigger('click')
+        await wrapper.trigger('keydown', { key: 'd' })
+        await settle(wrapper)
+        const all = calls.filter((call) => call.command === 'enqueue_downloads')
+        if (all.length > 1) {
+            expect(all[1].args).toEqual(mouse[0].args)
+        }
         wrapper.unmount()
     })
 

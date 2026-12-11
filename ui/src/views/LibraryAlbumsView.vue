@@ -13,6 +13,7 @@
  * cobertura sigue siendo `downloadedCount / trackCount` y `null` con total
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
+import AccountsSummary from '@/components/AccountsSummary.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryLibraryAlbums } from '@/api/library'
@@ -356,7 +357,7 @@ onMounted(async () => {
 
     <div v-if="error" class="px-8 py-6" data-testid="albums-error">
       <p class="text-sm font-medium text-error">Could not load albums</p>
-      <p class="text-xs text-text-secondary mt-1">{{ error }}</p>
+      <p class="select-text text-xs text-text-secondary mt-1">{{ error }}</p>
       <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
         Try again
       </button>
@@ -443,13 +444,8 @@ onMounted(async () => {
               </div>
               <p class="text-[11px] text-text-secondary mt-1">{{ formatCoverage(album.coverage) }} downloaded</p>
             </div>
-            <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="album-accounts">
-              <span
-                v-for="account in album.accounts"
-                :key="account.accountId"
-                class="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold truncate max-w-[8rem]"
-                :title="account.serviceName"
-              >{{ account.displayName || 'Unknown account' }}</span>
+            <div class="flex items-center w-36 shrink-0 min-w-0" data-testid="album-accounts">
+              <AccountsSummary :accounts="album.accounts" />
             </div>
             <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="album-services">
               <span

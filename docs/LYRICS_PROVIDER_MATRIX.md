@@ -242,7 +242,7 @@ Prueba de descarga real contra Qobuz registrada en la revisión anterior:
 Esta validación puntual demuestra la ejecución end-to-end de esa fuente en el pipeline vivo en su
 momento; **no** es prueba de disponibilidad de red de las 12 fuentes.
 
-### 4.3 Letra nativa de Tidal (LY13/#182 y LY14/#192) — **sin verificar**
+### 4.3 Letra nativa de Tidal (LY13/#182 y LY14/#192) — **cableada, sin verificar con cuenta real**
 
 | Elemento | Valor |
 | :--- | :--- |
@@ -264,9 +264,12 @@ endpoint responde otra cosa: así el spike cierra también con conclusión negat
 del payload vive en `crates/syncify-lyrics-engine/src/native.rs` y es defensivo: un campo ausente o
 vacío no fabrica una versión.
 
-**Comportamiento vigente:** sin endpoint confirmado, el pipeline de Tidal sigue resolviendo con el
-motor genérico. `parse_tidal_native_payload` no contacta red y nada lo llama desde producción; el
-catálogo de fuentes configurables sigue teniendo 12 entradas. La competición por Nivel de sincronía
+**Comportamiento vigente (#762):** los pipelines FLAC y M4A de Tidal piden este endpoint con el
+token de la cuenta que descarga (`fetch_tidal_native_lyrics`, 10 s de timeout; un fallo deja el
+resultado genérico intacto) salvo que el usuario lo apague en Ajustes → Letras → Tidal. El endpoint
+sigue **sin verificarse con una cuenta real**: la petición solo se prueba con un servidor local de
+fixtures. El catálogo de fuentes configurables sigue teniendo 12 entradas; el candidato nativo no
+tiene prioridad propia. La competición por Nivel de sincronía
 ya existe y está probada con gateway falso
 (`LyricsPipelineService::resolve_lyrics_and_sidecar_competing` y `compete_with_native`): solo gana un
 candidato nativo estrictamente más fino, y un empate conserva la fuente genérica. Falta cablearla

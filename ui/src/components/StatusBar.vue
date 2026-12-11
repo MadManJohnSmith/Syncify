@@ -288,6 +288,21 @@ Open Accounts to Sync
         {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
       </span>
 
+      <!-- #735: with the volume at 0 the track "plays" and nothing sounds. The
+           state is always visible here and one click gets the sound back. -->
+      <button
+        type="button"
+        @click="toggleSilence"
+        class="flex items-center gap-1 p-0.5 rounded hover:bg-elevated transition-colors shrink-0"
+        :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
+        :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
+        :aria-label="isSilent ? 'Restore sound' : 'Mute'"
+        data-testid="status-bar-volume"
+      >
+        <span class="material-symbols-outlined text-sm">{{ isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up' }}</span>
+        <span class="font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
+      </button>
+
       <!-- Explicit button to expand to fullscreen -->
       <button
         @click="openFullscreen"
@@ -489,6 +504,21 @@ const openFullscreen = player.openFullscreen ?? (() => {
   }
 })
 
+const volume = player.volume ?? ref(1)
+const muted = player.muted ?? ref(false)
+const volumePercent = computed(() => Math.round(volume.value * 100))
+const isSilent = computed(() => muted.value || volumePercent.value === 0)
+
+function toggleSilence() {
+  if (!isSilent.value) {
+    player.setMuted(true)
+    return
+  }
+  // At volume 0 unmuting alone would stay silent.
+  if (volumePercent.value === 0) player.setVolume(1)
+  player.setMuted(false)
+}
+
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'
   const m = Math.floor(sec / 60)
@@ -510,8 +540,17 @@ const isRefreshing = ref(false)
 // (`useGlobalTasks.ts:15`); `sync`, `metadata`, `lyrics` are indeed tasks that
 // continue through backend events.
 const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
-const backgroundTasks = computed(() => activeTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type)))
-const backgroundAllTasks = computed(() => allTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type)))
+// #753: cada aviso de descarga rehace la lista global de tareas. Si las de fondo
+// son las mismas, se devuelve la lista anterior y la barra no se repinta.
+function backgroundOnly(source: typeof allTasks) {
+  return computed<(typeof allTasks.value)[number][]>(previous => {
+    const next = source.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type))
+    const same = previous?.length === next.length && next.every((t, i) => t === previous[i])
+    return same ? previous! : next
+  })
+}
+const backgroundTasks = backgroundOnly(activeTasks)
+const backgroundAllTasks = backgroundOnly(allTasks)
 
 // `deriveSyncState` from statusTelemetry.ts:118 has the old policy and
 // counts any running task (including download). That function stays

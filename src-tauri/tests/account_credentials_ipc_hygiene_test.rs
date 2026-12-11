@@ -265,3 +265,95 @@ async fn detection_recovers_a_key_damage_latch_but_never_a_provider_rejection() 
         "un 401/403 sigue pidiendo reautenticación hasta un login nuevo"
     );
 }
+
+/// #672 B6: la clave legada derivada de la máquina ya no se intenta. Una
+/// cuenta cifrada con ella no descifra con la clave activa y el aviso de
+/// arranque debe decir CUÁL reconectar (servicio + nombre), no fallar mudo.
+#[tokio::test]
+async fn legacy_encrypted_account_is_flagged_with_a_name_the_user_can_act_on() {
+    let pool = setup_test_db().await;
+    let tidal_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let qobuz_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Cualquier clave distinta de la activa equivale a la derivada legada.
+    let legacy_ciphertext =
+        crypto::encrypt_with_key(r#"{"access_token":"old"}"#, &[7u8; 32]).unwrap();
+    let named_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, credentials_json, display_name, email, is_active)
+         VALUES (?, ?, 'Cuenta Casa', 'casa@example.com', 1) RETURNING id",
+    )
+    .bind(tidal_id)
+    .bind(&legacy_ciphertext)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let anonymous_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, credentials_json, is_active)
+         VALUES (?, ?, 1) RETURNING id",
+    )
+    .bind(qobuz_id)
+    .bind(&legacy_ciphertext)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let report = detect_undecryptable_credentials(&pool).await.unwrap();
+
+    let by_id = |id: i64| {
+        report
+            .undecryptable_accounts
+            .iter()
+            .find(|a| a.id == id)
+            .unwrap_or_else(|| panic!("account {id} must be named in the report"))
+    };
+    assert_eq!(by_id(named_id).service, "tidal");
+    assert_eq!(by_id(named_id).label, "Cuenta Casa");
+    assert_eq!(by_id(anonymous_id).service, "qobuz");
+    assert_eq!(
+        by_id(anonymous_id).label,
+        format!("account {anonymous_id}"),
+        "an account without name or email is still identified"
+    );
+}
+
+/// Una cuenta archivada queda marcada, pero no se pide reconectarla: está
+/// oculta a propósito y el aviso se repetiría en cada arranque.
+#[tokio::test]
+async fn archived_account_is_flagged_but_not_listed_for_reconnection() {
+    let pool = setup_test_db().await;
+    let tidal_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let ciphertext = crypto::encrypt_with_key(r#"{"access_token":"old"}"#, &[7u8; 32]).unwrap();
+    let archived_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, credentials_json, display_name, is_active, state)
+         VALUES (?, ?, 'Vieja', 0, 'archived') RETURNING id",
+    )
+    .bind(tidal_id)
+    .bind(&ciphertext)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let report = detect_undecryptable_credentials(&pool).await.unwrap();
+
+    assert_eq!(report.undecryptable_account_ids, vec![archived_id]);
+    assert!(report.undecryptable_accounts.is_empty());
+}
+
+/// #672 B6: el módulo de cifrado no conserva la derivación débil.
+#[test]
+fn crypto_module_no_longer_carries_the_machine_derived_legacy_key() {
+    let source = include_str!("../src/crypto.rs");
+    assert!(
+        !source.contains("derive_stable_key") && !source.contains("migrate_legacy_credentials"),
+        "the SHA-256 machine-derived key must stay retired (#672 B6)"
+    );
+}
