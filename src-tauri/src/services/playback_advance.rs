@@ -30,8 +30,11 @@ use crate::commands::playback_queue::{
     perform_get_playback_queue, perform_rebuild_cycle, perform_set_current_entry,
     perform_set_position, PlaybackQueueEntryDto, PlaybackQueueSnapshot,
 };
-use crate::services::playback_session::{lock_core, GaplessAdvanced, PlayerState};
+use crate::services::playback_session::{
+    is_replaced_load, lock_core, GaplessAdvanced, PlayerState,
+};
 use crate::services::stream_cache::StreamCacheState;
+use crate::services::streaming::StreamTarget;
 
 /// Payload de `player:advanced`: la carga que el backend abrió al avanzar.
 /// `seq` identifica la generación para el filtro de eventos obsoletos de la
@@ -55,6 +58,45 @@ pub struct PlayerAdvancedPayload {
     /// la UI no ve el ciclo y «a continuación» queda vacío (#644).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_entry_ids: Option<Vec<String>>,
+}
+
+impl PlayerAdvancedPayload {
+    /// Anuncio inmediato de un relevo gapless (#821): el audio de la siguiente
+    /// ya suena, así que la UI no debe esperar a la transición del agregado
+    /// (un escritor de SQLite ocupado la retrasa segundos). Solo para la
+    /// cabeza de los pendientes: `previous` y `repeat all` llevan datos que
+    /// únicamente la transición conoce y siguen el camino completo.
+    pub(crate) fn from_gapless_relay(advanced: &GaplessAdvanced) -> Option<Self> {
+        if !advanced.announce_early {
+            return None;
+        }
+        let (track_id, service_id, service_track_id) = match &advanced.target {
+            StreamTarget::Library(track_id) => (*track_id, None, None),
+            StreamTarget::Provider(item) => (
+                0,
+                Some(item.service_id),
+                Some(item.service_track_id.clone()),
+            ),
+        };
+        Some(Self {
+            seq: advanced.seq,
+            track_id,
+            service_id,
+            service_track_id,
+            entry_id: advanced.entry_id.clone(),
+            previous_entry_id: None,
+            pending_entry_ids: None,
+        })
+    }
+
+    /// `true` si `self` no aporta nada sobre un anuncio ya emitido: misma
+    /// generación y entrada, sin datos extra de la transición.
+    fn repeats(&self, announced: &Self) -> bool {
+        self.seq == announced.seq
+            && self.entry_id == announced.entry_id
+            && self.previous_entry_id.is_none()
+            && self.pending_entry_ids.is_none()
+    }
 }
 
 /// Qué hacer cuando una pista llega a su final natural. Decisión PURA sobre la
@@ -464,15 +506,30 @@ pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
     advanced: GaplessAdvanced,
 ) {
     tauri::async_runtime::spawn(async move {
+        // #821: el audio ya cambió; la UI se entera ahora y no tras la
+        // transición del agregado, que espera al escritor de SQLite.
+        let announced = PlayerAdvancedPayload::from_gapless_relay(&advanced);
+        if let Some(payload) = &announced {
+            let _ = app.emit("player:advanced", payload);
+        }
         match run_gapless_advance(&app, advanced.seq, &advanced.entry_id).await {
             Ok(Some(payload)) => {
-                let _ = app.emit("player:advanced", &payload);
+                if !announced
+                    .as_ref()
+                    .is_some_and(|early| payload.repeats(early))
+                {
+                    let _ = app.emit("player:advanced", &payload);
+                }
             }
             // La cola ya no manda reproducir y el motor se paró: fin de cola.
             Ok(None) => emit_queue_ended(&app, advanced.seq),
             Err(e) => {
                 tracing::warn!("avance gapless de cola falló tras el relevo del motor: {e}");
-                emit_advance_failed(&app, advanced.seq, &e);
+                // Con el relevo ya anunciado el audio sigue sonando: un
+                // «avance fallido» pararía la UI en una pista que suena.
+                if announced.is_none() {
+                    emit_advance_failed(&app, advanced.seq, &e);
+                }
             }
         }
     });
@@ -498,7 +555,11 @@ pub fn spawn_auto_advance<R: tauri::Runtime + 'static>(app: AppHandle<R>, ended_
             }
             Err(e) => {
                 tracing::warn!("avance automático de cola falló tras el fin de pista: {e}");
-                emit_advance_failed(&app, ended_seq, &e);
+                // Una carga más reciente (el usuario saltó de pista) ya manda:
+                // que el avance retirado pierda no es un fallo de reproducción.
+                if !is_replaced_load(&e) {
+                    emit_advance_failed(&app, ended_seq, &e);
+                }
             }
         }
     });

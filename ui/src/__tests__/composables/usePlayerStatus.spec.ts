@@ -270,3 +270,142 @@ describe('usePlayer — estado visible del mini reproductor (#799)', () => {
         expect(player.playbackStatus.value).toBe('idle');
     });
 });
+
+type LoadResult = { seq: number; durationSec: number; stream: null };
+
+describe('usePlayer — cada transición deja un estado final distinto de buffering (#821)', () => {
+    beforeEach(() => {
+        mockInvoke.mockReset();
+        configureEngineMocks();
+        usePlayer().stop();
+        metadataInvoke();
+    });
+
+    it('el buffering tardío de la pista sustituida no se queda sobre la nueva', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        let release!: (result: LoadResult) => void;
+        engine.playerLoadTrack.mockImplementationOnce(() =>
+            new Promise<LoadResult>(resolve => { release = resolve; }));
+
+        const pending = player.play(B);
+        await flushPromises();
+        // La carga de B sigue en vuelo y llega el `buffering` de A (misma seq).
+        stream(true);
+        release({ seq: ++seq, durationSec: 200, stream: null });
+        await pending;
+        await flushPromises();
+
+        expect(player.isBuffering.value).toBe(false);
+        expect(player.playbackStatus.value).toBe('playing');
+    });
+
+    it('un tick «playing» limpia un buffering que quedó marcado', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        stream(true);
+        expect(player.playbackStatus.value).toBe('buffering');
+
+        tick('playing');
+
+        expect(player.isBuffering.value).toBe(false);
+        expect(player.playbackStatus.value).toBe('playing');
+    });
+
+    it('pausar durante el buffer es «en pausa», no «buffering»', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        stream(true);
+        expect(player.playbackStatus.value).toBe('buffering');
+
+        player.toggle();
+        await flushPromises();
+
+        expect(player.isBuffering.value).toBe(false);
+        expect(player.playbackStatus.value).toBe('paused');
+    });
+
+    it('`audio file not found` en la carga acaba en error, sin cargando ni buffering, y se puede reintentar', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        stream(true);
+        engine.playerLoadTrack.mockRejectedValueOnce(new Error('audio file not found'));
+
+        await expect(player.play(B)).rejects.toThrow('audio file not found');
+
+        expect(player.isBuffering.value).toBe(false);
+        expect(player.playbackStatus.value).toBe('error');
+        expect(player.playbackStatusDetail.value).toContain('file not found');
+
+        // El reintento (el backend vuelve a resolver) deja la pista sonando.
+        await player.play(B);
+        expect(player.playbackStatus.value).toBe('playing');
+    });
+
+    it('salto rápido: la respuesta tardía de la pista anterior no pisa a la última', async () => {
+        const player = usePlayer();
+        let releaseFirst!: (result: LoadResult) => void;
+        let releaseSecond!: (result: LoadResult) => void;
+        engine.playerLoadTrack
+            .mockImplementationOnce(() => new Promise<LoadResult>(resolve => { releaseFirst = resolve; }))
+            .mockImplementationOnce(() => new Promise<LoadResult>(resolve => { releaseSecond = resolve; }));
+
+        const first = player.play(A);
+        await flushPromises();
+        const second = player.play(B);
+        await flushPromises();
+        expect(player.playbackStatus.value).toBe('loading');
+
+        // Fuera de orden: responde primero la última petición.
+        releaseSecond({ seq: 2, durationSec: 200, stream: null });
+        await second;
+        releaseFirst({ seq: 1, durationSec: 200, stream: null });
+        await first;
+        await flushPromises();
+
+        expect(player.current.value?.title).toBe('Two');
+        expect(player.playbackStatus.value).toBe('playing');
+        // Los ticks de la generación vigente siguen mandando.
+        seq = 2;
+        tick('playing');
+        expect(player.positionSec.value).toBe(10);
+    });
+
+    it('un avance fallido tras el buffering no deja el spinner', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        await player.playNext(B);
+        stream(true);
+        endedCb?.(seq);
+
+        advanceFailedCb?.({ seq, error: 'decoder failed' });
+
+        expect(player.isBuffering.value).toBe(false);
+        expect(player.playbackStatus.value).toBe('error');
+    });
+
+    it('relevo gapless: el tick de la generación nueva se descarta y player:advanced pinta la pista al instante', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        await player.playNext(B);
+        expect(player.current.value?.title).toBe('One');
+
+        // El ticker emite el tick de la generación nueva antes que `advanced`.
+        const next = seq + 1;
+        tickCb?.({ seq: next, state: 'playing', positionSec: 0.5, durationSec: 200, crossfade: 'off' });
+        expect(player.current.value?.title).toBe('One');
+        expect(player.positionSec.value).not.toBe(0.5);
+
+        // Sin esperar a `get_track_metadata`: la entrada ya tiene proyección.
+        advancedCb?.({ seq: next, trackId: 2, entryId: 'be-2' });
+        expect(player.current.value?.title).toBe('Two');
+        expect(player.playbackStatus.value).toBe('playing');
+
+        // Y la generación nueva ya manda sobre los ticks.
+        seq = next;
+        tickCb?.({ seq: next, state: 'playing', positionSec: 1.5, durationSec: 200, crossfade: 'off' });
+        expect(player.positionSec.value).toBe(1.5);
+        await flushPromises();
+        expect(player.playbackStatus.value).toBe('playing');
+    });
+});
