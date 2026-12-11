@@ -103,6 +103,49 @@ struct MprisMetadata {
     art_url: Option<String>,
 }
 
+/// Capacidades que MPRIS anuncia (`CanPlay`, `CanPause`, `CanGoNext`,
+/// `CanGoPrevious`, `CanSeek`). Solo se anuncia lo posible: sin pista cargada
+/// no hay nada que reproducir, pausar, saltar ni buscar (#644 punto 4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+struct Capabilities {
+    can_play: bool,
+    can_pause: bool,
+    can_go_next: bool,
+    can_go_previous: bool,
+    can_seek: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Capabilities {
+    /// Con pista, `Previous` siempre actúa (reinicia la actual o vuelve al
+    /// historial) y `Next` solo si la cola tiene a dónde ir.
+    fn for_state(has_track: bool, queue_has_next: bool) -> Self {
+        Self {
+            can_play: has_track,
+            can_pause: has_track,
+            can_go_next: has_track && queue_has_next,
+            can_go_previous: has_track,
+            can_seek: has_track,
+        }
+    }
+}
+
+/// ¿Un `next` manual haría algo con esta cola? Misma decisión que ejecuta la
+/// acción real, para que lo anunciado y lo posible no se separen.
+#[cfg(target_os = "linux")]
+fn queue_has_next(snapshot: &crate::commands::playback_queue::PlaybackQueueSnapshot) -> bool {
+    !matches!(
+        crate::services::playback_advance::decide_manual_next(snapshot),
+        crate::services::playback_advance::AdvanceDecision::Stop
+    )
+}
+
+/// Cada cuánto se relee la cola para refrescar `CanGoNext` mientras suena una
+/// pista (la cola cambia sin que la pista cambie: añadir, quitar, reordenar).
+#[cfg(target_os = "linux")]
+const QUEUE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Estado compartido entre el ticker/acciones y el hilo D-Bus.
 #[derive(Debug, Clone, Default)]
 #[cfg(target_os = "linux")]
@@ -112,6 +155,17 @@ struct Shared {
     metadata: MprisMetadata,
     loop_status: LoopStatus,
     shuffle: bool,
+    /// La cola tiene siguiente (último valor leído; ver `queue_checked_at`).
+    queue_has_next: bool,
+    /// Cuándo se lanzó la última lectura de la cola; `None` fuerza otra.
+    queue_checked_at: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl Shared {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::for_state(self.metadata.track_id.is_some(), self.queue_has_next)
+    }
 }
 
 /// Subconjunto que decide si hay que emitir `PropertiesChanged`.
@@ -122,6 +176,7 @@ struct Snapshot {
     metadata: MprisMetadata,
     loop_status: LoopStatus,
     shuffle: bool,
+    capabilities: Capabilities,
 }
 
 #[cfg(target_os = "linux")]
@@ -132,6 +187,7 @@ impl From<&Shared> for Snapshot {
             metadata: shared.metadata.clone(),
             loop_status: shared.loop_status,
             shuffle: shared.shuffle,
+            capabilities: shared.capabilities(),
         }
     }
 }
@@ -217,6 +273,7 @@ impl MprisService {
         #[cfg(target_os = "linux")]
         {
             let mut fetch_track = None;
+            let mut refresh_queue = false;
             {
                 let mut shared = lock_shared(&self.shared);
                 shared.playback = status;
@@ -237,9 +294,25 @@ impl MprisService {
                     shared.metadata.duration_us =
                         Some(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX));
                 }
+                if track_id.is_none() {
+                    // Sin pista no hay siguiente que anunciar; la próxima pista
+                    // vuelve a leer la cola.
+                    shared.queue_has_next = false;
+                    shared.queue_checked_at = None;
+                } else if fetch_track.is_some()
+                    || shared
+                        .queue_checked_at
+                        .map_or(true, |at| at.elapsed() >= QUEUE_REFRESH_INTERVAL)
+                {
+                    shared.queue_checked_at = Some(std::time::Instant::now());
+                    refresh_queue = true;
+                }
             }
             if let Some(track_id) = fetch_track {
                 spawn_metadata_fetch(app.clone(), track_id);
+            }
+            if refresh_queue {
+                spawn_queue_refresh(app.clone());
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -256,11 +329,20 @@ impl MprisService {
             let mut shared = lock_shared(&self.shared);
             shared.shuffle = shuffle;
             shared.loop_status = LoopStatus::from_repeat(repeat);
+            // `repeat all` cambia si hay siguiente: releer la cola en el
+            // próximo tick.
+            shared.queue_checked_at = None;
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (shuffle, repeat);
         }
+    }
+
+    /// Publica si la cola tiene siguiente (`CanGoNext`).
+    #[cfg(target_os = "linux")]
+    fn apply_queue_navigation(&self, has_next: bool) {
+        lock_shared(&self.shared).queue_has_next = has_next;
     }
 
     /// Rellena los metadatos textuales de la pista actual si sigue vigente.
@@ -286,6 +368,26 @@ impl MprisService {
                 .map(|ms| ms * 1_000);
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_queue_refresh<R: tauri::Runtime + 'static>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let Some(db) = app
+            .try_state::<crate::AppState>()
+            .map(|state| state.db.clone())
+        else {
+            return;
+        };
+        match crate::commands::playback_queue::perform_get_playback_queue(&db).await {
+            Ok(snapshot) => {
+                if let Some(service) = app.try_state::<MprisService>() {
+                    service.apply_queue_navigation(queue_has_next(&snapshot));
+                }
+            }
+            Err(e) => tracing::debug!("mpris: cola no disponible para CanGoNext: {e}"),
+        }
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -380,6 +482,12 @@ mod linux {
         changed.insert("Metadata", Value::from(metadata_dict(&snapshot.metadata)));
         changed.insert("LoopStatus", Value::from(snapshot.loop_status.as_str()));
         changed.insert("Shuffle", Value::from(snapshot.shuffle));
+        let caps = snapshot.capabilities;
+        changed.insert("CanPlay", Value::from(caps.can_play));
+        changed.insert("CanPause", Value::from(caps.can_pause));
+        changed.insert("CanGoNext", Value::from(caps.can_go_next));
+        changed.insert("CanGoPrevious", Value::from(caps.can_go_previous));
+        changed.insert("CanSeek", Value::from(caps.can_seek));
         let invalidated: Cow<'_, [&str]> = Cow::Owned(Vec::new());
 
         if let Err(err) = zbus::block_on(Properties::properties_changed(
@@ -611,27 +719,27 @@ mod linux {
 
         #[zbus(property)]
         fn can_go_next(&self) -> bool {
-            true
+            lock_shared(&self.shared).capabilities().can_go_next
         }
 
         #[zbus(property)]
         fn can_go_previous(&self) -> bool {
-            true
+            lock_shared(&self.shared).capabilities().can_go_previous
         }
 
         #[zbus(property)]
         fn can_play(&self) -> bool {
-            true
+            lock_shared(&self.shared).capabilities().can_play
         }
 
         #[zbus(property)]
         fn can_pause(&self) -> bool {
-            true
+            lock_shared(&self.shared).capabilities().can_pause
         }
 
         #[zbus(property)]
         fn can_seek(&self) -> bool {
-            true
+            lock_shared(&self.shared).capabilities().can_seek
         }
 
         #[zbus(property)]
