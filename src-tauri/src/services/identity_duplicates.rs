@@ -10,6 +10,15 @@
 //!   * dos posiciones distintas del mismo álbum son dos pistas (reprise,
 //!     interludio repetido), aunque todo lo demás coincida.
 //!
+//! Segunda regla, «misma canción en otro lanzamiento» (#814): dos filas CON
+//! ISRC distinto que comparten título comparable, artista y duración a ±2 s
+//! (el sencillo y el álbum, la edición deluxe, la recopilación, el máster
+//! nuevo). El ISRC distinto puede ser otra mezcla, así que no se funde nunca
+//! a ciegas: esta regla solo propone (la fusión la confirma una persona
+//! sobre la vista previa), y «Live», «Remix» o «Acoustic» siguen en el
+//! título comparable y separan. Una versión explícita y una limpia tampoco
+//! se proponen.
+//!
 //! Cada grupo es una estrella: la fila que queda y filas que pasan la puerta
 //! **contra ella**. No se encadena A≈B≈C, que juntaría dos ISRC distintos a
 //! través de una fila sin código.
@@ -24,7 +33,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 
 use crate::download::identity::{
-    same_recording_by_metadata, IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS,
+    same_recording_by_metadata, same_recording_within, IdentityCandidate,
+    METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
 };
 use crate::services::track_duplicates::not_merged_sql;
 
@@ -43,6 +53,7 @@ struct Facts {
     artist: Option<String>,
     duration_ms: Option<i64>,
     has_isrc: bool,
+    explicit: Option<i64>,
     album_id: Option<i64>,
     track_number: Option<i64>,
     disc_number: Option<i64>,
@@ -124,6 +135,7 @@ async fn facts(
                    JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id) AS artist, \
                 t.duration_ms, \
                 COALESCE(TRIM(t.isrc), '') <> '' AS has_isrc, \
+                t.explicit, \
                 t.album_id, t.track_number, t.disc_number, \
                 EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id) AS downloaded, \
                 EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
@@ -221,6 +233,114 @@ fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
         .collect()
 }
 
+/// Parejas candidatas de la regla «misma canción»: dos pistas vivas con ISRC
+/// distinto (en forma canónica), un artista primario común y duración dentro
+/// de la tolerancia. La puerta decide después.
+async fn same_song_pairs(conn: &mut SqliteConnection) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+    const CANON: &str = "UPPER(REPLACE(REPLACE(TRIM({}.isrc), '-', ''), ' ', ''))";
+    let canon = |alias: &str| CANON.replace("{}", alias);
+    let sql = format!(
+        "SELECT DISTINCT a.id, b.id \
+         FROM tracks a \
+         JOIN track_artists ta ON ta.track_id = a.id \
+              AND (ta.role IS NULL OR ta.role = 'primary') \
+         JOIN track_artists tb ON tb.artist_id = ta.artist_id AND tb.track_id > a.id \
+              AND (tb.role IS NULL OR tb.role = 'primary') \
+         JOIN tracks b ON b.id = tb.track_id \
+         WHERE a.duration_ms > 0 \
+           AND b.duration_ms BETWEEN a.duration_ms - ?1 AND a.duration_ms + ?1 \
+           AND COALESCE(TRIM(a.isrc), '') <> '' AND COALESCE(TRIM(b.isrc), '') <> '' \
+           AND {a_isrc} <> {b_isrc} \
+           AND ta.artist_id NOT IN \
+               (SELECT id FROM artists WHERE LOWER(TRIM(name)) = 'various artists') \
+           AND {a_live} AND {b_live}",
+        a_isrc = canon("a"),
+        b_isrc = canon("b"),
+        a_live = not_merged_sql("a"),
+        b_live = not_merged_sql("b"),
+    );
+    sqlx::query_as(&sql)
+        .bind(SAME_SONG_DURATION_TOLERANCE_MS)
+        .fetch_all(conn)
+        .await
+}
+
+/// Grupos de la regla «misma canción en otro lanzamiento» (#814), con la fila
+/// que queda primero. Disjuntos entre sí; una fila ya propuesta por
+/// [`find_merge_groups`] puede aparecer también aquí, y quien aplica rechaza
+/// el solapamiento.
+pub async fn find_same_song_groups(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<MergeGroup>, sqlx::Error> {
+    let pairs = same_song_pairs(conn).await?;
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let facts = facts(conn, &ids).await?;
+    Ok(group_same_song(&pairs, &facts))
+}
+
+fn group_same_song(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
+    let mut links: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for (a, b) in pairs {
+        let (Some(first), Some(second)) = (facts.get(a), facts.get(b)) else {
+            continue;
+        };
+        let explicit_differs =
+            matches!((first.explicit, second.explicit), (Some(x), Some(y)) if (x != 0) != (y != 0));
+        if explicit_differs
+            || first.other_position_of_same_album(second)
+            || !same_recording_within(
+                &first.candidate(),
+                &second.candidate(),
+                SAME_SONG_DURATION_TOLERANCE_MS,
+            )
+        {
+            continue;
+        }
+        links.entry(*a).or_default().insert(*b);
+        links.entry(*b).or_default().insert(*a);
+    }
+
+    let mut rows: Vec<&Facts> = links.keys().filter_map(|id| facts.get(id)).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.rank()));
+
+    let mut taken: BTreeSet<i64> = BTreeSet::new();
+    let mut groups = Vec::new();
+    for row in rows {
+        if taken.contains(&row.id) {
+            continue;
+        }
+        let mut members: Vec<i64> = Vec::new();
+        for other_id in &links[&row.id] {
+            let Some(other) = facts.get(other_id) else {
+                continue;
+            };
+            if taken.contains(other_id)
+                || members
+                    .iter()
+                    .any(|member| other.other_position_of_same_album(&facts[member]))
+            {
+                continue;
+            }
+            members.push(*other_id);
+        }
+        if members.is_empty() {
+            continue;
+        }
+        taken.insert(row.id);
+        taken.extend(members.iter().copied());
+        members.sort_unstable();
+        groups.push(MergeGroup {
+            keep_track_id: row.id,
+            merge_track_ids: members,
+        });
+    }
+    groups.sort_by_key(|group| group.keep_track_id);
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +355,7 @@ mod tests {
                 artist: Some("Fixture Band".to_string()),
                 duration_ms: Some(duration_ms),
                 has_isrc: false,
+                explicit: None,
                 album_id: None,
                 track_number: None,
                 disc_number: Some(1),
@@ -336,5 +457,76 @@ mod tests {
             ]),
             vec![(3, vec![1, 2])]
         );
+    }
+
+    fn same_song(rows: Vec<Row>) -> Vec<(i64, Vec<i64>)> {
+        let facts: HashMap<i64, Facts> = rows.into_iter().map(|row| (row.0.id, row.0)).collect();
+        let ids: Vec<i64> = facts.keys().copied().collect();
+        let mut pairs = Vec::new();
+        for a in &ids {
+            pairs.extend(ids.iter().filter(|b| *b > a).map(|b| (*a, *b)));
+        }
+        group_same_song(&pairs, &facts)
+            .into_iter()
+            .map(|g| (g.keep_track_id, g.merge_track_ids))
+            .collect()
+    }
+
+    #[test]
+    fn one_song_on_two_releases_with_different_isrc_is_proposed() {
+        assert_eq!(
+            same_song(vec![
+                Row::new(1, "Perfect", 263_000).isrc().at(7, 3),
+                Row::new(2, "Perfect", 263_900).isrc().at(8, 4),
+            ]),
+            vec![(1, vec![2])]
+        );
+    }
+
+    #[test]
+    fn live_remix_acoustic_and_length_split_same_song_rows() {
+        for other in [
+            Row::new(2, "Perfect (Live)", 263_000).isrc(),
+            Row::new(2, "Perfect - Remix", 263_000).isrc(),
+            Row::new(2, "Perfect (Acoustic)", 263_000).isrc(),
+            Row::new(2, "Perfect", 266_500).isrc(),
+        ] {
+            assert_eq!(
+                same_song(vec![Row::new(1, "Perfect", 263_000).isrc(), other]),
+                Vec::new()
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_and_clean_cuts_are_not_proposed_together() {
+        let mut clean = Row::new(2, "Perfect", 263_000).isrc();
+        clean.0.explicit = Some(0);
+        let mut explicit = Row::new(1, "Perfect", 263_000).isrc();
+        explicit.0.explicit = Some(1);
+        assert_eq!(same_song(vec![explicit, clean]), Vec::new());
+    }
+
+    #[test]
+    fn two_positions_of_one_album_are_never_the_same_song_group() {
+        assert_eq!(
+            same_song(vec![
+                Row::new(1, "Interlude", 60_000).isrc().at(7, 3),
+                Row::new(2, "Interlude", 60_000).isrc().at(7, 9),
+            ]),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn same_song_groups_are_stars_not_chains() {
+        // 1≈2 y 2≈3 pasan la puerta, 1≈3 no (1,9 s de más): no se encadenan.
+        let groups = same_song(vec![
+            Row::new(1, "Perfect", 262_000).isrc(),
+            Row::new(2, "Perfect", 263_500).isrc(),
+            Row::new(3, "Perfect", 265_000).isrc(),
+        ]);
+        let folded: usize = groups.iter().map(|(_, members)| members.len()).sum();
+        assert_eq!(folded, 1, "{groups:?}");
     }
 }

@@ -1204,3 +1204,157 @@ async fn upgrade_a_0148_conserva_las_fusiones_registradas() {
     assert!(violations.is_empty());
     assert_eq!(undo_merge(&pool, merge.id).await.unwrap().status, "undone");
 }
+
+async fn same_song_proposals(pool: &Pool<Sqlite>) -> Vec<MergeGroup> {
+    let mut conn = pool.acquire().await.expect("conexión");
+    find_same_song_groups(&mut conn)
+        .await
+        .expect("propuestas «misma canción»")
+}
+
+/// #814: la canción que vive en un álbum y en su edición deluxe, con ISRC
+/// distinto en cada uno, se propone; lo que es otra versión no.
+#[tokio::test]
+async fn la_misma_cancion_con_isrc_distinto_se_propone_y_las_versiones_no() {
+    let pool = migrated_pool().await;
+    let album = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1700001"), None).await;
+    let deluxe = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1800002"), None).await;
+    for (title, isrc) in [
+        ("Perfect (Live)", "GBAHS1900003"),
+        ("Perfect - Remix", "GBAHS1900004"),
+        ("Perfect (Acoustic)", "GBAHS1900005"),
+    ] {
+        seed_track(&pool, title, "Fixture Band", Some(isrc), None).await;
+    }
+    // Otra duración (más de 2 s): otro corte.
+    let longer = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1900006"), None).await;
+    sqlx::query("UPDATE tracks SET duration_ms = 204000 WHERE id = ?")
+        .bind(longer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // La clave fuerte sigue vacía: ningún ISRC repetido.
+    assert!(list_clusters(&pool).await.unwrap().is_empty());
+    assert!(
+        proposals(&pool).await.is_empty(),
+        "la regla de #779 no aplica: ambas tienen ISRC"
+    );
+
+    let groups = same_song_proposals(&pool).await;
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    let mut members: Vec<i64> = std::iter::once(groups[0].keep_track_id)
+        .chain(groups[0].merge_track_ids.iter().copied())
+        .collect();
+    members.sort_unstable();
+    assert_eq!(members, vec![album, deluxe]);
+}
+
+#[tokio::test]
+async fn fusionar_la_misma_cancion_une_las_fuentes_y_el_sync_no_resucita_la_fila_plegada() {
+    use crate::services::track_identity::{
+        resolve_identity, IdentityBasis, IdentityOutcome, IdentityRequest,
+    };
+
+    let pool = migrated_pool().await;
+    let a = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1700001"), None).await;
+    let b = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1800002"), None).await;
+    add_source(&pool, a, "spotify", "sp-a").await;
+    add_source(&pool, b, "tidal", "td-b").await;
+
+    let groups = same_song_proposals(&pool).await;
+    assert_eq!(groups.len(), 1);
+    let (keep, fold) = (groups[0].keep_track_id, groups[0].merge_track_ids[0]);
+    let fold_isrc: String = sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
+        .bind(fold)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(merge_identity_groups(&pool, &groups).await.unwrap(), 1);
+    let sources: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_sources WHERE track_id = ?")
+        .bind(keep)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sources, 2,
+        "las fuentes de los dos servicios cuelgan de una sola pista"
+    );
+    let merges = list_merges(&pool).await.unwrap();
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0].reason, "identity");
+    assert!(
+        merges[0].evidence_json.contains("same_song"),
+        "{}",
+        merges[0].evidence_json
+    );
+    // La fila plegada conserva su ISRC (para deshacer), pero ya no es pista.
+    assert!(same_song_proposals(&pool).await.is_empty());
+
+    // El siguiente sync trae el ISRC de la fila plegada con otro ítem del
+    // proveedor: enlaza con la fila que quedó, no con la plegada.
+    let spotify = service_id(&pool, "spotify").await;
+    let mut conn = pool.acquire().await.unwrap();
+    let outcome = resolve_identity(
+        &mut conn,
+        &IdentityRequest {
+            service_id: spotify,
+            service_track_id: "sp-fresh",
+            account_id: None,
+            title: "Perfect",
+            artist: "Fixture Band",
+            album: None,
+            duration_ms: Some(200_000),
+            isrc: Some(&fold_isrc.to_lowercase()),
+            explicit: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome,
+        IdentityOutcome::Linked {
+            track_id: keep,
+            basis: IdentityBasis::Isrc
+        }
+    );
+    drop(conn);
+
+    assert_eq!(
+        undo_merge(&pool, merges[0].id).await.unwrap().status,
+        "undone"
+    );
+    assert_eq!(
+        same_song_proposals(&pool).await.len(),
+        1,
+        "deshacer devuelve la propuesta"
+    );
+}
+
+#[tokio::test]
+async fn un_grupo_misma_cancion_inventado_o_caducado_se_rechaza_entero() {
+    let pool = migrated_pool().await;
+    let a = seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1700001"), None).await;
+    seed_track(&pool, "Perfect", "Fixture Band", Some("GBAHS1800002"), None).await;
+    let live = seed_track(
+        &pool,
+        "Perfect (Live)",
+        "Fixture Band",
+        Some("GBAHS1900003"),
+        None,
+    )
+    .await;
+
+    let error = merge_identity_groups(&pool, &[group(a, live)])
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("changed since the preview"),
+        "{error}"
+    );
+    let folded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_merges")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(folded, 0);
+}

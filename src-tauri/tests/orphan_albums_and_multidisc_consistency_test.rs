@@ -74,6 +74,51 @@ async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
 }
 
 #[tokio::test]
+async fn test_purge_keeps_favorite_albums_without_tracks_and_albums_kept_by_a_merge_link() {
+    let pool = create_test_db().await;
+    let favorite: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, is_favorite, is_stub) VALUES ('Saved Before Its Tracks', 1, 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let linked: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, is_stub) VALUES ('Tracks By Merge Link', 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let folded: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Folded Elsewhere', 200000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_album_links (track_id, album_id) VALUES (?, ?)")
+        .bind(folded)
+        .bind(linked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let orphan: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, is_stub) VALUES ('Really Empty', 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let report = perform_purge_orphan_empty_albums(&pool).await.unwrap();
+
+    assert_eq!(report.purged_albums_count, 1, "solo el huérfano de verdad");
+    let remaining: Vec<i64> = sqlx::query_scalar("SELECT id FROM albums ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, vec![favorite, linked]);
+    assert!(!remaining.contains(&orphan));
+}
+
+#[tokio::test]
 async fn test_purge_orphan_empty_albums_preserves_stubs_and_cleans_album_artists() {
     let pool = create_test_db().await;
 

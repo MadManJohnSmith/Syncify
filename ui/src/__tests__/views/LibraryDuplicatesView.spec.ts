@@ -168,6 +168,33 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         document.body.innerHTML = ''
     })
 
+    it('marca las propuestas «misma canción» con otro ISRC para revisarlas (#814)', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_duplicate_clusters') return [];
+            if (cmd === 'get_track_merges') return [];
+            if (cmd === 'get_track_merge_proposals') {
+                return [
+                    {
+                        rule: 'same_song',
+                        keep: rawTrack(41, { title: 'Perfect', albumName: 'Divide' }),
+                        merge: [rawTrack(42, { title: 'Perfect', albumName: 'Love', isrc: 'GBAHS1800002' })],
+                    },
+                    {
+                        rule: 'identity',
+                        keep: rawTrack(51),
+                        merge: [rawTrack(52, { isrc: null })],
+                    },
+                ];
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountView();
+        const badges = wrapper.findAll('[data-testid="merge-proposal-rule"]');
+        expect(badges).toHaveLength(1);
+        expect(badges[0].text()).toContain('different ISRC');
+    });
+
     it('previsualiza las fusiones propuestas y solo aplica lo confirmado (#779)', async () => {
         const applied: unknown[] = [];
         const proposal = (keep: number, merge: number) => ({

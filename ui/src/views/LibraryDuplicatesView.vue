@@ -34,6 +34,7 @@ import type {
   TrackMerge,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
+import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
 
 defineOptions({ name: 'LibraryDuplicatesView' })
 
@@ -337,8 +338,9 @@ onMounted(() => {
           <div>
             <h2 class="text-base font-semibold text-ink">Same recording, separate rows</h2>
             <p class="text-xs text-text-secondary">
-              Same title and artist, length within 5 seconds, and at least one row without ISRC.
-              Nothing changes until you confirm.
+              Same title and artist, length within 5 seconds, and at least one row without ISRC; or
+              the same song with a different ISRC (length within 2 seconds, not Live, Remix or
+              Acoustic), which may be another mix, so check each one. Nothing changes until you confirm.
             </p>
           </div>
           <button
@@ -365,6 +367,11 @@ onMounted(() => {
               >
                 <span class="font-semibold text-ink">{{ track.id === proposal.keep.id ? 'Stays' : 'Merges in' }}:
                   {{ track.title }}</span>
+                <span
+                  v-if="proposal.rule === 'same_song' && track.id === proposal.keep.id"
+                  class="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                  data-testid="merge-proposal-rule"
+                >Same song, different ISRC: check it is not another mix</span>
                 · {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
                 · {{ formatDuration(track.durationMs) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
                 · {{ rowSources(track) }}
@@ -380,6 +387,8 @@ onMounted(() => {
           </li>
         </ul>
       </section>
+
+      <LibraryCatalogDedup />
 
       <section
         v-for="cluster in clusters"

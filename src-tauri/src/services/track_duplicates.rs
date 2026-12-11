@@ -41,7 +41,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
-use crate::services::identity_duplicates::{find_merge_groups, MergeGroup};
+use crate::services::identity_duplicates::{find_merge_groups, find_same_song_groups, MergeGroup};
 use crate::services::library_membership::refresh_track_library_added_at;
 
 #[path = "track_duplicates_identity.rs"]
@@ -525,7 +525,8 @@ pub async fn merge_tracks(
     Ok(merge)
 }
 
-/// Aplica grupos que la puerta de identidad propone (#779) en UNA
+/// Aplica grupos que la puerta de identidad (#779) o la regla «misma canción»
+/// (#814) proponen en UNA
 /// transacción: se pliegan todas las filas confirmadas o ninguna. Un grupo
 /// que ya no es el propuesto cuando se aplica (el usuario confirmó una vista
 /// vieja) rechaza el lote entero. Devuelve las filas plegadas.
@@ -537,39 +538,72 @@ pub async fn merge_identity_groups(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(db_error("track merge transaction failed"))?;
-    let proposed: BTreeMap<i64, BTreeSet<i64>> = find_merge_groups(&mut tx)
-        .await
-        .map_err(db_error("duplicate proposal lookup failed"))?
-        .into_iter()
-        .map(|group| {
-            (
-                group.keep_track_id,
-                group.merge_track_ids.into_iter().collect(),
-            )
-        })
-        .collect();
+    let by_keeper = |groups: Vec<MergeGroup>| -> BTreeMap<i64, BTreeSet<i64>> {
+        groups
+            .into_iter()
+            .map(|group| {
+                (
+                    group.keep_track_id,
+                    group.merge_track_ids.into_iter().collect(),
+                )
+            })
+            .collect()
+    };
+    let identity_rule = by_keeper(
+        find_merge_groups(&mut tx)
+            .await
+            .map_err(db_error("duplicate proposal lookup failed"))?,
+    );
+    let same_song_rule = by_keeper(
+        find_same_song_groups(&mut tx)
+            .await
+            .map_err(db_error("duplicate proposal lookup failed"))?,
+    );
 
+    // La regla de cada grupo: la de identidad (#779) o la de «misma canción»
+    // (#814). Un grupo que ya no coincide con ninguna es una vista vieja.
     let mut folded = BTreeSet::new();
+    let mut rules: Vec<&'static str> = Vec::with_capacity(groups.len());
     for group in groups {
-        let current = proposed.get(&group.keep_track_id);
-        let confirmed = !group.merge_track_ids.is_empty()
-            && group
-                .merge_track_ids
-                .iter()
-                .all(|id| current.is_some_and(|ids| ids.contains(id)) && folded.insert(*id));
-        if !confirmed {
+        let covers = |rule: &BTreeMap<i64, BTreeSet<i64>>| {
+            rule.get(&group.keep_track_id)
+                .is_some_and(|ids| group.merge_track_ids.iter().all(|id| ids.contains(id)))
+        };
+        let rule = if covers(&identity_rule) {
+            Some("identity_gate")
+        } else if covers(&same_song_rule) {
+            Some("same_song")
+        } else {
+            None
+        };
+        let confirmed = rule.is_some()
+            && !group.merge_track_ids.is_empty()
+            && group.merge_track_ids.iter().all(|id| folded.insert(*id));
+        let Some(rule) = rule.filter(|_| confirmed) else {
             return Err(TrackMergeError::Invalid(
                 "the proposed merges changed since the preview; reload and review them again"
                     .to_string(),
             ));
-        }
+        };
+        rules.push(rule);
+    }
+    // Una fila no se pliega en otra y a la vez recibe una tercera: dos reglas
+    // pueden proponer la misma fila con papeles distintos.
+    if groups
+        .iter()
+        .any(|group| folded.contains(&group.keep_track_id))
+    {
+        return Err(TrackMergeError::Invalid(
+            "the proposed merges changed since the preview; reload and review them again"
+                .to_string(),
+        ));
     }
 
-    for group in groups {
+    for (group, rule) in groups.iter().zip(rules) {
         let target = group.keep_track_id;
         for &source in &group.merge_track_ids {
             let evidence = serde_json::json!({
-                "rule": "identity_gate",
+                "rule": rule,
                 "keep_track_id": target,
                 "group_track_ids": group.merge_track_ids,
             })
