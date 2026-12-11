@@ -57,7 +57,7 @@ function favoriteArtist(id: number, overrides: Partial<FavoriteArtistItem> = {})
     }
 }
 
-async function mountFavorites() {
+async function mountFavorites(path = '/favorites') {
     const router = createRouter({
         history: createMemoryHistory(),
         routes: [
@@ -66,7 +66,7 @@ async function mountFavorites() {
             { path: '/artist/:id', name: 'ArtistDetail', component: { template: '<div data-testid="artist-detail-stub" />' } },
         ],
     })
-    await router.push('/favorites')
+    await router.push(path)
     await router.isReady()
     const wrapper = mount(FavoritesView, { global: { plugins: [router] } })
     await flushPromises()
@@ -352,3 +352,43 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(wrapper.find('[data-testid="download-job-status"][data-job-id]').exists()).toBe(false);
     });
 });
+
+describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
+    beforeEach(() => {
+        resetMocks()
+        vi.clearAllMocks()
+        document.body.innerHTML = ''
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(1)];
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
+            if (cmd === 'get_services') return [];
+            return null;
+        })
+    })
+
+    const shown = (wrapper: Awaited<ReturnType<typeof mountFavorites>>['wrapper'], section: string) =>
+        (wrapper.find(`[data-testid="favorites-${section}-section"]`).element as HTMLElement).style.display !== 'none'
+
+    it('muestra una sección cada vez y la pestaña de artistas llega con un clic', async () => {
+        const { wrapper, router } = await mountFavorites()
+        expect(shown(wrapper, 'albums')).toBe(true)
+        expect(shown(wrapper, 'artists')).toBe(false)
+
+        const artistsTab = wrapper.find('[data-testid="favorites-tab-artists"]')
+        expect(artistsTab.attributes('role')).toBe('tab')
+        await artistsTab.trigger('click')
+        await flushPromises()
+
+        expect(artistsTab.attributes('aria-selected')).toBe('true')
+        expect(shown(wrapper, 'albums')).toBe(false)
+        expect(shown(wrapper, 'artists')).toBe(true)
+        // La pestaña vive en la URL: volver desde la ficha de un artista la conserva.
+        expect(router.currentRoute.value.query.tab).toBe('artists')
+    })
+
+    it('abre en la pestaña que dice la URL', async () => {
+        const { wrapper } = await mountFavorites('/favorites?tab=artists')
+        expect(shown(wrapper, 'artists')).toBe(true)
+        expect(shown(wrapper, 'albums')).toBe(false)
+    })
+})
