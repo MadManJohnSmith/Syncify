@@ -1698,13 +1698,8 @@ pub type FlacPictureRecovery<'a> =
 /// `repaired_blocks` how many blocks were fixed and `dropped_unrepairable_blocks`
 /// which ones had to be discarded because no valid replacement exists. Callers
 /// must surface the drops: the block is gone from the file either way (SYNC-AUD-066).
-///
-/// This entry point keeps the static compatibility contract (TASK-71): a block
-/// declaring 0x0 is transcoded to a bounded JPEG or dropped and reported, even
-/// when its payload is an animated WebP. The application route
-/// ([`sanitize_flac_pictures_with_recovery`]) heals such a block instead (#635).
 pub fn sanitize_flac_pictures(file_path: &Path) -> Result<FlacPictureSanitizeReport, String> {
-    sanitize_pictures(file_path, None, false)
+    sanitize_flac_pictures_with_recovery(file_path, None)
 }
 
 /// Same as [`sanitize_flac_pictures`], but consults `recovery` before dropping a
@@ -1721,15 +1716,7 @@ pub fn sanitize_flac_pictures(file_path: &Path) -> Result<FlacPictureSanitizeRep
 /// counts in `repaired_blocks`, instead of being flattened to a static JPEG.
 pub fn sanitize_flac_pictures_with_recovery(
     file_path: &Path,
-    recovery: Option<FlacPictureRecovery<'_>>,
-) -> Result<FlacPictureSanitizeReport, String> {
-    sanitize_pictures(file_path, recovery, true)
-}
-
-fn sanitize_pictures(
-    file_path: &Path,
     mut recovery: Option<FlacPictureRecovery<'_>>,
-    heal_animated_canvas: bool,
 ) -> Result<FlacPictureSanitizeReport, String> {
     let mut tag = metaflac::Tag::read_from_path(file_path)
         .map_err(|e| format!("Failed to read FLAC file: {}", e))?;
@@ -1761,8 +1748,7 @@ fn sanitize_pictures(
 
         // #635: a legacy/external block that says 0x0 over a valid animated WebP is
         // healed from the VP8X canvas rather than transcoded to a static JPEG.
-        if heal_animated_canvas
-            && is_corrupt_dims
+        if is_corrupt_dims
             && pic.picture_type == metaflac::block::PictureType::CoverFront
             && pic.mime_type.to_lowercase().contains("webp")
             && pic.data.len() <= MAX_EMBEDDED_ANIMATED_WEBP_BYTES
@@ -4917,24 +4903,6 @@ mod tests {
                     payload.len()
                 );
             }
-        }
-    }
-
-    /// The plain entry point keeps the TASK-71 static contract: the same 0x0
-    /// animated front cover is transcoded or dropped, never kept as WebP.
-    #[test]
-    fn plain_sanitizer_keeps_the_static_contract_for_a_zero_sized_animated_cover() {
-        let temp_file = create_test_flac_file();
-        let animated = animated_webp_with_payload(64);
-        zero_sized_front_cover_with(&temp_file.path, &animated);
-
-        let report = sanitize_flac_pictures(&temp_file.path).unwrap();
-        assert!(report.modified);
-        for (mime, width, height, _) in picture_summary(&temp_file.path) {
-            assert!(
-                mime != "image/webp" && width > 0 && height > 0,
-                "stayed as {mime} {width}x{height}"
-            );
         }
     }
 
