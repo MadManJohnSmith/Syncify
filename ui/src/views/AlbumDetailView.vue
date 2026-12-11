@@ -10,7 +10,7 @@
           <span class="material-symbols-outlined text-gray-600 dark:text-gray-400">arrow_back</span>
         </button>
         <div>
-          <h1 class="text-xl font-semibold text-ink">{{ album?.title || 'Album' }}</h1>
+          <h1 class="select-text text-xl font-semibold text-ink">{{ album?.title || 'Album' }}</h1>
           <p class="text-sm text-text-secondary">{{ album?.artist_name }}</p>
         </div>
       </div>
@@ -30,7 +30,7 @@
       <div v-else-if="error" class="flex flex-col items-center justify-center h-64 text-center px-6">
         <span class="material-symbols-outlined text-4xl text-error mb-3">error</span>
         <h2 class="text-lg font-medium text-ink mb-1">Failed to load album</h2>
-        <p class="text-sm text-text-secondary mb-4">{{ error }}</p>
+        <p class="select-text text-sm text-text-secondary mb-4">{{ error }}</p>
         <button @click="loadAlbum" class="px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors">
           Try Again
         </button>
@@ -50,9 +50,9 @@
           />
           
           <!-- Album info -->
-          <div class="flex-1 flex flex-col justify-center">
+          <div class="select-text flex-1 flex flex-col justify-center">
             <span class="text-sm font-medium text-primary uppercase tracking-wide mb-1">Album</span>
-            <h2 class="text-3xl font-bold text-ink mb-2">{{ album.title }}</h2>
+            <h2 class="select-text text-3xl font-bold text-ink mb-2">{{ album.title }}</h2>
             <p class="text-lg text-gray-600 dark:text-gray-300 mb-4">{{ album.artist_name }}</p>
             
             <div class="flex items-center gap-4 text-sm text-text-secondary">

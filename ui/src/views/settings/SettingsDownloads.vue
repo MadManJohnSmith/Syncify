@@ -12,7 +12,7 @@
           <p class="text-xs text-text-secondary mt-0.5">Base directory where downloaded audio tracks, lyrics (.lrc), artwork, and booklets are stored</p>
         </div>
         <span v-if="saveStatus" :class="['text-xs px-2.5 py-1 rounded-full font-medium transition-all', saveStatus === 'saved' ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-primary/10 text-primary border border-primary/20']">
-          {{ saveStatus === 'saved' ? '✓ Changes saved' : 'Saving...' }}
+          {{ saveStatus === 'saved' ? 'Changes saved' : 'Saving...' }}
         </span>
       </div>
 

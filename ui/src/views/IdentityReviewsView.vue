@@ -216,7 +216,7 @@ onMounted(load)
       <p
         v-if="resolutionError"
         data-testid="identity-resolution-error"
-        class="mb-3 text-sm text-red-600 dark:text-red-400 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2"
+        class="select-text mb-3 text-sm text-red-600 dark:text-red-400 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2"
         role="alert"
       >
         {{ resolutionError }}
@@ -248,7 +248,7 @@ onMounted(load)
         role="alert"
       >
         <p class="font-semibold text-red-600 dark:text-red-400">The review queue could not be loaded.</p>
-        <p class="text-sm text-text-secondary mt-1">{{ error }}</p>
+        <p class="select-text text-sm text-text-secondary mt-1">{{ error }}</p>
         <button
           type="button"
           data-testid="identity-reviews-retry"

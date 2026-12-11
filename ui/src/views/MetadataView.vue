@@ -164,7 +164,7 @@
             <div
               v-for="track in visibleTracks"
               :key="track.id"
-              @click="selectTrack(track)"
+              @click="handleRowClick(track, $event)"
               :style="{ height: ROW_HEIGHT + 'px' }"
               :class="[
                 'track-row flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2 box-border',
@@ -177,7 +177,7 @@
               <input
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
-                @click.stop="toggleTrackSelection(track.id)"
+                @click.stop="handleCheckboxClick(track.id, $event)"
                 class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0"
               >
 
@@ -341,7 +341,7 @@
                   </button>
                 </div>
                 <p v-if="lastfmKeyStatus?.configured" class="text-[11px] text-success mt-1">
-                  ✓ Configured ({{ lastfmKeyStatus.source === 'env' ? 'environment variable' : 'saved in the app' }})
+                  Configured ({{ lastfmKeyStatus.source === 'env' ? 'environment variable' : 'saved in the app' }})
                 </p>
                 <p v-else class="text-[11px] text-text-secondary mt-1">
                   Get one free at last.fm/api — required for genres.
@@ -844,7 +844,7 @@
             <p v-if="!fileTagsSnapshot && !fileTagsError" class="text-xs text-text-secondary">
               Reads ALL real tags from the downloaded file: full Vorbis facets in FLAC (editable with roundtrip verification); in M4A/MP3 and other formats via ffprobe (read-only).
             </p>
-            <div v-if="fileTagsError" class="mb-3 px-3 py-2 rounded-lg bg-error/10 border border-error/30 text-error text-xs">{{ fileTagsError }}</div>
+            <div v-if="fileTagsError" class="select-text mb-3 px-3 py-2 rounded-lg bg-error/10 border border-error/30 text-error text-xs">{{ fileTagsError }}</div>
 
             <!-- S202: country/region tag repair (dry run + apply, FLAC only) -->
             <div class="mb-4">
@@ -861,7 +861,7 @@
                 </button>
               </div>
               <div v-if="countryRepairReport" class="mt-2 px-3 py-2 rounded-lg text-xs bg-surface-highlight text-gray-700 dark:text-gray-300">
-                <p v-if="countryRepairReport.applied" class="mb-1 text-success">Writes verified on disk ✓</p>
+                <p v-if="countryRepairReport.applied" class="mb-1 text-success">Writes verified on disk</p>
                 <p v-if="!countryRepairReport.needs_repair" class="mb-1">Country/region tags are already correct — nothing to repair.</p>
                 <template v-else>
                   <p v-if="countryRepairReport.plan.reason" class="mb-1">{{ countryRepairReport.plan.reason }}</p>
@@ -872,7 +872,7 @@
             </div>
 
             <template v-if="fileTagsSnapshot">
-              <p class="text-xs text-text-secondary mb-3 truncate" :title="fileTagsSnapshot.file_path">{{ fileTagsSnapshot.file_path }}</p>
+              <p class="select-text text-xs text-text-secondary mb-3 truncate" :title="fileTagsSnapshot.file_path">{{ fileTagsSnapshot.file_path }}</p>
               <!-- Editable facets -->
               <div class="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
                 <label v-for="field in editableTagFields" :key="field.key" class="text-xs">
@@ -893,7 +893,7 @@
                 {{ isWritingFileTags ? 'Writing and verifying…' : 'Write to file (roundtrip)' }}
               </button>
               <div v-if="tagVerification" :class="['mb-3 px-3 py-2 rounded-lg text-xs', tagVerification.tags_match ? 'bg-success/10 border border-success/30 text-success' : 'bg-error/10 border border-error/30 text-error']">
-                Roundtrip {{ tagVerification.tags_match ? 'verified ✓' : 'FAILED ✗' }} · cover: {{ tagVerification.cover_present ? 'present' : 'missing' }} · lyrics: {{ tagVerification.unsynced_lyrics_present ? 'yes' : 'no' }}
+                Roundtrip {{ tagVerification.tags_match ? 'verified' : 'FAILED' }} · cover: {{ tagVerification.cover_present ? 'present' : 'missing' }} · lyrics: {{ tagVerification.unsynced_lyrics_present ? 'yes' : 'no' }}
               </div>
               <!-- Raw facet dump (all container-written keys, always visible — S200) -->
               <div class="text-xs">
@@ -1144,7 +1144,7 @@
               </div>
 
               <!-- Error -->
-              <div v-else-if="comparisonError" class="m-6 px-4 py-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm">
+              <div v-else-if="comparisonError" class="select-text m-6 px-4 py-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm">
                 {{ comparisonError }}
               </div>
 
@@ -1167,7 +1167,7 @@
                     <td class="px-4 py-3 font-medium text-gray-900 dark:text-white">{{ row.field }}</td>
                     <td :class="['px-4 py-3', row.differs ? 'text-gray-900 dark:text-white font-medium' : 'text-gray-600 dark:text-gray-400']">
                       {{ row.dbDisplay || '—' }}
-                      <span v-if="row.adoptedFromFile" class="ml-2 px-1.5 py-0.5 bg-primary/10 text-primary text-[10px] rounded">from file ✓</span>
+                      <span v-if="row.adoptedFromFile" class="ml-2 px-1.5 py-0.5 bg-primary/10 text-primary text-[10px] rounded">from file</span>
                     </td>
                     <td :class="['px-4 py-3', row.differs ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-gray-600 dark:text-gray-400']">
                       {{ row.fileDisplay || '—' }}
@@ -1352,7 +1352,7 @@
             <p
               v-if="metadataReviewsError"
               data-testid="metadata-review-error"
-              class="mt-3 rounded-lg bg-error/10 text-error px-3 py-2 text-xs"
+              class="select-text mt-3 rounded-lg bg-error/10 text-error px-3 py-2 text-xs"
             >{{ metadataReviewsError }}</p>
           </div>
 
@@ -1473,6 +1473,7 @@
 </template>
 
 <script setup lang="ts">
+import { rangeIds } from '@/utils/rangeSelection'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
 import { useRoute } from 'vue-router'
@@ -2750,6 +2751,32 @@ function selectTrack(track: MetadataTrack) {
 
 function toggleTrackSelection(trackId: number) {
   browser.selection.toggle(trackId)
+}
+
+// #747: Shift+clic marca desde la última pista marcada; Ctrl/Cmd+clic alterna una.
+let selectionAnchorId: number | null = null
+
+function selectRange(trackId: number) {
+  const ids = rangeIds(filteredTracks.value.map(t => t.id), selectionAnchorId, trackId)
+  ids.filter(id => !selectedTracks.value.includes(id)).forEach(toggleTrackSelection)
+  selectionAnchorId = trackId
+}
+
+function handleRowClick(track: MetadataTrack, event: MouseEvent) {
+  if (event.shiftKey) return selectRange(track.id)
+  if (event.ctrlKey || event.metaKey) toggleTrackSelection(track.id)
+  else selectTrack(track)
+  selectionAnchorId = track.id
+}
+
+// El navegador ya ha volteado la casilla: se repone según la selección.
+function handleCheckboxClick(trackId: number, event: MouseEvent) {
+  if (event.shiftKey) selectRange(trackId)
+  else {
+    toggleTrackSelection(trackId)
+    selectionAnchorId = trackId
+  }
+  ;(event.target as HTMLInputElement).checked = selectedTracks.value.includes(trackId)
 }
 
 function clearSelection() {

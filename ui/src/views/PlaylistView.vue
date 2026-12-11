@@ -437,7 +437,7 @@
               <!-- Mode A: M3U export -->
               <template v-if="downloadResult.mode === 'm3u'">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-gray-700 dark:text-gray-300">
+                  <span class="select-text text-gray-700 dark:text-gray-300">
                     M3U exported · {{ downloadResult.verified }}/{{ downloadResult.total }} tracks verified<template v-if="downloadResult.filePath"> → {{ downloadResult.filePath }}</template>
                   </span>
                   <span class="flex items-center gap-1 shrink-0">
@@ -627,7 +627,7 @@
                 <span class="material-symbols-outlined text-3xl text-error">error</span>
               </div>
               <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">Could not load tracks</h3>
-              <p class="text-gray-500 text-sm mb-4">{{ tracksError }}</p>
+              <p class="select-text text-gray-500 text-sm mb-4">{{ tracksError }}</p>
               <button @click="loadPlaylistTracks" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
                 Try Again
               </button>
@@ -715,7 +715,7 @@
                   Loading more tracks…
                 </div>
                 <div v-else-if="tracksLoadMoreError" class="flex items-center gap-2 min-w-0" data-testid="playlist-tracks-load-more-error">
-                  <span class="truncate">{{ tracksLoadMoreError }}</span>
+                  <span class="select-text truncate">{{ tracksLoadMoreError }}</span>
                   <button @click="loadMorePlaylistTracks" class="shrink-0 px-3 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20">
                     Retry
                   </button>

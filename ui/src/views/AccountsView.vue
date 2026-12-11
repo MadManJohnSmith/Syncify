@@ -252,7 +252,7 @@
               >
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="font-medium truncate text-gray-900 dark:text-white">{{ formatAccountLabel(account) }} <span v-if="accountLabelCollision(service.accounts, account)" class="text-xs text-text-secondary">(account {{ account.id }})</span></div>
+                    <div class="font-medium truncate text-gray-900 dark:text-white"><AccountEmail :text="formatAccountLabel(account)" :account="account" /> <span v-if="accountLabelCollision(service.accounts, account)" class="text-xs text-text-secondary">(account {{ account.id }})</span></div>
                     <div v-if="accountCount(service, account.id)" class="text-xs text-text-secondary" :data-testid="`account-count-${account.id}`">
                       Reported favorites: {{ accountCount(service, account.id)?.reported }} · Imported favorites: {{ accountCount(service, account.id)?.imported }}
                       · {{ accountCount(service, account.id)?.completeness }}<span v-if="accountCount(service, account.id)?.stale"> · stale</span>
@@ -260,7 +260,7 @@
                     </div>
                     <!-- Secondary email, only rendered when it differs from the label's email -->
                     <div v-if="accountRowEmail(account)" class="text-xs text-text-secondary truncate">
-                      {{ accountRowEmail(account) }}
+                      <AccountEmail :text="accountRowEmail(account) ?? ''" :account="account" />
                     </div>
                     <!-- Masked stored-credential state. Only booleans + a kind
                          name from the backend: no password, cookie or token is
@@ -447,8 +447,8 @@
                     :data-testid="`manage-account-row-${account.id}`"
                     :data-active="account.is_active ? 'true' : 'false'"
                   >
-                    <div class="font-medium truncate">{{ formatAccountLabel(account) }}</div>
-                    <div v-if="accountRowEmail(account)" class="text-text-secondary truncate">{{ accountRowEmail(account) }}</div>
+                    <div class="font-medium truncate"><AccountEmail :text="formatAccountLabel(account)" :account="account" /></div>
+                    <div v-if="accountRowEmail(account)" class="text-text-secondary truncate"><AccountEmail :text="accountRowEmail(account) ?? ''" :account="account" /></div>
                     <div v-if="storedCredentialState(account).has_credential" class="flex items-center gap-1 text-text-secondary truncate">
                       <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(account) }}</span>
                       <span class="truncate">{{ describeCredentialState(account) }}</span>
@@ -959,7 +959,7 @@
                   <div class="p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg space-y-3">
                     <div class="flex items-center justify-between">
                       <span class="text-sm text-gray-700 dark:text-gray-300">Connected as:</span>
-                      <span class="text-sm font-medium text-gray-900 dark:text-white">{{ formatAccountUser(selectedService) }}</span>
+                      <span class="text-sm font-medium text-gray-900 dark:text-white"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
                     </div>
 
                     <!-- Accounts list for this service (C-09 / Q-01) -->
@@ -1003,11 +1003,11 @@
                         <template v-else>
                           <div class="flex flex-col truncate mr-2">
                             <span class="font-medium text-gray-900 dark:text-white truncate">
-                              {{ formatAccountLabel(acct) }}
+                              <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
                               <span v-if="acct.is_active" class="ml-1 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
                               <span v-else-if="acct.credentials_invalid" class="ml-1 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">Reauth</span>
                             </span>
-                            <span v-if="accountRowEmail(acct)" class="text-text-secondary truncate">{{ accountRowEmail(acct) }}</span>
+                            <span v-if="accountRowEmail(acct)" class="text-text-secondary truncate"><AccountEmail :text="accountRowEmail(acct) ?? ''" :account="acct" /></span>
                             <!-- Masked stored-credential state: what is on file, never its value. -->
                             <span
                               v-if="storedCredentialState(acct).has_credential"
@@ -1533,6 +1533,7 @@
 </template>
 
 <script setup lang="ts">
+import AccountEmail from '@/components/AccountEmail.vue'
 import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -2415,7 +2416,7 @@ async function ensureSpotifyApiConfigLoaded(): Promise<SpotifyApiConfig | null> 
 }
 
 function handleSpotifyCredentialsError() {
-  showToast('⚙️ Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.', 'error')
+  showToast('Missing Spotify credentials (Client ID / Secret). Configure them in the popup — instructions are included.', 'error')
   showSpotifyApiModal.value = true
   spotifyApiCard.value?.openInstructions()
 }
@@ -3010,7 +3011,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       // may carry session/cookie material.
       const safeErr = 'Sync failed — check the service connection'
       globalTasks.completeTask(taskId, false, safeErr)
-      showToast(`❌ ${safeErr}`, 'error')
+      showToast(`${safeErr}`, 'error')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3084,7 +3085,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       const details = summaryParts.length > 0 ? summaryParts.join(', ') : '0 items'
       // Partial results (skipped items) are still a completed sync: they must
       // not surface the connection-failure message reserved for real failures.
-      showToast(skippedCount > 0 ? `⚠️ Synced ${details}` : `Synced ${details}`, skippedCount > 0 ? 'info' : 'success')
+      showToast(skippedCount > 0 ? `Synced ${details}` : `Synced ${details}`, skippedCount > 0 ? 'info' : 'success')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3125,22 +3126,22 @@ async function importFromService(serviceName: string, accountId?: number): Promi
         s.status = 'invalid'
         s.lastAuthError = reportedMsg
       }
-      showToast(`⚠️ ${formattedServiceName} needs reauthentication`, 'error')
+      showToast(`${formattedServiceName} needs reauthentication`, 'error')
     } else if (errorMsg.includes('403') || errorMsg.includes('Forbidden')) {
-      showToast(`🔒 Access denied for ${formattedServiceName} - check your subscription`, 'error')
+      showToast(`Access denied for ${formattedServiceName} - check your subscription`, 'error')
     } else if (errorMsg.includes('network') || errorMsg.includes('fetch')) {
-      showToast(`📡 Network error - check your internet connection`, 'error')
+      showToast(`Network error - check your internet connection`, 'error')
     } else if (errorMsg.includes('timeout')) {
-      showToast(`⏱️ Request timed out - try again later`, 'error')
+      showToast(`Request timed out - try again later`, 'error')
     } else if (errorMsg.includes('Token refresh') || errorMsg.includes('refresh_token') || errorMsg.includes('Missing refresh token')) {
-      showToast(`🔑 ${formattedServiceName} session expired - please reconnect your account`, 'error')
+      showToast(`${formattedServiceName} session expired - please reconnect your account`, 'error')
     } else if (errorMsg.includes('SPOTIFY_CLIENT_ID') || errorMsg.includes('SPOTIFY_CLIENT_SECRET')) {
-      showToast(`⚙️ Missing Spotify API credentials — configure them in the popup`, 'error')
+      showToast(`Missing Spotify API credentials — configure them in the popup`, 'error')
       showSpotifyApiModal.value = true
     } else if (errorMsg.includes('400') || errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient')) {
-      showToast(`🍎 Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
+      showToast(`Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
     } else {
-      showToast(`❌ Sync failed: something went wrong with ${formattedServiceName}`, 'error')
+      showToast(`Sync failed: something went wrong with ${formattedServiceName}`, 'error')
     }
 
     await fetchData()
@@ -3632,7 +3633,7 @@ onMounted(async () => {
       const sName = payload.service.charAt(0).toUpperCase() + payload.service.slice(1)
       // S186: surface the real backend reason instead of always claiming the token expired
       const detail = payload?.message || payload?.error || 'Re-authentication required.'
-      showToast(`⚠️ ${sName}: ${detail}`, 'error')
+      showToast(`${sName}: ${detail}`, 'error')
     }
     await fetchData()
   })

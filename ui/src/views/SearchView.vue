@@ -77,7 +77,7 @@
           <div v-else-if="searchError" class="py-10 text-center text-text-secondary" data-testid="search-modal-error">
             <span class="material-symbols-outlined text-5xl mb-4 text-error">cloud_off</span>
             <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Search failed</h3>
-            <p class="mb-4">{{ searchError }}</p>
+            <p class="select-text mb-4">{{ searchError }}</p>
             <button
               v-if="searchQuery"
               @click="performSearch(searchQuery)"
@@ -157,7 +157,7 @@
 
             <p
               v-if="catalogDownloadError"
-              class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+              class="select-text mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
               data-testid="catalog-download-error"
             >{{ catalogDownloadError }}</p>
 

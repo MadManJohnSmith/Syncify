@@ -209,7 +209,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      {{ service.icon }}
+                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
                     <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-1.5">
@@ -258,7 +258,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      {{ service.icon }}
+                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
                     <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-1.5">
@@ -500,7 +500,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      {{ service.icon }}
+                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
                     <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-1.5">
@@ -582,7 +582,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      {{ service.icon }}
+                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
                     <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
                     <!-- Real capability per destination (M00): declared collections, the rest shown as not available -->
@@ -943,9 +943,9 @@
                 <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">{{ mig.date }}</td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
-                    <span class="text-lg">{{ getServiceIcon(mig.source) }}</span>
+                    <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.source) }}</span>
                     <span class="material-symbols-outlined text-gray-400 text-sm">arrow_forward</span>
-                    <span class="text-lg">{{ getServiceIcon(mig.dest) }}</span>
+                    <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.dest) }}</span>
                     <span class="text-sm text-gray-700 dark:text-gray-300">{{ mig.source }} → {{ mig.dest }}</span>
                   </div>
                 </td>
@@ -1027,9 +1027,9 @@
             </div>
 
             <div class="flex items-center gap-2 mb-3">
-              <span class="text-lg">{{ getServiceIcon(template.source_service) }}</span>
+              <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.source_service) }}</span>
               <span class="material-symbols-outlined text-gray-400 text-sm">arrow_forward</span>
-              <span class="text-lg">{{ getServiceIcon(template.destination_service) }}</span>
+              <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.destination_service) }}</span>
               <span class="text-xs text-text-secondary ml-1">{{ template.description || 'Migration preset' }}</span>
             </div>
 
@@ -1050,9 +1050,9 @@
             <!-- Modal Header -->
             <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
               <div class="flex items-center gap-3">
-                <span class="text-2xl">{{ selectedMigration ? getServiceIcon(selectedMigration.source) : '' }}</span>
+                <span class="material-symbols-outlined text-2xl" aria-hidden="true">{{ selectedMigration ? getServiceIcon(selectedMigration.source) : '' }}</span>
                 <span class="material-symbols-outlined text-gray-400">arrow_forward</span>
-                <span class="text-2xl">{{ selectedMigration ? getServiceIcon(selectedMigration.dest) : '' }}</span>
+                <span class="material-symbols-outlined text-2xl" aria-hidden="true">{{ selectedMigration ? getServiceIcon(selectedMigration.dest) : '' }}</span>
                 <div class="ml-2">
                   <h3 class="font-semibold text-gray-900 dark:text-white">{{ selectedMigration?.source }} → {{ selectedMigration?.dest }}</h3>
                   <p class="text-xs text-text-secondary">{{ selectedMigration?.date }}</p>
@@ -1308,6 +1308,7 @@
 </template>
 
 <script setup lang="ts">
+import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
@@ -1540,16 +1541,7 @@ const backendTemplates = computed(() => migration.templates.value)
 
 // Helper: Get service icon by name
 function getServiceIcon(serviceName: string): string {
-  const iconMap: Record<string, string> = {
-    'spotify': '🎵',
-    'qobuz': '🎧',
-    'tidal': '🌊',
-    'deezer': '🎶',
-    'soundcloud': '☁️',
-    'apple': '🍎',
-    'apple_music': '🍎'
-  }
-  return iconMap[serviceName.toLowerCase()] || '🎵'
+  return SERVICE_ICON_SYMBOLS[serviceName.toLowerCase()] || 'music_note'
 }
 
 // Handler: Open migration details modal (loads the real items of the job)
@@ -1806,12 +1798,12 @@ const progressWidth = computed(() => {
 // data-driven (sources come from the backend's service statuses, destinations
 // from the engine's supported-destination list intersected with connectivity).
 const SERVICE_META: Record<string, { name: string; icon: string; bgClass: string }> = {
-  spotify: { name: 'Spotify', icon: '🎵', bgClass: 'bg-[#1ed760]/10' },
-  qobuz: { name: 'Qobuz', icon: '🎧', bgClass: 'bg-[#1a8fe3]/10' },
-  tidal: { name: 'Tidal', icon: '🌊', bgClass: 'bg-[#00d4aa]/10' },
-  deezer: { name: 'Deezer', icon: '🎶', bgClass: 'bg-[#ff0092]/10' },
-  soundcloud: { name: 'SoundCloud', icon: '☁️', bgClass: 'bg-[#ff5500]/10' },
-  apple_music: { name: 'Apple Music', icon: '🍎', bgClass: 'bg-[#fa243c]/10' },
+  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-[#1ed760]/10' },
+  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-[#1a8fe3]/10' },
+  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-[#00d4aa]/10' },
+  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-[#ff0092]/10' },
+  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-[#ff5500]/10' },
+  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-[#fa243c]/10' },
 }
 
 interface ServiceCard {
@@ -1823,7 +1815,7 @@ interface ServiceCard {
 
 function serviceCardMeta(serviceId: string): ServiceCard {
   const meta = SERVICE_META[serviceId.toLowerCase()]
-  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: '🎵', bgClass: 'bg-gray-500/10' }
+  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-gray-500/10' }
 }
 
 function getServiceName(serviceId: string): string {

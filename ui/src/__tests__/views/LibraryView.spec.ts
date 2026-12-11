@@ -588,3 +588,51 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
         wrapper.unmount();
     });
 });
+
+describe('LibraryView selección (#746, #747)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    async function mountWithRows() {
+        const tracks = [1, 2, 3, 4].map(id => createTestTrack({ id, title: `Track ${id}` }));
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') return { tracks, total: 4, offset: 0, limit: 100, has_more: false };
+            return null;
+        });
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        return wrapper;
+    }
+
+    const checked = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.findAll('.track-row input[type="checkbox"]').map(box => (box.element as HTMLInputElement).checked);
+
+    it('Shift+clic marca el rango y Ctrl+clic alterna una sola', async () => {
+        const wrapper = await mountWithRows();
+        const rows = wrapper.findAll('.track-row');
+
+        await rows[0].trigger('click');
+        await rows[2].trigger('click', { shiftKey: true });
+        expect(checked(wrapper)).toEqual([true, true, true, false]);
+
+        await rows[1].trigger('click', { ctrlKey: true });
+        expect(checked(wrapper)).toEqual([true, false, true, false]);
+
+        await rows[3].find('input[type="checkbox"]').trigger('click', { shiftKey: true });
+        expect(checked(wrapper)).toEqual([true, true, true, true]);
+    });
+
+    it('seleccionar no añade nada a la barra de filtros', async () => {
+        const wrapper = await mountWithRows();
+        const buttons = () => wrapper.findAll('.library-toolbar button').map(b => b.text());
+        const before = buttons();
+
+        await wrapper.findAll('.track-row')[0].trigger('click');
+
+        expect(wrapper.find('.batch-bar').exists()).toBe(true);
+        expect(buttons()).toEqual(before);
+        expect(wrapper.find('[data-testid="library-batch-unfavorite"]').exists()).toBe(true);
+    });
+});

@@ -507,7 +507,7 @@ pub fn build_tray_menu<R: Runtime>(
     }
     if sync_service.is_none() && !is_downloading {
         let idle_item =
-            MenuItem::with_id(app, "status_idle", "✓ All caught up", false, None::<&str>)?;
+            MenuItem::with_id(app, "status_idle", "All caught up", false, None::<&str>)?;
         status_submenu.append(&idle_item)?;
     }
     menu.append(&status_submenu)?;

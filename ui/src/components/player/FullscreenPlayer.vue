@@ -500,7 +500,7 @@
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
                 <div class="p-3 rounded-xl bg-surface border border-line space-y-1">
                   <span class="text-text-secondary">Title</span>
-                  <p class="font-medium text-ink truncate">{{ metadata?.title || current?.title || '—' }}</p>
+                  <p class="select-text font-medium text-ink truncate">{{ metadata?.title || current?.title || '—' }}</p>
                 </div>
                 <div class="p-3 rounded-xl bg-surface border border-line space-y-1">
                   <span class="text-text-secondary">Artist</span>

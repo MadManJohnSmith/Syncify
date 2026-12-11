@@ -141,7 +141,7 @@
           <span class="material-symbols-outlined text-[13px]">info</span>
           The active download will finish; only queued rows are cancelled.
         </p>
-        <p v-if="job.error" class="mt-1.5 text-[11px] text-error truncate" :title="job.error">{{ job.error }}</p>
+        <p v-if="job.error" class="select-text mt-1.5 text-[11px] text-error truncate" :title="job.error">{{ job.error }}</p>
       </article>
     </div>
   </section>

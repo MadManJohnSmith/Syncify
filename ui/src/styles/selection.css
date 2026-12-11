@@ -1,0 +1,40 @@
+/*
+ * #749: qué texto se puede seleccionar.
+ *
+ * Por defecto, nada: controles, cabeceras, chips, navegación y filas de lista no
+ * se copian, y así Shift+clic marca filas en vez de pintar texto.
+ *
+ * Se puede seleccionar lo que tiene sentido copiar: campos de texto, bloques de
+ * código, rutas e identificadores (monoespaciados), mensajes de error, y todo
+ * lo que una vista marque con `select-text` (metadatos en detalle, logs, letras).
+ * Un botón dentro de una zona seleccionable sigue sin serlo.
+ */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]),
+pre,
+code,
+.font-mono,
+[role="alert"],
+p.text-error,
+p[class*="text-red-"],
+.select-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+button,
+select,
+summary,
+[role="button"],
+[role="tab"],
+button .font-mono,
+.select-text button:not(.select-text) {
+  -webkit-user-select: none;
+  user-select: none;
+}

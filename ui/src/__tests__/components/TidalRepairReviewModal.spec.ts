@@ -47,7 +47,7 @@ describe('TidalRepairReviewModal', () => {
     old_path: '/Music/Unknown Artist/2024 - Unknown Album/01 - Tidal Track 280721704.flac',
     new_path: '/Music/David Bowie/2016 - Blackstar/01 - Blackstar [Tidal-280721704].flac',
     old_title: 'Tidal Track 280721704',
-    new_title: '★ (Blackstar)',
+    new_title: '\u2605 (Blackstar)',
     old_artist: 'Unknown Artist',
     new_artist: 'David Bowie',
     old_album: 'Unknown Album',
@@ -82,7 +82,7 @@ describe('TidalRepairReviewModal', () => {
     await flushPromises();
 
     // Symbolic star title in target metadata
-    expect(wrapper.text()).toContain('★ (Blackstar)');
+    expect(wrapper.text()).toContain('\u2605 (Blackstar)');
     expect(wrapper.text()).toContain('David Bowie');
     expect(wrapper.text()).toContain('Blackstar');
 

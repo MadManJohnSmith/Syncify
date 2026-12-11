@@ -10,7 +10,7 @@
           <span class="material-symbols-outlined text-gray-600 dark:text-gray-400">arrow_back</span>
         </button>
         <div>
-          <h1 class="text-xl font-semibold text-ink">{{ artist?.name || 'Artist' }}</h1>
+          <h1 class="select-text text-xl font-semibold text-ink">{{ artist?.name || 'Artist' }}</h1>
           <p class="text-sm text-text-secondary">Artist</p>
         </div>
       </div>
@@ -30,7 +30,7 @@
       <div v-else-if="error" class="flex flex-col items-center justify-center h-64 text-center px-6">
         <span class="material-symbols-outlined text-4xl text-error mb-3">error</span>
         <h2 class="text-lg font-medium text-ink mb-1">Failed to load artist</h2>
-        <p class="text-sm text-text-secondary mb-4">{{ error }}</p>
+        <p class="select-text text-sm text-text-secondary mb-4">{{ error }}</p>
         <button @click="loadArtist" class="px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors">
           Try Again
         </button>
@@ -51,7 +51,7 @@
             />
             
             <!-- Artist info -->
-            <div class="flex-1 flex flex-col justify-center">
+            <div class="select-text flex-1 flex flex-col justify-center">
               <span class="text-sm font-medium text-purple-500 uppercase tracking-wide mb-1">Artist</span>
               <h2 class="text-3xl font-bold text-ink mb-4">{{ artist.name }}</h2>
               
@@ -172,7 +172,7 @@
           @scroll="handleScroll"
         >
           <div v-if="tracksError" class="px-6 py-4 text-sm text-error flex items-center justify-between gap-4" data-testid="artist-tracks-error">
-            <span>Could not load more tracks: {{ tracksError }}</span>
+            <span class="select-text">Could not load more tracks: {{ tracksError }}</span>
             <button
               type="button"
               data-testid="artist-tracks-retry"

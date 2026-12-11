@@ -4030,7 +4030,7 @@ pub async fn refetch_karaoke_lyrics(
                         if resolution.sync_type == LyricsSyncType::KaraokeWordSynced {
                             result.upgraded_to_word += 1;
                             let msg = if embedded_ok {
-                                "🚀 Mejorado a KARAOKE (palabra)"
+                                "Mejorado a KARAOKE (palabra)"
                             } else {
                                 "Mejorado a palabra (sin archivo)"
                             };

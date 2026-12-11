@@ -163,11 +163,11 @@
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
           <div class="p-2 rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-            <strong class="text-gray-900 dark:text-white block mb-0.5">🔍 Audit mode (DryRun):</strong>
+            <strong class="text-gray-900 dark:text-white block mb-0.5">Audit mode (DryRun):</strong>
             Scans your disk and previews necessary changes <em>without modifying or deleting anything</em>.
           </div>
           <div class="p-2 rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-            <strong class="text-gray-900 dark:text-white block mb-0.5">⚡ Apply mode (Execute):</strong>
+            <strong class="text-gray-900 dark:text-white block mb-0.5">Apply mode (Execute):</strong>
             Applies corrections: relinks orphaned tracks found by ISRC or removes broken records if you authorize it.
           </div>
         </div>

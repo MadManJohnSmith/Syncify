@@ -89,6 +89,15 @@ export async function getAccounts(): Promise<Account[]> {
     return accounts;
 }
 
+/**
+ * #750: la dirección completa de una cuenta, solo cuando el usuario la pide con
+ * un clic. No se guarda ni se registra.
+ */
+export async function revealAccountEmail(accountId: number): Promise<string | null> {
+    const accounts = asArray<Account>(await invokeCommand<unknown>('get_accounts'));
+    return accounts.find(account => account?.id === accountId)?.email ?? null;
+}
+
 const SUBSCRIPTION_STATUSES: readonly SubscriptionStatus[] = ['unknown', 'active', 'expired']
 
 function normalizeSubscriptionValidity(raw: unknown): SubscriptionValidity | null {
@@ -731,6 +740,7 @@ export const accountsApi = {
     getServiceStatuses,
     // Accounts
     getAccounts,
+    revealAccountEmail,
     getAccountsSubscriptionValidity,
     getAccountPauses,
     reauthenticateAccount,

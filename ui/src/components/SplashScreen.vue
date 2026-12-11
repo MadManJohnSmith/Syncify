@@ -17,7 +17,7 @@
     <div v-if="error" class="mt-8 text-center max-w-md px-6 flex flex-col items-center" data-testid="splash-error">
       <div class="flex items-center gap-2 text-error bg-error/10 border border-error/20 px-4 py-2.5 rounded-xl mb-4 text-sm font-medium">
         <span class="material-symbols-outlined text-xl shrink-0">error</span>
-        <span class="text-left">{{ error }}</span>
+        <span class="select-text text-left">{{ error }}</span>
       </div>
       <button 
         @click="emit('retry')"

@@ -39,7 +39,7 @@
       <p v-if="loading" class="text-sm text-gray-500 dark:text-gray-400">Cargando…</p>
       <p
         v-else-if="error"
-        class="text-sm text-red-600 dark:text-red-400"
+        class="select-text text-sm text-red-600 dark:text-red-400"
         data-testid="ediciones-error"
       >
         {{ error }}

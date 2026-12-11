@@ -382,3 +382,28 @@ describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
         expect(wrapper.text()).toContain('Virtual Track 40');
     });
 });
+
+describe('selección por rango (#747)', () => {
+    it('Shift+clic marca el rango y Ctrl+clic alterna una sola', async () => {
+        resetMocks();
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') {
+                return { tracks: [1, 2, 3].map(id => createTestTrack({ id })), total: 3, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        const rows = wrapper.findAll('.track-row');
+        const checked = () => rows.map(r => (r.find('input[type="checkbox"]').element as HTMLInputElement).checked);
+
+        await rows[0].trigger('click');
+        await rows[2].trigger('click', { shiftKey: true });
+        expect(checked()).toEqual([true, true, true]);
+
+        await rows[1].trigger('click', { ctrlKey: true });
+        expect(checked()).toEqual([true, false, true]);
+    });
+});
