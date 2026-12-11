@@ -104,6 +104,19 @@ describe('useKeyboardShortcuts — playback shortcuts (P04, #135)', () => {
         vi.clearAllMocks()
     })
 
+    it('volume needs Ctrl: bare arrows never change it (#735)', () => {
+        press('ArrowDown')
+        press('ArrowUp')
+        expect(actions.changeVolume).not.toHaveBeenCalled()
+
+        press('ArrowDown', { ctrlKey: true })
+        expect(actions.changeVolume).toHaveBeenCalledTimes(1)
+        expect(state.volume).toBeLessThan(0.5)
+        press('ArrowUp', { ctrlKey: true })
+        expect(actions.changeVolume).toHaveBeenCalledTimes(2)
+        expect(state.volume).toBeCloseTo(0.5)
+    })
+
     it('does not fire when an extra modifier changes the combination', () => {
         press('r', { ctrlKey: true })
         expect(actions.cycleRepeat).not.toHaveBeenCalled()

@@ -361,7 +361,9 @@ interface PlaybackShortcutDef {
 /**
  * Window playback shortcuts. None shares a combination with the existing
  * view bindings: the letter shortcuts of LibraryView are D, Q, N, F and V,
- * and Ctrl+R / Ctrl+/ / Ctrl+1..8 require Ctrl (only prev/next do here).
+ * and Ctrl+R / Ctrl+/ / Ctrl+1..8 require Ctrl (only prev/next and volume do here).
+ * Volume needs Ctrl so that a bare arrow (scrolling a list) never mutes the
+ * player without notice (#735).
  */
 const playbackShortcutDefs: readonly PlaybackShortcutDef[] = [
     { keys: 'Space', description: 'Play / pause', run: actions => actions.toggle() },
@@ -369,8 +371,8 @@ const playbackShortcutDefs: readonly PlaybackShortcutDef[] = [
     { keys: 'ArrowRight', description: 'Seek forward 5 seconds', run: actions => actions.seekBy(PLAYBACK_SEEK_STEP_SEC) },
     { keys: 'Ctrl+ArrowLeft', description: 'Previous track', run: actions => actions.previous() },
     { keys: 'Ctrl+ArrowRight', description: 'Next track', run: actions => actions.next() },
-    { keys: 'ArrowUp', description: 'Volume up', run: actions => actions.changeVolume(PLAYBACK_VOLUME_STEP) },
-    { keys: 'ArrowDown', description: 'Volume down', run: actions => actions.changeVolume(-PLAYBACK_VOLUME_STEP) },
+    { keys: 'Ctrl+ArrowUp', description: 'Volume up', run: actions => actions.changeVolume(PLAYBACK_VOLUME_STEP) },
+    { keys: 'Ctrl+ArrowDown', description: 'Volume down', run: actions => actions.changeVolume(-PLAYBACK_VOLUME_STEP) },
     { keys: 'M', description: 'Mute / unmute', run: actions => actions.toggleMute() },
     { keys: 'S', description: 'Toggle shuffle', run: actions => actions.toggleShuffle() },
     { keys: 'R', description: 'Cycle repeat mode', run: actions => actions.cycleRepeat() },
