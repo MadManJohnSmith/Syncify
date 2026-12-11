@@ -34,7 +34,8 @@
   --accent: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h));
   --accent-hover: oklch(0.71 calc(0.19 * var(--tint-k)) var(--tint-h));
   --accent-soft: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h) / 14%);
-  --on-accent: #ffffff;
+  /* Dark ink: white over oklch(0.66 …) only reached 2.2–3.5:1 (WCAG AA asks 4.5:1). */
+  --on-accent: oklch(0.14 calc(0.03 * var(--tint-k)) var(--tint-h));
   --ok: #34d399;
   --warn: #e8b23c;
   --error: #f87171;
