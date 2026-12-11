@@ -2470,7 +2470,11 @@ impl QobuzDownloader {
                 .as_ref()
                 .and_then(|a| a.total_discs)
                 .unwrap_or(1) as u32;
-            let isrc_val = track.isrc.clone().or_else(|| request.isrc.clone());
+            // What the API reports for this item, and the fallback used for tags.
+            let item_isrc = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
+            let item_release_id = track.album.as_ref().and_then(|a| a.id.clone());
+            let item_release_kind = Self::release_kind(&track);
+            let isrc_val = item_isrc.clone().or_else(|| request.isrc.clone());
             let rel_date = track
                 .album
                 .as_ref()
@@ -3478,6 +3482,9 @@ impl QobuzDownloader {
                 track_number: track_num as i32,
                 disc_number: disc_num as i32,
                 isrc: isrc_val,
+                item_isrc,
+                item_release_id,
+                item_release_kind,
                 service: "qobuz".to_string(),
                 phase_timings: Some(phase_timings),
                 ..Default::default()

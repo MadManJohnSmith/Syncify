@@ -46,6 +46,7 @@
 
 use std::path::Path;
 
+use crate::download::resolver::ReleaseKind;
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::byte_validators::WebpByteValidator;
 use syncify_flac_writer::MAX_EMBEDDED_ANIMATED_WEBP_BYTES;
@@ -90,6 +91,8 @@ pub struct DeliveredTags {
 pub struct DeliveredItemEvidence {
     pub isrc: Option<String>,
     pub album: Option<String>,
+    /// Qué es ese release según la API (#664).
+    pub release_kind: ReleaseKind,
 }
 
 /// Evidencia de una sola verificación de entrega. El worker reutiliza la
@@ -423,6 +426,16 @@ fn verify_tags(
     }
 
     if identity_confirmed && different_release {
+        // #664: el gate re-decide la edición con el release entregado. Una
+        // recopilación en lugar del álbum del catálogo no se da por buena.
+        if item.is_some_and(|item| item.release_kind == ReleaseKind::Compilation) {
+            review.push(format!(
+                "edition: delivered compilation '{}' instead of catalog release '{}'",
+                item_album.unwrap_or_default(),
+                catalog_album.unwrap_or_default()
+            ));
+            return;
+        }
         // ED-03: la posición y el álbum corroboran solo dentro del mismo
         // release. La grabación ya está acreditada por ISRC y título
         // calificado, y el release entregado es otro: no se exigen los del
@@ -1614,6 +1627,7 @@ mod tests {
         DeliveredItemEvidence {
             isrc: Some("GBAYE0000001".to_string()),
             album: Some("Kid A".to_string()),
+            release_kind: ReleaseKind::Album,
         }
     }
 
@@ -1685,6 +1699,7 @@ mod tests {
         let item = DeliveredItemEvidence {
             isrc: Some("GBAYE0100002".to_string()),
             album: Some("I Might Be Wrong".to_string()),
+            release_kind: ReleaseKind::Album,
         };
 
         let evidence =
@@ -1701,5 +1716,36 @@ mod tests {
             joined.contains("GBAYE0100002"),
             "la revisión conserva el ISRC: {joined}"
         );
+    }
+
+    /// #664: el catálogo sitúa la pista en su álbum y lo entregado es la misma
+    /// grabación en una recopilación. El gate no la da por buena.
+    #[test]
+    fn compilation_delivered_instead_of_the_album_goes_to_review() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("hits.flac");
+        write_flac_with_release_tags(
+            &path,
+            "Everything In Its Right Place",
+            "Now That's What I Call Hits",
+            3,
+            1,
+            "GBAYE0000001",
+        );
+        let item = DeliveredItemEvidence {
+            isrc: Some("GBAYE0000001".to_string()),
+            album: Some("Now That's What I Call Hits".to_string()),
+            release_kind: ReleaseKind::Compilation,
+        };
+
+        let outcome =
+            verify_delivery_snapshot(&path, &compilation_catalog(), Some(&item), false, 0.0, None);
+        match outcome {
+            Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                evidence.join("; ").contains("delivered compilation"),
+                "{evidence:?}"
+            ),
+            other => panic!("la recopilación debe ir a revisión: {other:?}"),
+        }
     }
 }

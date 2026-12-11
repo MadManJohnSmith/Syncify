@@ -944,9 +944,11 @@ impl DownloadWorker {
         let file_path = std::path::PathBuf::from(&res.file_path);
         // #627: el gate contrasta la grabación con lo que el adaptador recibió
         // del ítem de la API (ISRC y release), no solo con la fila del catálogo.
+        // #664: `res.isrc` puede venir de la petición; no sirve de evidencia.
         let delivered_item = crate::download::verification::DeliveredItemEvidence {
-            isrc: res.isrc.clone(),
+            isrc: res.item_isrc.clone(),
             album: Some(res.album.trim().to_string()).filter(|album| !album.is_empty()),
+            release_kind: res.item_release_kind,
         };
         let gate = {
             let file_path = file_path.clone();
