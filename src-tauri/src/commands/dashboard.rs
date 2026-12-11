@@ -66,7 +66,7 @@ fn unified_library_counts_sql() -> String {
     format!(
         r#"
 SELECT ls.*,
-    (SELECT COUNT(*) FROM albums) as snap_total_albums,
+    (SELECT COUNT(*) FROM albums WHERE is_stub = 0 OR is_favorite = 1) as snap_total_albums,
     (SELECT COUNT(*) FROM artists art
      WHERE EXISTS (
          SELECT 1 FROM track_artists ta WHERE ta.artist_id = art.id
@@ -486,10 +486,11 @@ pub async fn get_dashboard_stats(state: State<'_, AppState>) -> Result<Dashboard
     .fetch_one(&state.db)
     .await
     .map_err(|e| format!("Dashboard stats error (tracks): {}", e))?;
-    let (total_albums,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM albums")
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| format!("Dashboard stats error (albums): {}", e))?;
+    let (total_albums,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM albums WHERE is_stub = 0 OR is_favorite = 1")
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| format!("Dashboard stats error (albums): {}", e))?;
     let (total_artists,): (i64,) = sqlx::query_as(
         r#"
         SELECT COUNT(*) FROM artists art

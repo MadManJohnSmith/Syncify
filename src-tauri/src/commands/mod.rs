@@ -119,6 +119,10 @@ pub use playlist_duplicates::*;
 pub mod track_duplicates;
 pub use track_duplicates::*;
 
+/// #815/#816: vista previa y fusión de álbumes y artistas repetidos.
+pub mod library_dedup;
+pub use library_dedup::*;
+
 /// #422: modo y estado del push opt-in por playlist y fuente.
 pub mod playlist_push;
 pub use playlist_push::*;

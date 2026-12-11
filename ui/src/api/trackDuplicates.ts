@@ -166,6 +166,7 @@ export async function getTrackMergeProposals(): Promise<MergeProposal[]> {
     return asArray(raw).map((value) => {
         const rec = asRecord(value) ?? {};
         return {
+            rule: rec.rule === 'same_song' ? ('same_song' as const) : ('identity' as const),
             keep: normalizeTrack(rec.keep),
             merge: pickArray<unknown>(rec, ['merge']).map(normalizeTrack),
         };

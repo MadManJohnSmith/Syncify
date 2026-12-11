@@ -1431,6 +1431,9 @@ fn main() {
             // #779: fusiones propuestas por la puerta de identidad
             commands::get_track_merge_proposals,
             commands::apply_track_merge_proposals,
+            // #815/#816: álbumes y artistas repetidos (vista previa y fusión)
+            commands::preview_library_dedup,
+            commands::apply_library_dedup,
             // #422: push opt-in por playlist y fuente (modo, estado y reintento)
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,

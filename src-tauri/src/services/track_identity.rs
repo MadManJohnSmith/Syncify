@@ -175,7 +175,17 @@ pub async fn resolve_identity(
             .await
             .map_err(|e| format!("identity ISRC fallback lookup failed: {e}"))?;
         }
-        match matches.as_slice() {
+        // Una fila plegada que conserva su ISRC (fusión «misma canción», #814)
+        // sigue ocupando el código: el ítem enlaza con la fila que quedó, no
+        // con la plegada, o el siguiente sync resucitaría el duplicado.
+        let mut live: Vec<(i64,)> = Vec::new();
+        for (id,) in matches {
+            let id = follow_applied_merge(conn, id).await?;
+            if !live.iter().any(|(seen,)| *seen == id) {
+                live.push((id,));
+            }
+        }
+        match live.as_slice() {
             [] => {}
             [(track_id,)] => {
                 return Ok(IdentityOutcome::Linked {
@@ -198,6 +208,27 @@ pub async fn resolve_identity(
         },
         _ => IdentityOutcome::Ambiguous { candidates },
     })
+}
+
+/// La fila que quedó tras las fusiones vigentes de `track_id`: él mismo si no
+/// está plegado. Las fusiones se encadenan; el tope corta un ciclo imposible.
+async fn follow_applied_merge(conn: &mut SqliteConnection, track_id: i64) -> Result<i64, String> {
+    let mut current = track_id;
+    for _ in 0..16 {
+        let target: Option<i64> = sqlx::query_scalar(
+            "SELECT target_track_id FROM track_merges \
+             WHERE source_track_id = ? AND status = 'applied'",
+        )
+        .bind(current)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| format!("identity merge lookup failed: {e}"))?;
+        match target {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Ok(current)
 }
 
 /// Candidatos locales para la huella del ítem, ordenados por `track_id`.

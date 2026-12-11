@@ -6277,7 +6277,10 @@ pub struct PurgeOrphanEmptyAlbumsReport {
     pub preserved_stubs_count: u64,
 }
 
-/// Transactional helper to purge empty orphan albums and orphan album_artists references (TASK-70)
+/// Transactional helper to purge empty orphan albums and orphan album_artists references (TASK-70).
+///
+/// Never deletes a favorite album (it is imported without tracks on purpose, #817) nor an
+/// album that only keeps its tracks through a merge link (`track_album_links`, #779).
 pub async fn perform_purge_orphan_empty_albums(
     db: &sqlx::SqlitePool,
 ) -> Result<PurgeOrphanEmptyAlbumsReport, String> {
@@ -6308,6 +6311,8 @@ pub async fn perform_purge_orphan_empty_albums(
             SELECT id FROM albums
             WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
               AND (is_stub != 1 OR is_stub IS NULL)
+              AND is_favorite = 0
+              AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
         )
         OR album_id NOT IN (SELECT id FROM albums)
         "#,
@@ -6323,6 +6328,8 @@ pub async fn perform_purge_orphan_empty_albums(
         DELETE FROM albums
         WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
           AND (is_stub != 1 OR is_stub IS NULL)
+          AND is_favorite = 0
+          AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
         "#,
     )
     .execute(&mut *tx)
