@@ -1960,7 +1960,8 @@ where
     // #760: lo que la verificación de etiquetas confirmó incrustado en el
     // audio; decide si el .lrc y cover.jpg aparte sobran.
     let mut lyrics_embedded_in_tags = false;
-    let mut cover_embedded_in_tags = false;
+    // Cada rama de etiquetado (FLAC o MP4) lo asigna antes de leerlo.
+    let cover_embedded_in_tags: bool;
 
     let track_total = track
         .album
