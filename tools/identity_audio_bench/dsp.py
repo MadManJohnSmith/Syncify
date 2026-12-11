@@ -15,6 +15,12 @@ import math
 MAX_NULL_SECONDS = 180.0
 #: Ventana máxima del balance espectral.
 MAX_SPECTRAL_SECONDS = 30.0
+#: Duración del núcleo sobre el que `align` refina el lag al muestreo.
+CORE_SECONDS = 0.5
+#: Un núcleo «tiene energía» si su RMS llega a esta fracción del RMS de la ventana.
+CORE_RMS_RATIO = 0.5
+#: Suelo absoluto del umbral (≈ −60 dBFS): por debajo es silencio digital o dither.
+CORE_RMS_FLOOR = 1e-3
 
 BANDS = (
     (20.0, 150.0, "bass"),
@@ -225,6 +231,33 @@ def _energy_window(
     return int(best_start * hop * rate), int((best_start + count) * hop * rate)
 
 
+def _first_energetic_core(
+    samples: tuple[float, ...] | list[float], rate: int, start: int, end: int
+) -> int | None:
+    """Primera muestra de `[start, end)` desde la que un núcleo de `CORE_SECONDS` tiene energía.
+
+    El núcleo cuenta si su RMS llega a `CORE_RMS_RATIO` veces el RMS de toda la
+    ventana (con suelo `CORE_RMS_FLOOR`). Se busca con paso de 0,1 s. Devuelve
+    `None` si la ventana es silencio: no hay nada que alinear.
+    """
+    hop = 0.1
+    levels = envelope(samples[start:end], rate, hop)
+    if not levels:
+        return None
+    energies = [level * level for level in levels]
+    blocks = min(len(energies), max(1, int(round(CORE_SECONDS / hop))))
+    threshold = max(
+        CORE_RMS_FLOOR**2, CORE_RMS_RATIO**2 * math.fsum(energies) / len(energies)
+    )
+    running = math.fsum(energies[:blocks])
+    for index in range(len(energies) - blocks + 1):
+        if index:
+            running += energies[index + blocks - 1] - energies[index - 1]
+        if running / blocks >= threshold:
+            return start + index * max(1, int(round(rate * hop)))
+    return None
+
+
 def align(
     left: tuple[float, ...] | list[float],
     right: tuple[float, ...] | list[float],
@@ -234,26 +267,35 @@ def align(
     """Devuelve `(lag_muestras, ncc)` o `None` si no hay solapamiento útil.
 
     Correlación cruzada de forma de onda por FFT sobre una ventana con energía,
-    refinamiento a 8 kHz y ajuste final a muestra. La correlación normalizada
+    refinamiento a 8 kHz y ajuste final a muestra. La correlación se hace desde
+    el primer núcleo con energía de la ventana (`_first_energetic_core`), así que
+    un silencio inicial no deja el par sin medida. La correlación normalizada
     (`ncc`) se calcula sobre todo el solape.
     """
     if not left or not right:
         return None
-    start, end = _energy_window(left, rate)
-    if end <= start:
+    window_start, end = _energy_window(left, rate)
+    if end <= window_start:
+        return None
+    start = _first_energetic_core(left, rate, window_start, end)
+    if start is None:
         return None
     ranked = _waveform_lag_candidates(left, right, rate, start, max_lag_seconds)
     shortlist = {lag for _, lag in ranked[:8]}
     shortlist.update(lag for _, lag in sorted(ranked, key=lambda item: abs(item[1]))[:8])
     short_end = min(end, start + int(3.0 * rate))
     left_full = list(left[start:short_end])
-    right_full = list(right[start:short_end])
-    if not left_full or not right_full:
+    if not left_full:
         return None
     radius = 8
     right_padding = max(radius, int(max_lag_seconds * rate) + radius)
+    # `right` empieza `right_padding` muestras antes del núcleo: con un núcleo
+    # lejos del inicio, un lag negativo necesita el audio previo de `right`.
+    right_begin = start - right_padding
     padded_left = [0.0] * radius + left_full
-    padded_right = [0.0] * right_padding + right_full
+    padded_right = [0.0] * max(0, -right_begin) + list(
+        right[max(0, right_begin):short_end]
+    )
     scored = []
     for candidate in shortlist:
         error, local_best = _refine_candidate(

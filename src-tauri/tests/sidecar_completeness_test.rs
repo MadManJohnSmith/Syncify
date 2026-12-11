@@ -51,13 +51,15 @@ fn create_synthetic_animated_webp(width: u16, height: u16, frame_count: u16) -> 
 
     for _ in 0..frame_count {
         data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&16u32.to_le_bytes());
+        data.extend_from_slice(&24u32.to_le_bytes()); // 16 de cabecera + sub-chunk VP8L vacío
         data.extend_from_slice(&0u32.to_le_bytes()[..3]); // frame x
         data.extend_from_slice(&0u32.to_le_bytes()[..3]); // frame y
         data.extend_from_slice(&(width as u32 - 1).to_le_bytes()[..3]);
         data.extend_from_slice(&(height as u32 - 1).to_le_bytes()[..3]);
         data.extend_from_slice(&100u32.to_le_bytes()[..3]); // duration ms
         data.push(0x00); // flags
+        data.extend_from_slice(b"VP8L");
+        data.extend_from_slice(&0u32.to_le_bytes());
     }
 
     let file_size = (data.len() - 8) as u32;

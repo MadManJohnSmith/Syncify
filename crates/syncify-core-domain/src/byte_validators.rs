@@ -320,6 +320,10 @@ impl WebpByteValidator {
                 });
             }
 
+            if fourcc == b"ANMF" {
+                Self::validate_anmf_payload(&bytes[offset + 8..payload_end])?;
+            }
+
             offset = next_offset;
         }
 
@@ -336,6 +340,64 @@ impl WebpByteValidator {
             anmf_frame_count: anmf_count,
             file_size_bytes: bytes.len(),
         })
+    }
+}
+
+impl WebpByteValidator {
+    /// Size of the fixed ANMF frame header: X, Y, width-1, height-1 and duration
+    /// (24 bits each) plus one flags byte.
+    const ANMF_HEADER_LEN: usize = 16;
+
+    /// Validate the payload of one ANMF chunk: the 16-byte frame header and the
+    /// frame data that follows, which must hold a `VP8 ` or `VP8L` bitstream
+    /// sub-chunk (optionally after `ALPH`) fully contained in the payload.
+    fn validate_anmf_payload(payload: &[u8]) -> Result<(), WebpValidationError> {
+        if payload.len() < Self::ANMF_HEADER_LEN {
+            return Err(WebpValidationError::CorruptedChunkStructure(format!(
+                "ANMF payload of {} bytes is shorter than its 16-byte frame header",
+                payload.len()
+            )));
+        }
+
+        let mut offset = Self::ANMF_HEADER_LEN;
+        let mut has_bitstream = false;
+        while offset < payload.len() {
+            let header_end = offset.checked_add(8).filter(|end| *end <= payload.len());
+            let Some(header_end) = header_end else {
+                return Err(WebpValidationError::CorruptedChunkStructure(format!(
+                    "Truncated ANMF sub-chunk header at frame offset {offset}"
+                )));
+            };
+            let size = u32::from_le_bytes([
+                payload[offset + 4],
+                payload[offset + 5],
+                payload[offset + 6],
+                payload[offset + 7],
+            ]) as usize;
+            let data_end = header_end
+                .checked_add(size)
+                .filter(|end| *end <= payload.len());
+            let Some(data_end) = data_end else {
+                return Err(WebpValidationError::CorruptedChunkStructure(format!(
+                    "ANMF sub-chunk at frame offset {offset} claims {size} bytes beyond the frame"
+                )));
+            };
+            let fourcc = &payload[offset..offset + 4];
+            if fourcc == b"VP8 " || fourcc == b"VP8L" {
+                has_bitstream = true;
+            }
+            // Sub-chunks are padded to even length like any RIFF chunk; the final
+            // one may omit the pad byte when it ends the frame.
+            offset = data_end.saturating_add(size & 1);
+        }
+
+        if has_bitstream {
+            Ok(())
+        } else {
+            Err(WebpValidationError::CorruptedChunkStructure(
+                "ANMF frame has no VP8/VP8L bitstream sub-chunk".to_string(),
+            ))
+        }
     }
 }
 
@@ -560,8 +622,7 @@ mod tests {
         animated.extend_from_slice(&[0, 0, 0]); // reserved
         animated.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas width - 1
         animated.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas height - 1
-        animated.extend_from_slice(b"ANMF");
-        animated.extend_from_slice(&0u32.to_le_bytes());
+        push_anmf(&mut animated, b"VP8L", 5);
         assert_eq!(
             WebpByteValidator::detect_cover_type(&animated),
             CoverType::AnimatedWebp
@@ -716,6 +777,33 @@ mod tests {
         data
     }
 
+    /// Payload ANMF mínimo válido: cabecera de 16 bytes (fotograma de 1x1) más un
+    /// sub-chunk de bitstream de `bitstream_len` bytes, sin byte de relleno.
+    fn anmf_payload(fourcc: &[u8; 4], bitstream_len: usize) -> Vec<u8> {
+        let mut payload = vec![0u8; 16];
+        payload.extend_from_slice(fourcc);
+        payload.extend_from_slice(&(bitstream_len as u32).to_le_bytes());
+        payload.resize(payload.len() + bitstream_len, 0u8);
+        payload
+    }
+
+    /// Añade un chunk ANMF con un fotograma válido; el tamaño lo fija el payload.
+    fn push_anmf(data: &mut Vec<u8>, fourcc: &[u8; 4], bitstream_len: usize) {
+        let payload = anmf_payload(fourcc, bitstream_len);
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        data.extend_from_slice(&payload);
+    }
+
+    /// Cabecera animada + un chunk ANMF con el payload dado tal cual.
+    fn animated_webp_with_anmf(payload: &[u8]) -> Vec<u8> {
+        let mut data = animated_webp_header();
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        data.extend_from_slice(payload);
+        data
+    }
+
     #[test]
     fn test_validate_animated_webp_accepts_unpadded_odd_final_chunk() {
         let mut data = animated_webp_header();
@@ -728,9 +816,8 @@ mod tests {
 
         // Final odd-sized ANMF chunk ending exactly at EOF: no pad byte, which the
         // WebP container format permits and which real decoders accept.
-        data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&15u32.to_le_bytes());
-        data.extend_from_slice(&[0u8; 15]);
+        // 16 (cabecera) + 8 (sub-chunk) + 5 (bitstream impar, sin relleno) = 29.
+        push_anmf(&mut data, b"VP8L", 5);
 
         let info = WebpByteValidator::validate_animated_webp(&data)
             .expect("final odd chunk without pad byte must stay valid");
@@ -781,12 +868,116 @@ mod tests {
         let mut data = animated_webp_header();
         data[24..27].copy_from_slice(&[0x34, 0x12, 0x01]); // width - 1 = 0x011234
         data[27..30].copy_from_slice(&[0x78, 0x56, 0x02]); // height - 1 = 0x025678
-        data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&0u32.to_le_bytes());
+        push_anmf(&mut data, b"VP8L", 4);
 
         let info = WebpByteValidator::validate_animated_webp(&data).expect("valid animated WebP");
         assert_eq!(info.canvas_width, 0x01_1234 + 1);
         assert_eq!(info.canvas_height, 0x02_5678 + 1);
+    }
+
+    fn assert_corrupted(res: Result<WebpStructureInfo, WebpValidationError>, needle: &str) {
+        match res {
+            Err(WebpValidationError::CorruptedChunkStructure(msg)) => {
+                assert!(msg.contains(needle), "mensaje inesperado: {msg}")
+            }
+            other => panic!("se esperaba CorruptedChunkStructure({needle}): {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_validate_animated_webp_rejects_anmf_shorter_than_its_16_byte_header() {
+        for len in [0usize, 1, 15] {
+            let data = animated_webp_with_anmf(&vec![0u8; len]);
+            assert_corrupted(
+                WebpByteValidator::validate_animated_webp(&data),
+                "16-byte frame header",
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_animated_webp_rejects_a_frame_without_a_bitstream() {
+        // Solo la cabecera de 16 bytes.
+        let data = animated_webp_with_anmf(&[0u8; 16]);
+        assert_corrupted(
+            WebpByteValidator::validate_animated_webp(&data),
+            "no VP8/VP8L bitstream",
+        );
+
+        // Cabecera + un sub-chunk que no es de bitstream (ALPH solo, o desconocido).
+        for fourcc in [b"ALPH", b"XXXX"] {
+            let mut payload = vec![0u8; 16];
+            payload.extend_from_slice(fourcc);
+            payload.extend_from_slice(&2u32.to_le_bytes());
+            payload.extend_from_slice(&[0, 0]);
+            let data = animated_webp_with_anmf(&payload);
+            assert_corrupted(
+                WebpByteValidator::validate_animated_webp(&data),
+                "no VP8/VP8L bitstream",
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_animated_webp_rejects_a_bitstream_that_overruns_its_frame() {
+        let mut payload = anmf_payload(b"VP8 ", 10);
+        payload.truncate(payload.len() - 1); // el sub-chunk dice 10 y quedan 9
+        let data = animated_webp_with_anmf(&payload);
+        assert_corrupted(
+            WebpByteValidator::validate_animated_webp(&data),
+            "beyond the frame",
+        );
+    }
+
+    #[test]
+    fn test_validate_animated_webp_rejects_a_truncated_sub_chunk_header() {
+        let mut payload = vec![0u8; 16];
+        payload.extend_from_slice(b"VP8L\x00\x00"); // 6 de los 8 bytes de la cabecera
+        let data = animated_webp_with_anmf(&payload);
+        assert_corrupted(
+            WebpByteValidator::validate_animated_webp(&data),
+            "Truncated ANMF sub-chunk header",
+        );
+    }
+
+    #[test]
+    fn test_validate_animated_webp_finds_the_bitstream_after_alph_and_padding() {
+        // ALPH de tamaño impar (con relleno) seguido de VP8 y de un chunk desconocido.
+        let mut payload = vec![0u8; 16];
+        payload.extend_from_slice(b"ALPH");
+        payload.extend_from_slice(&3u32.to_le_bytes());
+        payload.extend_from_slice(&[1, 2, 3, 0]); // 3 bytes + relleno
+        payload.extend_from_slice(b"VP8 ");
+        payload.extend_from_slice(&4u32.to_le_bytes());
+        payload.extend_from_slice(&[9, 9, 9, 9]);
+        payload.extend_from_slice(b"EXIF");
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        let data = animated_webp_with_anmf(&payload);
+        let info = WebpByteValidator::validate_animated_webp(&data).expect("frame válido");
+        assert_eq!(info.anmf_frame_count, 1);
+    }
+
+    #[test]
+    fn test_validate_animated_webp_checks_every_frame_not_just_the_first() {
+        let mut data = animated_webp_header();
+        push_anmf(&mut data, b"VP8L", 6);
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&16u32.to_le_bytes());
+        data.extend_from_slice(&[0u8; 16]); // segundo fotograma sin bitstream
+        assert_corrupted(
+            WebpByteValidator::validate_animated_webp(&data),
+            "no VP8/VP8L bitstream",
+        );
+    }
+
+    #[test]
+    fn test_detect_cover_type_downgrades_a_frameless_animated_container() {
+        // ANMF vacío: antes contaba como animado, ahora el contenedor no es válido.
+        let data = animated_webp_with_anmf(&[]);
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(&data),
+            CoverType::StaticWebp
+        );
     }
 
     /// Cabecera real (42 bytes) que escribe `flac -5 --blocksize=4096` para 0,5 s
@@ -1201,8 +1392,9 @@ mod tests {
         for (flags, has_alpha) in [(0x02, false), (0x12, true)] {
             let mut data = webp_vp8x(flags, 0x01_0203, 0x02_0405);
             push_webp_chunk(&mut data, b"ANIM", &[0u8; 6]);
-            push_webp_chunk(&mut data, b"ANMF", &[0u8; 300]);
-            push_webp_chunk(&mut data, b"ANMF", &[0u8; 300]);
+            // Cada ANMF mide 300 bytes: 16 de cabecera + 8 de sub-chunk + 276.
+            push_webp_chunk(&mut data, b"ANMF", &anmf_payload(b"VP8L", 276));
+            push_webp_chunk(&mut data, b"ANMF", &anmf_payload(b"VP8 ", 276));
             assert_eq!(
                 WebpByteValidator::validate_animated_webp(&data),
                 Ok(WebpStructureInfo {
@@ -1314,9 +1506,13 @@ mod hostile_input_tests {
         data.extend_from_slice(&[0, 0, 0]);
         data.extend_from_slice(&[0x0F, 0, 0]); // canvas width - 1
         data.extend_from_slice(&[0x0F, 0, 0]); // canvas height - 1
+        let mut frame = vec![0u8; 16]; // cabecera ANMF
+        frame.extend_from_slice(b"VP8L");
+        frame.extend_from_slice(&4u32.to_le_bytes());
+        frame.extend_from_slice(&[0x2F, 1, 2, 3]);
         data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&3u32.to_le_bytes());
-        data.extend_from_slice(&[1, 2, 3]);
+        data.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        data.extend_from_slice(&frame);
         data
     }
 

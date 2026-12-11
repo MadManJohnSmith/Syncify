@@ -58,13 +58,43 @@ class AlignmentTests(unittest.TestCase):
         self.assertTrue(measured["available"])
         self.assertLess(measured["residual_db"], -40.0)
 
-    def test_all_refinements_silent_returns_no_alignment(self):
-        left = synth.prepend_silence(synth.tone(duration=1.25), int(0.75 * synth.RATE))
-        right = synth.tone(duration=1.25)
+    def test_silent_pair_returns_no_alignment(self):
+        left = [0.0] * int(1.25 * synth.RATE)
+        right = [0.0] * int(1.25 * synth.RATE)
         self.assertIsNone(dsp.align(left, right, synth.RATE))
         measured = dsp.null_test(left, right, synth.RATE)
         self.assertFalse(measured["available"])
         self.assertEqual(measured["reason"], "no_overlap")
+
+    def test_leading_silence_does_not_hide_a_shifted_pair_of_equal_duration(self):
+        """#703: 0,75 s de silencio inicial en ambos, desplazados 37 muestras."""
+        silence = int(0.75 * synth.RATE)
+        for shift in (37, -37):
+            with self.subTest(shift=shift):
+                body = synth.tone(duration=1.5)
+                left = synth.prepend_silence(body, silence + max(0, -shift))
+                right = synth.prepend_silence(body, silence + max(0, shift))
+                size = min(len(left), len(right))
+                left, right = left[:size], right[:size]
+                self.assertEqual(len(left), len(right))
+                aligned = dsp.align(left, right, synth.RATE)
+                self.assertIsNotNone(aligned, "el silencio inicial no puede dar no_overlap")
+                lag, ncc = aligned
+                self.assertLessEqual(abs(lag - shift), 1)
+                self.assertGreater(ncc, 0.99)
+                measured = dsp.null_test(left, right, synth.RATE)
+                self.assertTrue(measured["available"])
+                self.assertLess(measured["residual_db"], -40.0)
+
+    def test_silence_only_on_one_side_still_aligns(self):
+        """El caso que antes devolvía no_overlap: A calla 0,75 s más que B."""
+        right = synth.tone(duration=1.25)
+        left = synth.prepend_silence(right, int(0.75 * synth.RATE))
+        aligned = dsp.align(left, right, synth.RATE)
+        self.assertIsNotNone(aligned)
+        lag, ncc = aligned
+        self.assertLessEqual(abs(lag + int(0.75 * synth.RATE)), 1)
+        self.assertGreater(ncc, 0.99)
 
     def test_window_means_are_computed_once(self):
         base = synth.tone(duration=0.2)
@@ -89,6 +119,41 @@ class AlignmentTests(unittest.TestCase):
         measured = dsp.null_test(left, right, synth.RATE)
         self.assertTrue(measured["available"])
         self.assertGreater(measured["residual_db"], -8.0)
+
+
+class EnergeticCoreTests(unittest.TestCase):
+    def test_loud_from_the_first_sample_starts_at_the_window_start(self):
+        samples = synth.tone(duration=1.5)
+        self.assertEqual(dsp._first_energetic_core(samples, synth.RATE, 0, len(samples)), 0)
+        self.assertEqual(
+            dsp._first_energetic_core(samples, synth.RATE, 3200, len(samples)), 3200
+        )
+
+    def test_core_starts_in_the_last_silent_half_second(self):
+        samples = synth.prepend_silence(synth.tone(duration=1.5), int(0.75 * synth.RATE))
+        start = dsp._first_energetic_core(samples, synth.RATE, 0, len(samples))
+        # El primer paso de 0,1 s cuyo núcleo de 0,5 s ya supera el umbral.
+        self.assertEqual(start, 4 * int(0.1 * synth.RATE))
+        self.assertLess(start, int(0.75 * synth.RATE))
+
+    def test_digital_silence_and_noise_below_the_floor_have_no_core(self):
+        silence = [0.0] * (2 * synth.RATE)
+        self.assertIsNone(dsp._first_energetic_core(silence, synth.RATE, 0, len(silence)))
+        dither = [0.0004 * (1 if index % 2 else -1) for index in range(2 * synth.RATE)]
+        self.assertIsNone(dsp._first_energetic_core(dither, synth.RATE, 0, len(dither)))
+        self.assertIsNone(dsp._first_energetic_core(silence, synth.RATE, 0, 0))
+
+    def test_a_quiet_intro_is_skipped_for_the_loud_part(self):
+        quiet = synth.tone(duration=1.0, gain_db=-40.0)
+        loud = synth.tone(duration=1.0)
+        samples = quiet + loud
+        start = dsp._first_energetic_core(samples, synth.RATE, 0, len(samples))
+        self.assertGreaterEqual(start, int(0.5 * synth.RATE))
+        self.assertLessEqual(start, synth.RATE)
+
+    def test_a_window_shorter_than_a_core_still_finds_energy(self):
+        samples = synth.tone(duration=0.3)
+        self.assertEqual(dsp._first_energetic_core(samples, synth.RATE, 0, len(samples)), 0)
 
 
 class SpectralTests(unittest.TestCase):

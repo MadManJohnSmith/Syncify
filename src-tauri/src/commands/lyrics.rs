@@ -4760,7 +4760,9 @@ mod s202_tests {
         animated.extend_from_slice(&vp8x);
         animated.extend_from_slice(b"ANMF");
         animated.extend_from_slice(&24u32.to_le_bytes());
-        animated.extend_from_slice(&[0u8; 24]);
+        animated.extend_from_slice(&[0u8; 16]); // cabecera del fotograma
+        animated.extend_from_slice(b"VP8L");
+        animated.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(
             crate::services::animated_cover::validate_animated_webp_bytes(&animated).unwrap(),
             1

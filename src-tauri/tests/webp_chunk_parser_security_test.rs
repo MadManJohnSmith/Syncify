@@ -31,13 +31,15 @@ fn build_synthetic_animated_webp(width: u32, height: u32, frame_count: usize) ->
     // ANMF chunks (size 16 each)
     for _ in 0..frame_count {
         data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&16u32.to_le_bytes());
+        data.extend_from_slice(&24u32.to_le_bytes()); // 16 de cabecera + sub-chunk VP8L vacío
         data.extend_from_slice(&[0u8; 3]); // frame x
         data.extend_from_slice(&[0u8; 3]); // frame y
         data.extend_from_slice(&(width - 1).to_le_bytes()[..3]); // frame width
         data.extend_from_slice(&(height - 1).to_le_bytes()[..3]); // frame height
         data.extend_from_slice(&100u32.to_le_bytes()[..3]); // duration ms (100ms)
         data.push(0x00); // flags (reserved + disposal + blend)
+        data.extend_from_slice(b"VP8L");
+        data.extend_from_slice(&0u32.to_le_bytes());
     }
 
     data
@@ -157,8 +159,10 @@ fn test_security_zero_size_chunks_no_infinite_loop() {
 
     // Followed by a valid ANMF frame
     data.extend_from_slice(b"ANMF");
-    data.extend_from_slice(&16u32.to_le_bytes());
-    data.extend_from_slice(&[0u8; 16]);
+    data.extend_from_slice(&24u32.to_le_bytes());
+    data.extend_from_slice(&[0u8; 16]); // cabecera del fotograma
+    data.extend_from_slice(b"VP8L");
+    data.extend_from_slice(&0u32.to_le_bytes());
 
     let start = std::time::Instant::now();
     let info = WebpByteValidator::validate_animated_webp(&data)

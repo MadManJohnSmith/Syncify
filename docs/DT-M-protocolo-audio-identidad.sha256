@@ -1,15 +1,15 @@
-# DT-M-audio-identity/v1 — hashes congelados antes de medir pares reales.
-# Generado por tools/identity_audio_bench/freeze.py el 2026-12-09.
+# DT-M-audio-identity/v2 — hashes congelados antes de medir pares reales.
+# Generado por tools/identity_audio_bench/freeze.py el 2026-12-11.
 # Regenerar solo con una versión nueva del protocolo.
-f6581f8d3cd92340f4f7f96b2c2274b6fb32a166ba410dcbe16e314938ecea37  docs/DT-M-protocolo-audio-identidad.md
+4f52fe877912f38ac8a1a30553c4bddb7061be75480ff36b793155c37d962235  docs/DT-M-protocolo-audio-identidad.md
 e9f35df0c25e1c95adc362212e5f94d16905433dd2af0b310134c0b909a3af7b  tools/identity_audio_bench/__init__.py
 81e517197bac2c04e54e951109af3efe852a126d589bdc5cd3bb89ef1abb095a  tools/identity_audio_bench/__main__.py
 85dec28ab19530334312dbf2efebd19005b777f141481f15e3de6486e85b1f41  tools/identity_audio_bench/blind.py
 edab8760bd5bbbbfdec8870e899c7d685fed87c03e88d7662be1ea36cf8a75da  tools/identity_audio_bench/cli.py
-da59e17e10da2fadc21c9e46b5aad9677e7a6bfdea272958af78f1809ee46e0f  tools/identity_audio_bench/dsp.py
+c61222045a53cc9f85c2c93bc02548448084663341671567e006a970bba0b812  tools/identity_audio_bench/dsp.py
 ffdd6bb4c3876ae870b2ade7954f32c9eed44c9ee1cf67912dfd50c0459fac42  tools/identity_audio_bench/fingerprint.py
-69f64b13a273d7ef6fc1b3cce0e64e5f6664bad39e27ef4b55f7cee2d0fdadbc  tools/identity_audio_bench/freeze.py
+1da41c515ff31cf06f7ddda65ae2087aaf96eeeec157a3b04618ce006b34db87  tools/identity_audio_bench/freeze.py
 b5f7ecbf70be5ffafe65bc2b60c1c0525feaf37e4202c5d1adcdbeff382c9f7f  tools/identity_audio_bench/loudness.py
 dfab8c917a66e6464ea92f7de5d3cec98831b32c03f3a10d092ad62d487a876d  tools/identity_audio_bench/measure.py
 b61d583687a7eb9bde96f87ef0edcd11297441196f1bb0575a9ca21c1b33a0c7  tools/identity_audio_bench/pcm.py
-fa5822c4fa33f398c3095c3b2eabbb1b18bdfa9ef49619c2022e6b33fb2bb320  tools/identity_audio_bench/protocol.py
+9da7cce10111d6955d8039af96fc1d13a71df993c629afa18642481c646a5028  tools/identity_audio_bench/protocol.py

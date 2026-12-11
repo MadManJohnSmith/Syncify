@@ -1,4 +1,4 @@
-"""Regla de decisión pre-registrada (DT-M-audio-identity/v1).
+"""Regla de decisión pre-registrada (DT-M-audio-identity/v2).
 
 Los umbrales viven aquí y en `docs/DT-M-protocolo-audio-identidad.md`, y el
 fichero de hashes congela ambos antes de medir pares reales. Cambiar un umbral
@@ -17,7 +17,7 @@ Clases:
 
 from __future__ import annotations
 
-PROTOCOL_VERSION = "DT-M-audio-identity/v1"
+PROTOCOL_VERSION = "DT-M-audio-identity/v2"
 
 #: Segundos de diferencia que absorbe el padding de contenedores/codecs.
 DURATION_SAME_MAX_S = 0.35
