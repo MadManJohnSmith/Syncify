@@ -37,7 +37,7 @@ use serde_json::Value;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::{Emitter, Runtime, State};
 
-use crate::commands::library_query::{filter_where, LibraryQuery};
+use crate::commands::library_query::{fill_identity_duplicates, filter_where, LibraryQuery};
 use crate::commands::queue::normalize_quality_preference;
 use crate::services::library_membership::LIBRARY_ADDED_AT_SET_SQL;
 use crate::services::metadata_review::{resolve_reviews, MetadataResolution};
@@ -368,7 +368,11 @@ pub async fn preview_library_action_inner(
             query,
             excluded_ids,
         } => {
-            let (where_sql, binds) = filter_where(query)?;
+            let mut query = query.clone();
+            if query.duplicates.is_some() {
+                fill_identity_duplicates(&mut conn, &mut query).await?;
+            }
+            let (where_sql, binds) = filter_where(&query)?;
             tally.total = count_matching(&mut conn, &where_sql, &binds, excluded_ids).await?;
             let mut after_id = 0i64;
             loop {
@@ -457,11 +461,15 @@ pub async fn run_library_action_inner<E: LibraryActionEmitter + ?Sized>(
             Vec::new(),
         ),
         LibrarySelection::Filter { query, .. } => {
-            let (where_sql, binds) = filter_where(query)?;
             let mut conn = db
                 .acquire()
                 .await
                 .map_err(|e| format!("run_library_action: no se pudo abrir conexión: {e}"))?;
+            let mut query = query.clone();
+            if query.duplicates.is_some() {
+                fill_identity_duplicates(&mut conn, &mut query).await?;
+            }
+            let (where_sql, binds) = filter_where(&query)?;
             let max_id = max_matching(&mut conn, &where_sql, &binds, &excluded).await?;
             let total = if max_id == 0 {
                 0

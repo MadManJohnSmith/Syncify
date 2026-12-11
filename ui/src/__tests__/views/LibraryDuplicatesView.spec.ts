@@ -168,6 +168,77 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         document.body.innerHTML = ''
     })
 
+    it('previsualiza las fusiones propuestas y solo aplica lo confirmado (#779)', async () => {
+        const applied: unknown[] = [];
+        const proposal = (keep: number, merge: number) => ({
+            keep: rawTrack(keep, { title: `Row ${keep}`, albumName: 'Kept album' }),
+            merge: [rawTrack(merge, { title: `Row ${merge}`, albumName: 'Other album', isrc: null })],
+        });
+        let proposals = [proposal(21, 22), proposal(31, 32)];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_track_duplicate_clusters') return [];
+            if (cmd === 'get_track_merges') return [];
+            if (cmd === 'get_track_merge_proposals') return proposals;
+            if (cmd === 'apply_track_merge_proposals') {
+                applied.push((args as Record<string, unknown>).groups);
+                proposals = [proposals[1]];
+                return 1;
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountView();
+        expect(wrapper.find('[data-testid="duplicates-empty"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-testid="merge-proposal"]')).toHaveLength(2);
+        const rows = wrapper.findAll('[data-testid="merge-proposal-row"]');
+        expect(rows[0].text()).toContain('Stays');
+        expect(rows[1].text()).toContain('Merges in');
+        expect(rows[1].text()).toContain('no ISRC');
+
+        // «Todas»: la vista previa lista cada grupo y cancelar no aplica nada.
+        await wrapper.find('[data-testid="merge-proposals-all"]').trigger('click');
+        expect(wrapper.findAll('[data-testid="merge-proposals-confirm-group"]')).toHaveLength(2);
+        await wrapper.find('[data-testid="merge-proposals-cancel"]').trigger('click');
+        expect(applied).toEqual([]);
+
+        // Por grupo: solo viaja el confirmado.
+        await wrapper.find('[data-testid="merge-proposal-one"]').trigger('click');
+        expect(applied).toEqual([]);
+        await wrapper.find('[data-testid="merge-proposals-confirm-button"]').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        expect(applied).toEqual([[{ keepTrackId: 21, mergeTrackIds: [22] }]]);
+        expect(wrapper.find('[data-testid="duplicates-notice"]').text()).toContain('Merged 1 row');
+        expect(wrapper.findAll('[data-testid="merge-proposal"]')).toHaveLength(1);
+    });
+
+    it('si la propuesta cambió, muestra el rechazo y vuelve a leer la lista (#779)', async () => {
+        let reads = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_duplicate_clusters') return [];
+            if (cmd === 'get_track_merges') return [];
+            if (cmd === 'get_track_merge_proposals') {
+                reads += 1;
+                return [{ keep: rawTrack(21), merge: [rawTrack(22, { isrc: null })] }];
+            }
+            if (cmd === 'apply_track_merge_proposals') {
+                throw new Error('the proposed merges changed since the preview');
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountView();
+        await wrapper.find('[data-testid="merge-proposals-all"]').trigger('click');
+        await wrapper.find('[data-testid="merge-proposals-confirm-button"]').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        expect(reads).toBe(2);
+        expect(wrapper.find('[data-testid="duplicates-error"]').text()).toContain('changed since the preview');
+        expect(wrapper.find('[data-testid="merge-proposals-confirm"]').exists()).toBe(false);
+    });
+
     it('muestra el diff campo a campo real y marca solo lo que difiere', async () => {
         const diffCalls: Array<Record<string, unknown>> = [];
         mockInvoke((cmd, args) => {

@@ -17,6 +17,10 @@
 //! - `get_track_merge_undo_blockers` / `undo_track_merge`: deshacer todo o
 //!   nada, con los motivos que lo impiden.
 //! - `get_track_merges`: el registro completo, la fusión más reciente primero.
+//! - `get_track_merge_proposals`: la vista previa de los grupos que la puerta
+//!   de identidad propone (#779), con la ficha de cada fila.
+//! - `apply_track_merge_proposals`: pliega los grupos confirmados, todos o
+//!   ninguno.
 //!
 //! Las consultas de facetas son tres para todo el lote (pistas, fuentes y
 //! cuentas); no hay una consulta por pista, fuente ni cuenta. Los ids viajan
@@ -29,6 +33,7 @@ use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::commands::library_query::{DOWNLOAD_QUALITY_SQL, DOWNLOAD_STATUS_SQL};
+use crate::services::identity_duplicates::{find_merge_groups, MergeGroup};
 use crate::services::track_duplicates::{self, DuplicateCluster, TrackMerge, TrackMergeError};
 use crate::services::track_identity::normalize_isrc;
 
@@ -150,6 +155,14 @@ pub struct DuplicateClusterView {
     pub reasons: Vec<String>,
     pub keys: Vec<DuplicateClusterKey>,
     pub tracks: Vec<DuplicateTrack>,
+}
+
+/// Fusión propuesta: la fila que queda y las que se pliegan en ella.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeProposalView {
+    pub keep: DuplicateTrack,
+    pub merge: Vec<DuplicateTrack>,
 }
 
 /// Una fila del diff campo a campo. `differs` se calcula sobre el valor
@@ -377,6 +390,38 @@ pub async fn get_duplicate_clusters(db: &SqlitePool) -> Result<Vec<DuplicateClus
         });
     }
     Ok(views)
+}
+
+/// Grupos de la puerta de identidad con la ficha de cada fila. Solo lee.
+pub async fn get_merge_proposals(db: &SqlitePool) -> Result<Vec<MergeProposalView>, String> {
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("duplicate proposal connection failed: {e}"))?;
+    let groups = find_merge_groups(&mut conn)
+        .await
+        .map_err(|e| format!("duplicate proposal lookup failed: {e}"))?;
+    drop(conn);
+    let ids: Vec<i64> = groups
+        .iter()
+        .flat_map(|group| {
+            std::iter::once(group.keep_track_id).chain(group.merge_track_ids.iter().copied())
+        })
+        .collect();
+    let mut tracks = load_some(db, &ids).await?;
+    Ok(groups
+        .into_iter()
+        .filter_map(|group| {
+            Some(MergeProposalView {
+                keep: tracks.remove(&group.keep_track_id)?,
+                merge: group
+                    .merge_track_ids
+                    .iter()
+                    .filter_map(|id| tracks.remove(id))
+                    .collect(),
+            })
+        })
+        .collect())
 }
 
 fn khz_label(sample_rate: i32) -> String {
@@ -679,4 +724,24 @@ pub async fn get_track_merges(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<TrackMerge>, String> {
     track_duplicates::list_merges(&state.db).await
+}
+
+/// Vista previa de las fusiones por identidad (#779).
+#[tauri::command]
+pub async fn get_track_merge_proposals(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<MergeProposalView>, String> {
+    get_merge_proposals(&state.db).await
+}
+
+/// Aplica los grupos que el usuario confirmó en una sola transacción y
+/// devuelve cuántas filas se plegaron.
+#[tauri::command]
+pub async fn apply_track_merge_proposals(
+    state: tauri::State<'_, crate::AppState>,
+    groups: Vec<MergeGroup>,
+) -> Result<usize, String> {
+    track_duplicates::merge_identity_groups(&state.db, &groups)
+        .await
+        .map_err(merge_error)
 }

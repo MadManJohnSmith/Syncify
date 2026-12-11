@@ -721,3 +721,486 @@ async fn upgrade_desde_0130_con_datos_deja_el_catalogo_intacto() {
     undo_merge(&pool, merge.id).await.unwrap();
     assert_eq!(library_snapshot(&pool).await, before);
 }
+
+// ── Fusión por la puerta de identidad (#779) ────────────────────────────
+
+/// Foto de todas las columnas de las tablas que la fusión por identidad toca.
+/// `updated_at` cambia con cada escritura y no es parte del dato.
+async fn full_snapshot(pool: &Pool<Sqlite>) -> Vec<(String, String)> {
+    sqlx::query(&format!(
+        "UPDATE tracks SET {}",
+        crate::services::library_membership::LIBRARY_ADDED_AT_SET_SQL
+    ))
+    .execute(pool)
+    .await
+    .expect("library_added_at");
+    let tables = [
+        "tracks",
+        "track_sources",
+        "library_entries",
+        "library_memberships",
+        "sync_quarantine",
+        "playlist_tracks",
+        "downloads",
+        "download_queue",
+        "playback_listens",
+        "player_queue_entries",
+        "lyrics",
+        "lyrics_versions",
+        "track_artists",
+        "track_credits",
+        "edition_provider_items",
+        "edition_item_tracks",
+        "track_album_links",
+    ];
+    let mut snapshot = Vec::new();
+    for table in tables {
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+                .bind(table)
+                .fetch_all(pool)
+                .await
+                .expect("columnas");
+        let pairs = columns
+            .iter()
+            .filter(|column| *column != "updated_at")
+            .map(|column| format!("'{column}', \"{column}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT json_object({pairs}) AS line FROM {table} ORDER BY line"
+        ))
+        .fetch_all(pool)
+        .await
+        .expect("foto de tabla");
+        snapshot.push((table.to_string(), rows.join("\n")));
+    }
+    snapshot
+}
+
+async fn exec(pool: &Pool<Sqlite>, sql: String) {
+    sqlx::query(&sql)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}: {sql}"));
+}
+
+/// Álbum favorito del artista, sin pistas todavía.
+async fn seed_album(pool: &Pool<Sqlite>, title: &str, favorite: bool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO albums (title, is_favorite, total_tracks) VALUES (?, ?, 10) RETURNING id",
+    )
+    .bind(title)
+    .bind(favorite)
+    .fetch_one(pool)
+    .await
+    .expect("álbum")
+}
+
+struct IdentityFixture {
+    keep: i64,
+    fold: i64,
+    kept_album: i64,
+    favorite_album: i64,
+    spotify_account: i64,
+}
+
+/// La misma grabación dos veces: la fila con ISRC y fuente de Tidal, y la de
+/// Spotify sin ISRC con favorito, cuenta, playlist, escuchas, descarga, cola,
+/// letras, créditos y ledger.
+async fn seed_identity_pair(pool: &Pool<Sqlite>) -> IdentityFixture {
+    let spotify_account = seed_account(pool, "spotify", "fan").await;
+    let tidal_account = seed_account(pool, "tidal", "fan2").await;
+    let spotify = service_id(pool, "spotify").await;
+    let keep = seed_track(pool, "Marea", "Los Inventados", Some("XXAAA0000001"), None).await;
+    let fold = seed_track(pool, "Marea", "Los Inventados", None, None).await;
+    let kept_album = seed_album(pool, "Edicion", false).await;
+    let favorite_album = seed_album(pool, "Disco favorito", true).await;
+    exec(
+        pool,
+        format!("UPDATE tracks SET album_id = {kept_album}, track_number = 1 WHERE id = {keep}"),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "UPDATE tracks SET album_id = {favorite_album}, track_number = 3, disc_number = 1,
+                 duration_ms = 201000, is_favorite = 1, favorite_at = '2023-01-02T00:00:00Z',
+                 play_count = 2, genre = 'Pop'
+             WHERE id = {fold}"
+        ),
+    )
+    .await;
+
+    add_source(pool, keep, "tidal", "td-1").await;
+    add_source(pool, fold, "spotify", "sp-1").await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO edition_provider_items (service_id, service_track_id, evidence_status)
+             VALUES ({spotify}, 'sp-1', 'verified')"
+        ),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO edition_item_tracks (item_id, track_id, validation_status, provenance)
+             SELECT id, {fold}, 'verified', 'sync' FROM edition_provider_items
+             WHERE service_track_id = 'sp-1'"
+        ),
+    )
+    .await;
+
+    // La misma cuenta en las dos filas: la del destino sin «me gusta» y en
+    // cuarentena, la plegada viva.
+    exec(
+        pool,
+        format!(
+            "INSERT INTO library_entries (account_id, track_id, added_at, is_liked, is_purchased)
+             VALUES ({spotify_account}, {keep}, '2024-03-01T00:00:00Z', 0, 0)"
+        ),
+    )
+    .await;
+    add_entry(pool, spotify_account, fold, 0).await;
+    add_entry(pool, tidal_account, keep, 0).await;
+    let hidden = add_membership(pool, spotify_account, keep, "2024-03-01T00:00:00Z").await;
+    exec(
+        pool,
+        format!("INSERT INTO sync_quarantine (membership_id) VALUES ({hidden})"),
+    )
+    .await;
+    add_membership(pool, spotify_account, fold, "2023-01-01T00:00:00Z").await;
+    add_playlist_row(pool, spotify_account, fold).await;
+    add_download(pool, fold, "/fixtures/marea.flac").await;
+    exec(
+        pool,
+        format!("INSERT INTO download_queue (track_id, status) VALUES ({fold}, 'queued')"),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO playback_listens (listen_session_id, track_id) VALUES ('s-1', {fold})"
+        ),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO player_queue_entries (entry_id, track_id, position)
+             VALUES ('q-1', {fold}, 0)"
+        ),
+    )
+    .await;
+    exec(
+        pool,
+        format!("INSERT INTO lyrics (track_id, format, content) VALUES ({fold}, 'lrc', 'la')"),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO lyrics_versions (track_id, provider_id, format, content, content_hash,
+                                          pinned_at)
+             VALUES ({fold}, 'lrclib', 'lrc', 'la', '{hash}', '2024-01-01')",
+            hash = "a".repeat(64)
+        ),
+    )
+    .await;
+    exec(
+        pool,
+        format!(
+            "INSERT INTO track_credits (track_id, artist_id, role)
+             SELECT {fold}, artist_id, 'composer' FROM track_artists WHERE track_id = {fold}"
+        ),
+    )
+    .await;
+
+    IdentityFixture {
+        keep,
+        fold,
+        kept_album,
+        favorite_album,
+        spotify_account,
+    }
+}
+
+async fn proposals(pool: &Pool<Sqlite>) -> Vec<MergeGroup> {
+    let mut conn = pool.acquire().await.expect("conexión");
+    find_merge_groups(&mut conn).await.expect("propuestas")
+}
+
+fn group(keep: i64, fold: i64) -> MergeGroup {
+    MergeGroup {
+        keep_track_id: keep,
+        merge_track_ids: vec![fold],
+    }
+}
+
+#[tokio::test]
+async fn fusion_por_identidad_conserva_todas_las_relaciones_y_se_deshace() {
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+    let (keep, fold) = (f.keep, f.fold);
+    assert_eq!(proposals(&pool).await, vec![group(keep, fold)]);
+    let before = full_snapshot(&pool).await;
+
+    assert_eq!(
+        merge_identity_groups(&pool, &[group(keep, fold)])
+            .await
+            .unwrap(),
+        1
+    );
+
+    for table in [
+        "track_sources",
+        "library_entries",
+        "library_memberships",
+        "playlist_tracks",
+        "downloads",
+        "download_queue",
+        "playback_listens",
+        "player_queue_entries",
+        "lyrics",
+        "lyrics_versions",
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE track_id = ?");
+        assert_eq!(count(&pool, &sql, fold).await, 0, "{table} en la plegada");
+        assert!(
+            count(&pool, &sql, keep).await > 0,
+            "{table} en la que queda"
+        );
+    }
+    // Favoritos y metadatos combinados.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM tracks WHERE id = ? AND is_favorite = 1 AND play_count = 2
+               AND genre = 'Pop' AND favorite_at IS NOT NULL",
+            keep
+        )
+        .await,
+        1
+    );
+    // La pertenencia de la cuenta queda viva y con «me gusta».
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM library_memberships m WHERE m.track_id = ?
+               AND NOT EXISTS (SELECT 1 FROM sync_quarantine q WHERE q.membership_id = m.id)",
+            keep
+        )
+        .await,
+        1
+    );
+    let liked: i64 = sqlx::query_scalar(
+        "SELECT is_liked FROM library_entries WHERE track_id = ? AND account_id = ?",
+    )
+    .bind(keep)
+    .bind(f.spotify_account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(liked, 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM track_credits WHERE track_id = ? AND role = 'composer'",
+            keep
+        )
+        .await,
+        1
+    );
+    // El ledger enlaza el ítem de Spotify solo con la que queda.
+    let linked: Vec<i64> = sqlx::query_scalar(
+        "SELECT l.track_id FROM edition_item_tracks l
+         JOIN edition_provider_items i ON i.id = l.item_id
+         WHERE i.service_track_id = 'sp-1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, vec![keep]);
+    assert!(proposals(&pool).await.is_empty());
+
+    // Un sync posterior de la misma grabación no es ambiguo.
+    let deezer = service_id(&pool, "deezer").await;
+    let mut conn = pool.acquire().await.unwrap();
+    let outcome = crate::services::track_identity::resolve_identity(
+        &mut conn,
+        &crate::services::track_identity::IdentityRequest {
+            service_id: deezer,
+            service_track_id: "dz-9",
+            account_id: None,
+            title: "Marea",
+            artist: "Los Inventados",
+            album: None,
+            duration_ms: Some(200_000),
+            isrc: None,
+            explicit: None,
+        },
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    assert!(
+        matches!(
+            outcome,
+            crate::services::track_identity::IdentityOutcome::Linked { track_id, .. }
+                if track_id == keep
+        ),
+        "{outcome:?}"
+    );
+
+    let merges = list_merges(&pool).await.unwrap();
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0].reason, "identity");
+    undo_merge(&pool, merges[0].id).await.unwrap();
+    for ((table, now), (_, then)) in full_snapshot(&pool).await.iter().zip(&before) {
+        assert_eq!(now, then, "{table} tras deshacer");
+    }
+}
+
+/// #742: la tarjeta del álbum favorito cuya fila se plegó sigue encontrando
+/// la pista, también al descargar.
+#[tokio::test]
+async fn tras_fusionar_el_album_favorito_lista_y_descarga_la_pista() {
+    use crate::download::jobs::{self, DownloadJobFilter, DownloadJobRequest};
+
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+    // La descarga ya hecha no importa aquí: se cuenta lo que se encontraría.
+    merge_identity_groups(&pool, &[group(f.keep, f.fold)])
+        .await
+        .unwrap();
+
+    for album in [f.kept_album, f.favorite_album] {
+        assert_eq!(
+            crate::commands::library::album_release_track_ids(&pool, album)
+                .await
+                .unwrap(),
+            vec![f.keep]
+        );
+        let request = DownloadJobRequest {
+            kind: "album".into(),
+            filter: DownloadJobFilter {
+                album_id: Some(album),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(jobs::estimate(&pool, &request).await.unwrap().total, 1);
+        assert_eq!(
+            jobs::resolve_candidate_ids(&pool, &request).await.unwrap(),
+            vec![f.keep]
+        );
+    }
+    // Y el lote de álbumes favoritos la incluye aunque no tuviera «me gusta».
+    exec(
+        &pool,
+        "UPDATE tracks SET is_favorite = 0, favorite_at = NULL".to_string(),
+    )
+    .await;
+    exec(&pool, "UPDATE library_entries SET is_liked = 0".to_string()).await;
+    let favorites = DownloadJobRequest {
+        kind: "favorites".into(),
+        filter: DownloadJobFilter {
+            item_type: Some("albums".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        jobs::resolve_candidate_ids(&pool, &favorites)
+            .await
+            .unwrap(),
+        vec![f.keep]
+    );
+}
+
+#[tokio::test]
+async fn el_filtro_duplicates_muestra_las_fusiones_propuestas() {
+    use crate::commands::library_query::{
+        query_library, query_library_counts, DuplicatesFilter, LibraryQuery,
+    };
+
+    let pool = migrated_pool().await;
+    let f = seed_identity_pair(&pool).await;
+    // Una pista sin pareja no entra en el filtro.
+    let lonely = seed_track(&pool, "Faro", "Los Inventados", None, None).await;
+    add_entry(&pool, f.spotify_account, lonely, 0).await;
+    let only = LibraryQuery {
+        duplicates: Some(DuplicatesFilter::Only),
+        ..Default::default()
+    };
+
+    let page = query_library(&pool, only.clone()).await.unwrap();
+    let mut ids: Vec<i64> = page.tracks.iter().map(|track| track.id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![f.keep, f.fold]);
+    let counts = query_library_counts(&pool, LibraryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(counts.duplicates, 2);
+
+    merge_identity_groups(&pool, &[group(f.keep, f.fold)])
+        .await
+        .unwrap();
+    assert_eq!(query_library(&pool, only).await.unwrap().total, 0);
+    let all = query_library(&pool, LibraryQuery::default()).await.unwrap();
+    assert_eq!(all.total, 2, "la plegada deja de listarse");
+}
+
+#[tokio::test]
+async fn un_fallo_o_una_propuesta_caducada_no_dejan_la_bd_a_medias() {
+    let pool = migrated_pool().await;
+    let first = seed_identity_pair(&pool).await;
+    let keep = seed_track(&pool, "Faro", "Los Inventados", Some("XXAAA0000002"), None).await;
+    let fold = seed_track(&pool, "Faro", "Los Inventados", None, None).await;
+    add_playlist_row(&pool, first.spotify_account, fold).await;
+    let groups = [group(first.keep, first.fold), group(keep, fold)];
+    let before = full_snapshot(&pool).await;
+
+    // Un grupo que la puerta no propone invalida el lote entero.
+    let err = merge_identity_groups(&pool, &[groups[0].clone(), group(first.keep, fold)])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, TrackMergeError::Invalid(m) if m.contains("changed since the preview")),
+        "{err:?}"
+    );
+
+    // El segundo grupo falla a mitad, con el primero ya aplicado.
+    exec(
+        &pool,
+        format!(
+            "CREATE TRIGGER fixture_boom BEFORE UPDATE OF track_id ON playlist_tracks
+             WHEN OLD.track_id = {fold} BEGIN SELECT RAISE(ABORT, 'boom'); END"
+        ),
+    )
+    .await;
+    assert!(merge_identity_groups(&pool, &groups).await.is_err());
+
+    assert!(list_merges(&pool).await.unwrap().is_empty());
+    for ((table, now), (_, then)) in full_snapshot(&pool).await.iter().zip(&before) {
+        assert_eq!(now, then, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn upgrade_a_0148_conserva_las_fusiones_registradas() {
+    let pool = pool_through(Some(147)).await;
+    let (source, target) = seed_mixed(&pool).await;
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+
+    run_migrations(&pool, None).await;
+
+    assert_eq!(list_merges(&pool).await.unwrap(), vec![merge.clone()]);
+    let violations = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(violations.is_empty());
+    assert_eq!(undo_merge(&pool, merge.id).await.unwrap().status, "undone");
+}

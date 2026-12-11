@@ -62,6 +62,7 @@ pub mod tidal;
 pub mod tidal_pipeline;
 pub mod tidal_pkce;
 pub mod track_appearances;
+pub mod identity_duplicates;
 pub mod track_duplicates;
 pub mod track_identity;
 pub mod track_identity_review;

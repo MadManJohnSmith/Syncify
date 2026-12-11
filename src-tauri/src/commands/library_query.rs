@@ -40,9 +40,11 @@
 //! evidencia viven en `services::sync_quarantine` — este módulo las consume,
 //! no las reimplementa.
 //!
-//! Duplicados (107b, #447): el filtro `only`/`exclude` y el contador del chip
-//! leen `track_duplicate_clusters` (migración 0131), la MISMA vista que
-//! `/library/duplicates`; la agrupación no se reimplementa aquí.
+//! Duplicados (107b, #447; #779): el filtro `only`/`exclude` y el contador del
+//! chip leen lo MISMO que `/library/duplicates`: los clústeres de clave fuerte
+//! (`track_duplicate_clusters`, migración 0131) y las fusiones propuestas por
+//! la puerta de identidad (`services::identity_duplicates`); la agrupación no
+//! se reimplementa aquí.
 //!
 //! Búsqueda de texto (L02, issue #99): FTS5 sobre `library_fts` (columnas de
 //! 0107: título, artista, álbum, género e ISRC; sin stemmer desde 0142)
@@ -76,8 +78,9 @@
 //!   duplicados llegan con L10 (#73). No se simulan.
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::services::identity_duplicates::find_merge_groups;
 use crate::services::sync_quarantine::{self, QuarantineFilter};
 use crate::services::track_appearances;
 
@@ -204,10 +207,10 @@ pub enum CollectionFilter {
     Artist,
 }
 
-/// Filtro de duplicados (107b, #447): usa las vistas de 0131, la MISMA
-/// definición de clúster que la vista `/library/duplicates` y el contador de
-/// la cabecera. `only` deja las pistas que comparten ISRC canónico o huella
-/// con otra; `exclude` las quita. Título y artista nunca agrupan.
+/// Filtro de duplicados (107b, #447; #779): la MISMA definición que la vista
+/// `/library/duplicates` y el contador de la cabecera. `only` deja las pistas
+/// que comparten ISRC canónico o huella con otra, o que la puerta de identidad
+/// propone fusionar; `exclude` las quita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicatesFilter {
@@ -243,8 +246,13 @@ pub struct LibraryQuery {
     /// «En playlist»: `Some(true)` exige pertenencia, `Some(false)` la excluye.
     pub in_playlists: Option<bool>,
     /// «Duplicados» (107b, #447): `only` deja las pistas que comparten una
-    /// clave fuerte; `exclude` las quita. Misma definición que la vista.
+    /// clave fuerte o tienen una fusión propuesta; `exclude` las quita. Misma
+    /// definición que la vista.
     pub duplicates: Option<DuplicatesFilter>,
+    /// Pistas con una fusión propuesta (#779). Las rellena el servidor
+    /// ([`fill_identity_duplicates`]): SQL no puede evaluar la puerta.
+    #[serde(skip)]
+    pub identity_duplicate_ids: Vec<i64>,
     /// Modo de cuarentena; por defecto `exclude`.
     pub quarantine: QuarantineMode,
     /// Géneros exactos (OR dentro de la lista).
@@ -821,19 +829,14 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
         }
     }
 
-    // Duplicados (107b, #447): la vista `track_duplicate_clusters` es la
-    // única definición del clúster; el filtro no agrupa por título/artista.
+    // Duplicados (107b, #447; #779): ver [`duplicate_sql`].
     if let Some(duplicates) = query.duplicates {
         if skip != Dimension::Duplicates {
             match duplicates {
-                DuplicatesFilter::Only => w.fragments.push(
-                    "EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)"
-                        .to_owned(),
-                ),
-                DuplicatesFilter::Exclude => w.fragments.push(
-                    "NOT EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)"
-                        .to_owned(),
-                ),
+                DuplicatesFilter::Only => w.fragments.push(duplicate_sql(query)),
+                DuplicatesFilter::Exclude => {
+                    w.fragments.push(format!("NOT {}", duplicate_sql(query)))
+                }
             }
         }
     }
@@ -846,6 +849,42 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
     }
 
     Ok(w.finish())
+}
+
+/// Condición «es un duplicado»: clúster de clave fuerte o fusión propuesta.
+fn duplicate_sql(query: &LibraryQuery) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id) \
+          OR t.id IN ({}))",
+        inline_ids(&query.identity_duplicate_ids)
+    )
+}
+
+/// Deja en `query` las pistas de los grupos que la puerta de identidad propone
+/// fusionar (#779). Se llama una vez por consulta, antes de traducir filtros.
+pub(crate) async fn fill_identity_duplicates(
+    conn: &mut SqliteConnection,
+    query: &mut LibraryQuery,
+) -> Result<(), String> {
+    query.identity_duplicate_ids = find_merge_groups(conn)
+        .await
+        .map_err(|e| format!("query_library: error buscando duplicados: {e}"))?
+        .into_iter()
+        .flat_map(|group| std::iter::once(group.keep_track_id).chain(group.merge_track_ids))
+        .collect();
+    Ok(())
+}
+
+async fn identity_duplicates_for(
+    db: &SqlitePool,
+    mut query: LibraryQuery,
+) -> Result<LibraryQuery, String> {
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("query_library: no se pudo abrir conexión: {e}"))?;
+    fill_identity_duplicates(&mut conn, &mut query).await?;
+    Ok(query)
 }
 
 fn inline_ids(ids: &[i64]) -> String {
@@ -1081,6 +1120,10 @@ pub async fn query_library(
     db: &SqlitePool,
     query: LibraryQuery,
 ) -> Result<LibraryQueryResult, String> {
+    let query = match query.duplicates {
+        Some(_) => identity_duplicates_for(db, query).await?,
+        None => query,
+    };
     let offset = query.offset.max(0);
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let plan = search_plan(&query);
@@ -1188,6 +1231,8 @@ pub async fn query_library_counts(
     db: &SqlitePool,
     query: LibraryQuery,
 ) -> Result<LibraryQueryCounts, String> {
+    // El contador de duplicados las necesita aunque el filtro no esté activo.
+    let query = identity_duplicates_for(db, query).await?;
     let (where_all, binds_all) = build_where(&query, Dimension::All)?;
     let total = fetch_total(db, &where_all, &binds_all).await?;
     build_counts(db, &query, total).await
@@ -1294,13 +1339,8 @@ async fn build_counts(
         count_matching(db, query, Dimension::InPlaylists, &live_playlist_sql("t")).await?;
     let albums = count_albums(db, query).await?;
     let artists = count_artists(db, query).await?;
-    let duplicates = count_matching(
-        db,
-        query,
-        Dimension::Duplicates,
-        "EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)",
-    )
-    .await?;
+    let duplicates =
+        count_matching(db, query, Dimension::Duplicates, &duplicate_sql(query)).await?;
 
     // Contador del chip de cuarentena: SIEMPRE el conjunto `only` (pistas sin
     // pertenencia viva y con al menos una marca), con el resto del filtro

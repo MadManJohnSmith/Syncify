@@ -2,8 +2,9 @@
  * API de la vista de duplicados (107b, issue #447).
  *
  * Única puerta a los comandos de duplicados: la vista no llama a `invoke`.
- * El backend devuelve los clústeres de las vistas de 0131; aquí solo se
- * normaliza el payload para que un campo ausente no rompa el render.
+ * El backend devuelve los clústeres de las vistas de 0131 y las fusiones
+ * propuestas; aquí solo se normaliza el payload para que un campo ausente no
+ * rompa el render.
  */
 
 import { invokeCommand } from './tauri';
@@ -16,6 +17,8 @@ import type {
     DuplicateTrack,
     DuplicateTrackAccount,
     DuplicateTrackSource,
+    MergeGroup,
+    MergeProposal,
     TrackMerge,
     TrackMergeItem,
     TrackMergeItemAction,
@@ -114,7 +117,9 @@ function normalizeDiff(raw: unknown): DuplicateFieldDiff {
 }
 
 function normalizeMergeItemAction(value: unknown): TrackMergeItemAction {
-    return value === 'absorbed' || value === 'kept' ? value : 'moved';
+    return value === 'absorbed' || value === 'kept' || value === 'updated' || value === 'inserted'
+        ? value
+        : 'moved';
 }
 
 function normalizeMergeStatus(value: unknown): TrackMergeStatus {
@@ -153,6 +158,24 @@ function normalizeMerge(raw: unknown): TrackMerge {
 export async function getTrackDuplicateClusters(): Promise<DuplicateCluster[]> {
     const raw = await invokeCommand<unknown>('get_track_duplicate_clusters');
     return asArray(raw).map(normalizeCluster);
+}
+
+/** Fusiones que propone la puerta de identidad (#779). Solo lee. */
+export async function getTrackMergeProposals(): Promise<MergeProposal[]> {
+    const raw = await invokeCommand<unknown>('get_track_merge_proposals');
+    return asArray(raw).map((value) => {
+        const rec = asRecord(value) ?? {};
+        return {
+            keep: normalizeTrack(rec.keep),
+            merge: pickArray<unknown>(rec, ['merge']).map(normalizeTrack),
+        };
+    });
+}
+
+/** Aplica los grupos confirmados, todos o ninguno; devuelve las filas plegadas. */
+export async function applyTrackMergeProposals(groups: MergeGroup[]): Promise<number> {
+    const raw = await invokeCommand<unknown>('apply_track_merge_proposals', { groups });
+    return asNumber(raw);
 }
 
 /** Diff campo a campo de dos pistas del mismo clúster. */

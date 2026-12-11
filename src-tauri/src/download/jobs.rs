@@ -8,12 +8,15 @@
 //! Regla de carga (spec #111): la estimación y el encolado no hacen consultas
 //! por pista. Todo se resuelve con agregados y bloques de `IN`/`VALUES`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqlitePool;
 use sqlx::{QueryBuilder, Row, Sqlite};
+
+use crate::services::track_duplicates::not_merged_sql;
 
 /// Filas por bloque de INSERT. Mantiene los parámetros muy por debajo del
 /// límite de SQLite y hace el encolado de 30.000 candidatos lineal en bloques.
@@ -278,14 +281,38 @@ fn source_service_filter(req: &DownloadJobRequest) -> Option<&str> {
     })
 }
 
+/// Condiciones que cumple todo candidato: nunca una fila plegada por una
+/// fusión (#779) y, si se pidió, con fuente disponible de ese servicio.
 fn source_clause(service: Option<&str>) -> String {
+    let live = format!(" AND {}", not_merged_sql("t"));
     match service {
-        None => String::new(),
+        None => live,
         Some(service) => format!(
-            " AND EXISTS (SELECT 1 FROM track_sources ts_f JOIN services s_f ON s_f.id = ts_f.service_id \
+            "{live} AND EXISTS (SELECT 1 FROM track_sources ts_f JOIN services s_f ON s_f.id = ts_f.service_id \
              WHERE ts_f.track_id = t.id AND ts_f.available = 1 AND s_f.name = '{service}')"
         ),
     }
+}
+
+/// Un lote de álbum encola las pistas que lista su ficha (#742/#779): también
+/// las que cuelgan de otra fila del mismo lanzamiento o quedaron enlazadas al
+/// fusionar. Sin ninguna, el request sigue como estaba.
+async fn expand_album_request<'a>(
+    db: &SqlitePool,
+    req: &'a DownloadJobRequest,
+) -> Result<Cow<'a, DownloadJobRequest>, JobError> {
+    let Some(album_id) = req.filter.album_id.filter(|_| req.kind == "album") else {
+        return Ok(Cow::Borrowed(req));
+    };
+    let mut ids = crate::commands::library::album_release_track_ids(db, album_id).await?;
+    if ids.is_empty() {
+        return Ok(Cow::Borrowed(req));
+    }
+    ids.sort_unstable();
+    let mut expanded = req.clone();
+    expanded.filter.album_id = None;
+    expanded.filter.track_ids = Some(ids);
+    Ok(Cow::Owned(expanded))
 }
 
 /// SQL de la CTE `candidates(track_id)` para el kind del request. Los ids y
@@ -340,6 +367,13 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN albums a ON a.id = t.album_id \
+                     LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
+                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
+                ));
+                parts.push(format!(
+                    "SELECT DISTINCT t.id AS track_id FROM tracks t \
+                     JOIN track_album_links l ON l.track_id = t.id \
+                     JOIN albums a ON a.id = l.album_id \
                      LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
                      WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
                 ));
@@ -417,7 +451,8 @@ pub async fn estimate(
     req: &DownloadJobRequest,
 ) -> Result<DownloadJobEstimate, JobError> {
     let _quality = validate_request(req)?;
-    let candidates = candidates_sql(req)?;
+    let req = expand_album_request(db, req).await?;
+    let candidates = candidates_sql(&req)?;
     let limit = limit_clause(req.limit);
 
     let capacity_sql = format!(
@@ -536,6 +571,8 @@ pub async fn resolve_candidate_ids(
     req: &DownloadJobRequest,
 ) -> Result<Vec<i64>, JobError> {
     validate_request(req)?;
+    let req = expand_album_request(db, req).await?;
+    let req = req.as_ref();
     let limit = req.limit.filter(|l| *l > 0);
 
     if uses_explicit_track_ids(req) {
