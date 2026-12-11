@@ -1024,10 +1024,14 @@
                 :style="{ height: ROW_HEIGHT + 'px' }"
                 :class="[
                   'track-row flex items-center gap-2 px-3 py-2 border-b border-gray-100 dark:border-border-dark/50 last:border-0 transition-all group cursor-pointer box-border',
-                  track.isPlaying ? 'bg-primary/5 border-l-4 border-l-primary' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/30',
-                  isTrackSelected(track.id) ? 'bg-accent-soft' : '',
-                  (virtualStartIndex + index) % 2 === 1 ? 'bg-surface/30' : '',
-                  highlightedTrackId === track.id ? 'bg-primary/10 ring-1 ring-inset ring-primary' : ''
+                  track.isPlaying ? 'border-l-4 border-l-primary' : '',
+                  isTrackSelected(track.id) ? '' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/30',
+                  trackRowBackground({
+                    selected: isTrackSelected(track.id),
+                    odd: (virtualStartIndex + index) % 2 === 1,
+                    playing: !!track.isPlaying,
+                    highlighted: highlightedTrackId === track.id,
+                  })
                 ]"
               >
                 <!-- Checkbox Cell -->
@@ -1612,6 +1616,7 @@
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
+import { trackRowBackground } from '@/utils/trackRowState'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
