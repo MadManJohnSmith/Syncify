@@ -141,6 +141,14 @@ pub struct LyricsConfig {
     pub auto_fetch_on_import: bool,
     pub retry_failed: bool,
     pub retry_frequency: String,
+    /// Tidal's own lyrics endpoint competes in the Tidal download pipeline.
+    /// Optional on the wire so an older form payload keeps working.
+    #[serde(default = "lyrics_tidal_native_default")]
+    pub tidal_native_enabled: bool,
+}
+
+fn lyrics_tidal_native_default() -> bool {
+    true
 }
 
 // ==============================================

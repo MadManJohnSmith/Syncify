@@ -3,16 +3,20 @@
 //! Este módulo **no** es una Fuente del catálogo (`LYRICS_SOURCE_IDS` sigue
 //! teniendo 12 entradas): la letra nativa no se configura ni se prioriza como
 //! las demás, sino que entra al pipeline de Tidal como una Versión de letra más
-//! y compite por Nivel de sincronía. La sonda de red no vive aquí: el spike
-//! LY13/#182 debe confirmar el endpoint con credenciales reales antes de
-//! cablear ninguna petición en producción, así que este parser solo traduce el
-//! payload que el llamador ya obtuvo.
+//! y compite por Nivel de sincronía. El usuario solo puede activarlo o
+//! desactivarlo (`LyricsEngineConfig::tidal_native_enabled`).
+//!
+//! La petición (`fetch_tidal_native_lyrics`) usa el endpoint que emplean los
+//! clientes públicos de Tidal (`GET /v1/tracks/{id}/lyrics?countryCode=…` con el
+//! token Bearer de la cuenta). Sin una cuenta real no se ha podido comprobar
+//! la forma exacta de la respuesta: el parser es defensivo por eso.
 //!
 //! La forma del payload es la que documenta el spike y está **sin confirmar**:
 //! `subtitles` (LRC, sincronía fina) y `lyrics` (texto o LRC). El parser es
 //! defensivo (cualquier campo ausente, vacío o sin timestamps produce `None` o
 //! texto plano) para que un endpoint distinto no fabrique una versión vacía.
 
+use anyhow::{anyhow, Result};
 use serde_json::Value;
 use syncify_lyrics_domain::{parse_lrc_line, strip_lrc_timestamps};
 
@@ -22,6 +26,79 @@ use crate::types::{LyricsLine, LyricsResponse};
 pub const TIDAL_NATIVE_PROVIDER: &str = "Tidal";
 /// Provenance tag of the native candidate.
 pub const TIDAL_NATIVE_SOURCE: &str = "tidal_native";
+
+/// Base de la API de catálogo de Tidal que ya usan el resto de clientes del repo.
+pub const TIDAL_API_BASE: &str = "https://api.tidal.com/v1";
+
+/// Everything the native request needs from the connected Tidal account.
+/// `Debug` is hand-written so the token can never reach a log line.
+#[derive(Clone)]
+pub struct TidalNativeAccess {
+    pub base_url: String,
+    pub access_token: String,
+    pub country_code: String,
+    pub track_id: i64,
+}
+
+impl TidalNativeAccess {
+    pub fn new(access_token: String, country_code: Option<String>, track_id: i64) -> Self {
+        Self {
+            base_url: TIDAL_API_BASE.to_string(),
+            access_token,
+            country_code: country_code
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| "US".to_string()),
+            track_id,
+        }
+    }
+}
+
+impl std::fmt::Debug for TidalNativeAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TidalNativeAccess")
+            .field("base_url", &self.base_url)
+            .field("country_code", &self.country_code)
+            .field("track_id", &self.track_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Fetches Tidal's own lyrics for a track. `Ok(None)` means Tidal has no lyrics
+/// for it (404 or an empty payload); any other failure is an error the caller
+/// logs and ignores, because the native candidate is best-effort.
+/// The token only travels in the `Authorization` header, never in the URL or in
+/// an error message.
+pub async fn fetch_tidal_native_lyrics(
+    http: &reqwest::Client,
+    access: &TidalNativeAccess,
+) -> Result<Option<LyricsResponse>> {
+    let url = format!(
+        "{}/tracks/{}/lyrics",
+        access.base_url.trim_end_matches('/'),
+        access.track_id
+    );
+    let response = http
+        .get(&url)
+        .bearer_auth(&access.access_token)
+        .query(&[("countryCode", access.country_code.as_str())])
+        .send()
+        .await
+        .map_err(|e| anyhow!("Tidal native lyrics request failed: {}", e.without_url()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(anyhow!("Tidal native lyrics: HTTP {}", status.as_u16()));
+    }
+    let payload: Value = response.json().await.map_err(|e| {
+        anyhow!(
+            "Tidal native lyrics: unreadable payload ({})",
+            e.without_url()
+        )
+    })?;
+    Ok(parse_tidal_native_payload(&payload))
+}
 
 /// Translates a Tidal native lyrics payload into the engine response, or `None`
 /// when it carries no usable content.

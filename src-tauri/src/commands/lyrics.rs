@@ -161,8 +161,8 @@ pub struct LyricsResolutionPayload {
 pub async fn load_lyrics_engine_config(
     db: &crate::DbPool,
 ) -> crate::download::lyrics::LyricsEngineConfig {
-    let row: Option<(String, String, String, i64, i64, String)> = sqlx::query_as(
-        "SELECT min_sync_level, preferred_language, storage_format, auto_fetch_on_import, retry_failed, retry_frequency FROM lyrics_config WHERE id = 1"
+    let row: Option<(String, String, String, i64, i64, String, i64)> = sqlx::query_as(
+        "SELECT min_sync_level, preferred_language, storage_format, auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled FROM lyrics_config WHERE id = 1"
     )
     .fetch_optional(db)
     .await
@@ -174,7 +174,16 @@ pub async fn load_lyrics_engine_config(
         crate::download::lyrics::LyricsSourceSetting { provider_id, enabled, priority }
     }).collect();
 
-    if let Some((min_sync, pref_lang, storage_fmt, auto_fetch, retry_failed, retry_freq)) = row {
+    if let Some((
+        min_sync,
+        pref_lang,
+        storage_fmt,
+        auto_fetch,
+        retry_failed,
+        retry_freq,
+        tidal_native,
+    )) = row
+    {
         crate::download::lyrics::LyricsEngineConfig {
             min_sync_level: min_sync,
             // CFGL-02: Default = ORIGINAL language, not english
@@ -192,6 +201,7 @@ pub async fn load_lyrics_engine_config(
             auto_fetch_on_import: auto_fetch != 0,
             retry_failed: retry_failed != 0,
             retry_frequency: retry_freq,
+            tidal_native_enabled: tidal_native != 0,
             sources,
         }
     } else {
@@ -564,18 +574,28 @@ pub async fn process_and_persist_resolution(
         }
     }
 
-    // Phase 4: File validation and embedding
+    // Phase 4: File validation and embedding. `storage_format` decides which
+    // files an automatic resolution may touch (#761).
     if let Some(path) = file_path {
+        let storage = load_lyrics_engine_config(db).await.storage_policy();
         if resolution.status == ResolutionStatus::Resolved {
             // Write sidecar .lrc if synced lyrics are available
-            if let Some(lrc) = resolution.generate_sidecar_lrc() {
+            if let Some(lrc) = resolution
+                .generate_sidecar_lrc()
+                .filter(|_| storage.write_sidecar)
+            {
                 let sidecar = path.with_extension("lrc");
                 if let Err(e) = tokio::fs::write(&sidecar, &lrc).await {
                     tracing::warn!("Failed to write sidecar .lrc for {}: {}", path.display(), e);
                 }
             }
 
-            match crate::download::lyrics::validate_and_embed_flac_lyrics(path, &resolution) {
+            let embed_result = if storage.embed_in_tags {
+                crate::download::lyrics::validate_and_embed_flac_lyrics(path, &resolution)
+            } else {
+                Ok(false)
+            };
+            match embed_result {
                 Ok(true) => {
                     tracing::info!(
                         "Successfully embedded and verified lyrics in {}",
@@ -916,7 +936,17 @@ pub async fn save_lyrics(
         params.track_id,
         params.format
     );
-    upsert_lyrics(&state.db, &params).await
+    save_lyrics_and_files(&state.db, &params).await
+}
+
+/// Explicit save: the database row, then the files `storage_format` asks for.
+pub(crate) async fn save_lyrics_and_files(
+    db: &crate::DbPool,
+    params: &SaveLyricsParams,
+) -> Result<Lyrics, String> {
+    let saved = upsert_lyrics(db, params).await?;
+    write_saved_lyrics_files(db, saved.track_id, &saved.format, &saved.content, true).await;
+    Ok(saved)
 }
 
 pub(crate) async fn lyrics_auto_blocked(
@@ -986,7 +1016,11 @@ pub(crate) async fn save_auto_fetched(
         return Ok(AutoFetchOutcome::Blocked);
     }
     match auto_upsert_lyrics(db, &params).await? {
-        Some(lyrics) => Ok(AutoFetchOutcome::Saved(lyrics)),
+        Some(lyrics) => {
+            write_saved_lyrics_files(db, lyrics.track_id, &lyrics.format, &lyrics.content, false)
+                .await;
+            Ok(AutoFetchOutcome::Saved(lyrics))
+        }
         // A concurrent delete raced the gate: treat the mark as standing.
         None => Ok(AutoFetchOutcome::Blocked),
     }
@@ -1855,6 +1889,13 @@ impl BatchRunState {
 /// and the missing-lyrics sweep from running beside each other.
 static LYRICS_BATCH_RUN: BatchRunState = BatchRunState::new();
 
+/// The background sweep yields to any batch the user started.
+pub(crate) fn lyrics_batch_is_running() -> bool {
+    LYRICS_BATCH_RUN
+        .running
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Releases the single-run slot even if the command returns early or panics,
 /// and remembers the id the run started with for the cancel check.
 pub(crate) struct BatchRunGuard<'a> {
@@ -2362,6 +2403,191 @@ mod batch_queue_tests {
 // LYRICS EMBEDDING COMMANDS
 // ==============================================
 
+/// Writes a lyric into the FLAC's Vorbis comments and re-reads it.
+fn write_flac_lyrics_tags(
+    path: &std::path::Path,
+    format: &str,
+    content: &str,
+) -> Result<(), String> {
+    let file_path = path.display();
+    let is_synced = format == "lrc" || content.contains('[');
+    let mut tag = metaflac::Tag::read_from_path(path)
+        .map_err(|e| format!("Failed to parse FLAC audio file {}: {}", file_path, e))?;
+
+    let comments = tag.vorbis_comments_mut();
+    comments.remove("LYRICS");
+    comments.remove("UNSYNCEDLYRICS");
+
+    if is_synced {
+        comments.set("LYRICS", vec![content.to_string()]);
+        let clean = crate::download::lyrics::strip_lrc_timestamps(content);
+        // LY-02: strip the payload header (LRC id tags, provider credit blocks)
+        // from the derived *plain* copy only. `LYRICS` above stays verbatim.
+        let clean = syncify_lyrics_domain::strip_lyrics_header(&clean);
+        if !clean.trim().is_empty() {
+            comments.set("UNSYNCEDLYRICS", vec![clean]);
+        }
+    } else {
+        // LY-02: same boundary rule for the plain branch. Never write an empty
+        // UNSYNCEDLYRICS — fall back to the original content when the cleaner
+        // leaves nothing (a payload that is entirely header credits).
+        let plain = syncify_lyrics_domain::strip_lyrics_header(content);
+        if plain.trim().is_empty() {
+            comments.set("UNSYNCEDLYRICS", vec![content.to_string()]);
+        } else {
+            comments.set("UNSYNCEDLYRICS", vec![plain]);
+        }
+    }
+
+    tag.write_to_path(path)
+        .map_err(|e| format!("Failed to save FLAC tags to {}: {}", file_path, e))?;
+
+    // Re-read verification
+    let verified = metaflac::Tag::read_from_path(path)
+        .map_err(|e| format!("Verification failed for {}: {}", file_path, e))?;
+    let v_comments = verified.vorbis_comments().ok_or_else(|| {
+        format!(
+            "Verification failed: no VorbisComments found in {}",
+            file_path
+        )
+    })?;
+
+    if is_synced {
+        let read_lrc = v_comments
+            .get("LYRICS")
+            .and_then(|v| v.first())
+            .map(|s| s.as_str());
+        if read_lrc != Some(content) {
+            return Err(format!(
+                "Verification failed: LYRICS mismatch in {}",
+                file_path
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #761: puts a saved lyric where `storage_format` says, next to the downloaded
+/// file. `lrc` writes the `.lrc` sidecar (synced lyrics only; tags stay with
+/// downloads and the Embed action), `embedded` writes the FLAC tags, `database`
+/// writes nothing. Automatic saves (`replace == false`) never overwrite what is
+/// already on disk. Best-effort: the database row is the record.
+async fn write_saved_lyrics_files(
+    db: &crate::DbPool,
+    track_id: i64,
+    format: &str,
+    content: &str,
+    replace: bool,
+) {
+    if !matches!(format, "lrc" | "plain") || content.trim().is_empty() {
+        return;
+    }
+    let storage = load_lyrics_engine_config(db).await.storage_policy();
+    if !storage.write_sidecar && !storage.embed_in_tags {
+        return;
+    }
+    let file_path: Option<String> = sqlx::query_scalar(
+        "SELECT file_path FROM downloads WHERE track_id = ? AND file_path IS NOT NULL LIMIT 1",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(track_id, error = %error, "lyrics file write skipped: no download lookup");
+        None
+    });
+    let Some(path) = file_path.map(std::path::PathBuf::from) else {
+        return;
+    };
+    if !path.is_file() {
+        return;
+    }
+
+    let _file_guard = lyrics_file_guard().lock().await;
+    // A deletion may have landed after the database save.
+    if !matches!(lyrics_auto_blocked(db, track_id, format).await, Ok(false)) {
+        return;
+    }
+
+    if storage.write_sidecar {
+        // The "generate .lrc" download setting also rules this sidecar.
+        let generate: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_generate_lyrics_lrc'")
+                .fetch_optional(db)
+                .await
+                .unwrap_or(None);
+        if format != "lrc" || matches!(generate.as_deref(), Some("false" | "0")) {
+            return;
+        }
+        let sidecar = path.with_extension("lrc");
+        if !replace && sidecar.exists() {
+            return;
+        }
+        if let Err(error) = tokio::fs::write(&sidecar, content).await {
+            tracing::warn!(path = %sidecar.display(), error = %error, "failed to write .lrc for saved lyrics");
+        }
+        return;
+    }
+
+    let is_flac = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("flac"));
+    if !is_flac || (!replace && read_embedded_flac_lyrics(&path).is_some()) {
+        return;
+    }
+    if let Err(error) = write_flac_lyrics_tags(&path, format, content) {
+        tracing::warn!(track_id, error = %error, "failed to embed saved lyrics");
+        return;
+    }
+    if let Err(error) =
+        sqlx::query("UPDATE lyrics SET embedded_in_file = 1 WHERE track_id = ? AND format = ?")
+            .bind(track_id)
+            .bind(format)
+            .execute(db)
+            .await
+    {
+        tracing::warn!(track_id, error = %error, "failed to mark lyrics as embedded");
+    }
+}
+
+/// #761: the download pipelines record a lyric through its `.lrc`; when
+/// `storage_format` asks for no sidecar, the database row comes from the
+/// resolved lyric itself so "Database only" never loses it.
+pub(crate) async fn persist_pipeline_lyrics(
+    db: &crate::DbPool,
+    track_id: i64,
+    resolution: &syncify_lyrics_domain::LyricsResolution,
+    embedded: bool,
+) -> Result<(), String> {
+    let (format, content, sync_level) = match resolution.sync_type {
+        LyricsSyncType::KaraokeWordSynced => ("lrc", &resolution.synced_content, "word"),
+        LyricsSyncType::LineSynced => ("lrc", &resolution.synced_content, "line"),
+        LyricsSyncType::Plain => ("plain", &resolution.plain_text, "none"),
+        LyricsSyncType::Instrumental | LyricsSyncType::None => return Ok(()),
+    };
+    let Some(content) = content.as_deref().filter(|c| !c.trim().is_empty()) else {
+        return Ok(());
+    };
+    let params = SaveLyricsParams {
+        track_id,
+        format: format.to_string(),
+        content: content.to_string(),
+        sync_level: Some(sync_level.to_string()),
+        source: Some(resolution.provider.clone()),
+        language: syncify_lyrics_domain::detect_language_heuristic(content),
+    };
+    if auto_upsert_lyrics(db, &params).await?.is_some() && embedded {
+        sqlx::query("UPDATE lyrics SET embedded_in_file = 1 WHERE track_id = ? AND format = ?")
+            .bind(track_id)
+            .bind(format)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Embed lyrics into audio file
 #[tauri::command]
 pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<bool, String> {
@@ -2400,66 +2626,13 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
         .unwrap_or("")
         .to_lowercase();
 
-    if extension == "flac" {
-        let mut tag = metaflac::Tag::read_from_path(path)
-            .map_err(|e| format!("Failed to parse FLAC audio file {}: {}", file_path, e))?;
-
-        let comments = tag.vorbis_comments_mut();
-        comments.remove("LYRICS");
-        comments.remove("UNSYNCEDLYRICS");
-
-        if lyrics.format == "lrc" || lyrics.content.contains('[') {
-            comments.set("LYRICS", vec![lyrics.content.clone()]);
-            let clean = crate::download::lyrics::strip_lrc_timestamps(&lyrics.content);
-            // LY-02: strip the payload header (LRC id tags, provider credit blocks)
-            // from the derived *plain* copy only. `LYRICS` above stays verbatim.
-            let clean = syncify_lyrics_domain::strip_lyrics_header(&clean);
-            if !clean.trim().is_empty() {
-                comments.set("UNSYNCEDLYRICS", vec![clean]);
-            }
-        } else {
-            // LY-02: same boundary rule for the plain branch. Never write an empty
-            // UNSYNCEDLYRICS — fall back to the original content when the cleaner
-            // leaves nothing (a payload that is entirely header credits).
-            let plain = syncify_lyrics_domain::strip_lyrics_header(&lyrics.content);
-            if plain.trim().is_empty() {
-                comments.set("UNSYNCEDLYRICS", vec![lyrics.content.clone()]);
-            } else {
-                comments.set("UNSYNCEDLYRICS", vec![plain]);
-            }
-        }
-
-        tag.write_to_path(path)
-            .map_err(|e| format!("Failed to save FLAC tags to {}: {}", file_path, e))?;
-
-        // Re-read verification
-        let verified = metaflac::Tag::read_from_path(path)
-            .map_err(|e| format!("Verification failed for {}: {}", file_path, e))?;
-        let v_comments = verified.vorbis_comments().ok_or_else(|| {
-            format!(
-                "Verification failed: no VorbisComments found in {}",
-                file_path
-            )
-        })?;
-
-        if lyrics.format == "lrc" || lyrics.content.contains('[') {
-            let read_lrc = v_comments
-                .get("LYRICS")
-                .and_then(|v| v.first())
-                .map(|s| s.as_str());
-            if read_lrc != Some(&lyrics.content) {
-                return Err(format!(
-                    "Verification failed: LYRICS mismatch in {}",
-                    file_path
-                ));
-            }
-        }
-    } else {
+    if extension != "flac" {
         return Err(format!(
             "Unsupported audio format for embedding: {}",
             extension
         ));
     }
+    write_flac_lyrics_tags(path, &lyrics.format, &lyrics.content)?;
 
     // Update database to mark as embedded, in the store the version lives in.
     let update = match active.origin {
@@ -2701,6 +2874,182 @@ mod lyrics_commands_tests {
         assert_eq!(row.3.as_deref(), Some("NetEase Cloud Music"));
         assert_eq!(row.4, elrc);
         assert_eq!(row.5, 1); // embedded_in_file is 1
+    }
+
+    /// Pista 1 descargada en `flac`, con el `lyrics_config` del formato pedido.
+    async fn migrated_download(format: &str, flac: &std::path::Path) -> crate::DbPool {
+        let db = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Song')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+            .bind(flac.to_string_lossy().to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE lyrics_config SET storage_format = ? WHERE id = 1")
+            .bind(format)
+            .execute(&db)
+            .await
+            .unwrap();
+        db
+    }
+
+    fn saved_params() -> SaveLyricsParams {
+        SaveLyricsParams {
+            track_id: 1,
+            format: "lrc".into(),
+            content: "[00:10.00]Heroes forever".into(),
+            sync_level: Some("line".into()),
+            source: Some("LRCLIB".into()),
+            language: None,
+        }
+    }
+
+    /// #761: al guardar (a mano o por búsqueda) se escribe lo que dice el
+    /// formato junto al fichero descargado.
+    #[tokio::test]
+    async fn saving_lyrics_writes_the_files_the_storage_format_asks_for() {
+        for (format, expects_sidecar, expects_embed) in [
+            ("lrc", true, false),
+            ("embedded", false, true),
+            ("database", false, false),
+        ] {
+            for explicit in [true, false] {
+                let flac = create_valid_test_flac();
+                let db = migrated_download(format, &flac.path).await;
+                if explicit {
+                    save_lyrics_and_files(&db, &saved_params()).await.unwrap();
+                } else {
+                    save_auto_fetched(&db, saved_params()).await.unwrap();
+                }
+                let sidecar = flac.path.with_extension("lrc");
+                assert_eq!(sidecar.exists(), expects_sidecar, "{format} {explicit}");
+                assert_eq!(
+                    read_embedded_flac_lyrics(&flac.path).is_some(),
+                    expects_embed,
+                    "{format} {explicit}"
+                );
+                let _ = std::fs::remove_file(sidecar);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_automatic_save_never_overwrites_an_existing_sidecar() {
+        let flac = create_valid_test_flac();
+        let db = migrated_download("lrc", &flac.path).await;
+        let sidecar = flac.path.with_extension("lrc");
+        std::fs::write(&sidecar, "[00:01.00]the user's own").unwrap();
+
+        save_auto_fetched(&db, saved_params()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).unwrap(),
+            "[00:01.00]the user's own"
+        );
+
+        save_lyrics_and_files(&db, &saved_params()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).unwrap(),
+            "[00:10.00]Heroes forever",
+            "un guardado explícito sí lo reemplaza"
+        );
+        let _ = std::fs::remove_file(sidecar);
+    }
+
+    /// #761: sin `.lrc`, la descarga sigue dejando la letra en la BD.
+    #[tokio::test]
+    async fn a_download_without_sidecar_still_records_the_lyric() {
+        let flac = create_valid_test_flac();
+        let db = migrated_download("database", &flac.path).await;
+        let resolution = LyricsResolution::new_resolved(
+            "Tidal",
+            "tidal_native",
+            LyricsSyncType::LineSynced,
+            Some("[00:10.00]Heroes forever".to_string()),
+            Some("Heroes forever".to_string()),
+            Vec::new(),
+            false,
+            "tidal_native",
+        );
+
+        persist_pipeline_lyrics(&db, 1, &resolution, false)
+            .await
+            .unwrap();
+
+        let row: (String, String, i64) = sqlx::query_as(
+            "SELECT format, content, embedded_in_file FROM lyrics WHERE track_id = 1",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(row, ("lrc".into(), "[00:10.00]Heroes forever".into(), 0));
+        assert!(!flac.path.with_extension("lrc").exists());
+    }
+
+    /// #761: `storage_format` decide qué ficheros escribe una resolución
+    /// automática con fichero de audio; la fila de BD se guarda siempre.
+    #[tokio::test]
+    async fn storage_format_decides_which_files_an_on_demand_resolution_writes() {
+        // (formato, sidecar .lrc, letra embebida en el FLAC)
+        let cases = [
+            ("lrc", true, true),
+            ("embedded", false, true),
+            ("database", false, false),
+        ];
+        for (format, expects_sidecar, expects_embed) in cases {
+            let db = setup_test_lyrics_db().await;
+            sqlx::query(
+                "CREATE TABLE lyrics_config (id INTEGER PRIMARY KEY, min_sync_level TEXT, preferred_language TEXT, storage_format TEXT, auto_fetch_on_import INTEGER, retry_failed INTEGER, retry_frequency TEXT, tidal_native_enabled INTEGER)",
+            )
+            .execute(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO lyrics_config VALUES (1, 'line', 'original', ?, 1, 1, 'weekly', 1)",
+            )
+            .bind(format)
+            .execute(&db)
+            .await
+            .unwrap();
+            let flac = create_valid_test_flac();
+            let resolution = LyricsResolution::new_resolved(
+                "NetEase Cloud Music",
+                "music.163.com",
+                LyricsSyncType::LineSynced,
+                Some("[00:10.00]Heroes forever".to_string()),
+                Some("Heroes forever".to_string()),
+                vec![LyricsLineDomain {
+                    start_time_ms: 10000,
+                    words: "Heroes forever".to_string(),
+                    end_time_ms: Some(12000),
+                }],
+                false,
+                "music.163.com",
+            );
+
+            let payload =
+                process_and_persist_resolution(&db, resolution, 5, Some(&flac.path), Some(1))
+                    .await
+                    .unwrap_or_else(|e| panic!("{format}: {e}"));
+
+            assert_eq!(
+                flac.path.with_extension("lrc").exists(),
+                expects_sidecar,
+                "sidecar con {format}"
+            );
+            assert_eq!(
+                payload.embedded_in_file, expects_embed,
+                "embed con {format}"
+            );
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            assert_eq!(rows, 1, "la BD guarda la letra con {format}");
+            let _ = std::fs::remove_file(flac.path.with_extension("lrc"));
+        }
     }
 
     /// Tabla de persistencia: solo un resultado resuelto sobre un FLAC válido

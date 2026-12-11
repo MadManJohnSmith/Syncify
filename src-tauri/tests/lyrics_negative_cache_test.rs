@@ -28,7 +28,8 @@ use syncify_lyrics_engine::{
     NoopHooks,
 };
 use syncify_tauri_lib::commands::{
-    reorder_lyrics_providers, update_lyrics_config, update_lyrics_provider,
+    get_lyrics_config, load_lyrics_engine_config, reorder_lyrics_providers, update_lyrics_config,
+    update_lyrics_provider,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::models::LyricsConfig;
@@ -344,6 +345,43 @@ async fn resolution_records_classified_failure_and_second_attempt_skips_it() {
     assert!(active.contains("apple_music_ttml"));
 }
 
+/// #761: los interruptores y el formato no reclasifican nada; borrar la
+/// evidencia al tocarlos vaciaría la lista que «Retry failed lookups» recorre.
+#[tokio::test]
+async fn toggles_and_storage_format_keep_the_failed_lookups() {
+    let pool = setup_migrated_db().await;
+    let app = create_test_app(pool.clone());
+    let state = app.state::<AppState>();
+
+    insert_failure(&pool, 1, "apple_music_ttml").await;
+    let mut config = get_lyrics_config(state.clone()).await.unwrap();
+    config.retry_failed = !config.retry_failed;
+    config.auto_fetch_on_import = !config.auto_fetch_on_import;
+    config.storage_format = "database".to_string();
+    update_lyrics_config(state.clone(), config).await.unwrap();
+
+    assert_eq!(failure_count(&pool).await, 1);
+}
+
+/// #762: el interruptor de la letra nativa de Tidal se guarda y se lee, y el
+/// motor lo recibe desde la configuración persistida.
+#[tokio::test]
+async fn tidal_native_toggle_round_trips_into_the_engine_config() {
+    let pool = setup_migrated_db().await;
+    let app = create_test_app(pool.clone());
+    let state = app.state::<AppState>();
+
+    let current = get_lyrics_config(state.clone()).await.unwrap();
+    assert!(current.tidal_native_enabled, "activa por defecto");
+    assert!(load_lyrics_engine_config(&pool).await.tidal_native_enabled);
+
+    let mut off = current.clone();
+    off.tidal_native_enabled = false;
+    let saved = update_lyrics_config(state.clone(), off).await.unwrap();
+    assert!(!saved.tidal_native_enabled);
+    assert!(!load_lyrics_engine_config(&pool).await.tidal_native_enabled);
+}
+
 /// Cambiar idioma/cadencia, una Fuente o su prioridad invalida la evidencia
 /// clasificada bajo la política anterior. El reset completo hace lo mismo
 /// dentro de su transacción.
@@ -364,6 +402,7 @@ async fn settings_changes_clear_the_negative_cache() {
             auto_fetch_on_import: false,
             retry_failed: true,
             retry_frequency: "daily".to_string(),
+            tidal_native_enabled: true,
         },
     )
     .await
