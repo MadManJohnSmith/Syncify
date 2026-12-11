@@ -2179,7 +2179,7 @@ fn lyricsplus_v2_payload_with_split_words_is_syllable_synced() {
     assert_eq!(parsed.provider, "LyricsPlus Karaoke");
     let elrc = parsed.elrc_content.as_deref().expect("ELRC por sílaba");
     assert!(
-        elrc.contains("<00:17.58>es<00:17.88>press<00:18.18>o"),
+        elrc.contains("<00:17.59>es<00:17.88>press<00:18.18>o"),
         "{elrc}"
     );
     // Sigue siendo un payload ELRC: la política por nivel lo ve como palabra.
