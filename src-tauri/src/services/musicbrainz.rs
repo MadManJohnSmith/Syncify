@@ -1251,6 +1251,10 @@ impl MusicBrainzClient {
             FROM albums a
             WHERE a.is_favorite = 1
               AND a.id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
+              -- Un álbum cuyas pistas llegan por enlace tras una fusión (0148)
+              -- no es un stub: fusionarlo o rellenarlo perdería o duplicaría
+              -- esas pistas (#789).
+              AND a.id NOT IN (SELECT album_id FROM track_album_links)
             ORDER BY a.id
             "#
         )
@@ -1852,5 +1856,57 @@ mod mb_gate_tests {
         gate.observe(false, now);
         gate.observe(true, now);
         assert_eq!(gate.reserve(now), Err(MB_BASE_COOLDOWN));
+    }
+}
+
+#[cfg(test)]
+mod stub_album_link_tests {
+    use super::MusicBrainzClient;
+
+    /// #789: un álbum favorito sin pistas propias pero con una enlazada por la
+    /// fusión de duplicados no se trata como stub; ni se borra ni pierde el
+    /// enlace (ni se pide su lista de pistas a MusicBrainz).
+    #[tokio::test]
+    async fn un_album_con_pistas_enlazadas_no_es_un_stub() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let populated: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Mismo título') RETURNING id")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let linked: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, is_favorite) VALUES ('Mismo título', 1) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let track: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, album_id) VALUES ('Pista', ?) RETURNING id",
+        )
+        .bind(populated)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO track_album_links (track_id, album_id) VALUES (?, ?)")
+            .bind(track)
+            .bind(linked)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_albums(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(report.total_processed, 0);
+        assert_eq!(report.duplicate_stubs_merged, 0);
+        let links: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM track_album_links WHERE album_id = ?")
+                .bind(linked)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(links, 1);
     }
 }
