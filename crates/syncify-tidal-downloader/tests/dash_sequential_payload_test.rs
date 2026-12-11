@@ -95,6 +95,15 @@ async fn arrancar_servidor(segmento_ausente: Option<usize>) -> Servidor {
                     .rsplit("/seg_")
                     .next()
                     .and_then(|s| s.parse::<usize>().ok());
+                // Las URLs «caducadas» sirven el init pero niegan el segmento 2.
+                if ruta.starts_with("/caducado/") && numero == Some(2) {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
                 let payload = if ruta.ends_with("/init") {
                     Some(init.clone())
                 } else if numero == segmento_ausente {
@@ -314,4 +323,58 @@ async fn fallo_en_init_no_deja_temporal() {
     assert!(err.to_string().contains("SegmentDownloadFailed"));
     assert!(!salida.exists());
     assert!(!salida.with_extension("stream.tmp").exists());
+}
+
+/// #581: un 403 de segmento pide un manifiesto nuevo UNA vez y la descarga
+/// termina con las URLs frescas.
+#[tokio::test]
+async fn un_403_de_segmento_pide_un_manifiesto_nuevo() {
+    let server = arrancar_servidor(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let salida = dir.path().join("track.flac");
+    let caducado = spec_dash(&format!("{}/caducado", server.base), 4);
+    let fresco = spec_dash(&server.base, 4);
+    let peticiones = Arc::new(Mutex::new(0));
+    let contador = peticiones.clone();
+
+    TidalDownloader::new()
+        .download_audio_payload_refreshing_manifest(
+            &caducado,
+            &salida,
+            |_, _, _| {},
+            || async move {
+                *contador.lock().unwrap() += 1;
+                Ok(fresco)
+            },
+        )
+        .await
+        .expect("el manifiesto nuevo completa la descarga");
+
+    assert_eq!(*peticiones.lock().unwrap(), 1);
+    assert!(std::fs::read(&salida).unwrap().starts_with(b"fLaC"));
+    server.handle.abort();
+}
+
+/// Si el manifiesto nuevo también recibe 403, se falla sin pedir un tercero.
+#[tokio::test]
+async fn un_segundo_403_falla() {
+    let server = arrancar_servidor(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let salida = dir.path().join("track.flac");
+    let caducado = spec_dash(&format!("{}/caducado", server.base), 4);
+    let otra_vez = caducado.clone();
+
+    let error = TidalDownloader::new()
+        .download_audio_payload_refreshing_manifest(
+            &caducado,
+            &salida,
+            |_, _, _| {},
+            || async move { Ok(otra_vez) },
+        )
+        .await
+        .expect_err("solo hay un reintento");
+
+    assert!(error.to_string().contains("HTTP 403"), "{error}");
+    assert!(!salida.exists());
+    server.handle.abort();
 }

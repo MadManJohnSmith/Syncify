@@ -2205,6 +2205,47 @@ impl TidalDownloader {
             .await
     }
 
+    /// [`Self::download_audio_payload_with_progress`] that survives expired
+    /// signed URLs: on a 403 of a DASH segment it asks `refresh` for a new
+    /// manifest and tries once more, so a single account is not left without
+    /// a retry (#581).
+    pub async fn download_audio_payload_refreshing_manifest<P, R, F>(
+        &self,
+        stream_url: &str,
+        output_path: &Path,
+        progress_callback: P,
+        refresh: R,
+    ) -> Result<u64>
+    where
+        P: Fn(u32, u32, u64) + Send + Sync + 'static,
+        R: FnOnce() -> F,
+        F: std::future::Future<Output = Result<String>>,
+    {
+        let progress = std::sync::Arc::new(progress_callback);
+        let first = progress.clone();
+        let error = match self
+            .download_audio_payload_with_progress(stream_url, output_path, move |s, t, b| {
+                first(s, t, b)
+            })
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        if !(message.contains("SegmentDownloadFailed") && message.contains("HTTP 403")) {
+            return Err(error);
+        }
+        warn!("[Tidal DASH] Segment refused with 403; requesting a fresh manifest once");
+        let fresh = refresh()
+            .await
+            .map_err(|e| anyhow!("{message}; no fresh manifest: {e}"))?;
+        self.download_audio_payload_with_progress(&fresh, output_path, move |s, t, b| {
+            progress(s, t, b)
+        })
+        .await
+    }
+
     /// Download stream audio payload with per-segment progress reporting and strict error classification
     pub async fn download_audio_payload_with_progress<P>(
         &self,

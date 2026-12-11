@@ -1714,6 +1714,7 @@ where
             is_partial_metadata,
             resolved_info,
             stream_res,
+            creds,
         ));
         break;
     }
@@ -1729,6 +1730,7 @@ where
         is_partial_metadata,
         mut resolved_info,
         mut stream_res,
+        stream_creds,
     ) = match resolved_stream_context {
         Some(ctx) => ctx,
         None => {
@@ -1825,9 +1827,29 @@ where
     let on_prog_stream = on_prog_arc.clone();
     let target_str = target.to_string();
     let res_info_stream = resolved_info.clone();
+    // #581: an expired segment URL is renewed with the same account and codec.
+    let stream_codec = stream_res.codec.clone();
+    let renew_manifest = || async {
+        let fresh = downloader
+            .get_stream_resolution_with_credentials(
+                tidal_id,
+                Some(quality_req),
+                Some(&stream_creds),
+                allow_fallback,
+            )
+            .await?;
+        if fresh.codec != stream_codec {
+            return Err(anyhow::anyhow!(
+                "fresh manifest serves {} instead of {}",
+                fresh.codec,
+                stream_codec
+            ));
+        }
+        Ok(fresh.url)
+    };
 
     let download_bytes = match downloader
-        .download_audio_payload_with_progress(
+        .download_audio_payload_refreshing_manifest(
             &stream_res.url,
             &staged_file_path,
             move |seg_num, total_segs, bytes_done| {
@@ -1852,6 +1874,7 @@ where
                     )),
                 );
             },
+            renew_manifest,
         )
         .await
     {
