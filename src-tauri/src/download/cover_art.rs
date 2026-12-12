@@ -541,6 +541,83 @@ pub fn qobuz_cover_url_candidates(url: &str) -> Vec<String> {
     candidates
 }
 
+/// #862: quita query y fragmento de toda URL `http(s)` embebida en `text`
+/// (mensajes de reqwest, URLs sueltas). Las URLs firmadas del CDN llevan el
+/// token en la query; no deben llegar a logs ni a `error_message`.
+pub fn redact_url_queries(text: &str) -> String {
+    static URL_WITH_QUERY: OnceLock<regex::Regex> = OnceLock::new();
+    let re = URL_WITH_QUERY.get_or_init(|| {
+        regex::Regex::new(r#"(https?://[^\s?#)"'>]+)[?#][^\s)"'>]*"#)
+            .expect("static regex is valid")
+    });
+    re.replace_all(text, "$1").into_owned()
+}
+
+/// Resultado de un intento de portada que no produjo bytes válidos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverAttempt {
+    /// URL ya redactada (sin query ni fragmento).
+    pub url: String,
+    pub status: Option<u16>,
+    /// Tamaño recibido cuando el servidor respondió con un cuerpo.
+    pub bytes: Option<usize>,
+    pub error: String,
+}
+
+/// Qué devolvió recorrer una lista de candidatas: la primera portada válida
+/// (si la hay) y el motivo de cada candidata descartada antes de ella.
+#[derive(Debug)]
+pub struct CoverSearch {
+    pub cover: Option<CoverFetch>,
+    pub attempts: Vec<CoverAttempt>,
+}
+
+/// #862: prueba las candidatas en orden hasta que una devuelve bytes válidos.
+/// Cada fallo se registra con URL redactada, estado HTTP y tamaño. Solo la
+/// cancelación es un `Err`: una portada ausente no debe tumbar la entrega.
+pub async fn fetch_first_cover(
+    client: &Client,
+    candidates: &[String],
+    identity: Option<&CoverIdentity>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<CoverSearch, CoverError> {
+    let mut attempts = Vec::new();
+    for candidate in candidates {
+        match fetch_cover(client, candidate, identity, cancel_token).await {
+            Ok(cover) => {
+                return Ok(CoverSearch {
+                    cover: Some(cover),
+                    attempts,
+                })
+            }
+            Err(CoverError::Cancelled) => return Err(CoverError::Cancelled),
+            Err(error) => {
+                let attempt = CoverAttempt {
+                    url: redact_url_queries(candidate),
+                    status: match &error {
+                        CoverError::Http(status) => Some(status.as_u16()),
+                        _ => None,
+                    },
+                    bytes: matches!(error, CoverError::Empty).then_some(0),
+                    error: redact_url_queries(&error.to_string()),
+                };
+                tracing::warn!(
+                    url = %attempt.url,
+                    status = ?attempt.status,
+                    bytes = ?attempt.bytes,
+                    error = %attempt.error,
+                    "[cover] Candidate failed"
+                );
+                attempts.push(attempt);
+            }
+        }
+    }
+    Ok(CoverSearch {
+        cover: None,
+        attempts,
+    })
+}
+
 /// Production cover seam. Supply an identity only when account and edition are
 /// both known; otherwise retrieval deliberately remains uncached.
 pub async fn fetch_cover(
@@ -700,6 +777,67 @@ mod tests {
 
     async fn start_server(max_connections: usize) -> CoverServer {
         start_server_with(max_connections, Duration::from_millis(30), Vec::new()).await
+    }
+
+    #[test]
+    fn redact_url_queries_strips_query_and_fragment_in_text() {
+        assert_eq!(
+            redact_url_queries(
+                "error sending request for url (https://stream.example.test/file/abc?token=s3cret&exp=1#frag): timed out"
+            ),
+            "error sending request for url (https://stream.example.test/file/abc): timed out"
+        );
+        assert_eq!(
+            redact_url_queries("https://img.example.test/a_600.jpg"),
+            "https://img.example.test/a_600.jpg"
+        );
+        assert_eq!(redact_url_queries("sin url ?x=1"), "sin url ?x=1");
+    }
+
+    /// #862: una candidata que falla no corta la búsqueda; cada fallo queda
+    /// con URL redactada, estado y tamaño, y la primera válida gana.
+    #[tokio::test]
+    async fn fetch_first_cover_records_failures_and_falls_through() {
+        let server = start_server_with(
+            3,
+            Duration::ZERO,
+            vec![(404, b""), (200, b""), (200, COVER)],
+        )
+        .await;
+        let candidates = vec![
+            format!("{}/a_max.jpg?sig=secret", server.base),
+            format!("{}/a_org.jpg", server.base),
+            format!("{}/a_600.jpg", server.base),
+        ];
+        let search = fetch_first_cover(&Client::new(), &candidates, None, None)
+            .await
+            .expect("sin cancelación no hay error");
+        let cover = search.cover.expect("la tercera candidata sirve");
+        assert_eq!(cover.bytes.as_ref(), COVER);
+        assert_eq!(search.attempts.len(), 2);
+        assert_eq!(search.attempts[0].status, Some(404));
+        assert_eq!(search.attempts[0].url, format!("{}/a_max.jpg", server.base));
+        assert!(!search.attempts[0].url.contains("secret"));
+        assert_eq!(search.attempts[1].status, None);
+        assert_eq!(search.attempts[1].bytes, Some(0));
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+    }
+
+    /// Si ninguna candidata sirve, no hay error: la portada simplemente falta
+    /// y los intentos explican por qué.
+    #[tokio::test]
+    async fn fetch_first_cover_reports_every_attempt_when_none_serves() {
+        let server = start_server_with(2, Duration::ZERO, vec![(503, b""), (404, b"")]).await;
+        let candidates = vec![
+            format!("{}/a_max.jpg", server.base),
+            format!("{}/a_600.jpg", server.base),
+        ];
+        let search = fetch_first_cover(&Client::new(), &candidates, None, None)
+            .await
+            .unwrap();
+        assert!(search.cover.is_none());
+        let statuses: Vec<_> = search.attempts.iter().map(|a| a.status).collect();
+        assert_eq!(statuses, vec![Some(503), Some(404)]);
     }
 
     #[tokio::test]
