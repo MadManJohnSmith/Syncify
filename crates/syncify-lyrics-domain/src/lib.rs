@@ -216,7 +216,19 @@ impl LyricsResolution {
                 .map(strip_lrc_timestamps)
                 .filter(|t| !t.trim().is_empty())
         })?;
-        detect_language_confident(&text)
+        // #875: los proveedores anteponen créditos («Written by：…», etiquetas CJK)
+        // a la letra. Se quitan solo para mirar el idioma: el payload y sus copias
+        // derivadas conservan el texto original. El título localizado de la cabecera
+        // lo neutraliza la proporción de escritura de `detect_language_confident`,
+        // no una regla de línea (un título y un verso se parecen demasiado).
+        let mut options = HeaderCleanOptions::aggressive();
+        options.credit_labels.extend(
+            ["written by", "lyrics by", "composed by", "produced by"]
+                .iter()
+                .map(|label| label.to_string()),
+        );
+        let cleaned = strip_lyrics_header_with(&text, &options);
+        detect_language_confident(&cleaned)
     }
 
     /// Generate unified tag contract for Vorbis tags (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCIFY_LYRICS_SOURCE`) and sidecar `.lrc`
@@ -675,20 +687,163 @@ const ENGLISH_EVIDENCE_WORDS: &[&str] = &[
 /// Cuántas palabras de [`ENGLISH_EVIDENCE_WORDS`] hacen falta para dar «en».
 const ENGLISH_EVIDENCE_MIN_HITS: usize = 3;
 
-/// Como [`detect_language_heuristic`], pero sin su inglés por defecto: «en» solo
-/// si el texto trae palabras inglesas reconocibles. El resto de idiomas conserva
-/// el criterio de la heurística (escritura o marcadores). `None` = no se sabe.
-pub fn detect_language_confident(text: &str) -> Option<String> {
-    let detected = detect_language_heuristic(text)?;
-    if detected != "en" {
-        return Some(detected);
+/// Palabras funcionales o vocabulario frecuente del español que no comparten los
+/// idiomas vecinos. Un solo acento no entra aquí: `ó` es español, polaco y portugués.
+const SPANISH_EVIDENCE_WORDS: &[&str] = &[
+    "quiero",
+    "corazón",
+    "lágrimas",
+    "lagrimas",
+    "escapan",
+    "despacito",
+    "cuando",
+    "porque",
+    "contigo",
+    "mirada",
+    "beso",
+    "alma",
+    "cielo",
+    "fuego",
+    "locura",
+    "bailar",
+    "respirar",
+    "cuello",
+    "noche",
+    "siempre",
+    "amor",
+    "vida",
+];
+
+/// Alemán: artículos, pronombres y vocabulario que no aparece en inglés.
+const GERMAN_EVIDENCE_WORDS: &[&str] = &[
+    "und", "nicht", "ich", "wir", "mich", "dich", "nichts", "gefragt", "liebe", "habe", "haben",
+    "bist", "mein", "dein", "herz", "welt", "zeit", "leben", "nacht",
+];
+
+/// Francés: palabras funcionales y vocabulario estable.
+const FRENCH_EVIDENCE_WORDS: &[&str] = &[
+    "les", "des", "pour", "dans", "avec", "rien", "regrette", "amour", "tout", "mais", "nous",
+    "vous", "elle", "quand", "toujours", "jamais", "cœur", "nuit", "vie", "monde",
+];
+
+/// Polaco: palabras funcionales que no coinciden con los otros idiomas de la lista.
+const POLISH_EVIDENCE_WORDS: &[&str] = &[
+    "jest", "się", "jak", "dla", "tego", "mnie", "ciebie", "przez", "tylko", "moja", "twoja",
+    "serce", "noc", "życie", "zawsze", "nigdy",
+];
+
+/// Proporción de letras que cumplen `predicate` sobre el total de letras.
+fn script_share(text: &str, predicate: impl Fn(char) -> bool) -> f32 {
+    let mut total = 0usize;
+    let mut hits = 0usize;
+    for character in text.chars().filter(|character| character.is_alphabetic()) {
+        total += 1;
+        if predicate(character) {
+            hits += 1;
+        }
     }
-    let lower = text.to_lowercase();
-    let hits = lower
+    if total == 0 {
+        0.0
+    } else {
+        hits as f32 / total as f32
+    }
+}
+
+/// Como [`detect_language_heuristic`], pero sin su inglés por defecto y sin
+/// dejarse engañar por una cabecera localizada: una canción real usa su
+/// escritura en casi todas las letras, un título o un nombre de artista en otra
+/// escritura ocupa una línea. `None` = no se sabe.
+///
+/// #875: la versión anterior devolvía `zh` por un solo ideograma y `pl` por una
+/// `ó` compartida con el español; 61 pistas inglesas con cabecera china y 8
+/// españolas con `ó` habrían quedado mal etiquetadas.
+pub fn detect_language_confident(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if script_share(trimmed, |c| matches!(c, '\u{3040}'..='\u{30FF}')) >= 0.05 {
+        return Some("ja".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{AC00}'..='\u{D7AF}')) >= 0.20 {
+        return Some("ko".to_string());
+    }
+    if script_share(
+        trimmed,
+        |c| matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'),
+    ) >= 0.20
+    {
+        return Some("zh".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{0400}'..='\u{04FF}')) >= 0.20 {
+        // Ucraniano y búlgaro comparten alfabeto; solo sus letras propias deciden.
+        if trimmed
+            .chars()
+            .any(|c| matches!(c, 'і' | 'ї' | 'є' | 'ґ' | 'І' | 'Ї' | 'Є' | 'Ґ'))
+        {
+            return Some("uk".to_string());
+        }
+        return Some("ru".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{0370}'..='\u{03FF}')) >= 0.20 {
+        return Some("el".to_string());
+    }
+
+    // Letras que el idioma no comparte con sus vecinos: no hay ambigüedad.
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            'ł' | 'Ł'
+                | 'ą'
+                | 'Ą'
+                | 'ę'
+                | 'Ę'
+                | 'ś'
+                | 'Ś'
+                | 'ź'
+                | 'Ź'
+                | 'ż'
+                | 'Ż'
+                | 'ć'
+                | 'Ć'
+                | 'ń'
+                | 'Ń'
+        )
+    }) {
+        return Some("pl".to_string());
+    }
+    if trimmed.chars().any(|c| matches!(c, 'ñ' | 'Ñ' | '¿' | '¡')) {
+        return Some("es".to_string());
+    }
+    if trimmed.chars().any(|c| matches!(c, 'ß' | 'ẞ')) {
+        return Some("de".to_string());
+    }
+
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower
         .split(|c: char| !c.is_alphabetic() && c != '\'')
-        .filter(|w| ENGLISH_EVIDENCE_WORDS.contains(w))
-        .count();
-    (hits >= ENGLISH_EVIDENCE_MIN_HITS).then(|| "en".to_string())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let hits = |list: &[&str]| words.iter().filter(|word| list.contains(word)).count();
+    let mut scores = [
+        ("en", hits(ENGLISH_EVIDENCE_WORDS)),
+        ("es", hits(SPANISH_EVIDENCE_WORDS)),
+        ("de", hits(GERMAN_EVIDENCE_WORDS)),
+        ("fr", hits(FRENCH_EVIDENCE_WORDS)),
+        ("pl", hits(POLISH_EVIDENCE_WORDS)),
+    ];
+    scores.sort_by_key(|score| std::cmp::Reverse(score.1));
+    let (language, best) = scores[0];
+    let second = scores[1].1;
+    // El inglés exige tres aciertos: muchas de sus palabras aparecen en letras
+    // de otros idiomas. El resto necesita dos y ganar sin empate.
+    let minimum = if language == "en" {
+        ENGLISH_EVIDENCE_MIN_HITS
+    } else {
+        2
+    };
+    (best >= minimum && best > second).then(|| language.to_string())
 }
 
 /// Heuristic language detection (detects CJK, Polish, Spanish, German, French, English default)
@@ -1735,6 +1890,41 @@ mod mutation_regressions {
         res.synced_content = Some("[00:01.00]I love you and you love me".to_string());
         res.is_instrumental = true;
         assert_eq!(res.language_if_known(), None);
+    }
+
+    #[test]
+    fn language_if_known_is_not_fooled_by_a_localized_header() {
+        let resolution = |plain: &str| {
+            let mut res = LyricsResolution::new_not_found("test", "strategy");
+            res.plain_text = Some(plain.to_string());
+            res
+        };
+        // #875: un título localizado chino en la cabecera no vuelve china una
+        // canción inglesa (61 pistas reales de la biblioteca).
+        assert_eq!(
+            resolution(
+                "If I were a swan - The Band (天鹅)\nIf I were a swan, I would be gone\n\
+                 and you would be here with me"
+            )
+            .language_if_known(),
+            Some("en".to_string())
+        );
+        // Una `ó` compartida con el polaco no basta para etiquetar español.
+        assert_eq!(resolution("Sólo un momento más").language_if_known(), None);
+        // Español real, sin letras exclusivas, por vocabulario.
+        assert_eq!(
+            resolution("Lágrimas escapan, corazón").language_if_known(),
+            Some("es".to_string())
+        );
+        // El cirílico no caía en ninguna rama y quedaba sin idioma.
+        assert_eq!(
+            resolution("С крыш наших домов, и с неба").language_if_known(),
+            Some("ru".to_string())
+        );
+        assert_eq!(
+            resolution("こんにちは世界、今日はいい天気ですね").language_if_known(),
+            Some("ja".to_string())
+        );
     }
 
     #[test]
