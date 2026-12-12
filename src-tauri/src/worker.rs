@@ -3602,6 +3602,8 @@ impl DownloadWorker {
                                 &self.db,
                                 track_id,
                                 &download_result.album,
+                                Some(download_result.track_number),
+                                Some(download_result.disc_number),
                             )
                             .await
                         {

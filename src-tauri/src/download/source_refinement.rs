@@ -225,6 +225,8 @@ pub async fn reassociate_to_original_album(
     db: &DbPool,
     track_id: i64,
     original_album_title: &str,
+    track_number: Option<i32>,
+    disc_number: Option<i32>,
 ) -> Result<bool, sqlx::Error> {
     let title = original_album_title.trim();
     if title.is_empty()
@@ -275,11 +277,21 @@ pub async fn reassociate_to_original_album(
             id
         }
     };
-    sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
-        .bind(album_id)
-        .bind(track_id)
-        .execute(&mut *tx)
-        .await?;
+    // #881: la posición de la compilación no describe la edición original.
+    // Solo se pisa cuando la entrega verificada la conoce (> 0).
+    let track_number = track_number.filter(|number| *number > 0);
+    let disc_number = disc_number.filter(|number| *number > 0);
+    sqlx::query(
+        "UPDATE tracks SET album_id = ?, \
+         track_number = COALESCE(?, track_number), \
+         disc_number = COALESCE(?, disc_number) WHERE id = ?",
+    )
+    .bind(album_id)
+    .bind(track_number)
+    .bind(disc_number)
+    .bind(track_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     tracing::info!(
         track_id,
