@@ -15,7 +15,7 @@ from services.service_base import (
     MusicService, ServiceType, ServiceCredentials, TrackMetadata,
     AlbumMetadata, PlaylistMetadata, SearchResult, DownloadQuality
 )
-from services.metadata_enrichment import enrich_metadata, EnrichedMetadata
+from services.metadata_enrichment import enrich_metadata
 
 
 class QobuzService(MusicService):

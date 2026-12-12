@@ -280,7 +280,7 @@ def run_recalculation(
     ghost_before = cur.execute(ghost_query).fetchone()[0]
 
     print("=" * 68)
-    print(f"[TASK-138] DIAGNOSTICS BEFORE REPAIR:")
+    print("[TASK-138] DIAGNOSTICS BEFORE REPAIR:")
     print(f"  - Total albums:                     {total_albums}")
     print(f"  - Documented stub albums (stub=1):  {stub_albums_count}")
     print(f"  - Total tracks:                     {total_tracks}")
@@ -311,7 +311,7 @@ def run_recalculation(
         return True
 
     # 4. Perform atomic update
-    print(f"[TASK-138] Executing atomic total_tracks synchronization...")
+    print("[TASK-138] Executing atomic total_tracks synchronization...")
     if has_local:
         cur.execute(
             """
@@ -365,7 +365,7 @@ def run_recalculation(
     # 7. Post-repair assertions
     divergent_after = cur.execute(div_query).fetchone()[0]
     print("=" * 68)
-    print(f"[TASK-138] POST-REPAIR VERIFICATION:")
+    print("[TASK-138] POST-REPAIR VERIFICATION:")
     print(f"  - Divergent albums remaining:       {divergent_after} (EXPECTED: 0)")
     print("=" * 68)
 

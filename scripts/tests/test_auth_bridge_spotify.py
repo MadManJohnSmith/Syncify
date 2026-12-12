@@ -10,8 +10,6 @@ Verifies that:
    clean JSON without ModuleNotFoundError and exits with controlled status.
 """
 
-import json
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -21,8 +19,6 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from auth_bridge import handle_spotify  # noqa: E402
-from bridge_python import python_executable  # noqa: E402
 
 
 class TestAuthBridgeSpotify(unittest.TestCase):

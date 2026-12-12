@@ -299,7 +299,6 @@ class AppleMusicAuth:
         
         async with async_playwright() as p:
             # Use a dedicated profile in user temp directory
-            import os
             import tempfile
             profile_dir = Path(tempfile.gettempdir()) / "syncify_browser_profiles" / "apple"
             profile_dir.mkdir(parents=True, exist_ok=True)
@@ -350,7 +349,7 @@ class AppleMusicAuth:
                 auth = headers.get("authorization", "") or headers.get("Authorization", "")
                 
                 if auth and auth.startswith("Bearer eyJ"):
-                    self._log(f"Captured developer token from request")
+                    self._log("Captured developer token from request")
                     dev_token_found = auth.replace("Bearer ", "")
 
             page.on("request", on_request)

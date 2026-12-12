@@ -22,8 +22,7 @@ import re
 import shutil
 import string
 from pathlib import Path
-from typing import Optional, List, Dict, Any
-from dataclasses import dataclass
+from typing import Dict, Any
 
 # .env is loaded only in development runs (SYNCIFY_ENV=development);
 # release builds rely on the OS environment / keyring for credentials.
@@ -35,7 +34,7 @@ if os.getenv("SYNCIFY_ENV", "").strip().lower() in ("development", "dev"):
         pass
 
 try:
-    from mutagen import File as MutagenFile
+    from mutagen import File as MutagenFile  # noqa: F401 -- sondea que mutagen esta instalado (MUTAGEN_AVAILABLE)
     from mutagen.easyid3 import EasyID3
     from mutagen.flac import FLAC
     from mutagen.mp4 import MP4

@@ -399,8 +399,8 @@ def run_unification(db_path: str, backup_dir: str = "/tmp", dry_run: bool = Fals
         print(f"Remaining albums under compilation variants: {post_variant_artists}")
         print(f"Total albums now linked to canonical 'Various Artists': {va_albums_post}")
         print(f"Total albums marked is_compilation = 1: {comp_albums_post}")
-        print(f"PRAGMA foreign_key_check: 0 violations")
-        print(f"PRAGMA integrity_check: ok")
+        print("PRAGMA foreign_key_check: 0 violations")
+        print("PRAGMA integrity_check: ok")
         print("[TASK-137] Compilation artist unification successfully completed!")
 
         conn.close()

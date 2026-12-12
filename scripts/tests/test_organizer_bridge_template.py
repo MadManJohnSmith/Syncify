@@ -19,10 +19,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from organizer_bridge import (
-    SafeTemplateFormatter,
     safe_format_template,
-    format_path,
-    sanitize_filename,
 )
 
 

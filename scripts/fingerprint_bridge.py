@@ -16,12 +16,11 @@ Requirements:
     - pyacoustid package
 """
 
-import json
 import sys
 import os
 import argparse
 from pathlib import Path
-from typing import Optional, List
+from typing import List
 
 # Add local services to path (S43: relocated from adjacent_tools/Syncify-test)
 SCRIPTS_DIR = Path(__file__).parent

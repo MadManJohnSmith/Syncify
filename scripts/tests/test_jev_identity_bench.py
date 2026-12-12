@@ -300,7 +300,7 @@ def decision_corpus() -> list[Pair]:
     """100 pares sintéticos: S con Δ de 1 s; N con Δ de 30 s; 10 N parecen S a la regla."""
     corpus = []
     for i in range(1, 51):
-        corpus.append(Pair(i, f"T{i} (3:00)", f"- Remaster (3:01)", "S"))
+        corpus.append(Pair(i, f"T{i} (3:00)", "- Remaster (3:01)", "S"))
     for i in range(51, 101):
         right = "(3:01)" if i > 90 else "(3:30)"
         corpus.append(Pair(i, f"T{i} (3:00)", f"- Take {right}", "N"))

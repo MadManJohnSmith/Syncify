@@ -15,8 +15,6 @@ security suite.
 """
 
 import io
-import json
-import os
 import re
 import sys
 import tarfile

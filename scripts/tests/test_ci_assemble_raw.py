@@ -25,7 +25,6 @@ the canonical 11-glob contract is asserted as data, never as YAML.
 
 import fnmatch
 import os
-import stat
 import subprocess
 import sys
 import tarfile

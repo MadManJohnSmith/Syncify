@@ -12,7 +12,6 @@ Verifies:
 
 import hashlib
 import io
-import os
 import sys
 import tarfile
 import tempfile
@@ -26,13 +25,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from dependency_manager import (  # noqa: E402
-    BIN_DIR,
-    KNOWN_SHA256_HASHES,
-    TOOL_URLS,
-    compute_file_sha256,
     extract_archive,
     install_tool,
-    is_safe_path,
     verify_file_sha256,
 )
 
