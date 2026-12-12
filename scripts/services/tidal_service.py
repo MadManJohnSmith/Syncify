@@ -225,7 +225,7 @@ class TidalService(MusicService):
         
         # Extract authorization details
         device_code = data["deviceCode"]
-        user_code = data["userCode"]
+        _user_code = data["userCode"]  # se valida que la clave exista; no se muestra
         verification_uri = data["verificationUriComplete"]
         expires_in = int(data["expiresIn"])
         interval = float(data["interval"])
@@ -234,10 +234,10 @@ class TidalService(MusicService):
         print("\n" + "="*70)
         print("TIDAL AUTHENTICATION")
         print("="*70)
-        print(f"\nPlease visit this URL to authorize the application:")
+        print("\nPlease visit this URL to authorize the application:")
         print(f"\n    {verification_uri}\n")
         print(f"The code will expire in {expires_in} seconds.")
-        print(f"Waiting for authorization...\n")
+        print("Waiting for authorization...\n")
         
         # Step 3: Poll for token
         token_url = f"{self.AUTH_BASE}/token"
@@ -403,7 +403,6 @@ class TidalService(MusicService):
     
     def _load_cached_tokens(self) -> Optional[dict]:
         """Load cached tokens from browser-based login."""
-        import json
         from pathlib import Path
         
         cache_file = Path(__file__).parent.parent / ".gui_credentials_cache.json"

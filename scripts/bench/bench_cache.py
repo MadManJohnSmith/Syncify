@@ -1,4 +1,4 @@
-import sqlite3,time,statistics,os
+import sqlite3,time,statistics
 sets={}
 for kb in (2000,64000,262144):
  c=sqlite3.connect('file:/home/alan/.local/share/com.syncify.app/syncify.db?mode=ro',uri=True)

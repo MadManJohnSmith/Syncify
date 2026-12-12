@@ -17,7 +17,6 @@ Estos tests fijan el contrato (hermeticos, sin red ni navegador):
    `username` sigue disponible para que Rust lo propague a email si es plausible.
 """
 
-import json
 import sys
 import unittest
 from pathlib import Path

@@ -97,7 +97,7 @@
 
           <!-- Cards Grid / Stack -->
           <div
-            v-for="(item, index) in repairItems"
+            v-for="item in repairItems"
             :key="item.download_id"
             class="repair-item-card p-5 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs space-y-4 transition-all hover:border-primary/40"
           >

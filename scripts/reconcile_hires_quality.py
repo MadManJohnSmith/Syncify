@@ -259,7 +259,6 @@ def _run(args):
     print("\n" + "=" * 55)
     print("TASK-109 HI-RES RECONCILIATION SUMMARY")
     print("=" * 55)
-    action_label = "Identified" if args.dry_run else "Reconciled"
     print(f"Tracks recategorized from 'hires' to 'lossless'/'lossy': {reconciled_tracks}")
     print(f"Downloads ledger records updated:                         {reconciled_downloads}")
     print(f"Quality shortfall decisions recorded:                    {shortfalls_updated}")

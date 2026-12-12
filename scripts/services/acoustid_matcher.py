@@ -10,10 +10,10 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Tuple
 
 try:
-    import acoustid
+    import acoustid  # noqa: F401 -- sondea que pyacoustid esta instalado (ACOUSTID_AVAILABLE)
     ACOUSTID_AVAILABLE = True
 except ImportError:
     ACOUSTID_AVAILABLE = False

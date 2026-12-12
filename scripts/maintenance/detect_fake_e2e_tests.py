@@ -151,7 +151,6 @@ def check_typescript_tests() -> Tuple[List[Violation], int]:
     for ts_file in sorted(test_files):
         total_ts_tests += 1
         content = ts_file.read_text(encoding="utf-8", errors="replace")
-        lines = content.splitlines()
 
         # Find tests that contain no expect / assert
         for match in it_pattern.finditer(content):
