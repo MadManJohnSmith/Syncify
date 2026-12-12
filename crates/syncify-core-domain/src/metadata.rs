@@ -2115,7 +2115,7 @@ pub fn dedupe_copyright(raw: &str) -> String {
 
     let words: Vec<&str> = collapsed.split(' ').collect();
     for copies in (2..=words.len()).rev() {
-        if words.len() % copies != 0 {
+        if !words.len().is_multiple_of(copies) {
             continue;
         }
         let size = words.len() / copies;
