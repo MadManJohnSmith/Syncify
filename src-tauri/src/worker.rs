@@ -4317,10 +4317,14 @@ mod expected_account_state_tests {
     /// eso es un estado de la cuenta y no debe registrarse como ERROR.
     #[test]
     fn requires_auth_is_an_expected_account_state() {
-        let error = "RequiresAuth: Qobuz account authentication required. Automatic fallback aborted.";
+        let error =
+            "RequiresAuth: Qobuz account authentication required. Automatic fallback aborted.";
         let taxonomy = taxonomy_for(error);
         assert!(is_expected_account_state_failure(error, &taxonomy));
-        assert_eq!(permanent_failure_class_for(error, &taxonomy), "auth_invalid");
+        assert_eq!(
+            permanent_failure_class_for(error, &taxonomy),
+            "auth_invalid"
+        );
     }
 
     #[test]
