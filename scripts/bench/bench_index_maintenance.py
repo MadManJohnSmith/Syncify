@@ -1,4 +1,4 @@
-import sqlite3,os,time,statistics
+import sqlite3,time,statistics
 source='file:/home/alan/.local/share/com.syncify.app/syncify.db?mode=ro'
 q="CREATE INDEX probe_idx_norm_isrc ON tracks(UPPER(REPLACE(REPLACE(TRIM(isrc), '-', ''), ' ', '')))"
 def run(lane,round_no):

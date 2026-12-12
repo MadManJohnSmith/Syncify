@@ -37,7 +37,7 @@ jobs:
       with:
         base: ${{ github.event.pull_request.base.sha || github.event.before }}
         ref: ${{ github.sha }}
-        filters: "rust:\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'scripts/install_native_deps.sh'\n  - '.github/workflows/ci.yml'\nfrontend:\n  - 'ui/**'\n  - '.github/workflows/ci.yml'\npython:\n  - 'scripts/**'\n  - 'tools/**'\n  - '.github/workflows/ci.yml'\ndocs:\n  - 'docs/**'\n  - '**.md'\n  - 'AGENTS.md'\n  - 'GLOSSARY.md'\n  - '.github/workflows/ci.yml'\n  - '.github/workflows/docs-check.yml'\n"
+        filters: "rust:\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'scripts/install_native_deps.sh'\n  - '.github/workflows/ci.yml'\nfrontend:\n  - 'ui/**'\n  - '.github/workflows/ci.yml'\npython:\n  - 'scripts/**'\n  - 'tools/**'\n  - 'ruff.toml'\n  - '.github/workflows/ci.yml'\ndocs:\n  - 'docs/**'\n  - '**.md'\n  - 'AGENTS.md'\n  - 'GLOSSARY.md'\n  - '.github/workflows/ci.yml'\n  - '.github/workflows/docs-check.yml'\n"
     - id: areas
       name: Resolver areas afectadas (fallback incluido)
       env:
@@ -349,6 +349,13 @@ jobs:
     - name: Chequeo de tipos Vue/TS (vue-tsc --noEmit)
       run: npx vue-tsc --noEmit
       if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+    # ESLint (#259): errores reales de eslint-plugin-vue + las dos reglas de
+    # specs de ui/eslint-local. `--max-warnings` es un ratchet: el tope solo
+    # baja (hoy 7 sleeps de #258, 5 v-html y 1 rama muerta en LibraryView);
+    # un aviso nuevo rompe el job. Se recalcula tras #254/#258.
+    - name: Lint (eslint, tope de avisos)
+      run: npm run lint
+      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
     - name: Tests unitarios (vitest run, modo CI)
       run: npm run test:run
       if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
@@ -395,6 +402,14 @@ jobs:
     - name: Instalar dependencias de bridges
       if: contains(fromJSON(needs.changed.outputs.areas), 'python')
       run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
+    # Ruff (#259): solo errores reales (E9 + F: sintaxis, imports y variables
+    # sin usar, nombres indefinidos); config en ruff.toml. Versión fijada: una
+    # regla nueva de una versión flotante rompería main sin tocar código.
+    - name: Ruff (scripts/, errores reales E9 + F)
+      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      run: |
+        python -m pip install --disable-pip-version-check ruff==0.17.7
+        python -m ruff check scripts
     - name: Suite unittest de scripts/
       if: contains(fromJSON(needs.changed.outputs.areas), 'python')
       run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v

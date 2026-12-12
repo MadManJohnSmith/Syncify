@@ -11,7 +11,6 @@ Verifies that:
 2. The login payload carries it, so it is persisted with the credentials.
 """
 
-import json
 import sys
 import unittest
 from pathlib import Path

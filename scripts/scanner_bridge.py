@@ -17,7 +17,7 @@ import hashlib
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional
 from dataclasses import dataclass, asdict
 
 # .env is loaded only in development runs (SYNCIFY_ENV=development);

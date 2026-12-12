@@ -17,7 +17,6 @@ import os
 import subprocess
 import shutil
 from pathlib import Path
-from typing import Optional
 
 # .env is loaded only in development runs (SYNCIFY_ENV=development);
 # release builds rely on the OS environment / keyring for credentials.

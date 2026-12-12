@@ -15,11 +15,9 @@ genérico de Rust (R2, auditoría 37). Aquí se fija el contrato roto:
 
 import asyncio
 import io
-import json
-import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 

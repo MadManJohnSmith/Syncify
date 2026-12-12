@@ -33,8 +33,10 @@ cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast   # 399 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 214 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 287 tests (2 skipped)
+npm --prefix ui run build && npm --prefix ui run test:run                  # 215 ficheros de test UI
+npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
+ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
+.venv/bin/python -m unittest discover -s scripts/tests                    # 305 tests (2 skipped)
 
 ```
 
@@ -154,6 +156,7 @@ El repo se vigila a sí mismo; si una falla, el fallo es el mensaje:
 | `scripts/tests/test_readme_claims.py` | Cifras del README contra el árbol real |
 | `scripts/tests/test_agents_claims.py` | Cifras del AGENTS.md contra el árbol real (objetivos cargo, ficheros de test UI, tests Python, `#[ignore]`); `tools/update-agents-claims.sh` reescribe lo medido |
 | `scripts/tests/test_dead_code_allow_ratchet.py` | `#![allow(dead_code)]` de módulos de producción contra el suelo 0 (adopción de `account_refresh` aterrizada en #342) |
+| `scripts/tests/test_allow_and_copy_ratchets.py` | Suelos que solo bajan: `#[allow(` en Rust de producción y `toContain(` con texto literal en specs de vistas (#259; se recalculan tras #254/#256) |
 | `scripts/tests/test_tracked_artifact_hygiene.py` | Artefactos generados que no deben estar versionados |
 
 Arregla la causa: no añadas excepciones a esas listas, no pongas

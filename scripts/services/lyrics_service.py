@@ -8,13 +8,11 @@ Sources (in priority order):
 
 import asyncio
 import re
-import json
 from typing import Optional, Dict, Any
 from pathlib import Path
 import logging
 import sys
 import time
-import random
 import requests
 
 try:
@@ -501,7 +499,7 @@ class LyricsService:
             
             # Check for Auth errors in the trapped output
             if "401" in output or "unauthorized" in output.lower():
-                self._log(f"Musixmatch Auth Error (401) detected. Disabling enhanced mode for this session.", "error")
+                self._log("Musixmatch Auth Error (401) detected. Disabling enhanced mode for this session.", "error")
                 self._enable_musixmatch = False
                 return None
             
@@ -517,7 +515,7 @@ class LyricsService:
         except Exception as e:
             error_str = str(e).lower()
             if "401" in error_str or "unauthorized" in error_str:
-                self._log(f"Musixmatch Auth Error (401). Disabling enhanced mode for this session.", "error")
+                self._log("Musixmatch Auth Error (401). Disabling enhanced mode for this session.", "error")
                 self._enable_musixmatch = False
             else:
                 self._log(f"syncedlyrics enhanced error: {e}")

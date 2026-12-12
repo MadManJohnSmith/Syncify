@@ -1,0 +1,10 @@
+# Ruff en scripts/ (#259): solo errores reales, sin estilo.
+#   E9  errores de sintaxis / E902 de E/S
+#   F   pyflakes (imports sin usar, variables sin usar, nombres indefinidos...)
+# Los AST-scans de scripts/tests/test_python_hygiene.py siguen siendo tests:
+# aqui no se migra ninguno. Version pineada en el job de CI (ruff==0.17.7).
+target-version = "py311"
+extend-exclude = [".venv", "node_modules", "target"]
+
+[lint]
+select = ["E9", "F"]

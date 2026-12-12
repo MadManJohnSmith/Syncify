@@ -13,8 +13,6 @@ Verifies:
 """
 
 import asyncio
-import io
-import json
 import os
 import sys
 import unittest
@@ -44,13 +42,11 @@ from metadata_bridge import extract_enriched_metadata, enrich_track
 from services.metadata_enrichment import (
     EnrichedMetadata,
     enrich_metadata,
-    normalize_album_title,
     select_release_for_album,
 )
 from services.acoustid_matcher import (
     AcoustIDMatcher,
     AcoustIDNotConfiguredError,
-    AcoustIDResult,
 )
 
 

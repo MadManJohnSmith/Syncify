@@ -30,7 +30,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from services.lyrics_service import AppleMusicLyricsProvider, LyricsService  # noqa: E402
+from services.lyrics_service import AppleMusicLyricsProvider  # noqa: E402
 
 MEDIA_USER_TOKEN_ENV = "APPLE_MUSIC_MEDIA_USER_TOKEN"
 
