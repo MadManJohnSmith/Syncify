@@ -591,8 +591,16 @@ async fn playlist_job_close_writes_m3u8_with_relative_paths_in_playlist_order() 
         .execute(&db)
         .await
         .unwrap();
-    seed_playlist_track(&db, 9, 0, "Song Two", Some(61_000), Some("Artist B"), file_two.to_str())
-        .await;
+    seed_playlist_track(
+        &db,
+        9,
+        0,
+        "Song Two",
+        Some(61_000),
+        Some("Artist B"),
+        file_two.to_str(),
+    )
+    .await;
     seed_playlist_track(
         &db,
         9,
@@ -603,9 +611,26 @@ async fn playlist_job_close_writes_m3u8_with_relative_paths_in_playlist_order() 
         root.path().join("Artist C/never-downloaded.flac").to_str(),
     )
     .await;
-    seed_playlist_track(&db, 9, 2, "Song No Download", Some(1_000), Some("Artist D"), None).await;
-    seed_playlist_track(&db, 9, 3, "Song One", Some(185_500), Some("Artist A"), file_one.to_str())
-        .await;
+    seed_playlist_track(
+        &db,
+        9,
+        2,
+        "Song No Download",
+        Some(1_000),
+        Some("Artist D"),
+        None,
+    )
+    .await;
+    seed_playlist_track(
+        &db,
+        9,
+        3,
+        "Song One",
+        Some(185_500),
+        Some("Artist A"),
+        file_one.to_str(),
+    )
+    .await;
     let job_id = seed_download_job(&db, "playlist", 9).await;
 
     let written = write_playlist_m3u8_for_job_in_root(&db, job_id, root.path())
@@ -639,18 +664,40 @@ async fn playlist_job_close_rewrites_the_same_m3u8_instead_of_duplicating() {
         .execute(&db)
         .await
         .unwrap();
-    seed_playlist_track(&db, 3, 0, "Song One", Some(60_000), Some("Artist A"), file_one.to_str())
-        .await;
+    seed_playlist_track(
+        &db,
+        3,
+        0,
+        "Song One",
+        Some(60_000),
+        Some("Artist A"),
+        file_one.to_str(),
+    )
+    .await;
     let first_job = seed_download_job(&db, "playlist", 3).await;
     let first = write_playlist_m3u8_for_job_in_root(&db, first_job, root.path())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&first).unwrap().matches("#EXTINF").count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&first)
+            .unwrap()
+            .matches("#EXTINF")
+            .count(),
+        1
+    );
 
     let file_two = write_audio(root.path(), "Artist A/Album X/02 Song Two.flac");
-    seed_playlist_track(&db, 3, 1, "Song Two", Some(120_000), Some("Artist A"), file_two.to_str())
-        .await;
+    seed_playlist_track(
+        &db,
+        3,
+        1,
+        "Song Two",
+        Some(120_000),
+        Some("Artist A"),
+        file_two.to_str(),
+    )
+    .await;
     let second_job = seed_download_job(&db, "playlist", 3).await;
     let second = write_playlist_m3u8_for_job_in_root(&db, second_job, root.path())
         .await
@@ -665,7 +712,11 @@ async fn playlist_job_close_rewrites_the_same_m3u8_instead_of_duplicating() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(entries.len(), 1, "sin duplicados ni temporales: {entries:?}");
+    assert_eq!(
+        entries.len(),
+        1,
+        "sin duplicados ni temporales: {entries:?}"
+    );
 }
 
 /// Un job que no es de playlist no escribe nada; una playlist sin ninguna
@@ -680,13 +731,23 @@ async fn playlist_m3u8_is_not_written_for_other_jobs_or_when_nothing_exists_on_d
         .execute(&db)
         .await
         .unwrap();
-    seed_playlist_track(&db, 4, 0, "Song One", Some(60_000), Some("Artist A"), file_one.to_str())
-        .await;
+    seed_playlist_track(
+        &db,
+        4,
+        0,
+        "Song One",
+        Some(60_000),
+        Some("Artist A"),
+        file_one.to_str(),
+    )
+    .await;
     let album_job = seed_download_job(&db, "album", 4).await;
-    assert!(write_playlist_m3u8_for_job_in_root(&db, album_job, root.path())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        write_playlist_m3u8_for_job_in_root(&db, album_job, root.path())
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     sqlx::query("INSERT INTO playlists (id, name) VALUES (5, 'Nothing Yet')")
         .execute(&db)
@@ -703,10 +764,12 @@ async fn playlist_m3u8_is_not_written_for_other_jobs_or_when_nothing_exists_on_d
     )
     .await;
     let empty_job = seed_download_job(&db, "playlist", 5).await;
-    assert!(write_playlist_m3u8_for_job_in_root(&db, empty_job, root.path())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        write_playlist_m3u8_for_job_in_root(&db, empty_job, root.path())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(!root.path().join("Playlists").exists(), "nada que escribir");
 }
 
@@ -717,5 +780,8 @@ fn playlist_file_stem_is_a_single_safe_path_component() {
     assert_eq!(m3u_playlist_file_stem("***"), "___");
     assert_eq!(m3u_playlist_file_stem(" . "), "playlist");
     assert_eq!(m3u_playlist_file_stem("Ñandú ☀ 日本語"), "Ñandú ☀ 日本語");
-    assert_eq!(m3u_playlist_file_stem(&"x".repeat(300)).chars().count(), 120);
+    assert_eq!(
+        m3u_playlist_file_stem(&"x".repeat(300)).chars().count(),
+        120
+    );
 }

@@ -1457,9 +1457,7 @@ pub fn m3u_playlist_file_stem(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
+            if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 '_'
             } else {
                 c
@@ -1481,7 +1479,11 @@ fn relative_path_from(base_dir: &std::path::Path, target: &std::path::Path) -> O
     use std::path::Component;
     let base: Vec<Component<'_>> = base_dir.components().collect();
     let tgt: Vec<Component<'_>> = target.components().collect();
-    let common = base.iter().zip(tgt.iter()).take_while(|(a, b)| a == b).count();
+    let common = base
+        .iter()
+        .zip(tgt.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     if common == 0 {
         return None;
     }
@@ -1628,8 +1630,7 @@ pub async fn write_playlist_m3u8_for_job(
         return Ok(None);
     }
     let paths = super::settings::resolve_effective_download_paths(db).await?;
-    write_playlist_m3u8_for_job_in_root(db, job_id, std::path::Path::new(&paths.library_root))
-        .await
+    write_playlist_m3u8_for_job_in_root(db, job_id, std::path::Path::new(&paths.library_root)).await
 }
 
 // ============================================================================
