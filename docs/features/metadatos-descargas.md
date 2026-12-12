@@ -4,9 +4,12 @@
 > está en `docs/README.en.md`.
 
 **Estado de revisión:** 2026-12-12 — contrastado contra el árbol al cerrar #851
-(créditos por rol, `ARTISTS_TAGS`, `COPYRIGHT`). No verificado en vivo: lo que
-Qobuz, Tidal y MusicBrainz devuelven hoy; las columnas «se obtiene» salen de lo
-que el código deserializa, no de una captura de la API.
+(créditos por rol, `ARTISTS_TAGS`, `COPYRIGHT`) y #857 (créditos de Tidal en
+FLAC y M4A, IDs de MusicBrainz en el re-etiquetado). No verificado en vivo: lo
+que Qobuz, Tidal y MusicBrainz devuelven hoy (la respuesta de
+`tracks/{id}/credits` de Tidal se probó con un fixture, no con la API); las
+columnas «se obtiene» salen de lo que el código deserializa, no de una captura
+de la API.
 **Leer antes de modificar:** `crates/syncify-flac-writer/src/lib.rs`,
 `crates/syncify-core-domain/src/credit_tags.rs`, `src-tauri/src/services/enrichment.rs`
 
@@ -32,13 +35,16 @@ descargas, `docs/features/download-pipeline.md`.
 | Escritor M4A | `src-tauri/src/services/mp4_writer.rs` |
 | Política de qué etiquetas se emiten (`write_*`) | `src-tauri/src/services/tag_writer.rs` (`apply_tag_policy`) |
 | Descarga Qobuz (FLAC) | `src-tauri/src/download/qobuz.rs` |
-| Descarga Tidal (FLAC y M4A) | `src-tauri/src/services/tidal_pipeline.rs` |
+| Descarga Tidal (FLAC y M4A) | `src-tauri/src/services/tidal_pipeline.rs` (`fetch_tidal_credit_string`) |
+| Créditos de Tidal (petición y cadena de créditos) | `get_track_credits_with_country` en `crates/syncify-tidal-downloader/src/lib.rs`; `credit_string_from_tidal_json` en `crates/syncify-core-domain/src/credit_tags.rs` |
 | Enriquecimiento (fusión de candidatos de proveedor y MusicBrainz) | `src-tauri/src/services/enrichment.rs` (`EnrichmentEngine`) |
 | Re-etiquetado desde la BD tras enriquecer | `src-tauri/src/services/enriched_file_tags.rs` (`retag_file_from_db`, `sync_after_enrichment`) |
 
 ## Créditos por rol (#851)
 
-El proveedor sirve los créditos como una cadena. Qobuz usa el formato
+El proveedor sirve los créditos como una cadena (Qobuz) o como una lista de
+`{type, contributors}` (Tidal, ver abajo; `credit_string_from_tidal_json` la
+convierte a la misma cadena). Qobuz usa el formato
 «nombre primero»: `Nombre, Rol, Rol - Nombre, Rol`, con ` - ` entre personas y
 comas entre una persona y sus roles. `parse_credits_string` la trocea por
 persona y rol (también hacia `track_credits` en la BD); `credit_tags_from_string`
@@ -48,15 +54,15 @@ reparte cada rol en una etiqueta estándar y el escritor FLAC las emite.
 |---|---|
 | `Producer`, `CoProducer`, `ExecutiveProducer`, … (todo lo que contiene «producer») | `PRODUCER` |
 | `Mixer`, `MixingEngineer`, `Mixed…` | `MIXER` |
-| `Engineer`, `RecordingEngineer`, `MasteringEngineer`, `Mastering…` | `ENGINEER` |
+| `Engineer`, `RecordingEngineer`, `MasteringEngineer`, `Mastering…`, `Masterer` | `ENGINEER` |
 | `Lyricist`, `Lyrics`, `ComposerLyricist` (cuenta también como compositor) | `LYRICIST` |
 | `Arranger`, `Orchestrator` | `ARRANGER` |
 | `Conductor` | `CONDUCTOR` |
 | `Remixer` | `REMIXER` |
-| `Composer`, `ComposerLyricist` | `COMPOSER` solo desde el compositor del proveedor (ver abajo) |
+| `Composer`, `ComposerLyricist`, `Songwriter`, `Writer` | `COMPOSER` solo desde el compositor del proveedor (ver abajo) |
 | Cualquier otro rol de interpretación (`Guitar`, `Vocals`, `BackgroundVocals`, …) | `PERFORMER` = `Nombre (instrumento)`, una entrada por persona y rol |
 | `MainArtist`, `FeaturedArtist`, `AssociatedPerformer`, `StudioPersonnel`, … | nada: el artista ya va en `ARTIST` |
-| `Publisher`, `Label`, `A&R`, `Photographer`, … | nada |
+| `Publisher`, `Label`, `RecordLabel`, `A&R`, `Photographer`, … | nada |
 
 Reglas del escritor:
 
@@ -71,7 +77,14 @@ Reglas del escritor:
   se sigue escribiendo tal cual en `PERFORMER`.
 - `COMPOSER` sigue saliendo solo del compositor que da el proveedor
   (`composer`): lo gobierna el ajuste `write_work_composer`, y los créditos no
-  deben saltárselo.
+  deben saltárselo. Tidal no da compositor aparte de los créditos: el pipeline
+  usa el de los créditos (`composer_from_credit_string`) cuando el
+  enriquecimiento no aporta otro.
+- El escritor M4A reparte la misma cadena (`Mp4Metadata::credits`) en átomos
+  libres `----:com.apple.iTunes:PRODUCER`, `MIXER`, `ENGINEER`, `LYRICIST`,
+  `ARRANGER`, `CONDUCTOR`, `REMIXER` y `PERFORMER`, una entrada de datos por
+  persona; un re-etiquetado sustituye esas claves en bloque. `©wrt` (compositor)
+  toma el de los créditos solo si no hay otro.
 - `verify_flac_tags` espera las etiquetas repartidas, no la cadena cruda.
 
 ## Qobuz → FLAC
@@ -133,10 +146,24 @@ y `tidal_origin_metadata` pasa al enriquecimiento lo que Tidal aporta
 | `audioQuality`, `mediaMetadata` | Obtenido | calidad del flujo → `BITDEPTH`, `SAMPLINGRATE`, `COMMENT` |
 | `version` | Obtenido, no escrito | — |
 | `album.type` | Obtenido, solo clasifica | detección de recopilación (`COMPILATION`) |
-| Créditos por rol (compositor, letrista, productor, ingeniero, …) | **No obtenido** | Ver «Huecos» |
+| Créditos por rol (compositor, letrista, productor, ingeniero, …) | Escrito, repartido (#857) | `PRODUCER`, `MIXER`, `ENGINEER`, `LYRICIST`, `ARRANGER`, `CONDUCTOR`, `REMIXER`, `PERFORMER` (FLAC) y los mismos átomos libres de iTunes (M4A); `COMPOSER`/`©wrt` si falta compositor |
 
-`PERFORMER` en Tidal es hoy el nombre del artista (`flac_meta.performers` se
-fija al artista): sin créditos del proveedor no hay nada que repartir.
+### Créditos de Tidal (#857)
+
+Cada descarga nueva de Tidal pide `GET /v1/tracks/{id}/credits`
+(`TidalDownloader::get_track_credits_with_country`) justo antes de etiquetar,
+tanto en FLAC como en M4A. La respuesta es una lista de
+`{"type": "Producer", "contributors": [{"name": "…"}]}` (también se acepta
+`{"items": [...]}`). `credit_string_from_tidal_json` agrupa por persona y
+la convierte en la cadena `Nombre, Rol, Rol - Nombre, Rol` que ya reparte
+`credit_tags_from_string`, de modo que Qobuz y Tidal comparten el mapeo de roles
+(`Producer`, `Mixing Engineer`, `Mastering Engineer`, `Engineer`, `Lyricist`,
+`Composer`, `Arranger`, `Remixer`, `Vocals`, `Guitar`, …). Una coma o un ` - ` dentro
+de un nombre no parte la lista.
+
+Un fallo de la consulta (red, autenticación, 404, cuerpo ilegible, diez segundos
+sin respuesta) **nunca** falla la descarga: se registra con `warn!` y la pista
+sale como antes, con `PERFORMER` igual al artista.
 
 ## MusicBrainz (enriquecimiento)
 
@@ -193,25 +220,36 @@ Lo que cubre y lo que no:
 |---|---|
 | `MUSICBRAINZ_TRACKID` (y `…RELEASETRACKID`) | Sí, desde `tracks.musicbrainz_id` |
 | `MUSICBRAINZ_ALBUMID` (y `…RELEASEID`) | Sí, si `albums.musicbrainz_id` está relleno |
-| `MUSICBRAINZ_ARTISTID`, `…ALBUMARTISTID`, `…RELEASEGROUPID`, `…WORKID` | **No**: el re-etiquetado no los lee de la BD, así que un fichero descargado con MusicBrainz ocupado no los recibe después |
+| `MUSICBRAINZ_ARTISTID` | Sí, desde `artists.musicbrainz_id` del artista principal de la pista |
+| `MUSICBRAINZ_ALBUMARTISTID` | Sí, desde `artists.musicbrainz_id` del artista principal del álbum (`album_artists`) |
+| `MUSICBRAINZ_RELEASEGROUPID` | Sí, desde `albums.musicbrainz_release_group_id` |
+| `MUSICBRAINZ_WORKID` | Sí, desde `tracks.musicbrainz_work_id` |
+
+Los cuatro IDs (#857) siguen la misma regla que el resto: solo se escriben si el
+fichero no los tiene, si el valor es un UUID (no `NOT_FOUND`/`MISMATCH`) y si
+`write_musicbrainz_ids` está activo. En M4A van como `MusicBrainz Artist Id`,
+`MusicBrainz Album Artist Id`, `MusicBrainz Release Group Id` y
+`MusicBrainz Work Id`.
+
+El release group y la obra no tenían columna: la migración
+`0152_musicbrainz_release_group_and_work_ids.sql` añade
+`albums.musicbrainz_release_group_id` y `tracks.musicbrainz_work_id`, y el
+worker de enriquecimiento (`persist_release_group_and_work_ids` en
+`src-tauri/src/enrichment_worker.rs`) los rellena —solo si están vacíos— con lo
+que resolvió MusicBrainz, antes de llamar a `sync_after_enrichment`. Un fichero
+descargado con MusicBrainz ocupado, y enriquecido después, ya los recibe. Las
+filas enriquecidas antes de la migración no tienen release group ni obra hasta
+que se vuelvan a enriquecer.
 
 ## Huecos conocidos
 
-Registrados aquí porque están fuera del arreglo de #851 (congelación de beta:
-solo lo que rompe un recorrido):
+Registrados aquí porque están fuera del arreglo de #851 y #857 (congelación de
+beta: solo lo que rompe un recorrido):
 
-1. **Créditos de Tidal.** Tidal no entrega créditos por rol al pipeline: no hay
-   llamada a su recurso de créditos por pista (el propio #851 lo cita como
-   `/tracks/{id}/credits`; no verificado contra la API desde este árbol). Una
-   descarga de Tidal no lleva `PRODUCER`/`MIXER`/`ENGINEER`/… hasta que se
-   obtengan. El reparto de `credit_tags_from_string` serviría tal cual si el
-   pipeline formara la cadena `Nombre, Rol - Nombre, Rol`.
-2. **Etiquetas de rol en M4A.** El escritor M4A no emite `PRODUCER` & co.
-   (`src-tauri/src/services/mp4_writer.rs`): su único proveedor es Tidal, que
-   hoy no aporta créditos.
-3. **MusicBrainz sin relaciones.** Productores e ingenieros de MusicBrainz no se
-   consultan; los créditos solo vienen del proveedor.
-4. **IDs de artista, release group y obra tras un fallo de MusicBrainz**: ver
-   la tabla anterior.
-5. **Qobuz: `version`, `released_at` y el copyright del álbum** no llegan a
+1. **MusicBrainz sin relaciones.** Productores e ingenieros de MusicBrainz no se
+   consultan (`inc=genres+isrcs` en `src-tauri/src/services/musicbrainz.rs`, sin
+   `artist-rels`); los créditos solo vienen del proveedor (Qobuz y Tidal).
+2. **Qobuz: `version`, `released_at` y el copyright del álbum** no llegan a
    ninguna etiqueta.
+3. **Filas enriquecidas antes de #857** sin release group ni obra en la BD: los
+   reciben al volver a enriquecerse.

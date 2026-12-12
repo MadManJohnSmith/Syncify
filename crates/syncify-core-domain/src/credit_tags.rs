@@ -58,6 +58,7 @@ const NON_PERFORMER_ROLES: &[&str] = &[
     "linernotes",
     "liner",
     "notes",
+    "recordlabel",
 ];
 
 /// Créditos de una pista repartidos por etiqueta.
@@ -146,7 +147,8 @@ fn add_credit(tags: &mut CreditTags, name: &str, role: &str) {
         CreditTags::push_unique(&mut tags.lyricist, name);
         return;
     }
-    if key.contains("composer") {
+    // Tidal llama «Songwriter» o «Writer» a la autoría de la composición.
+    if key.contains("composer") || key == "songwriter" || key == "writer" {
         CreditTags::push_unique(&mut tags.composer, name);
         matched = true;
     } else if key.contains("lyricist") || key == "lyrics" || key == "lyricsby" {
@@ -167,7 +169,11 @@ fn add_credit(tags: &mut CreditTags, name: &str, role: &str) {
     } else if key == "mixer" || key.starts_with("mixing") || key.starts_with("mixed") {
         CreditTags::push_unique(&mut tags.mixer, name);
         matched = true;
-    } else if key.contains("engineer") || key.starts_with("mastering") || key == "mastered" {
+    } else if key.contains("engineer")
+        || key.starts_with("mastering")
+        || key == "mastered"
+        || key == "masterer"
+    {
         CreditTags::push_unique(&mut tags.engineer, name);
         matched = true;
     }
@@ -209,6 +215,113 @@ pub fn credit_tags_from_string(raw: &str) -> CreditTags {
         tags.performer.clear();
     }
     tags
+}
+
+/// Compositores del reparto, unidos para el campo `COMPOSER`/`©wrt`. `None`
+/// si los créditos no nombran ninguno.
+///
+/// El escritor no emite `COMPOSER` desde los créditos (lo gobierna
+/// `write_work_composer` sobre el compositor del proveedor), así que el
+/// llamador lo usa como respaldo cuando el proveedor no dio compositor.
+pub fn composer_from_credit_string(raw: &str) -> Option<String> {
+    let composers = credit_tags_from_string(raw).composer;
+    if composers.is_empty() {
+        None
+    } else {
+        Some(composers.join("; "))
+    }
+}
+
+/// Nombre apto para la cadena «Nombre, Rol - Nombre, Rol»: la coma y el
+/// separador ` - ` del propio nombre no deben partir la lista.
+fn credit_name_for_list(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" - ", " \u{2013} ")
+        // Marca que `parse_credits_string` devuelve a ", " (Earth, Wind & Fire).
+        .replace(", ", "__COMMA_SPACE__")
+        .replace(',', "__COMMA_SPACE__")
+}
+
+/// Rol apto para la lista: sin comas ni separadores.
+fn credit_role_for_list(role: &str) -> String {
+    role.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" - ", " ")
+        .replace(',', "/")
+}
+
+/// Forma la cadena de créditos de una pista desde la respuesta de Tidal
+/// (`GET /v1/tracks/{id}/credits`): una lista de
+/// `{"type": "Producer", "contributors": [{"name": "…"}]}`, desnuda o dentro
+/// de `{"items": [...]}`.
+///
+/// El resultado usa el formato de Qobuz (`Nombre, Rol, Rol - Nombre, Rol`),
+/// que [`credit_tags_from_string`] ya reparte, de modo que el escritor FLAC y
+/// el de M4A comparten el reparto. Una persona con varios roles sale una sola
+/// vez. Cadena vacía si la respuesta no trae ningún crédito.
+pub fn credit_string_from_tidal_json(response: &serde_json::Value) -> String {
+    let groups = match response {
+        serde_json::Value::Array(groups) => groups.as_slice(),
+        serde_json::Value::Object(map) => match map.get("items") {
+            Some(serde_json::Value::Array(groups)) => groups.as_slice(),
+            _ => return String::new(),
+        },
+        _ => return String::new(),
+    };
+
+    let mut people: Vec<(String, Vec<String>)> = Vec::new();
+    for group in groups {
+        let Some(role) = group
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(credit_role_for_list)
+            .filter(|role| !role.is_empty())
+        else {
+            continue;
+        };
+        let Some(contributors) = group
+            .get("contributors")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        for contributor in contributors {
+            let Some(name) = contributor
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(credit_name_for_list)
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            match people
+                .iter_mut()
+                .find(|(known, _)| known.eq_ignore_ascii_case(&name))
+            {
+                Some((_, roles)) => {
+                    if !roles.iter().any(|r| r.eq_ignore_ascii_case(&role)) {
+                        roles.push(role.clone());
+                    }
+                }
+                None => people.push((name, vec![role.clone()])),
+            }
+        }
+    }
+
+    let mut segments: Vec<String> = people
+        .iter()
+        .map(|(name, roles)| format!("{name}, {}", roles.join(", ")))
+        .collect();
+    // Una sola persona no lleva el separador ` - ` que distingue una lista
+    // con roles de una lista plana de nombres: se repite el segmento (el
+    // reparto deduplica) para que se interprete igual que con varias.
+    if segments.len() == 1 {
+        segments.push(segments[0].clone());
+    }
+    segments.join(" - ")
 }
 
 #[cfg(test)]
@@ -301,6 +414,121 @@ mod tests {
     fn camel_case_instruments_become_readable_labels() {
         let tags = credit_tags_from_string("Ana Prueba, BackgroundVocals - Beto Ejemplo, Producer");
         assert_eq!(tags.performer, strings(&["Ana Prueba (background vocals)"]));
+    }
+
+    /// Respuesta de `tracks/{id}/credits` (fixture, sin red).
+    fn tidal_credits_fixture() -> serde_json::Value {
+        serde_json::json!([
+            {"type": "Producer", "contributors": [{"name": "Ana Prueba", "id": 1}]},
+            {"type": "Mixing Engineer", "contributors": [{"name": "Beto Ejemplo", "id": 2}]},
+            {"type": "Mastering Engineer", "contributors": [{"name": "Beto Ejemplo", "id": 2}]},
+            {"type": "Engineer", "contributors": [{"name": "Carla Muestra"}]},
+            {"type": "Lyricist", "contributors": [{"name": "Dario Falso"}]},
+            {"type": "Composer", "contributors": [{"name": "Dario Falso"}, {"name": "Eva Dato"}]},
+            {"type": "Arranger", "contributors": [{"name": "Eva Dato"}]},
+            {"type": "Remixer", "contributors": [{"name": "Gael Otro"}]},
+            {"type": "Vocals", "contributors": [{"name": "Ana Prueba"}]},
+            {"type": "Guitar", "contributors": [{"name": "Hugo Tercero"}]},
+            {"type": "Background Vocals", "contributors": [{"name": "Hugo Tercero"}]},
+            {"type": "Associated Performer", "contributors": [{"name": "Hugo Tercero"}]},
+            {"type": "Record Label", "contributors": [{"name": "Sello Falso"}]}
+        ])
+    }
+
+    #[test]
+    fn tidal_credits_response_is_mapped_to_per_role_tags() {
+        let raw = credit_string_from_tidal_json(&tidal_credits_fixture());
+        let tags = credit_tags_from_string(&raw);
+        assert_eq!(tags.producer, strings(&["Ana Prueba"]));
+        assert_eq!(tags.mixer, strings(&["Beto Ejemplo"]));
+        assert_eq!(tags.engineer, strings(&["Beto Ejemplo", "Carla Muestra"]));
+        assert_eq!(tags.lyricist, strings(&["Dario Falso"]));
+        assert_eq!(tags.composer, strings(&["Dario Falso", "Eva Dato"]));
+        assert_eq!(tags.arranger, strings(&["Eva Dato"]));
+        assert_eq!(tags.remixer, strings(&["Gael Otro"]));
+        assert_eq!(
+            tags.performer,
+            strings(&[
+                "Ana Prueba (vocals)",
+                "Hugo Tercero (guitar)",
+                "Hugo Tercero (background vocals)"
+            ])
+        );
+        assert!(tags.conductor.is_empty());
+        assert_eq!(
+            composer_from_credit_string(&raw).as_deref(),
+            Some("Dario Falso; Eva Dato")
+        );
+    }
+
+    #[test]
+    fn tidal_credits_accept_the_items_wrapper() {
+        let wrapped = serde_json::json!({"items": tidal_credits_fixture()});
+        assert_eq!(
+            credit_string_from_tidal_json(&wrapped),
+            credit_string_from_tidal_json(&tidal_credits_fixture())
+        );
+    }
+
+    #[test]
+    fn tidal_credits_without_usable_entries_give_an_empty_string() {
+        for response in [
+            serde_json::json!([]),
+            serde_json::json!({}),
+            serde_json::json!({"items": "no es una lista"}),
+            serde_json::json!("texto"),
+            serde_json::json!([{"type": "Producer"}, {"contributors": [{"name": "Ana"}]}]),
+            serde_json::json!([{"type": "Producer", "contributors": [{"name": "  "}, {}]}]),
+        ] {
+            assert_eq!(credit_string_from_tidal_json(&response), "", "{response}");
+        }
+    }
+
+    #[test]
+    fn a_single_credited_person_still_gets_per_role_tags() {
+        let response = serde_json::json!([
+            {"type": "Producer", "contributors": [{"name": "Ana Prueba"}]},
+            {"type": "Mixing Engineer", "contributors": [{"name": "Ana Prueba"}]}
+        ]);
+        let tags = credit_tags_from_string(&credit_string_from_tidal_json(&response));
+        assert_eq!(tags.producer, strings(&["Ana Prueba"]));
+        assert_eq!(tags.mixer, strings(&["Ana Prueba"]));
+        assert!(tags.performer.is_empty());
+    }
+
+    #[test]
+    fn names_with_commas_or_dashes_do_not_split_the_list() {
+        let response = serde_json::json!([
+            {"type": "Producer", "contributors": [
+                {"name": "Earth, Wind & Fire"}, {"name": "Beto - Ejemplo"}
+            ]},
+            {"type": "Composer", "contributors": [{"name": "Earth, Wind & Fire"}]}
+        ]);
+        let tags = credit_tags_from_string(&credit_string_from_tidal_json(&response));
+        assert_eq!(
+            tags.producer,
+            strings(&["Earth, Wind & Fire", "Beto \u{2013} Ejemplo"])
+        );
+        assert_eq!(tags.composer, strings(&["Earth, Wind & Fire"]));
+    }
+
+    #[test]
+    fn songwriter_and_masterer_roles_are_authorship_and_engineering() {
+        let tags = credit_tags_from_string(
+            "Ana Prueba, Songwriter - Beto Ejemplo, Masterer - Carla Muestra, Writer",
+        );
+        assert_eq!(tags.composer, strings(&["Ana Prueba", "Carla Muestra"]));
+        assert_eq!(tags.engineer, strings(&["Beto Ejemplo"]));
+        assert!(tags.performer.is_empty());
+    }
+
+    #[test]
+    fn composer_fallback_is_none_without_a_composer_credit() {
+        assert_eq!(composer_from_credit_string(""), None);
+        assert_eq!(
+            composer_from_credit_string("Ana Prueba, Producer - Beto Ejemplo, Mixer"),
+            None
+        );
     }
 
     #[test]

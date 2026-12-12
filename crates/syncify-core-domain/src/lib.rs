@@ -41,7 +41,10 @@ pub use concurrency::{
     ConcurrencyStatsSummary, LockHierarchyLevel, LockOutcome, LockScope, LockTelemetry,
 };
 pub use cover_rules::{CoverPreservationPolicy, CoverType, CoverUpdateDecision};
-pub use credit_tags::{credit_tags_from_string, CreditTags, CREDIT_VORBIS_KEYS};
+pub use credit_tags::{
+    composer_from_credit_string, credit_string_from_tidal_json, credit_tags_from_string,
+    CreditTags, CREDIT_VORBIS_KEYS,
+};
 pub use errors::{ErrorTaxonomy, PipelineError, RequiresAuthReason};
 pub use events::{PipelineProgressEvent, PipelineStepStatus};
 pub use layout::{
