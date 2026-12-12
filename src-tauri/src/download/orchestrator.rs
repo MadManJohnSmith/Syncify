@@ -1412,6 +1412,16 @@ impl DownloadOrchestrator {
         };
 
         let stale_id = request.service_track_id.as_deref().map(str::trim);
+        // #872: el álbum del catálogo orienta la búsqueda (estudio antes que
+        // directo o compilación). Una compilación no es «el álbum del catálogo».
+        let catalog_album = Some(request.album_name.as_str())
+            .filter(|album| !album.trim().is_empty())
+            .filter(|_| {
+                !request
+                    .album_artist
+                    .as_deref()
+                    .is_some_and(syncify_core_domain::metadata::is_various_artists_variant)
+            });
         let quality_of = |max_bit_depth: Option<i32>| -> Option<String> {
             max_bit_depth
                 .map(|bd| {
@@ -1503,10 +1513,11 @@ impl DownloadOrchestrator {
         if duration_sec > 0 {
             match self
                 .qobuz
-                .search_by_metadata_strict(
+                .search_by_metadata_strict_for_album(
                     &request.track_name,
                     &request.artist_name,
                     duration_sec,
+                    catalog_album,
                     Some(&token),
                 )
                 .await
@@ -1605,10 +1616,11 @@ impl DownloadOrchestrator {
                 if mb_dur_sec > 0 && mb_dur_sec != duration_sec {
                     if let Ok(track) = self
                         .qobuz
-                        .search_by_metadata_strict(
+                        .search_by_metadata_strict_for_album(
                             &request.track_name,
                             &request.artist_name,
                             mb_dur_sec,
+                            catalog_album,
                             Some(&token),
                         )
                         .await

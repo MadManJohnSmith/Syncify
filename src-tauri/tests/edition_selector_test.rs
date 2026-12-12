@@ -232,3 +232,57 @@ fn a_compilation_is_chosen_only_without_a_library_release_and_with_full_coverage
         }
     );
 }
+
+fn discovered(id: &str, release_title: &str, kind: ReleaseKind) -> EditionCandidate {
+    let mut offered = candidate(id, None, kind);
+    offered.release_title = Some(release_title.into());
+    offered
+}
+
+fn discovered_choice(album: &str, pool: &[EditionCandidate]) -> Option<String> {
+    let request = intent(EditionScope::Discovered {
+        release_title: Some(album.into()),
+    });
+    match select_edition(&request, DiscoveryCoverage::Complete, pool) {
+        EditionDecision::Chosen { item, .. } => Some(item.service_track_id),
+        _ => None,
+    }
+}
+
+/// #872: la copia del álbum del catálogo gana, y el estudio va antes que un
+/// directo de festival aunque el directo llegue primero en la búsqueda.
+#[test]
+fn discovered_scope_prefers_the_catalog_album_then_studio_over_a_live_album() {
+    let pool = [
+        discovered("live", "Arc Festival (Live at the Park)", ReleaseKind::Album),
+        discovered("studio", "Other Studio LP", ReleaseKind::Album),
+        discovered("catalog", "Original LP", ReleaseKind::Album),
+    ];
+    assert_eq!(
+        discovered_choice("Original LP", &pool).as_deref(),
+        Some("catalog")
+    );
+    assert_eq!(
+        discovered_choice("Original LP", &pool[..2]).as_deref(),
+        Some("studio")
+    );
+}
+
+/// #872: el directo es el último recurso entre los lanzamientos del artista, y
+/// no es un descarte si el catálogo mismo es un directo.
+#[test]
+fn discovered_scope_keeps_a_live_album_as_last_resort_or_when_the_catalog_is_live() {
+    let pool = [discovered("live", "Arc (Live at the Park)", ReleaseKind::Album)];
+    assert_eq!(
+        discovered_choice("Original LP", &pool).as_deref(),
+        Some("live")
+    );
+    let pool = [
+        discovered("studio", "Original LP", ReleaseKind::Album),
+        discovered("live", "Arc (Live at the Park)", ReleaseKind::Album),
+    ];
+    assert_eq!(
+        discovered_choice("Arc (Live at the Park)", &pool).as_deref(),
+        Some("live")
+    );
+}

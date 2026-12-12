@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 
 use crate::download::entitlements::{self, TrackEvidence};
-use crate::download::identity::same_release_title;
+use crate::download::identity::{release_title_is_live, same_release_title};
 use syncify_core_domain::metadata::title_matches;
 
 /// ED-03's bounded discovery policy. Adapters may feed observations, but this
@@ -351,7 +351,8 @@ fn tier_rank(tier: AudioTier) -> u8 {
 /// ED-03 entre copias de identidad ya probada: primero el release de la
 /// biblioteca, después una reedición suya, después cualquier release que no sea
 /// recopilación; a igualdad manda el orden de entrada. Una recopilación ajena al
-/// álbum de la biblioteca no se descarga sola (#574).
+/// álbum de la biblioteca no se descarga sola (#574). #872: un directo va detrás
+/// del estudio salvo que el álbum de la biblioteca sea él mismo un directo.
 fn select_discovered(
     release_title: Option<&str>,
     coverage: DiscoveryCoverage,
@@ -366,6 +367,9 @@ fn select_discovered(
         if candidate.release_kind == ReleaseKind::Compilation {
             return release_title.is_none().then_some(3);
         }
+        if release_title_is_live(offered) && !release_title.is_some_and(release_title_is_live) {
+            return Some(4);
+        }
         if release_title.is_some_and(|want| title_matches(want, offered)) {
             return Some(1);
         }
@@ -378,9 +382,11 @@ fn select_discovered(
         .min_by_key(|(rank, _)| *rank);
     match best {
         // Con la búsqueda a medias no se sabe que no exista un álbum.
-        Some((3, _)) if coverage != DiscoveryCoverage::Complete => EditionDecision::NeedsReview {
-            reason: EditionRejection::PartialCoverage,
-        },
+        Some((3 | 4, _)) if coverage != DiscoveryCoverage::Complete => {
+            EditionDecision::NeedsReview {
+                reason: EditionRejection::PartialCoverage,
+            }
+        }
         Some((_, candidate)) => EditionDecision::Chosen {
             item: candidate.item.clone(),
             policy_version: EDITION_POLICY_VERSION,

@@ -3506,6 +3506,33 @@ impl DownloadWorker {
                     return;
                 }
 
+                // #872: entregado el lanzamiento original de una pista de compilación,
+                // la pista de la biblioteca pasa al álbum original del artista y deja
+                // de contar bajo «Various Artists».
+                if let Some((_, original_id)) = &refined_original {
+                    if download_result
+                        .effective_service_track_id
+                        .as_deref()
+                        .is_none_or(|delivered| delivered == original_id.as_str())
+                    {
+                        if let Err(e) =
+                            crate::download::source_refinement::reassociate_to_original_album(
+                                &self.db,
+                                track_id,
+                                &download_result.album,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                queue_id,
+                                track_id,
+                                error = %e,
+                                "[872] Could not re-associate the track to the original album"
+                            );
+                        }
+                    }
+                }
+
                 // La ganancia de álbum necesita la pista ya en el ledger.
                 crate::services::download_replaygain::refresh_album_gain(&self.db, track_id).await;
 

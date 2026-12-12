@@ -1213,6 +1213,29 @@ impl QobuzDownloader {
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzTrack> {
+        self.search_by_metadata_strict_for_album(
+            track_name,
+            artist_name,
+            expected_duration_sec,
+            None,
+            user_auth_token,
+        )
+        .await
+    }
+
+    /// [`Self::search_by_metadata_strict`] sabiendo el álbum que el catálogo da a
+    /// la pista (#872): entre copias del mismo título, el álbum del catálogo va
+    /// antes que el lanzamiento del artista, este antes que un directo y la
+    /// compilación es el último recurso (`edition_gate::release_preference`).
+    /// `catalog_album` es `None` si el álbum del catálogo es una compilación.
+    pub async fn search_by_metadata_strict_for_album(
+        &self,
+        track_name: &str,
+        artist_name: &str,
+        expected_duration_sec: i32,
+        catalog_album: Option<&str>,
+        user_auth_token: Option<&str>,
+    ) -> Result<QobuzTrack> {
         let mut tracks = self
             .fetch_metadata_candidates(track_name, artist_name, user_auth_token)
             .await?;
@@ -1309,7 +1332,12 @@ impl QobuzDownloader {
             let first_norm = norm(&live_matches[0].title);
             let same_title = live_matches.iter().all(|m| norm(&m.title) == first_norm);
             if same_title {
-                let rank = |t: &QobuzTrack| -> (i32, i32, i32) {
+                let rank = |t: &QobuzTrack| -> (i32, i32, i32, i32) {
+                    let preference = crate::download::edition_gate::release_preference(
+                        catalog_album,
+                        t.album.as_ref().map(|a| a.title.as_str()),
+                        Self::release_kind(t),
+                    );
                     let own_album = t
                         .album
                         .as_ref()
@@ -1321,7 +1349,7 @@ impl QobuzDownloader {
                         .unwrap_or(false) as i32;
                     let bd = t.max_bit_depth.unwrap_or(16);
                     let dur_diff = -(t.duration - expected_duration_sec).abs();
-                    (own_album, bd, dur_diff)
+                    (-i32::from(preference), own_album, bd, dur_diff)
                 };
                 live_matches.sort_by_key(|a| std::cmp::Reverse(rank(a)));
                 return Ok(live_matches.remove(0));
