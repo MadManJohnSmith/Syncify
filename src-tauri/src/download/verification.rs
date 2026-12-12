@@ -782,6 +782,28 @@ fn is_year_token(word: &str) -> bool {
     bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
 }
 
+/// #881: identidad de la toma que nombra un título. Los descriptores de otra
+/// grabación se conservan normalizados y ordenados; el ruido de remaster no
+/// aporta nada, así que «Song», «Song (2009 Remaster)» y «Song (Deluxe)»
+/// comparten la toma de estudio (clave vacía). «Live at Wembley» y «Live»
+/// comparten la toma «live»: el recinto no cambia la grabación.
+pub(crate) fn recording_take_key(title: &str) -> String {
+    let key = title_key(title);
+    let mut takes: Vec<&str> = key
+        .split_whitespace()
+        .filter(|word| {
+            RECORDING_DESCRIPTORS.contains(word)
+                || matches!(
+                    *word,
+                    "edit" | "edited" | "rerecorded" | "re-recorded" | "re-record"
+                )
+        })
+        .collect();
+    takes.sort_unstable();
+    takes.dedup();
+    takes.join(" ")
+}
+
 /// Decide si el texto entre corchetes (o tras el último guion) es un
 /// calificativo de edición: una palabra clave de máster, o un atributo de
 /// mezcla de palabra entera («mono», «stereo», «mix», con año opcional).

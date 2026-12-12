@@ -1267,6 +1267,44 @@ async fn a_delivered_original_moves_the_track_out_of_the_compilation() {
     );
 }
 
+/// #881: una petición «(Live)» no puede caer en el estudio solo porque
+/// `clean_title` pliegue el calificativo; la toma pedida se conserva antes de
+/// aplicar la preferencia de release.
+#[tokio::test]
+async fn a_live_request_keeps_the_live_take_in_strict_metadata_search() {
+    let _env = ENV_LOCK.lock().await;
+    let body = qobuz_page(vec![
+        qobuz_item(
+            1,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            2,
+            "Backslide (Live)",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Arc Festival (Live at the Park)",
+            "album",
+            "Arc",
+        ),
+    ]);
+    let (_qobuz, _requests) = qobuz_catalog(body).await;
+    let downloader = syncify_tauri_lib::download::qobuz::QobuzDownloader::new();
+
+    let chosen = downloader
+        .search_by_metadata_strict("Backslide (Live)", "Arc", 200, None)
+        .await
+        .expect("el directo pedido existe");
+    assert_eq!(chosen.id, 2, "se elige la toma Live, no el estudio");
+}
+
 /// #872: si el artista ya tiene el álbum original en la biblioteca, se reutiliza;
 /// y una pista de un álbum normal no se toca.
 #[tokio::test]

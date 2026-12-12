@@ -1248,10 +1248,20 @@ impl QobuzDownloader {
             .fetch_metadata_candidates(track_name, artist_name, user_auth_token)
             .await?;
 
+        // #881: `title_matches`/`clean_title` pliegan «(Live)» sobre el título
+        // base; la toma pedida se conserva aparte para no elegir el estudio
+        // cuando el catálogo pidió un directo (o al revés). El ruido de
+        // remaster no cuenta como otra toma.
+        let expected_take = crate::download::verification::recording_take_key(track_name);
         let filter_strict = |items: Vec<QobuzTrack>| -> Vec<QobuzTrack> {
             items
                 .into_iter()
                 .filter(|track| {
+                    if crate::download::verification::recording_take_key(&track.title)
+                        != expected_take
+                    {
+                        return false;
+                    }
                     if !title_matches(track_name, &track.title) {
                         return false;
                     }
