@@ -36,6 +36,7 @@ pub mod sync;
 pub mod sync_scheduler;
 pub mod system_conditions;
 pub mod tray;
+pub mod tray_dispatch;
 #[cfg(target_os = "linux")]
 pub mod webkit_probe;
 pub mod worker;

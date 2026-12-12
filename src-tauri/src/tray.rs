@@ -19,6 +19,7 @@ use crate::sync::outcome::{summarize_alerts, AccountSyncReport};
 // `reg.exe` es un binario de consola: sin `CREATE_NO_WINDOW` Windows le abre una
 // ventana propia encima de la app cada vez que se consulta o cambia el autoinicio.
 use crate::cmd_utils::create_std_command;
+use crate::tray_dispatch::{self, DrainOutcome, MenuSnapshot, TrayCoordinator, TrayPending};
 
 pub const SYNCIFY_TRAY_ID: &str = "syncify-tray";
 
@@ -896,19 +897,93 @@ pub fn update_tray_icon_state<R: Runtime>(app: &AppHandle<R>, state: TrayState) 
     }
     .to_string();
 
-    // Diferido a propósito: `set_tooltip` no puede ejecutarse mientras `tray-icon`
-    // despacha un evento de bandeja (mantiene su `RefCell` prestado y panickea con
-    // «RefCell already borrowed»). El crash del 2026-10-21T00:44:48Z fue justo eso,
-    // con un menú de bandeja abierto durante una descarga.
+    // Toda mutación de la bandeja pasa por `tray_dispatch` (#848): se funde con
+    // las pendientes y se aplica en el hilo principal sin reentrar en el
+    // `RefCell` de `tray-icon`.
+    if TRAY_COORDINATOR.submit_tooltip(tooltip) {
+        schedule_tray_drain(app);
+    }
+}
+
+/// Coordinador único de las mutaciones de bandeja (menú y tooltip).
+static TRAY_COORDINATOR: TrayCoordinator = TrayCoordinator::new();
+
+/// Pide al hilo principal que vacíe lo pendiente de la bandeja.
+fn schedule_tray_drain<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(tray) = handle.tray_by_id(SYNCIFY_TRAY_ID) {
-            let _ = tray.set_tooltip(Some(tooltip.as_str()));
+    if let Err(e) = app.run_on_main_thread(move || run_tray_drain(&handle)) {
+        // Sin bucle de eventos no habrá vaciado: soltar la marca para que una
+        // petición posterior pueda reprogramar.
+        TRAY_COORDINATOR.abandon_schedule();
+        tracing::warn!("Could not schedule the tray update: {}", e);
+    }
+}
+
+/// Se ejecuta en el hilo principal. Si ya hay una llamada a la bandeja en esta
+/// pila, no la reentra: se reprograma desde otro hilo para que el cierre caiga
+/// en una vuelta posterior del bucle de eventos (`run_on_main_thread` ejecuta
+/// en línea cuando ya se está en el hilo principal, así que reprogramar desde
+/// aquí mismo recursaría).
+fn run_tray_drain<R: Runtime>(app: &AppHandle<R>) {
+    match tray_dispatch::drain(&TRAY_COORDINATOR, |pending| {
+        apply_tray_pending(app, pending)
+    }) {
+        DrainOutcome::Done { panics, .. } => {
+            if panics > 0 {
+                tracing::error!(
+                    panics,
+                    "Tray update panicked; contained so the app keeps running"
+                );
+            }
         }
-    });
+        DrainOutcome::Reentrant => {
+            tracing::debug!("Tray update re-entered a tray call; deferring it");
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                schedule_tray_drain(&handle);
+            });
+        }
+    }
+}
+
+/// Aplica a la bandeja real un lote ya fundido. Cada operación va contenida:
+/// el fallo (o panic) de una no impide la otra ni aborta la app.
+fn apply_tray_pending<R: Runtime>(app: &AppHandle<R>, pending: TrayPending) {
+    let Some(tray) = app.tray_by_id(SYNCIFY_TRAY_ID) else {
+        return;
+    };
+    if let Some(snapshot) = pending.menu {
+        let result = tray_dispatch::contain_tray_panic("tray set_menu", || {
+            let menu = build_tray_menu(
+                app,
+                snapshot.is_visible,
+                snapshot.is_downloading,
+                snapshot.download_count,
+                snapshot.sync_service.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            tray.set_menu(Some(menu)).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            tracing::warn!("Failed to update tray menu: {}", e);
+        }
+    }
+    if let Some(tooltip) = pending.tooltip {
+        let result = tray_dispatch::contain_tray_panic("tray set_tooltip", || {
+            tray.set_tooltip(Some(tooltip.as_str()))
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            tracing::warn!("Failed to update tray tooltip: {}", e);
+        }
+    }
 }
 
 /// Update tray menu with current status
+///
+/// No toca la bandeja en el hilo que llama: deja el estado pedido en el
+/// coordinador (gana el último) y programa su aplicación en el hilo principal.
 pub fn update_tray_menu<R: Runtime>(
     app: &AppHandle<R>,
     is_visible: bool,
@@ -924,15 +999,14 @@ pub fn update_tray_menu<R: Runtime>(
         *guard = sync_service.map(str::to_string);
     }
 
-    if let Some(tray) = app.tray_by_id(SYNCIFY_TRAY_ID) {
-        let menu = build_tray_menu(
-            app,
-            is_visible,
-            is_downloading,
-            download_count,
-            sync_service,
-        )?;
-        tray.set_menu(Some(menu))?;
+    let snapshot = MenuSnapshot {
+        is_visible,
+        is_downloading,
+        download_count,
+        sync_service: sync_service.map(str::to_string),
+    };
+    if TRAY_COORDINATOR.submit_menu(snapshot) {
+        schedule_tray_drain(app);
     }
     Ok(())
 }

@@ -973,6 +973,7 @@ fn main() {
                 if let Err(e) = crate::services::operation_recovery::cleanup_staging_and_recover_stuck_queue(&db_for_recovery, None).await {
                     tracing::warn!("Startup staging cleanup and queue recovery encountered an error: {}", e);
                 }
+                crate::services::operation_recovery::cleanup_orphan_silencetrim_tmp(&db_for_recovery).await;
                 match crate::services::operation_recovery::recover_interrupted_migrations(&db_for_recovery).await {
                     Ok(job_ids) => {
                         for job_id in job_ids {
