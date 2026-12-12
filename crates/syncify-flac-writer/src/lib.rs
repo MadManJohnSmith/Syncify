@@ -390,6 +390,13 @@ const MANAGED_VORBIS_KEYS: &[&str] = &[
     "ALBUMARTIST",
     "COMPOSER",
     "PERFORMER",
+    "LYRICIST",
+    "PRODUCER",
+    "MIXER",
+    "ENGINEER",
+    "ARRANGER",
+    "CONDUCTOR",
+    "REMIXER",
     "WORK",
     "GENRE",
     "STYLE",
@@ -560,13 +567,43 @@ pub fn apply_flac_tags_with_options(
         comments.set("ALBUMARTIST", vec!["Various Artists".to_string()]);
     }
 
+    // #851: la cadena de créditos del proveedor ("Nombre, Producer - …") se
+    // reparte en etiquetas por rol (PRODUCER, MIXER, ENGINEER, LYRICIST, …) y
+    // `PERFORMER` pasa a ser `Nombre (instrumento)`. Sin créditos con rol, la
+    // cadena se escribe como siempre.
+    let credit_tags = metadata
+        .performers
+        .as_deref()
+        .filter(|p| is_valid_tag_val(p))
+        .map(syncify_core_domain::credit_tags_from_string)
+        .unwrap_or_default();
+    let has_structured_credits = !credit_tags.is_empty();
+    if has_structured_credits {
+        for key in syncify_core_domain::CREDIT_VORBIS_KEYS
+            .iter()
+            .filter(|key| **key != "COMPOSER")
+        {
+            comments.remove(key);
+        }
+    }
+
+    // `COMPOSER` solo sale del compositor que da el proveedor: lo gobierna el
+    // ajuste `write_work_composer` (`apply_tag_policy` lo vacía), y los créditos
+    // no deben saltárselo.
     if let Some(ref composer) = metadata.composer {
         if is_valid_tag_val(composer) {
             comments.set("COMPOSER", vec![composer.clone()]);
         }
     }
 
-    if let Some(ref performers) = metadata.performers {
+    if has_structured_credits {
+        for (key, values) in credit_tags.entries() {
+            if values.is_empty() || key == "COMPOSER" {
+                continue;
+            }
+            comments.set(key, values.clone());
+        }
+    } else if let Some(ref performers) = metadata.performers {
         if is_valid_tag_val(performers) {
             comments.set("PERFORMER", vec![performers.clone()]);
         }
@@ -719,7 +756,10 @@ pub fn apply_flac_tags_with_options(
 
     if let Some(ref copyright) = metadata.copyright {
         if is_valid_tag_val(copyright) {
-            comments.set("COPYRIGHT", vec![copyright.clone()]);
+            comments.set(
+                "COPYRIGHT",
+                vec![syncify_core_domain::dedupe_copyright(copyright)],
+            );
         }
     }
 
@@ -2131,12 +2171,31 @@ pub fn verify_flac_tags(
             expected.composer.as_deref(),
             read_val("COMPOSER"),
         );
-        check_field(
-            &mut mismatches,
-            "PERFORMER",
-            expected.performers.as_deref(),
-            read_val("PERFORMER"),
-        );
+        // #851: la cadena de créditos se escribe repartida por rol, no cruda.
+        let expected_credits = expected
+            .performers
+            .as_deref()
+            .filter(|p| is_valid_tag_val(p))
+            .map(syncify_core_domain::credit_tags_from_string)
+            .unwrap_or_default();
+        if expected_credits.is_empty() {
+            check_field(
+                &mut mismatches,
+                "PERFORMER",
+                expected.performers.as_deref(),
+                read_val("PERFORMER"),
+            );
+        } else {
+            for (key, values) in expected_credits.entries() {
+                if values.is_empty() || key == "COMPOSER" {
+                    continue;
+                }
+                let actual = comments.get(key).cloned().unwrap_or_default();
+                if actual != *values {
+                    mismatches.push((key.to_string(), values.join("; "), actual.join("; ")));
+                }
+            }
+        }
         if expected.track_number > 0 {
             check_field(
                 &mut mismatches,
@@ -4202,6 +4261,181 @@ mod tests {
     fn vorbis_values(path: &Path, key: &str) -> Option<Vec<String>> {
         let tag = metaflac::Tag::read_from_path(path).unwrap();
         tag.vorbis_comments().and_then(|c| c.get(key).cloned())
+    }
+
+    const QOBUZ_CREDITS: &str = "Ana Prueba, MainArtist, Composer, Producer - \
+        Beto Ejemplo, MixingEngineer, MasteringEngineer - \
+        Carla Muestra, Lyricist - \
+        Dario Falso, Guitar, Vocals - \
+        Elena Nadie, Arranger";
+
+    fn strs(values: &[&str]) -> Option<Vec<String>> {
+        Some(values.iter().map(|v| v.to_string()).collect())
+    }
+
+    /// #851: la cadena de Qobuz se reparte en etiquetas por rol y `PERFORMER`
+    /// deja de ser la cadena cruda.
+    #[test]
+    fn credit_string_is_written_as_per_role_tags() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            performers: Some(QOBUZ_CREDITS.to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+        let path = &temp_file.path;
+        assert_eq!(vorbis_values(path, "PRODUCER"), strs(&["Ana Prueba"]));
+        assert_eq!(vorbis_values(path, "MIXER"), strs(&["Beto Ejemplo"]));
+        assert_eq!(vorbis_values(path, "ENGINEER"), strs(&["Beto Ejemplo"]));
+        assert_eq!(vorbis_values(path, "LYRICIST"), strs(&["Carla Muestra"]));
+        assert_eq!(vorbis_values(path, "ARRANGER"), strs(&["Elena Nadie"]));
+        assert_eq!(
+            vorbis_values(path, "PERFORMER"),
+            strs(&["Dario Falso (guitar)", "Dario Falso (vocals)"]),
+            "PERFORMER carries `Name (instrument)`, never the raw provider string"
+        );
+        assert_eq!(vorbis_values(path, "CONDUCTOR"), None);
+        assert_eq!(vorbis_values(path, "REMIXER"), None);
+    }
+
+    /// `COMPOSER` solo lo da el compositor del proveedor (lo gobierna
+    /// `write_work_composer`); la cadena de créditos no lo escribe.
+    #[test]
+    fn composer_comes_only_from_the_provider_composer() {
+        let credits_only = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            performers: Some(QOBUZ_CREDITS.to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&credits_only.path, &meta).unwrap();
+        assert_eq!(vorbis_values(&credits_only.path, "COMPOSER"), None);
+
+        let with_composer = create_test_flac_file();
+        let meta = FlacMetadata {
+            composer: Some("Fulano Autor".to_string()),
+            ..meta
+        };
+        apply_flac_tags(&with_composer.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&with_composer.path, "COMPOSER"),
+            strs(&["Fulano Autor"])
+        );
+    }
+
+    /// Re-etiquetar con otros créditos sustituye las etiquetas por rol; no
+    /// deja las del reparto anterior.
+    #[test]
+    fn retagging_replaces_the_previous_role_tags() {
+        let temp_file = create_test_flac_file();
+        let first = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            performers: Some(QOBUZ_CREDITS.to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &first).unwrap();
+
+        let second = FlacMetadata {
+            performers: Some("Gael Otro, Producer - Hugo Tercero, Conductor".to_string()),
+            ..first
+        };
+        apply_flac_tags(&temp_file.path, &second).unwrap();
+
+        let path = &temp_file.path;
+        assert_eq!(vorbis_values(path, "PRODUCER"), strs(&["Gael Otro"]));
+        assert_eq!(vorbis_values(path, "CONDUCTOR"), strs(&["Hugo Tercero"]));
+        for stale in ["MIXER", "ENGINEER", "LYRICIST", "ARRANGER", "PERFORMER"] {
+            assert_eq!(vorbis_values(path, stale), None, "{stale} must not survive");
+        }
+    }
+
+    /// Las claves de rol son del escritor: el re-etiquetado las gestiona.
+    #[test]
+    fn role_keys_are_managed_tags() {
+        for key in [
+            "PRODUCER",
+            "MIXER",
+            "ENGINEER",
+            "LYRICIST",
+            "ARRANGER",
+            "CONDUCTOR",
+            "REMIXER",
+        ] {
+            assert!(MANAGED_VORBIS_KEYS.contains(&key), "{key} must be managed");
+        }
+        for key in syncify_core_domain::CREDIT_VORBIS_KEYS {
+            assert!(MANAGED_VORBIS_KEYS.contains(key), "{key} must be managed");
+        }
+    }
+
+    /// Una lista plana sin roles de autoría se sigue escribiendo cruda.
+    #[test]
+    fn a_flat_performer_list_is_still_written_verbatim() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            performers: Some("Ana Prueba, Beto Ejemplo".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "PERFORMER"),
+            strs(&["Ana Prueba, Beto Ejemplo"])
+        );
+        assert_eq!(vorbis_values(&temp_file.path, "PRODUCER"), None);
+    }
+
+    /// La verificación espera lo que el escritor escribió, no la cadena cruda.
+    #[test]
+    fn verification_accepts_the_per_role_credit_tags() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            performers: Some(QOBUZ_CREDITS.to_string()),
+            ..Default::default()
+        };
+        let report = apply_and_verify_flac_tags(&temp_file.path, &meta).unwrap();
+        assert!(report.tags_match, "mismatches: {:?}", report.mismatches);
+    }
+
+    /// #851: un aviso repetido («2020 Sello 2020 Sello») se escribe una vez.
+    #[test]
+    fn a_repeated_copyright_notice_is_written_once() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            copyright: Some("2020 Sello Ejemplo 2020 Sello Ejemplo".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "COPYRIGHT"),
+            strs(&["2020 Sello Ejemplo"])
+        );
+    }
+
+    /// #851: `ARTISTS_TAGS` solo lleva lo que el llamador da como etiquetas del
+    /// artista; el género va en `GENRE` y nunca se copia ahí.
+    #[test]
+    fn genre_is_not_written_to_artists_tags() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            genre: Some("Alternative; Indie".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert!(vorbis_values(&temp_file.path, "GENRE").is_some());
+        assert_eq!(vorbis_values(&temp_file.path, "ARTISTS_TAGS"), None);
     }
 
     /// A genre made only of terms the genre fusion rejects (moods here) is not

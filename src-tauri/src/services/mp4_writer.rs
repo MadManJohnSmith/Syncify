@@ -767,7 +767,7 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
     // Copyright (cprt)
     if let Some(ref cprt) = metadata.copyright {
         if !cprt.trim().is_empty() {
-            tag.set_copyright(cprt.trim());
+            tag.set_copyright(syncify_core_domain::dedupe_copyright(cprt));
         }
     }
 

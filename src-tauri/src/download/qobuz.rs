@@ -2502,7 +2502,12 @@ impl QobuzDownloader {
                 .and_then(|l| l.name.clone());
             let barcode_val = track.album.as_ref().and_then(|a| a.upc.clone());
             let explicit_val = track.parental_warning;
-            let copyright_val = track.copyright.clone();
+            // #851: Qobuz repite a veces el aviso («2020 Sello 2020 Sello»).
+            let copyright_val = track
+                .copyright
+                .as_deref()
+                .map(syncify_core_domain::dedupe_copyright)
+                .filter(|c| !c.is_empty());
             let performers_val = track
                 .performers
                 .clone()

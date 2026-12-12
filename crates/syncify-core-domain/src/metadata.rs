@@ -2095,6 +2095,83 @@ pub fn parse_credits_string(raw: &str, default_role: &str) -> Vec<(String, Strin
     result
 }
 
+/// Quita la repetición de un aviso de copyright (#851): Qobuz sirve a veces
+/// `"2020 Sello 2020 Sello"` o `"2020 Sello / 2020 Sello"`. Colapsa los
+/// espacios y, si el texto entero es la misma frase repetida (sin distinguir
+/// mayúsculas), deja una sola copia. Un aviso con dos textos distintos
+/// ("℗ 2020 X © 2020 Y") se conserva tal cual.
+pub fn dedupe_copyright(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for separator in [" / ", " | ", "; ", ", "] {
+        let parts: Vec<&str> = collapsed.split(separator).map(str::trim).collect();
+        if parts.len() > 1
+            && !parts[0].is_empty()
+            && parts[1..].iter().all(|p| p.eq_ignore_ascii_case(parts[0]))
+        {
+            return parts[0].to_string();
+        }
+    }
+
+    let words: Vec<&str> = collapsed.split(' ').collect();
+    for copies in (2..=words.len()).rev() {
+        if words.len() % copies != 0 {
+            continue;
+        }
+        let size = words.len() / copies;
+        let first = &words[..size];
+        let repeated = words.chunks(size).skip(1).all(|chunk| {
+            chunk
+                .iter()
+                .zip(first)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        });
+        if repeated {
+            return first.join(" ");
+        }
+    }
+    collapsed
+}
+
+#[cfg(test)]
+mod copyright_dedupe_tests {
+    use super::dedupe_copyright;
+
+    #[test]
+    fn a_phrase_repeated_back_to_back_is_kept_once() {
+        assert_eq!(
+            dedupe_copyright("2020 Sello Ejemplo 2020 Sello Ejemplo"),
+            "2020 Sello Ejemplo"
+        );
+        assert_eq!(
+            dedupe_copyright("℗ 2020 Sello ℗ 2020 Sello ℗ 2020 Sello"),
+            "℗ 2020 Sello"
+        );
+        assert_eq!(dedupe_copyright("2020 SELLO  2020 sello"), "2020 SELLO");
+    }
+
+    #[test]
+    fn a_phrase_repeated_around_a_separator_is_kept_once() {
+        assert_eq!(dedupe_copyright("2020 Sello / 2020 Sello"), "2020 Sello");
+        assert_eq!(dedupe_copyright("2020 Sello; 2020 Sello"), "2020 Sello");
+    }
+
+    #[test]
+    fn distinct_notices_are_left_alone() {
+        assert_eq!(dedupe_copyright("2020 Sello Ejemplo"), "2020 Sello Ejemplo");
+        assert_eq!(
+            dedupe_copyright("℗ 2020 Sello A © 2020 Sello B"),
+            "℗ 2020 Sello A © 2020 Sello B"
+        );
+        assert_eq!(
+            dedupe_copyright("2020 Sello / 2021 Sello"),
+            "2020 Sello / 2021 Sello"
+        );
+        assert_eq!(dedupe_copyright("  2020   Sello  "), "2020 Sello");
+        assert_eq!(dedupe_copyright(""), "");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

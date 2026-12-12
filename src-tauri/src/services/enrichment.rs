@@ -1407,14 +1407,11 @@ impl EnrichmentEngine {
             }
         }
 
-        // ARTISTS_TAGS:
-        let art_tag_candidates: Vec<&str> = if !all_artist_tag_strings.is_empty() {
-            all_artist_tag_strings.iter().map(|s| s.as_str()).collect()
-        } else if !fused_genre_list.is_empty() {
-            fused_genre_list.iter().map(|s| s.as_str()).collect()
-        } else {
-            Vec::new()
-        };
+        // ARTISTS_TAGS: solo etiquetas que el proveedor da como del artista.
+        // #851: antes caía al género de la pista cuando no había ninguna, y el
+        // género (p. ej. «Alternativa & Indie») acababa en ARTISTS_TAGS.
+        let art_tag_candidates: Vec<&str> =
+            all_artist_tag_strings.iter().map(|s| s.as_str()).collect();
         if !art_tag_candidates.is_empty() {
             let fused_art_tags = syncify_metadata_domain::fuse_genres_with_context(
                 &art_tag_candidates,
