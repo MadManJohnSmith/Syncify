@@ -3184,7 +3184,7 @@ mod tests {
         );
         for (album, isrc, track, field) in [
             ("Various Soundtrack", "USAT22400006", "6", "album"),
-            ("Original LP", "USAT22400006", "13", "track number"),
+            // Con ISRC y álbum iguales, el número de pista solo no rechaza (#861).
             ("Original LP", "USAT22400099", "6", "isrc"),
         ] {
             let dir = tempfile::TempDir::new().unwrap();
