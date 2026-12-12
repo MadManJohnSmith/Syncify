@@ -14,8 +14,8 @@ use crate::commands::migration_batch::{
     retry_track_match, BatchPolicy, DestinationLocks, MembershipSnapshot, RetryPolicy,
 };
 use crate::models::{
-    DestinationTrackMatch, MigrationItem, MigrationJob, MigrationOptions, MigrationPreviewResult,
-    MigrationProgress, MigrationReport, MigrationTemplate, PlaylistPreview,
+    DestinationTrackMatch, MigrationItem, MigrationJob, MigrationOptions, MigrationPreviewProgress,
+    MigrationPreviewResult, MigrationProgress, MigrationReport, MigrationTemplate, PlaylistPreview,
 };
 use crate::services::migration_journal::{
     execute_undo, list_journal, record_journal_entry, JournalCollection, JournalEntry,
@@ -272,7 +272,8 @@ async fn prefetch_manual_matches(
 /// against the destination service with the engine's ISRC/metadata search —
 /// in a side-effect free dry run, so nothing is added to the destination.
 #[tauri::command]
-pub async fn preview_migration(
+pub async fn preview_migration<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     source_service: String,
     destination_service: String,
@@ -335,7 +336,16 @@ pub async fn preview_migration(
     // Per-playlist aggregation: (external id, real name, track_count, matched_count)
     let mut playlist_stats: Vec<(String, String, i64, i64)> = Vec::new();
 
-    for track in &tracks {
+    // #863: a cross-service preview searches every track on the destination
+    // (thousands of requests); the view needs real progress, not a spinner.
+    let preview_total = tracks.len() as i64;
+    let preview_started_at = std::time::Instant::now();
+    let _ = app.emit(
+        "migration-preview-progress",
+        build_preview_progress(0.0, 0, preview_total),
+    );
+
+    for (index, track) in tracks.iter().enumerate() {
         let (match_confidence, _method, dest_track_id, _error) =
             if review_skips.contains(&track.external_id) {
                 (0.0, "skipped", None, None)
@@ -372,6 +382,18 @@ pub async fn preview_migration(
                     if is_match { 1 } else { 0 },
                 )),
             }
+        }
+
+        let compared = index as i64 + 1;
+        if should_emit_preview_progress(compared, preview_total) {
+            let _ = app.emit(
+                "migration-preview-progress",
+                build_preview_progress(
+                    preview_started_at.elapsed().as_secs_f64(),
+                    compared,
+                    preview_total,
+                ),
+            );
         }
     }
 
@@ -573,6 +595,41 @@ pub fn migration_supports_collection(
         .any(|(service_key, collections)| {
             *service_key == service && collections.contains(&collection)
         })
+}
+
+/// Tracks compared between two `migration-preview-progress` events: the
+/// dry run of a large library must not flood the IPC channel (#863).
+const PREVIEW_PROGRESS_EVERY: i64 = 5;
+
+/// Whether the dry run should report after comparing `compared` of `total`
+/// tracks: every `PREVIEW_PROGRESS_EVERY` tracks and always on the last one.
+fn should_emit_preview_progress(compared: i64, total: i64) -> bool {
+    compared > 0 && (compared % PREVIEW_PROGRESS_EVERY == 0 || compared >= total)
+}
+
+/// Build the `migration-preview-progress` payload from the tracks compared so
+/// far; the ETA comes from the observed pace and is absent until it exists.
+fn build_preview_progress(
+    elapsed_secs: f64,
+    compared: i64,
+    total: i64,
+) -> MigrationPreviewProgress {
+    let percent = if total > 0 {
+        ((compared as f64 / total as f64) * 100.0 * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let eta_seconds = if compared > 0 && total > compared && elapsed_secs > 0.0 {
+        Some(((total - compared) as f64 * (elapsed_secs / compared as f64)).round() as i64)
+    } else {
+        None
+    };
+    MigrationPreviewProgress {
+        compared,
+        total,
+        percent,
+        eta_seconds,
+    }
 }
 
 /// Format a remaining-time estimate (in seconds) in a human readable form.
@@ -6235,6 +6292,44 @@ mod migration_tests {
         assert!(report.missing_tables.contains(&"services".to_string()));
         assert!(report.missing_tables.contains(&"accounts".to_string()));
         assert!(report.summary.contains("incomplete"));
+    }
+
+    /// #863: the dry-run event carries real compared/total counters, a
+    /// percentage and an ETA derived from the observed pace.
+    #[test]
+    fn test_build_preview_progress_reports_compared_total_percent_and_eta() {
+        // 250 of 1000 tracks compared in 50 s -> 25 %, 750 left at 0.2 s each
+        // -> 150 s remaining.
+        let progress = build_preview_progress(50.0, 250, 1000);
+        assert_eq!(progress.compared, 250);
+        assert_eq!(progress.total, 1000);
+        assert_eq!(progress.percent, 25.0);
+        assert_eq!(progress.eta_seconds, Some(150));
+
+        // Before the first comparison there is no pace, hence no ETA.
+        let started = build_preview_progress(0.0, 0, 1000);
+        assert_eq!(started.percent, 0.0);
+        assert_eq!(started.eta_seconds, None);
+
+        // Done: nothing left to wait for. An empty selection never divides by 0.
+        assert_eq!(build_preview_progress(80.0, 1000, 1000).eta_seconds, None);
+        assert_eq!(build_preview_progress(0.0, 0, 0).percent, 0.0);
+
+        // The wire names the UI listens to.
+        let json = serde_json::to_value(&progress).expect("payload serializes");
+        assert_eq!(json["compared"], 250);
+        assert_eq!(json["total"], 1000);
+        assert_eq!(json["eta_seconds"], 150);
+    }
+
+    #[test]
+    fn test_preview_progress_throttle_reports_every_batch_and_the_last_track() {
+        let reported: Vec<i64> = (1..=12)
+            .filter(|compared| should_emit_preview_progress(*compared, 12))
+            .collect();
+        assert_eq!(reported, vec![5, 10, 12]);
+        assert!(!should_emit_preview_progress(0, 0));
+        assert!(should_emit_preview_progress(1, 1));
     }
 
     #[test]

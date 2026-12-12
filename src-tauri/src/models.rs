@@ -390,6 +390,19 @@ pub struct MigrationPreviewResult {
     pub playlists: Vec<PlaylistPreview>,
 }
 
+/// `migration-preview-progress` event (#863): tracks compared against the
+/// destination so far while `preview_migration` runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MigrationPreviewProgress {
+    pub compared: i64,
+    pub total: i64,
+    /// compared / total * 100, one decimal.
+    pub percent: f64,
+    /// Seconds left at the observed pace; absent until a pace exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaylistPreview {
     pub id: String,

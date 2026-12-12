@@ -278,6 +278,7 @@ export const TauriEvents = {
 
     // Migration & System events
     MIGRATION_PROGRESS: 'migration-progress',
+    MIGRATION_PREVIEW_PROGRESS: 'migration-preview-progress',
     NOTIFICATION: 'syncify:notification',
     SERVICE_NOTIFICATION: 'service-notification',
     LOG_EVENT: 'syncify:log_event',
