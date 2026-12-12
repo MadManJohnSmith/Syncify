@@ -8,9 +8,14 @@ import copy
 import csv
 import io
 import json
+import os
 import sys
 import tempfile
+import threading
 import unittest
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
@@ -75,6 +80,17 @@ class PairsTest(unittest.TestCase):
         self.assertEqual(pair.right_duration_s, 180)
         self.assertEqual(pair.duration_difference_s, 196)
         self.assertIsNone(duration_seconds("sin duración"))
+
+    def test_bracket_format_durations_and_title_only_variants(self):
+        pair = Pair(1, "Track A [3:32, 2005, Live at Somewhere, pista 3]",
+                    "Track A - Remastered [3:33, 2011, Remixed Hits, pista 1, recopilación]", "S")
+        self.assertEqual(pair.left_duration_s, 212)
+        self.assertEqual(pair.right_duration_s, 213)
+        self.assertEqual(pair.duration_difference_s, 1.0)
+        self.assertEqual(pair.variant_keywords, [])
+        live = Pair(2, "Track B [3:00, 2005, X, pista 1]", "Track B (Live) [3:40, 2005, X, pista 1]", "N")
+        self.assertEqual(live.variant_keywords, ["live"])
+        self.assertEqual(duration_seconds("Plain (4:08)"), 248)
 
     def test_variant_keywords(self):
         self.assertEqual(variant_keywords("Live, Acoustic"), ["acoustic", "live"])
@@ -278,6 +294,177 @@ class RunTest(unittest.TestCase):
         self.assertTrue(climb["applicable"])
         self.assertEqual(climb["balanced_accuracy_training"], 1.0)
         self.assertEqual(climb["balanced_accuracy_validation"], 1.0)
+
+
+def decision_corpus() -> list[Pair]:
+    """100 pares sintéticos: S con Δ de 1 s; N con Δ de 30 s; 10 N parecen S a la regla."""
+    corpus = []
+    for i in range(1, 51):
+        corpus.append(Pair(i, f"T{i} (3:00)", f"- Remaster (3:01)", "S"))
+    for i in range(51, 101):
+        right = "(3:01)" if i > 90 else "(3:30)"
+        corpus.append(Pair(i, f"T{i} (3:00)", f"- Take {right}", "N"))
+    return corpus
+
+
+def decision_result(corpus: list[Pair], score_for, out: Path, strata=None, development=None):
+    rows = []
+    for pair in corpus:
+        for question_id, bias in (("direct_v1", 0.0), ("master_v2", 1.0)):
+            value = score_for(pair, bias)
+            rows.append({"pair_id": pair.pair_id, "label": pair.label, "question_id": question_id,
+                         "p_same": value, "p_same_effective": value, "confidence": 0.9,
+                         "needs_review": False})
+    cfg = config(corpus, out)
+    cfg.strata = strata or {}
+    cfg.development_stratum = development
+    return bench.RunResult(rows=rows, pairs=corpus, config=cfg, run_id="d", started_utc="2026-12-11T00:00:00+00:00")
+
+
+class AdoptionDecisionTest(unittest.TestCase):
+    def test_parse_strata(self):
+        self.assertEqual(bench.parse_strata("A=1-24, B=25-54"), {"A": (1, 24), "B": (25, 54)})
+        self.assertEqual(bench.parse_strata(""), {})
+
+    def test_paired_diff_interval_is_seeded_and_signed(self):
+        labels = [1, 1, 1, 0, 0, 0] * 5
+        good = [0.9, 0.8, 0.7, 0.2, 0.1, 0.3] * 5
+        flat = [0.5] * 30
+        first = stats.bootstrap_auc_diff_ci(good, flat, labels, resamples=100, seed=7)
+        self.assertEqual(first, stats.bootstrap_auc_diff_ci(good, flat, labels, resamples=100, seed=7))
+        self.assertGreater(first[0], 0)
+        self.assertIsNone(stats.bootstrap_auc_diff_ci([0.1], [0.2, 0.3], [1]))
+
+    def test_perfect_candidate_is_adopted_and_beats_rule(self):
+        corpus = decision_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: 0.95 if p.label == "S" else 0.05, Path(tmp),
+                                     strata={"A": (1, 10)}, development="A")
+            decision = bench.adoption_decision(result)
+            report = bench.build_report(result)
+        self.assertTrue(decision["gate"]["eligible"])
+        self.assertEqual(decision["candidate"], "direct_v1")
+        self.assertEqual(decision["validation"]["auc"], 1.0)
+        self.assertLess(decision["validation"]["rule_auc"], 1.0)
+        self.assertTrue(all(decision["checks"].values()))
+        self.assertTrue(decision["adopt"])
+        self.assertEqual(decision["sensitivity"]["excluded"], "A")
+        self.assertIn("ADOPTAR (solo sombra)", report)
+        self.assertIn("candidata (mayor AUC en entrenamiento): direct_v1", report)
+
+    def test_candidate_is_picked_on_training_not_validation(self):
+        corpus = decision_corpus()
+        split = bench.split_ids(corpus)
+        validation = set(split["validation"])
+
+        def score(pair, bias):
+            if bias:  # master_v2: perfecta en entrenamiento y mala en validación
+                good = pair.label == "S"
+                if pair.pair_id in validation:
+                    good = not good
+                return 0.95 if good else 0.05
+            return 0.95 if pair.label == "S" else 0.05 if pair.pair_id % 2 else 0.97
+        with tempfile.TemporaryDirectory() as tmp:
+            decision = bench.adoption_decision(decision_result(corpus, score, Path(tmp)))
+        self.assertEqual(decision["candidate"], "master_v2")
+        self.assertEqual(decision["validation"]["auc"], 0.0)
+        self.assertFalse(decision["adopt"])
+        self.assertFalse(decision["checks"]["auc_ge_0.80"])
+
+    def test_candidate_that_only_ties_the_rule_is_not_adopted(self):
+        corpus = decision_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: bench.rule_score(p), Path(tmp))
+            decision = bench.adoption_decision(result)
+        self.assertFalse(decision["checks"]["beats_rule_v2"])
+        self.assertFalse(decision["adopt"])
+
+    def test_small_corpus_never_adopts(self):
+        corpus = labeled_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: 0.95 if p.label == "S" else 0.05, Path(tmp))
+            decision = bench.adoption_decision(result)
+        self.assertFalse(decision["gate"]["eligible"])
+        self.assertFalse(decision["adopt"])
+        self.assertIn("NO se adopta", bench.build_report(result))
+
+    def test_abstentions_stay_neutral_and_rule_abstains_without_durations(self):
+        no_durations = Pair(1, "Artista A", "Artista B", "S")
+        self.assertEqual(bench.rule_score(no_durations), 0.5)
+        self.assertEqual(bench.rule_score(Pair(2, "T (3:00)", "- Mono (3:00)", "N")), 0.0)
+        self.assertEqual(bench.rule_score(Pair(3, "T (3:00)", "- Remaster (3:04)", "S")), 1.0)
+
+
+class LoopbackServerTest(unittest.TestCase):
+    """El cliente real contra un servidor falso en loopback: sin red externa ni clave real."""
+
+    def serve(self, handler_for):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append({"auth": self.headers.get("Authorization"), "body": body})
+                status, payload = handler_for(body)
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join()))
+        return f"http://127.0.0.1:{server.server_address[1]}/v1/systemone", seen
+
+    def run_bench(self, url: str, corpus: list[Pair]):
+        env = {"OPENCODE_API_KEY": "loopback-test-key", "no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # urllib deja el HTTPError del 500 sin cerrar
+            decide = bench.real_client()
+            import jev_systemone
+            with mock.patch.object(jev_systemone, "URL", url):
+                result = bench.run(config(corpus, Path(tmp)), decide, corpus, run_id="loopback")
+            return result, bench.write_outputs(result)["scores"].read_text()
+
+    def test_real_client_round_trip_records_resolved_model_and_hash(self):
+        def answer(body):
+            questions = body["questions"]
+            return 200, {"model": "jev-1.13-free", "usage": {"cost": 0, "opencode": {"billing_source": "free"}},
+                         "answers": {qid: {"type": "noul", "noul": 0.9, "confidence": 0.9}
+                                     if question["type"] == "noul" else
+                                     {"type": "choice", "choice": next(iter(question["criteria"])),
+                                      "confidence": 0.9}
+                                     if question["type"] == "choice" else
+                                     {"type": "score", "score": 4, "confidence": 0.9}
+                                     for qid, question in questions.items()}}
+
+        url, seen = self.serve(answer)
+        corpus = labeled_corpus()[:3]
+        result, scores = self.run_bench(url, corpus)
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(call["auth"] == "Bearer loopback-test-key" for call in seen))
+        self.assertTrue(all(call["body"]["model"] == "jev-1.13-free" for call in seen))
+        self.assertEqual(len(result.rows), 3 * len(SPEC_BY_ID))
+        self.assertTrue(all(row["model_resolved"] == "jev-1.13-free" and not row["simulated"] for row in result.rows))
+        self.assertTrue(all(row["question_hash"] and row["billing"] == "free" for row in result.rows))
+        self.assertFalse(any(row["needs_review"] for row in result.rows))
+        self.assertNotIn("loopback-test-key", scores)
+
+    def test_http_failure_is_needs_review_without_retry(self):
+        url, seen = self.serve(lambda body: (500, {"error": "boom"}))
+        corpus = labeled_corpus()[:2]
+        result, scores = self.run_bench(url, corpus)
+        self.assertEqual(len(seen), 2)  # una sola llamada por par: sin reintento
+        self.assertTrue(all(row["needs_review"] and row["p_same_effective"] == 0.5 for row in result.rows))
+        self.assertTrue(all("HTTP 500" in row["error"] for row in result.rows))
+        self.assertNotIn("loopback-test-key", scores)
 
 
 if __name__ == "__main__":

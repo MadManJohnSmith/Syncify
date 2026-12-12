@@ -72,6 +72,28 @@ def bootstrap_auc_ci(scores, labels, resamples: int = 2000, seed: int = 539, lev
     return percentile(values, tail), percentile(values, 1 - tail)
 
 
+def bootstrap_auc_diff_ci(scores_a, scores_b, labels, resamples: int = 2000, seed: int = 539,
+                          level: float = 0.95):
+    """IC percentil de AUC(a) - AUC(b) con remuestreo pareado de pares (semilla fija)."""
+    n = len(labels)
+    if n == 0 or len(scores_a) != n or len(scores_b) != n or len(set(labels)) < 2:
+        return None
+    rng = random.Random(seed)
+    values = []
+    for _ in range(resamples):
+        indices = [rng.randrange(n) for _ in range(n)]
+        sample_labels = [labels[i] for i in indices]
+        a = auc([scores_a[i] for i in indices], sample_labels)
+        b = auc([scores_b[i] for i in indices], sample_labels)
+        if a is not None and b is not None:
+            values.append(a - b)
+    if not values:
+        return None
+    values.sort()
+    tail = (1 - level) / 2
+    return percentile(values, tail), percentile(values, 1 - tail)
+
+
 def accuracy(scores, labels, threshold: float = 0.5) -> float | None:
     scores, labels = _check(scores, labels)
     if not scores:
