@@ -99,6 +99,48 @@ pub struct DeliveredItemEvidence {
     pub release_kind: ReleaseKind,
 }
 
+/// #860: el ítem que el refinamiento de compilaciones (#830) eligió como
+/// lanzamiento original, tal como lo entregó el proveedor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChosenOriginal {
+    pub title: String,
+    pub album: String,
+    pub track_number: Option<i64>,
+    pub isrc: Option<String>,
+}
+
+/// #860: lo que se espera de una entrega cuya fuente es el lanzamiento original
+/// de una pista de compilación. Álbum, número de pista e ISRC se comprueban
+/// contra el ítem elegido, no contra la fila de la compilación (que difiere en
+/// los tres por construcción).
+///
+/// La identidad de la grabación frente al catálogo se acepta con ISRC igual o
+/// con la regla determinista: mismo título sin calificativo de otra toma («Live»,
+/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…) y la duración física a ±2 s
+/// del catálogo, que comprueba el propio gate. Sin ninguna de las dos se
+/// devuelve el esperado intacto y la entrega falla como siempre.
+pub fn expected_for_original_release(
+    expected: &ExpectedDelivery,
+    chosen: &ChosenOriginal,
+) -> ExpectedDelivery {
+    let catalog_isrc = expected.isrc.as_deref().and_then(normalized_isrc);
+    let chosen_isrc = chosen.isrc.as_deref().and_then(normalized_isrc);
+    let same_isrc = matches!((&catalog_isrc, &chosen_isrc), (Some(a), Some(b)) if a == b);
+    let same_take =
+        crate::download::identity::same_release_title(chosen.title.trim(), expected.title.trim());
+    let album = chosen.album.trim();
+    if album.is_empty() || !(same_isrc || same_take) {
+        return expected.clone();
+    }
+    ExpectedDelivery {
+        album: Some(album.to_string()),
+        track_number: chosen.track_number.filter(|number| *number > 0),
+        disc_number: None,
+        isrc: chosen_isrc,
+        ..expected.clone()
+    }
+}
+
 /// Evidencia de una sola verificación de entrega. El worker reutiliza la
 /// instantánea física para calidad estricta y persistencia sin releer el FLAC.
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +481,25 @@ fn verify_tags(
                     "[Delivery gate] same ISRC: the file title lacks the version suffix the catalog keeps; accepted"
                 );
                 title_mismatch = None;
+            } else {
+                // #861: con el mismo ISRC, la diferencia puede explicarla el
+                // álbum de un lado, la escritura bilingüe o la numeración de
+                // parte.
+                let delivered_albums = [delivered.album.as_deref(), item_album_tag(item)];
+                let catalog_albums = [expected.album.as_deref()];
+                if title_difference_explained(
+                    file_title,
+                    expected.title.trim(),
+                    &delivered_albums,
+                    &catalog_albums,
+                ) {
+                    tracing::info!(
+                        file_title,
+                        catalog_title = expected.title.as_str(),
+                        "[Delivery gate] same ISRC: the title difference is explained by the album, the script or the part numbering; accepted"
+                    );
+                    title_mismatch = None;
+                }
             }
         }
     }
@@ -522,8 +583,22 @@ fn verify_tags(
     if let Some(mismatch) = album_mismatch {
         failures.push(mismatch);
     }
+    // #861: el mismo ISRC, el título acreditado y el mismo álbum (salvo sufijo
+    // de versión) son la misma grabación en otra edición del álbum: el orden
+    // de pistas puede diferir sin que sea otra entrega.
+    let file_album = delivered
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|album| !album.is_empty());
+    let same_album_same_recording = isrc_matches
+        && title_ok
+        && match (file_album, catalog_album) {
+            (Some(file), Some(catalog)) => same_album(file, catalog),
+            _ => false,
+        };
     if let Some(expected_track) = expected.track_number {
-        if delivered.track_number != Some(expected_track) {
+        if delivered.track_number != Some(expected_track) && !same_album_same_recording {
             failures.push(format!(
                 "track number mismatch: file {:?} vs catalog {}",
                 delivered.track_number, expected_track
@@ -956,14 +1031,25 @@ fn title_key(value: &str) -> String {
 /// grabación y contradice un ISRC de estudio, así que sigue yendo a revisión
 /// manual (#627/ED-04).
 fn title_lacks_version_suffix(delivered: &str, catalog: &str) -> bool {
-    let delivered = fold_key(&strip_edition_qualifiers(delivered));
-    let catalog = fold_key(&strip_edition_qualifiers(catalog));
-    if delivered.is_empty() {
-        return false;
-    }
-    let Some(rest) = catalog.strip_prefix(delivered.as_str()) else {
+    let Some(version) = version_suffix(catalog, delivered) else {
         return false;
     };
+    !version
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "live")
+}
+
+/// El texto de versión (plegado) que `longer` añade a `shorter`: `shorter` es
+/// un prefijo de palabra de `longer` y el resto abre tras « - » o dentro de
+/// «(» / «[». `None` si no es ese caso. Lo comparten el aval del ISRC (#796) y
+/// la explicación por álbum (#861).
+fn version_suffix(longer: &str, shorter: &str) -> Option<String> {
+    let shorter = fold_key(&strip_edition_qualifiers(shorter));
+    let longer = fold_key(&strip_edition_qualifiers(longer));
+    if shorter.is_empty() {
+        return None;
+    }
+    let rest = longer.strip_prefix(shorter.as_str())?;
     let version = rest.trim_start();
     let detached =
         rest.starts_with(char::is_whitespace) || rest.starts_with('(') || rest.starts_with('[');
@@ -973,11 +1059,107 @@ fn title_lacks_version_suffix(delivered: &str, catalog: &str) -> bool {
             .iter()
             .any(|separator| version.starts_with(separator));
     if !detached || !opens_version || !version.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    Some(version.to_string())
+}
+
+/// Álbum del ítem entregado, si lo trae.
+fn item_album_tag(item: Option<&DeliveredItemEvidence>) -> Option<&str> {
+    item.and_then(|item| item.album.as_deref())
+}
+
+/// #861: con el ISRC acreditado, ¿se explica la diferencia de título sin
+/// contradecir la grabación? Tres vías, todas simétricas entre fichero y
+/// catálogo:
+/// - el sufijo de versión de un lado nombra el álbum del OTRO lado («Canción -
+///   Live At X/1991» frente a «Canción» en el álbum «Live At X»); el álbum del
+///   propio lado no vale, porque «Canción (Live)» en «Álbum (Live)» frente a
+///   la de estudio sigue siendo otra grabación;
+/// - un lado trae además palabras de otra escritura (hangul + latino frente a
+///   latino);
+/// - solo cambia la numeración de parte («Pt 1», «Part 1»).
+fn title_difference_explained(
+    file_title: &str,
+    catalog_title: &str,
+    delivered_albums: &[Option<&str>],
+    catalog_albums: &[Option<&str>],
+) -> bool {
+    if let Some(suffix) = version_suffix(catalog_title, file_title) {
+        if suffix_named_by_albums(&suffix, delivered_albums) {
+            return true;
+        }
+    }
+    if let Some(suffix) = version_suffix(file_title, catalog_title) {
+        if suffix_named_by_albums(&suffix, catalog_albums) {
+            return true;
+        }
+    }
+    let file_latin = latin_script_key(file_title);
+    let catalog_latin = latin_script_key(catalog_title);
+    if !file_latin.is_empty()
+        && file_latin == catalog_latin
+        && (file_latin != title_key(file_title) || catalog_latin != title_key(catalog_title))
+    {
+        return true;
+    }
+    let file_base = without_part_number(&file_latin);
+    let catalog_base = without_part_number(&catalog_latin);
+    !file_base.is_empty() && file_base == catalog_base
+}
+
+fn is_non_latin_letter(c: char) -> bool {
+    // Latin, Latin-1, Latin Extended A/B y Latin Extended Additional.
+    c.is_alphabetic() && c as u32 > 0x024F && !(0x1E00..=0x1EFF).contains(&(c as u32))
+}
+
+/// Clave de título sin las palabras de otra escritura (hangul, cirílico…).
+fn latin_script_key(value: &str) -> String {
+    let key = title_key(value);
+    key.split_whitespace()
+        .filter(|word| !word.chars().any(is_non_latin_letter))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Quita una numeración de parte final («pt 1», «pt. 2», «part iii») de una
+/// clave de título.
+fn without_part_number(key: &str) -> String {
+    let words: Vec<&str> = key.split_whitespace().collect();
+    if let [head @ .., marker, number] = words.as_slice() {
+        const ROMAN: &[&str] = &["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+        let is_number = number.chars().all(|c| c.is_ascii_digit()) || ROMAN.contains(number);
+        if is_number && matches!(*marker, "pt" | "pt." | "part") {
+            return head.join(" ");
+        }
+    }
+    words.join(" ")
+}
+
+/// ¿Las palabras del sufijo (sin años) son una secuencia contigua del título de
+/// alguno de los álbumes? Un sufijo sin palabras propias, o ausente de los
+/// álbumes, no está explicado.
+fn suffix_named_by_albums(suffix: &str, albums: &[Option<&str>]) -> bool {
+    let tokens = |value: &str| -> Vec<String> {
+        fold_key(value)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let suffix_tokens: Vec<String> = tokens(suffix)
+        .into_iter()
+        .filter(|word| !is_year_token(word))
+        .collect();
+    if suffix_tokens.is_empty() {
         return false;
     }
-    !version
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == "live")
+    albums.iter().flatten().any(|album| {
+        let album_tokens = tokens(album);
+        album_tokens
+            .windows(suffix_tokens.len())
+            .any(|window| window == suffix_tokens.as_slice())
+    })
 }
 
 /// Un nombre de artista comparable: plegado y sin puntuación final («Albert
@@ -2716,5 +2898,347 @@ mod tests {
                 .any(|f| f.contains("duration out of tolerance")),
             "{failures:?}"
         );
+    }
+
+    // ---- #861: mismo ISRC, título o pista que el álbum explica ----
+
+    const ALBUM_CASE_ISRC: &str = "GBAYE0000861";
+
+    /// Gate con el mismo ISRC en catálogo, ítem y fichero, y álbumes y números
+    /// de pista a elección. El ítem entregado lleva el álbum del fichero.
+    fn gate_with_albums(
+        file_title: &str,
+        file_album: &str,
+        catalog_title: &str,
+        catalog_album: &str,
+        tracks: (Option<&str>, Option<i64>),
+    ) -> Result<VerifiedDelivery, DeliveryFailure> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_for_edition_case(
+            &path,
+            file_title,
+            "Verified Artist",
+            file_album,
+            ALBUM_CASE_ISRC,
+            200,
+        );
+        if let Some(file_track) = tracks.0 {
+            let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+            tag.vorbis_comments_mut()
+                .set("TRACKNUMBER", vec![file_track]);
+            tag.write_to_path(&path).unwrap();
+        }
+        let expected = ExpectedDelivery {
+            track_number: tracks.1,
+            ..edition_catalog(
+                catalog_title,
+                "Verified Artist",
+                catalog_album,
+                ALBUM_CASE_ISRC,
+            )
+        };
+        let item = edition_item(file_album, ALBUM_CASE_ISRC, ReleaseKind::Album);
+        verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None)
+    }
+
+    fn assert_title_review(outcome: Result<VerifiedDelivery, DeliveryFailure>, case: &str) {
+        match outcome {
+            Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                evidence
+                    .iter()
+                    .any(|e| e.contains("same recording ISRC") && e.contains("title")),
+                "{case}: {evidence:?}"
+            ),
+            other => panic!("{case}: debe ir a revisión por título: {other:?}"),
+        }
+    }
+
+    /// #861: el sufijo del catálogo nombra el álbum que el fichero ya lleva.
+    #[test]
+    fn same_isrc_accepts_a_catalog_suffix_that_names_the_delivered_album() {
+        assert_accepted(
+            gate_with_albums(
+                "Invented Song",
+                "Live At The Venue",
+                "Invented Song - Live At The Venue/1991",
+                "Invented Song",
+                (None, None),
+            ),
+            "sufijo con álbum y año",
+        );
+        assert_accepted(
+            gate_with_albums(
+                "Invented Song",
+                "Live At The Venue",
+                "Invented Song (Live At The Venue)",
+                "Invented Song",
+                (None, None),
+            ),
+            "sufijo entre paréntesis",
+        );
+    }
+
+    /// #861: lo mismo a la inversa: el fichero lleva el sufijo y lo explica el
+    /// álbum del catálogo.
+    #[test]
+    fn same_isrc_accepts_a_file_suffix_that_names_the_catalog_album() {
+        assert_accepted(
+            gate_with_albums(
+                "Invented Song - Live At The Venue",
+                "Some Compilation",
+                "Invented Song",
+                "Live At The Venue",
+                (None, None),
+            ),
+            "sufijo del fichero explicado por el álbum del catálogo",
+        );
+    }
+
+    /// #861: una variante que el álbum del otro lado no explica sigue en
+    /// revisión, incluida la de estudio entregada desde un álbum «(Live)».
+    #[test]
+    fn same_isrc_keeps_review_when_the_other_albums_do_not_explain_the_variant() {
+        // Bonus en directo de una edición deluxe: el álbum entregado es de
+        // estudio y no nombra el concierto.
+        assert_title_review(
+            gate_with_albums(
+                "Invented Song",
+                "Studio Album (Deluxe Edition)",
+                "Invented Song - Broadcast Session: Live at Somewhere",
+                "Invented Song",
+                (None, None),
+            ),
+            "bonus en directo sin álbum que lo explique",
+        );
+        // La variante «(Live)» del fichero la explica su propio álbum, no el
+        // del catálogo (un sencillo de estudio).
+        assert_title_review(
+            gate_with_albums(
+                "Invented Song (Live)",
+                "Studio Album (Live)",
+                "Invented Song",
+                "Invented Song",
+                (None, None),
+            ),
+            "estudio entregado desde un álbum en directo",
+        );
+        // Un álbum que no nombra la variante no la explica.
+        assert_title_review(
+            gate_with_albums(
+                "Invented Song",
+                "Another Album",
+                "Invented Song - Live At The Venue/1991",
+                "Invented Song",
+                (None, None),
+            ),
+            "álbum entregado distinto del sufijo",
+        );
+    }
+
+    /// #861: título bilingüe frente al latino solo, y numeración de parte.
+    #[test]
+    fn same_isrc_accepts_bilingual_titles_and_part_numbering() {
+        let cases = [
+            ("한글 Invented", "Invented"),
+            ("Invented", "한글 Invented"),
+            ("Invented (한글)", "Invented"),
+            ("Invented Song Pt 1", "Invented Song"),
+            ("Invented Song", "Invented Song Pt. 1"),
+            ("Invented Song Part 1", "Invented Song Pt 1"),
+            ("INVENTED SONG", "Invented Song Part II"),
+        ];
+        for (file_title, catalog_title) in cases {
+            assert_accepted(
+                gate_with_matching_isrc(
+                    file_title,
+                    "Verified Artist",
+                    catalog_title,
+                    "Verified Artist",
+                ),
+                &format!("'{file_title}' vs '{catalog_title}'"),
+            );
+        }
+        // Un título solo en otra escritura, o un número que es todo el título,
+        // no se reduce a nada que comparar.
+        for (file_title, catalog_title) in [("한글", "Invented"), ("Part 1", "Part 2 Song")] {
+            assert_title_review(
+                gate_with_matching_isrc(
+                    file_title,
+                    "Verified Artist",
+                    catalog_title,
+                    "Verified Artist",
+                ),
+                &format!("'{file_title}' vs '{catalog_title}'"),
+            );
+        }
+    }
+
+    /// #861: sin ISRC acreditado, ninguna de estas concesiones se aplica.
+    #[test]
+    fn title_explained_by_the_album_needs_the_isrc() {
+        let failures = rejected_failures(gate_without_isrc(
+            "Invented Song",
+            "Verified Artist",
+            "Invented Song Pt 1",
+            "Verified Artist",
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("tag 'title' mismatch")),
+            "{failures:?}"
+        );
+    }
+
+    /// #861: solo cambia el número de pista, con el mismo ISRC y el mismo
+    /// álbum: se acepta. Sin ISRC acreditado sigue siendo un fallo (lo cubre
+    /// `tag_mismatch_and_format_tolerances`).
+    #[test]
+    fn same_isrc_and_album_accepts_a_different_track_number() {
+        assert_accepted(
+            gate_with_albums(
+                "Invented Song",
+                "Invented Album",
+                "Invented Song",
+                "Invented Album",
+                (Some("9"), Some(3)),
+            ),
+            "mismo álbum, otra pista",
+        );
+        assert_accepted(
+            gate_with_albums(
+                "Invented Song",
+                "invented album",
+                "Invented Song",
+                "Invented Album",
+                (Some("14"), Some(3)),
+            ),
+            "mismo álbum con otras mayúsculas, otra pista",
+        );
+    }
+
+    fn write_original_case(path: &Path, title: &str, album: &str, isrc: &str, track: &str) {
+        write_flac_for_edition_case(path, title, "Arc", album, isrc, 200);
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.vorbis_comments_mut().set("TRACKNUMBER", vec![track]);
+        tag.write_to_path(path).unwrap();
+    }
+
+    /// Fila de la compilación del catálogo: álbum, pista e ISRC propios.
+    fn va_compilation_catalog() -> ExpectedDelivery {
+        ExpectedDelivery {
+            track_number: Some(13),
+            ..edition_catalog("Backslide", "Arc", "Various Soundtrack", "USAT22400013")
+        }
+    }
+
+    fn chosen_original(title: &str, isrc: &str) -> ChosenOriginal {
+        ChosenOriginal {
+            title: title.to_string(),
+            album: "Original LP".to_string(),
+            track_number: Some(6),
+            isrc: Some(isrc.to_string()),
+        }
+    }
+
+    /// #860: la pista de una compilación se bajó del álbum original (otro ISRC,
+    /// otro álbum, otra posición). Contra la fila de la compilación se
+    /// rechazaba siempre; contra el ítem elegido pasa.
+    #[test]
+    fn a_refined_original_is_verified_against_the_chosen_item() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("original.flac");
+        write_original_case(&path, "Backslide", "Original LP", "USAT22400006", "6");
+        let item = edition_item("Original LP", "USAT22400006", ReleaseKind::Album);
+
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path,
+            &va_compilation_catalog(),
+            Some(&item),
+            false,
+            0.0,
+            None,
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("isrc mismatch")),
+            "sin refinar, el original es un ISRC distinto: {failures:?}"
+        );
+
+        let expected = expected_for_original_release(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        let outcome = verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None);
+        assert!(
+            outcome.is_ok(),
+            "el original elegido debe pasar: {outcome:?}"
+        );
+    }
+
+    /// #860: contra el ítem elegido sigue habiendo gate: un fichero con otro
+    /// álbum, otra posición o otro ISRC que el ítem se rechaza.
+    #[test]
+    fn a_refined_original_still_fails_when_the_file_is_not_the_chosen_item() {
+        let expected = expected_for_original_release(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        for (album, isrc, track, field) in [
+            ("Various Soundtrack", "USAT22400006", "6", "album"),
+            // Con ISRC y álbum iguales, el número de pista solo no rechaza (#861).
+            ("Original LP", "USAT22400099", "6", "isrc"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("wrong.flac");
+            write_original_case(&path, "Backslide", album, isrc, track);
+            let failures = rejected_failures(verify_delivery_snapshot(
+                &path,
+                &expected,
+                Some(&edition_item(
+                    "Original LP",
+                    "USAT22400006",
+                    ReleaseKind::Album,
+                )),
+                false,
+                0.0,
+                None,
+            ));
+            assert!(
+                failures.iter().any(|f| f.contains(field)),
+                "{field}: {failures:?}"
+            );
+        }
+    }
+
+    /// #860: la regla determinista no admite otra toma con ISRC distinto.
+    #[test]
+    fn a_refined_original_with_a_variant_title_keeps_the_catalog_expectation() {
+        for title in [
+            "Backslide - Live",
+            "Backslide (Acoustic)",
+            "Backslide - Remix",
+            "Backslide (Mono)",
+            "Backslide - Radio Edit",
+            "Backslide (Demo)",
+            "Backslide (Instrumental)",
+        ] {
+            let catalog = va_compilation_catalog();
+            assert_eq!(
+                expected_for_original_release(&catalog, &chosen_original(title, "USAT22400006")),
+                catalog,
+                "{title}"
+            );
+        }
+        // Con ISRC igual la identidad ya está probada; la remasterización es
+        // neutra para el título.
+        let same_isrc = expected_for_original_release(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide - Live", "usat-22-400013"),
+        );
+        assert_eq!(same_isrc.album.as_deref(), Some("Original LP"));
+        let remaster = expected_for_original_release(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide (2011 Remaster)", "USAT22400006"),
+        );
+        assert_eq!(remaster.track_number, Some(6));
     }
 }

@@ -296,7 +296,10 @@ impl TidalOrchestratorExt for TidalDownloader {
                 artist: res.artist,
                 album: res.album,
                 release_date: request.release_date.clone(),
-                track_number: request.track_number,
+                // #860: la pista del ítem entregado (la que lleva el fichero), no
+                // la de la petición; la verificación de un original refinado la
+                // compara con la etiqueta.
+                track_number: res.item_track_number.unwrap_or(request.track_number),
                 disc_number: request.disc_number,
                 // `isrc` etiqueta el fichero; el gate solo toma como evidencia
                 // lo que la API dijo del ítem (#627, #664).

@@ -17,42 +17,52 @@ describe('useMigration Composable (TASK-57)', () => {
     });
 
     it('manually calling cleanup() triggers unlisten and prevents double unlistening', async () => {
-        const unlistenMock = vi.fn();
-        vi.spyOn(tauriEvent, 'listen').mockResolvedValue(unlistenMock);
+        // #863: setupProgressListener registers the transfer and the preview
+        // listeners; each one is released exactly once.
+        const unlistenByEvent = new Map<string, ReturnType<typeof vi.fn>>();
+        vi.spyOn(tauriEvent, 'listen').mockImplementation(async (name) => {
+            const fn = vi.fn();
+            unlistenByEvent.set(String(name), fn);
+            return fn;
+        });
 
         const migration = useMigration();
         await migration.setupProgressListener();
 
-        expect(unlistenMock).not.toHaveBeenCalled();
+        expect(unlistenByEvent.size).toBe(2);
+        for (const fn of unlistenByEvent.values()) expect(fn).not.toHaveBeenCalled();
 
         // Manual cleanup
         migration.cleanup();
-        expect(unlistenMock).toHaveBeenCalledTimes(1);
+        for (const fn of unlistenByEvent.values()) expect(fn).toHaveBeenCalledTimes(1);
 
         // Calling cleanup a second time does not re-invoke unlisten
         migration.cleanup();
-        expect(unlistenMock).toHaveBeenCalledTimes(1);
+        for (const fn of unlistenByEvent.values()) expect(fn).toHaveBeenCalledTimes(1);
     });
 
     it('cleans up previous listener when setupProgressListener is called consecutively', async () => {
-        const firstUnlisten = vi.fn();
-        const secondUnlisten = vi.fn();
-
-        vi.spyOn(tauriEvent, 'listen')
-            .mockResolvedValueOnce(firstUnlisten)
-            .mockResolvedValueOnce(secondUnlisten);
+        const registered: Array<ReturnType<typeof vi.fn>> = [];
+        vi.spyOn(tauriEvent, 'listen').mockImplementation(async () => {
+            const fn = vi.fn();
+            registered.push(fn);
+            return fn;
+        });
 
         const migration = useMigration();
         await migration.setupProgressListener();
-        expect(firstUnlisten).not.toHaveBeenCalled();
+        const first = registered.slice();
+        expect(first).toHaveLength(2);
+        for (const fn of first) expect(fn).not.toHaveBeenCalled();
 
-        // Second call should cleanup first listener
+        // Second call should cleanup the first pair of listeners
         await migration.setupProgressListener();
-        expect(firstUnlisten).toHaveBeenCalledTimes(1);
-        expect(secondUnlisten).not.toHaveBeenCalled();
+        const second = registered.slice(2);
+        for (const fn of first) expect(fn).toHaveBeenCalledTimes(1);
+        for (const fn of second) expect(fn).not.toHaveBeenCalled();
 
         migration.cleanup();
-        expect(secondUnlisten).toHaveBeenCalledTimes(1);
+        for (const fn of second) expect(fn).toHaveBeenCalledTimes(1);
     });
 
     it('updates progress state and triggers history reload on completed status', async () => {

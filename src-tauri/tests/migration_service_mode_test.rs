@@ -163,6 +163,7 @@ async fn test_preview_migration_refuses_without_destination_account_instead_of_e
     // No qobuz account exists: there is no real match count, so the preview
     // must refuse — the old implementation returned `total * 0.85`.
     let result = preview_migration(
+        app.handle().clone(),
         app.state::<AppState>(),
         "spotify".to_string(),
         "qobuz".to_string(),
@@ -215,6 +216,7 @@ async fn test_preview_migration_reports_real_totals_from_the_source_library() {
     .unwrap();
 
     let preview = preview_migration(
+        app.handle().clone(),
         app.state::<AppState>(),
         "spotify".to_string(),
         "qobuz".to_string(),
@@ -562,6 +564,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         (Some(a), Some(a)),
     ] {
         let preview = preview_migration(
+            app.handle().clone(),
             app.state::<AppState>(),
             "qobuz".into(),
             "qobuz".into(),
@@ -579,6 +582,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         );
     }
     let case_variant = preview_migration(
+        app.handle().clone(),
         app.state::<AppState>(),
         "QOBUZ".into(),
         "qobuz".into(),
@@ -592,6 +596,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         .unwrap_err()
         .contains("explicitly selected, different accounts"));
     let valid_preview = preview_migration(
+        app.handle().clone(),
         app.state::<AppState>(),
         "qobuz".into(),
         "qobuz".into(),

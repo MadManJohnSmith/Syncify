@@ -1882,6 +1882,9 @@ pub(crate) struct CatalogSource {
     pub release_kind: crate::download::resolver::ReleaseKind,
     /// Catalogue duration of the item, for the ±2 s text rule of #830.
     pub duration_ms: i64,
+    /// Title of the item and of its release as the catalogue spells them (#860).
+    pub title: String,
+    pub release_title: Option<String>,
 }
 
 /// How a catalogue is searched: the exact identifier first, then the text.
@@ -2120,6 +2123,8 @@ async fn search_tidal_catalog(
                 borrowed: false,
                 release_kind: editions[i].release_kind,
                 duration_ms: hit.duration_ms,
+                title: editions[i].identity.title.clone(),
+                release_title: editions[i].identity.album.clone(),
             }
         })
         .collect())
@@ -2195,6 +2200,8 @@ async fn search_qobuz_catalog(
                     borrowed: false,
                     release_kind: editions[i].release_kind,
                     duration_ms: hit.duration_ms,
+                    title: editions[i].identity.title.clone(),
+                    release_title: editions[i].identity.album.clone(),
                 }
             })
             .collect(),
@@ -2300,7 +2307,7 @@ pub(crate) async fn resolve_original_release_source(
     current_item: Option<&str>,
 ) -> Option<CatalogSource> {
     use crate::download::edition_gate::{
-        order_original_releases, original_release_rank, CatalogProof,
+        order_original_releases, original_candidate_kind, original_release_rank, CatalogProof,
     };
     let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
     let text_searchable = !expected.title.trim().is_empty()
@@ -2341,18 +2348,30 @@ pub(crate) async fn resolve_original_release_source(
             CatalogQuery::Isrc(_) => CatalogProof::Isrc,
             CatalogQuery::Metadata => CatalogProof::Text,
         };
+        // #860: el tipo que declara el proveedor no basta: un best-of llega como
+        // `album`, y por texto la toma ha de ser la misma (sin «Remaster» ajeno).
+        let kinds: Vec<_> = hits
+            .iter()
+            .map(|hit| {
+                original_candidate_kind(
+                    hit.release_kind,
+                    hit.release_title.as_deref(),
+                    proof,
+                    &expected.title,
+                    &hit.title,
+                )
+            })
+            .collect();
         let copies: Vec<_> = hits
             .iter()
-            .map(|hit| (hit.release_kind, hit.duration_ms))
+            .zip(&kinds)
+            .map(|(hit, kind)| (*kind, hit.duration_ms))
             .collect();
         let mut order = order_original_releases(expected.duration_ms, proof, &copies);
-        let best_rank = order
-            .first()
-            .and_then(|&i| original_release_rank(hits[i].release_kind));
+        let best_rank = order.first().and_then(|&i| original_release_rank(kinds[i]));
         if let Some(position) = current_item.and_then(|current| {
             order.iter().position(|&i| {
-                hits[i].service_track_id == current
-                    && original_release_rank(hits[i].release_kind) == best_rank
+                hits[i].service_track_id == current && original_release_rank(kinds[i]) == best_rank
             })
         }) {
             // The item in use is already an original of the best kind.

@@ -152,6 +152,77 @@ pub fn original_release_rank(kind: ReleaseKind) -> Option<u8> {
     }
 }
 
+/// #860: ¿el título del lanzamiento es el de un recopilatorio del propio
+/// artista («The Best Of», «Greatest Hits», «Anthology»…)? Los proveedores lo
+/// declaran `album`, así que el tipo no basta para descartarlo como original.
+/// Se reconocen frases enteras de palabras, no subcadenas.
+pub fn looks_like_best_of(release_title: &str) -> bool {
+    const PHRASES: [&[&str]; 11] = [
+        &["best", "of"],
+        &["the", "best"],
+        &["very", "best"],
+        &["greatest", "hits"],
+        &["hits"],
+        &["anthology"],
+        &["collection"],
+        &["essentials"],
+        &["retrospective"],
+        &["compilation"],
+        &["singles", "collection"],
+    ];
+    let words: Vec<String> = release_title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    PHRASES.iter().any(|phrase| {
+        words.windows(phrase.len()).any(|window| {
+            window
+                .iter()
+                .zip(phrase.iter())
+                .all(|(word, wanted)| word == wanted)
+        })
+    })
+}
+
+/// #860: título reducido a sus palabras, conservando los calificativos
+/// («1999 Remaster», «Live»…): dos tomas distintas no comparten esta clave.
+fn title_words(title: &str) -> Vec<String> {
+    title
+        .to_lowercase()
+        .replace('&', " and ")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// #860: el tipo con el que una copia puede competir como lanzamiento original.
+///
+/// - Un lanzamiento con título de recopilatorio propio cuenta como
+///   `Compilation`, diga lo que diga el proveedor.
+/// - Por texto, la copia ha de llevar el mismo título que la pista, con sus
+///   calificativos: «Song» no es el original de «Song - 1999 Remaster» (otra
+///   masterización, otra grabación). Si no, `Unknown` (no es original).
+///
+/// Con ISRC la identidad ya está probada y solo cuenta el título del lanzamiento.
+pub fn original_candidate_kind(
+    kind: ReleaseKind,
+    release_title: Option<&str>,
+    proof: CatalogProof,
+    expected_title: &str,
+    copy_title: &str,
+) -> ReleaseKind {
+    if release_title.is_some_and(looks_like_best_of) {
+        return ReleaseKind::Compilation;
+    }
+    if proof == CatalogProof::Text && title_words(expected_title) != title_words(copy_title) {
+        return ReleaseKind::Unknown;
+    }
+    kind
+}
+
 /// #830: de las copias ya ordenadas por `rank_editions` (tipo de lanzamiento y
 /// duración de cada una), las que están en un lanzamiento del propio artista,
 /// el mejor primero (álbum > EP > sencillo; a igualdad manda el orden
@@ -316,6 +387,69 @@ mod tests {
         assert_eq!(
             order_original_releases(200_000, CatalogProof::Isrc, &copies),
             vec![0, 1]
+        );
+    }
+    /// #860: un recopilatorio del propio artista llega declarado `album`; el
+    /// título lo delata. Frases enteras: un título corriente no se descarta.
+    #[test]
+    fn best_of_titles_are_recognised_by_whole_words() {
+        for title in [
+            "THE BEST ~Singles 1990-2000~",
+            "Greatest Hits",
+            "The Very Best of Arc",
+            "Arc Anthology",
+            "Hits Collection Vol. 2",
+        ] {
+            assert!(looks_like_best_of(title), "{title}");
+        }
+        for title in ["Original LP", "Bestiary", "Whitsun", "Meet the Bands"] {
+            assert!(!looks_like_best_of(title), "{title}");
+        }
+    }
+
+    /// #860: un best-of declarado `album` no compite como original; por texto,
+    /// tampoco una toma con otros calificativos; con ISRC sí cuenta el tipo.
+    #[test]
+    fn original_candidates_drop_best_of_and_other_takes() {
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Album,
+                Some("THE BEST ~Arc~"),
+                CatalogProof::Isrc,
+                "Lavish",
+                "Lavish"
+            ),
+            ReleaseKind::Compilation
+        );
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Ep,
+                Some("Early EP"),
+                CatalogProof::Text,
+                "Lavish - 1999 Remaster",
+                "Lavish"
+            ),
+            ReleaseKind::Unknown
+        );
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Ep,
+                Some("Early EP"),
+                CatalogProof::Isrc,
+                "Lavish - 1999 Remaster",
+                "Lavish"
+            ),
+            ReleaseKind::Ep
+        );
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Album,
+                Some("Original LP"),
+                CatalogProof::Text,
+                "Lavish",
+                "Lavish"
+            ),
+            ReleaseKind::Album
         );
     }
 }

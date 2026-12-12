@@ -40,6 +40,10 @@ pub struct RefinedPlan {
     pub plan: DownloadPlan,
     pub service_name: String,
     pub service_track_id: String,
+    /// #860: la fuente es el lanzamiento original del artista (#830) y no la
+    /// fila de la compilación: la verificación de la entrega comprueba álbum,
+    /// pista e ISRC contra ese ítem, no contra la fila del catálogo.
+    pub original_release: bool,
 }
 
 /// ¿Es compilación el álbum que la biblioteca da a la pista? Marcado como tal, o
@@ -121,7 +125,7 @@ pub async fn refine_plan_source(
     let expected =
         IdentityCandidate::new(track.title.clone(), track.artist.clone(), track.duration_ms)
             .with_release(track.album.clone(), track.track_number);
-    let mut found: Option<(String, String)> = None;
+    let mut found: Option<(String, String, bool)> = None;
 
     // #830: el lanzamiento original va antes que la prioridad de proveedor.
     if library_album_is_compilation(db, track_id).await {
@@ -136,7 +140,7 @@ pub async fn refine_plan_source(
             )
             .await
             {
-                found = Some((hit.service_name, hit.service_track_id));
+                found = Some((hit.service_name, hit.service_track_id, true));
                 break;
             }
         }
@@ -157,13 +161,13 @@ pub async fn refine_plan_source(
             )
             .await
             {
-                found = Some((hit.service_name, hit.service_track_id));
+                found = Some((hit.service_name, hit.service_track_id, false));
                 break;
             }
         }
     }
 
-    let (service_name, service_track_id) = found?;
+    let (service_name, service_track_id, original_release) = found?;
     let mut intent = intent.clone();
     intent.locked_track_source_id =
         resolve_locked_track_source_id(db, track_id, Some(&service_name), Some(&service_track_id))
@@ -193,6 +197,7 @@ pub async fn refine_plan_source(
                 plan: refined,
                 service_name,
                 service_track_id,
+                original_release,
             })
         }
         Err(e) => {

@@ -118,35 +118,6 @@
         <section class="lg:col-span-5 flex flex-col justify-between max-w-2xl mx-auto w-full min-h-0 space-y-6">
           <!-- Artwork / Animated Cover Section (PL-04) -->
           <div class="flex flex-col items-center">
-            <!-- Cover View Switcher (Animated vs Static HD) -->
-            <div
-              v-if="hasAnimatedCover"
-              class="flex items-center gap-2 mb-3 bg-surface/80 p-1 rounded-full border border-line text-xs"
-            >
-              <button
-                @click="coverViewMode = 'animated'"
-                data-testid="toggle-cover-animated"
-                :class="[
-                  'px-3 py-1 rounded-full flex items-center gap-1 transition-colors',
-                  coverViewMode === 'animated' ? 'bg-accent text-white font-medium' : 'text-text-secondary hover:text-ink'
-                ]"
-              >
-                <span class="material-symbols-outlined text-xs">motion_photos_on</span>
-                <span>Animated</span>
-              </button>
-              <button
-                @click="coverViewMode = 'hd'"
-                data-testid="toggle-cover-hd"
-                :class="[
-                  'px-3 py-1 rounded-full flex items-center gap-1 transition-colors',
-                  coverViewMode === 'hd' ? 'bg-accent text-white font-medium' : 'text-text-secondary hover:text-ink'
-                ]"
-              >
-                <span class="material-symbols-outlined text-xs">image</span>
-                <span>Static HD</span>
-              </button>
-            </div>
-
             <!-- Cover Box -->
             <!-- UI-CORR-2: la carátula crece ~50% en cada breakpoint y queda
                  completamente libre: la etiqueta de calidad vive FUERA de este
@@ -202,10 +173,40 @@
 
             <!-- Audio Quality Badge: fuera de la carátula (nada la tapa) -->
             <div
-              v-if="qualityBadge"
+              v-if="qualityBadge || hasAnimatedCover"
+              data-testid="fullscreen-cover-meta-row"
               class="mt-3 flex flex-wrap items-center justify-center gap-2"
             >
+              <!-- Cover View Switcher (Animated vs Static HD): bajo la portada, nunca encima (#864) -->
+              <div
+                v-if="hasAnimatedCover"
+                class="flex items-center gap-1 bg-surface/80 p-0.5 rounded-full border border-line text-[11px]"
+              >
+                <button
+                  @click="coverViewMode = 'animated'"
+                  data-testid="toggle-cover-animated"
+                  :class="[
+                    'px-2.5 py-0.5 rounded-full flex items-center gap-1 transition-colors',
+                    coverViewMode === 'animated' ? 'bg-accent text-white font-medium' : 'text-text-secondary hover:text-ink'
+                  ]"
+                >
+                  <span class="material-symbols-outlined text-xs">motion_photos_on</span>
+                  <span>Animated</span>
+                </button>
+                <button
+                  @click="coverViewMode = 'hd'"
+                  data-testid="toggle-cover-hd"
+                  :class="[
+                    'px-2.5 py-0.5 rounded-full flex items-center gap-1 transition-colors',
+                    coverViewMode === 'hd' ? 'bg-accent text-white font-medium' : 'text-text-secondary hover:text-ink'
+                  ]"
+                >
+                  <span class="material-symbols-outlined text-xs">image</span>
+                  <span>Static HD</span>
+                </button>
+              </div>
               <span
+                v-if="qualityBadge"
                 class="bg-black/75 backdrop-blur-md px-2.5 py-1 rounded-md text-[11px] font-mono font-medium text-emerald-400 border border-emerald-500/30 shadow-lg flex items-center gap-1"
                 data-testid="audio-quality-badge"
                 :title="qualityBadgeTitle"
@@ -214,14 +215,14 @@
                 <span>{{ qualityBadge }}</span>
               </span>
               <span
-                v-if="qualityBadgeSource"
+                v-if="qualityBadge && qualityBadgeSource"
                 class="px-2 py-1 rounded-md text-[10px] font-medium bg-surface border border-line text-text-secondary"
                 data-testid="audio-quality-source"
               >
                 {{ qualityBadgeSource }}
               </span>
               <span
-                v-if="qualityMatchNote"
+                v-if="qualityBadge && qualityMatchNote"
                 class="px-2 py-1 rounded-md text-[10px] font-medium bg-emerald-500/10 border border-emerald-500/30 text-emerald-400"
                 data-testid="audio-quality-match"
                 :title="qualityBadgeTitle"

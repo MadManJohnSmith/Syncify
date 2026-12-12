@@ -314,6 +314,27 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper2.unmount()
     })
 
+    it('#864: el conmutador Animated/Static HD va bajo la portada y no antes', async () => {
+      useRichMetadata()
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      const cover = docQuery('[data-testid="fullscreen-cover-container"]')!
+      const toggle = docQuery('[data-testid="toggle-cover-animated"]')!
+      expect(cover).not.toBe(null)
+      expect(toggle).not.toBe(null)
+      // El conmutador condicional sigue a la portada en el DOM: nada
+      // condicional encima desplaza la carátula al cargar la animada.
+      expect(
+        cover.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+      // La portada es el primer hijo de su columna: sin hermanos previos.
+      expect(cover.previousElementSibling).toBe(null)
+      wrapper.unmount()
+    })
+
     it('etiqueta la identidad cuando la fuente viene de la cascada (ISRC o metadatos)', async () => {
       useRichMetadata()
       // La pista ya sonaba desde Tidal lossy y la cascada encontró la misma

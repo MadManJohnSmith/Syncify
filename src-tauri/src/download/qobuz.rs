@@ -1755,7 +1755,8 @@ impl QobuzDownloader {
                 Err(e) => {
                     let taxonomy = ErrorTaxonomy::TemporaryNetworkFailure {
                         endpoint: "qobuz stream".to_string(),
-                        message: e.to_string(),
+                        // #862: reqwest incluye la URL firmada del CDN en el mensaje.
+                        message: crate::download::cover_art::redact_url_queries(&e.to_string()),
                     };
                     attempt += 1;
                     let _ = tokio::fs::remove_file(staging_path).await;
@@ -1851,7 +1852,10 @@ impl QobuzDownloader {
             if let Some(err_msg) = stream_failed {
                 let taxonomy = ErrorTaxonomy::TemporaryNetworkFailure {
                     endpoint: "qobuz stream body".to_string(),
-                    message: format!("stream decoding error: {}", err_msg),
+                    message: format!(
+                        "stream decoding error: {}",
+                        crate::download::cover_art::redact_url_queries(&err_msg)
+                    ),
                 };
                 attempt += 1;
                 let _ = tokio::fs::remove_file(staging_path).await;
@@ -2349,52 +2353,49 @@ impl QobuzDownloader {
         })
     }
 
-    async fn fetch_static_cover_for_qobuz(
+    /// #849/#862: candidatas de portada de Qobuz, sin repetir y en orden de
+    /// preferencia: las variantes grandes (`_max`, `_org`) de cada URL conocida
+    /// (`large`, `small`, la de la petición) y la URL original de cada una.
+    fn qobuz_cover_candidates(urls: &[Option<&str>]) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for url in urls.iter().flatten().filter(|u| !u.trim().is_empty()) {
+            for candidate in crate::download::cover_art::qobuz_cover_url_candidates(url) {
+                if seen.insert(candidate.clone()) {
+                    out.push(candidate);
+                }
+            }
+        }
+        out
+    }
+
+    /// #862: recorre las candidatas con el transporte de `cover_art`; un fallo
+    /// deja su rastro (URL redactada, estado, tamaño) y la cancelación limpia
+    /// el staging y aborta.
+    async fn fetch_best_static_cover_for_qobuz(
         client: &reqwest::Client,
-        url: &str,
+        candidates: &[String],
         identity: Option<&crate::download::cover_art::CoverIdentity>,
         cancel_token: Option<&CancellationToken>,
         staging_path: &Path,
     ) -> Result<Option<crate::download::cover_art::CoverFetch>, anyhow::Error> {
-        match crate::download::cover_art::fetch_cover(client, url, identity, cancel_token).await {
-            Ok(cover) => Ok(Some(cover)),
+        match crate::download::cover_art::fetch_first_cover(
+            client,
+            candidates,
+            identity,
+            cancel_token,
+        )
+        .await
+        {
+            Ok(search) => Ok(search.cover),
             Err(crate::download::cover_art::CoverError::Cancelled) => {
                 if let Err(error) = tokio::fs::remove_file(staging_path).await {
                     warn!(path = %staging_path.display(), %error, "[Qobuz] Failed to clean cancelled staging payload");
                 }
                 Err(anyhow!("Download cancelled by user"))
             }
-            Err(error) => {
-                debug!(url, %error, "[Qobuz] Static cover unavailable");
-                Ok(None)
-            }
+            Err(_) => Ok(None),
         }
-    }
-
-    /// #849: prueba las variantes de mayor resolución de la portada de Qobuz
-    /// (`_max`, `_org`) y cae a la URL original (`large`, 600 px) si ninguna
-    /// responde o supera el límite de bytes de `cover_art`.
-    async fn fetch_best_static_cover_for_qobuz(
-        client: &reqwest::Client,
-        url: &str,
-        identity: Option<&crate::download::cover_art::CoverIdentity>,
-        cancel_token: Option<&CancellationToken>,
-        staging_path: &Path,
-    ) -> Result<Option<crate::download::cover_art::CoverFetch>, anyhow::Error> {
-        for candidate in crate::download::cover_art::qobuz_cover_url_candidates(url) {
-            if let Some(cover) = Self::fetch_static_cover_for_qobuz(
-                client,
-                &candidate,
-                identity,
-                cancel_token,
-                staging_path,
-            )
-            .await?
-            {
-                return Ok(Some(cover));
-            }
-        }
-        Ok(None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2598,40 +2599,95 @@ impl QobuzDownloader {
 
                 // 7a. ResolveCover phase
                 phase_tracker.start_phase(DownloadPhase::ResolveCover);
-                let cover_url = track
+                let large_url = track
                     .album
                     .as_ref()
                     .and_then(|a| a.image.as_ref())
-                    .and_then(|img| img.large.clone())
-                    .or_else(|| request.cover_url.clone());
+                    .and_then(|img| img.large.clone());
+                let small_url = track
+                    .album
+                    .as_ref()
+                    .and_then(|a| a.image.as_ref())
+                    .and_then(|img| img.small.clone());
+                let mut cover_candidates = QobuzDownloader::qobuz_cover_candidates(&[
+                    large_url.as_deref(),
+                    request.cover_url.as_deref(),
+                    small_url.as_deref(),
+                ]);
 
                 let mut raw_jpeg_bytes: Option<Vec<u8>> = None;
-                if let Some(ref curl) = cover_url {
-                    if let Some(cover) = QobuzDownloader::fetch_best_static_cover_for_qobuz(
-                        &self.client,
-                        curl,
-                        cover_identity.as_ref(),
-                        cancel_token,
-                        staging_path,
-                    )
-                    .await?
-                    {
-                        let cover_staging =
-                            staging_dir.join(format!("{}.cover.jpg", sanitize_filename(item_id)));
-                        if let Err(error) =
-                            tokio::fs::write(&cover_staging, cover.bytes.as_ref()).await
-                        {
-                            warn!(
-                                path = %cover_staging.display(),
-                                %error,
-                                "[Qobuz] Failed to write static cover staging sidecar"
-                            );
-                        } else {
-                            staged_cover_jpg_path = Some(cover_staging);
+                let mut static_cover = QobuzDownloader::fetch_best_static_cover_for_qobuz(
+                    &self.client,
+                    &cover_candidates,
+                    cover_identity.as_ref(),
+                    cancel_token,
+                    staging_path,
+                )
+                .await?;
+
+                // #862: sin candidata válida en el payload de la pista, la imagen
+                // del álbum por `album/get` es la última fuente de Qobuz.
+                if static_cover.is_none() {
+                    let album_id = track
+                        .album
+                        .as_ref()
+                        .and_then(|a| a.id.clone())
+                        .or_else(|| request.service_album_id.clone());
+                    if let Some(album_id) = album_id {
+                        match self.get_album_by_id(&album_id, token_ref).await {
+                            Ok(album_entity) => {
+                                let image = album_entity.image;
+                                let extra = QobuzDownloader::qobuz_cover_candidates(&[
+                                    image.as_ref().and_then(|i| i.large.as_deref()),
+                                    image.as_ref().and_then(|i| i.small.as_deref()),
+                                ])
+                                .into_iter()
+                                .filter(|c| !cover_candidates.contains(c))
+                                .collect::<Vec<_>>();
+                                if !extra.is_empty() {
+                                    static_cover =
+                                        QobuzDownloader::fetch_best_static_cover_for_qobuz(
+                                            &self.client,
+                                            &extra,
+                                            cover_identity.as_ref(),
+                                            cancel_token,
+                                            staging_path,
+                                        )
+                                        .await?;
+                                    cover_candidates.extend(extra);
+                                }
+                            }
+                            Err(error) => {
+                                warn!(
+                                    album_id = %album_id,
+                                    error = %crate::download::cover_art::redact_url_queries(&error.to_string()),
+                                    "[Qobuz] album/get did not provide a cover image"
+                                );
+                            }
                         }
-                        raw_jpeg_bytes = Some(cover.bytes.to_vec());
-                        has_cover_cached = cover.cache_hit;
                     }
+                }
+
+                if let Some(cover) = static_cover {
+                    let cover_staging =
+                        staging_dir.join(format!("{}.cover.jpg", sanitize_filename(item_id)));
+                    if let Err(error) = tokio::fs::write(&cover_staging, cover.bytes.as_ref()).await
+                    {
+                        warn!(
+                            path = %cover_staging.display(),
+                            %error,
+                            "[Qobuz] Failed to write static cover staging sidecar"
+                        );
+                    } else {
+                        staged_cover_jpg_path = Some(cover_staging);
+                    }
+                    raw_jpeg_bytes = Some(cover.bytes.to_vec());
+                    has_cover_cached = cover.cache_hit;
+                } else {
+                    warn!(
+                        candidates = cover_candidates.len(),
+                        "[Qobuz] No static cover could be fetched from any candidate (see [cover] warnings for URL, status and size)"
+                    );
                 }
 
                 // Attempt Apple Music Animated Cover resolution for motion artwork
@@ -3988,9 +4044,9 @@ mod tests {
         let token = CancellationToken::new();
         token.cancel();
 
-        let error = QobuzDownloader::fetch_static_cover_for_qobuz(
+        let error = QobuzDownloader::fetch_best_static_cover_for_qobuz(
             &reqwest::Client::new(),
-            "http://127.0.0.1:9/cover.jpg",
+            &["http://127.0.0.1:9/cover.jpg".to_string()],
             None,
             Some(&token),
             &staging,
@@ -4008,9 +4064,9 @@ mod tests {
         let staging = dir.path().join("track.part");
         std::fs::write(&staging, b"fLaC").unwrap();
 
-        let cover = QobuzDownloader::fetch_static_cover_for_qobuz(
+        let cover = QobuzDownloader::fetch_best_static_cover_for_qobuz(
             &reqwest::Client::new(),
-            "not-a-url",
+            &["not-a-url".to_string()],
             None,
             None,
             &staging,
@@ -4039,6 +4095,32 @@ mod tests {
         // contractual 320 floor even when the file happens to be very large.
         assert!(
             validate_qobuz_audio_payload("5", b"\xff\xfb\x90\x00", 11_000_000, 210_000).is_err()
+        );
+    }
+
+    /// #862: orden y deduplicación de las candidatas de portada de Qobuz.
+    #[test]
+    fn cover_candidates_try_large_then_request_then_small_without_repeats() {
+        let large = "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_600.jpg";
+        let small = "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_230.jpg";
+        let foreign = "https://cdn.example.test/cover.jpg";
+        let candidates = QobuzDownloader::qobuz_cover_candidates(&[
+            Some(large),
+            Some(foreign),
+            Some(small),
+            Some("  "),
+            None,
+            Some(large),
+        ]);
+        assert_eq!(
+            candidates,
+            vec![
+                "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_max.jpg".to_string(),
+                "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_org.jpg".to_string(),
+                large.to_string(),
+                foreign.to_string(),
+                small.to_string(),
+            ]
         );
     }
 

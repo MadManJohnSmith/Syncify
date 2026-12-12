@@ -127,6 +127,15 @@ export interface MigrationDestinationCapability {
     collections: MigrationCollectionSupport[];
 }
 
+/** `migration-preview-progress` (#863): tracks compared while the dry run runs. */
+export interface MigrationPreviewProgress {
+    compared: number;
+    total: number;
+    percent: number;
+    /** Seconds left at the observed pace; absent until a pace exists. */
+    eta_seconds?: number;
+}
+
 export interface MigrationPreviewResult {
     total_tracks: number;
     matched_tracks: number;

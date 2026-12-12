@@ -403,6 +403,10 @@ async fn a_tidal_only_track_is_sourced_from_qobuz_when_qobuz_has_the_isrc() {
     );
     assert_eq!(primary_of(&refined.plan), ("qobuz", "555"));
     assert!(
+        !refined.original_release,
+        "#860: la prioridad de proveedor no es un lanzamiento original"
+    );
+    assert!(
         refined
             .plan
             .candidates
@@ -551,6 +555,10 @@ async fn a_compilation_track_is_sourced_from_the_original_album() {
         .expect("hay un álbum original");
 
     assert_eq!(primary_of(&refined.plan), ("qobuz", "901"));
+    assert!(
+        refined.original_release,
+        "#860: la entrega se verifica contra el original elegido"
+    );
     assert_eq!(
         source_of(&db, track, "qobuz").await.as_deref(),
         Some("901"),
@@ -820,4 +828,216 @@ async fn without_an_isrc_the_original_must_match_within_two_seconds() {
             "duración {seconds} s"
         );
     }
+}
+
+/// #860: un recopilatorio del propio artista llega declarado `album` («THE BEST
+/// ~…~»); no es el original. Sin otro lanzamiento propio el plan no cambia.
+#[tokio::test]
+async fn a_best_of_declared_as_an_album_is_not_an_original() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, _requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            900,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Soundtrack Hits",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            905,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "THE BEST ~Arc 1999-2009~",
+            "album",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = Library {
+        title: "Backslide",
+        artist: "Arc",
+        album: "Soundtrack Hits",
+        isrc: Some(ARC_ISRC),
+        duration_ms: 200_000,
+        various_artists_album: true,
+        flagged_compilation: false,
+    };
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "900").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    assert!(refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .is_none());
+    assert_eq!(source_of(&db, track, "qobuz").await.as_deref(), Some("900"));
+}
+
+/// #860: con un best-of y un álbum propio entre los resultados, gana el álbum
+/// aunque el best-of venga antes.
+#[tokio::test]
+async fn the_album_is_chosen_over_a_best_of() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, _requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            900,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Soundtrack Hits",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            905,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Greatest Hits",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            901,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = Library {
+        title: "Backslide",
+        artist: "Arc",
+        album: "Soundtrack Hits",
+        isrc: Some(ARC_ISRC),
+        duration_ms: 200_000,
+        various_artists_album: true,
+        flagged_compilation: false,
+    };
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "900").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    let refined = refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .expect("hay un álbum original");
+    assert_eq!(primary_of(&refined.plan), ("qobuz", "901"));
+}
+
+/// #860: una pista cuyo álbum de biblioteca no es compilación no se redirige:
+/// ni siquiera se consulta el catálogo del proveedor principal.
+#[tokio::test]
+async fn a_track_of_a_regular_album_is_not_redirected_to_an_earlier_release() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            930,
+            "Backslide - 1999 Remaster",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP (1999 Remaster)",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            931,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Early EP",
+            "ep",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = Library {
+        title: "Backslide - 1999 Remaster",
+        artist: "Arc",
+        album: "Original LP (1999 Remaster)",
+        isrc: Some(ARC_ISRC),
+        duration_ms: 200_000,
+        various_artists_album: false,
+        flagged_compilation: false,
+    };
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "930").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    assert!(refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .is_none());
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(source_of(&db, track, "qobuz").await.as_deref(), Some("930"));
+}
+
+/// #860: aunque el álbum esté marcado como compilación, por texto el original
+/// ha de ser la misma toma: «Song - 1999 Remaster» no se redirige a «Song» de un
+/// EP anterior (otra masterización).
+#[tokio::test]
+async fn a_remaster_is_not_redirected_to_an_earlier_unremastered_release() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, _requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            940,
+            "Backslide - 1999 Remaster",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Soundtrack Hits",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            941,
+            "Backslide",
+            "Arc",
+            200,
+            "USAT22400941",
+            "Early EP",
+            "ep",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = Library {
+        title: "Backslide - 1999 Remaster",
+        artist: "Arc",
+        album: "Soundtrack Hits",
+        isrc: None,
+        duration_ms: 200_000,
+        various_artists_album: false,
+        flagged_compilation: true,
+    };
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "940").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    assert!(refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .is_none());
+    assert_eq!(source_of(&db, track, "qobuz").await.as_deref(), Some("940"));
 }
