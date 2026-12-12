@@ -161,6 +161,11 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   identidad DT-M (#539): corpus ampliado a 100 pares etiquetados (48 S / 52 N),
   partición fija, candidata única, línea base y criterio de adopción antes de
   medir, con hashes congelados. Los resultados no se versionan.
+- **`DT-M-preregistro-banco-identidad-v3-modelos.md`**: addendum v3 del banco
+  de identidad DT-M (#539): mismo corpus, partición y formulaciones con otros
+  cuatro modelos de OmniRoute, adaptadores por proveedor, política de
+  reintentos y regla para elegir el «mejor» modelo, con hashes congelados.
+  Los resultados no se versionan.
 - **`PLAN_MEJORA_POST_BETA.md`**: lista de espera del post-beta (no cola de
   trabajo). Ojo: sus IDs `C-01…C-06` y `D-01/D-02` son **propios** y no
   coinciden con los de la Deuda.
