@@ -1633,6 +1633,25 @@ pub async fn write_playlist_m3u8_for_job(
     write_playlist_m3u8_for_job_in_root(db, job_id, std::path::Path::new(&paths.library_root)).await
 }
 
+/// Escribe el `.m3u8` de una playlist bajo demanda (#874): la UI lo invoca
+/// cuando no hay nada que descargar y ningún job cerrará para escribirlo.
+/// Reutiliza la misma resolución de raíz y el mismo escritor que el cierre
+/// del job; `None` cuando no hay ninguna pista en disco.
+#[tauri::command]
+pub async fn write_playlist_m3u8(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Option<String>, String> {
+    let paths = super::settings::resolve_effective_download_paths(&state.db).await?;
+    let written = write_playlist_m3u8_to_library(
+        &state.db,
+        playlist_id,
+        std::path::Path::new(&paths.library_root),
+    )
+    .await?;
+    Ok(written.map(|path| path.to_string_lossy().into_owned()))
+}
+
 // ============================================================================
 // FE-6 — IMPORT DE PLAYLISTS DESDE ARCHIVO (.m3u/.m3u8, .csv, .txt)
 // ============================================================================

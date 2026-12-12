@@ -603,6 +603,17 @@ export async function exportPlaylistM3u(playlistId: number, filePath?: string | 
 }
 
 /**
+ * #874: rewrite the library `Playlists/<name>.m3u8` for a local playlist when
+ * no download job will close to write it (every track was already downloaded).
+ * Reuses the same backend writer as the job close; `null` means there was no
+ * track on disk to list, so no file was written.
+ */
+export async function writePlaylistM3u8(playlistId: number): Promise<string | null> {
+    const raw = await invokeCommand<unknown>('write_playlist_m3u8', { playlistId });
+    return typeof raw === 'string' ? raw : null;
+}
+
+/**
  * Calculate dynamic count of tracks matching smart playlist rules
  */
 export async function previewSmartPlaylistCount(rulesJson: string): Promise<number> {
@@ -871,6 +882,7 @@ export const playlistsApi = {
     importPlaylists,
     exportPlaylist,
     exportPlaylistM3u,
+    writePlaylistM3u8,
     syncPlaylists,
     previewSmartPlaylistCount,
     previewSmartPlaylist,
