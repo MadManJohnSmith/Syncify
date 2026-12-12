@@ -522,12 +522,11 @@ mod persistence_tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-        let group: Option<String> = sqlx::query_scalar(
-            "SELECT musicbrainz_release_group_id FROM albums WHERE id = 10",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let group: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_release_group_id FROM albums WHERE id = 10")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(work.as_deref(), Some("work-1"));
         assert_eq!(group.as_deref(), Some("rg-1"));
     }
