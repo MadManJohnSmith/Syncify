@@ -4044,9 +4044,9 @@ mod tests {
         let token = CancellationToken::new();
         token.cancel();
 
-        let error = QobuzDownloader::fetch_static_cover_for_qobuz(
+        let error = QobuzDownloader::fetch_best_static_cover_for_qobuz(
             &reqwest::Client::new(),
-            "http://127.0.0.1:9/cover.jpg",
+            &["http://127.0.0.1:9/cover.jpg".to_string()],
             None,
             Some(&token),
             &staging,
@@ -4064,9 +4064,9 @@ mod tests {
         let staging = dir.path().join("track.part");
         std::fs::write(&staging, b"fLaC").unwrap();
 
-        let cover = QobuzDownloader::fetch_static_cover_for_qobuz(
+        let cover = QobuzDownloader::fetch_best_static_cover_for_qobuz(
             &reqwest::Client::new(),
-            "not-a-url",
+            &["not-a-url".to_string()],
             None,
             None,
             &staging,

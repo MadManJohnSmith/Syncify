@@ -99,6 +99,48 @@ pub struct DeliveredItemEvidence {
     pub release_kind: ReleaseKind,
 }
 
+/// #860: el ítem que el refinamiento de compilaciones (#830) eligió como
+/// lanzamiento original, tal como lo entregó el proveedor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChosenOriginal {
+    pub title: String,
+    pub album: String,
+    pub track_number: Option<i64>,
+    pub isrc: Option<String>,
+}
+
+/// #860: lo que se espera de una entrega cuya fuente es el lanzamiento original
+/// de una pista de compilación. Álbum, número de pista e ISRC se comprueban
+/// contra el ítem elegido, no contra la fila de la compilación (que difiere en
+/// los tres por construcción).
+///
+/// La identidad de la grabación frente al catálogo se acepta con ISRC igual o
+/// con la regla determinista: mismo título sin calificativo de otra toma («Live»,
+/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…) y la duración física a ±2 s
+/// del catálogo, que comprueba el propio gate. Sin ninguna de las dos se
+/// devuelve el esperado intacto y la entrega falla como siempre.
+pub fn expected_for_original_release(
+    expected: &ExpectedDelivery,
+    chosen: &ChosenOriginal,
+) -> ExpectedDelivery {
+    let catalog_isrc = expected.isrc.as_deref().and_then(normalized_isrc);
+    let chosen_isrc = chosen.isrc.as_deref().and_then(normalized_isrc);
+    let same_isrc = matches!((&catalog_isrc, &chosen_isrc), (Some(a), Some(b)) if a == b);
+    let same_take =
+        crate::download::identity::same_release_title(chosen.title.trim(), expected.title.trim());
+    let album = chosen.album.trim();
+    if album.is_empty() || !(same_isrc || same_take) {
+        return expected.clone();
+    }
+    ExpectedDelivery {
+        album: Some(album.to_string()),
+        track_number: chosen.track_number.filter(|number| *number > 0),
+        disc_number: None,
+        isrc: chosen_isrc,
+        ..expected.clone()
+    }
+}
+
 /// Evidencia de una sola verificación de entrega. El worker reutiliza la
 /// instantánea física para calidad estricta y persistencia sin releer el FLAC.
 #[derive(Debug, Clone, PartialEq)]
@@ -3072,5 +3114,124 @@ mod tests {
             ),
             "mismo álbum con otras mayúsculas, otra pista",
         );
+    }
+
+    fn write_original_case(path: &Path, title: &str, album: &str, isrc: &str, track: &str) {
+        write_flac_for_edition_case(path, title, "Arc", album, isrc, 200);
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.vorbis_comments_mut().set("TRACKNUMBER", vec![track]);
+        tag.write_to_path(path).unwrap();
+    }
+
+    /// Fila de la compilación del catálogo: álbum, pista e ISRC propios.
+    fn compilation_catalog() -> ExpectedDelivery {
+        ExpectedDelivery {
+            track_number: Some(13),
+            ..edition_catalog("Backslide", "Arc", "Various Soundtrack", "USAT22400013")
+        }
+    }
+
+    fn chosen_original(title: &str, isrc: &str) -> ChosenOriginal {
+        ChosenOriginal {
+            title: title.to_string(),
+            album: "Original LP".to_string(),
+            track_number: Some(6),
+            isrc: Some(isrc.to_string()),
+        }
+    }
+
+    /// #860: la pista de una compilación se bajó del álbum original (otro ISRC,
+    /// otro álbum, otra posición). Contra la fila de la compilación se
+    /// rechazaba siempre; contra el ítem elegido pasa.
+    #[test]
+    fn a_refined_original_is_verified_against_the_chosen_item() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("original.flac");
+        write_original_case(&path, "Backslide", "Original LP", "USAT22400006", "6");
+        let item = edition_item("Original LP", "USAT22400006", ReleaseKind::Album);
+
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path,
+            &compilation_catalog(),
+            Some(&item),
+            false,
+            0.0,
+            None,
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("isrc mismatch")),
+            "sin refinar, el original es un ISRC distinto: {failures:?}"
+        );
+
+        let expected = expected_for_original_release(
+            &compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        let outcome = verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None);
+        assert!(outcome.is_ok(), "el original elegido debe pasar: {outcome:?}");
+    }
+
+    /// #860: contra el ítem elegido sigue habiendo gate: un fichero con otro
+    /// álbum, otra posición o otro ISRC que el ítem se rechaza.
+    #[test]
+    fn a_refined_original_still_fails_when_the_file_is_not_the_chosen_item() {
+        let expected = expected_for_original_release(
+            &compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        for (album, isrc, track, field) in [
+            ("Various Soundtrack", "USAT22400006", "6", "album"),
+            ("Original LP", "USAT22400006", "13", "track number"),
+            ("Original LP", "USAT22400099", "6", "isrc"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("wrong.flac");
+            write_original_case(&path, "Backslide", album, isrc, track);
+            let failures = rejected_failures(verify_delivery_snapshot(
+                &path,
+                &expected,
+                Some(&edition_item("Original LP", "USAT22400006", ReleaseKind::Album)),
+                false,
+                0.0,
+                None,
+            ));
+            assert!(
+                failures.iter().any(|f| f.contains(field)),
+                "{field}: {failures:?}"
+            );
+        }
+    }
+
+    /// #860: la regla determinista no admite otra toma con ISRC distinto.
+    #[test]
+    fn a_refined_original_with_a_variant_title_keeps_the_catalog_expectation() {
+        for title in [
+            "Backslide - Live",
+            "Backslide (Acoustic)",
+            "Backslide - Remix",
+            "Backslide (Mono)",
+            "Backslide - Radio Edit",
+            "Backslide (Demo)",
+            "Backslide (Instrumental)",
+        ] {
+            let catalog = compilation_catalog();
+            assert_eq!(
+                expected_for_original_release(&catalog, &chosen_original(title, "USAT22400006")),
+                catalog,
+                "{title}"
+            );
+        }
+        // Con ISRC igual la identidad ya está probada; la remasterización es
+        // neutra para el título.
+        let same_isrc = expected_for_original_release(
+            &compilation_catalog(),
+            &chosen_original("Backslide - Live", "usat-22-400013"),
+        );
+        assert_eq!(same_isrc.album.as_deref(), Some("Original LP"));
+        let remaster = expected_for_original_release(
+            &compilation_catalog(),
+            &chosen_original("Backslide (2011 Remaster)", "USAT22400006"),
+        );
+        assert_eq!(remaster.track_number, Some(6));
     }
 }
