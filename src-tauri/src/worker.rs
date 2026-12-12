@@ -2123,6 +2123,13 @@ impl DownloadWorker {
             }
             syncify_core_domain::job_state::RetryVerdict::Permanent => None,
         };
+        // #862: con el presupuesto gastado, la fila nombra la decisión real
+        // (`network_exhausted`), igual que en el cierre permanente.
+        let failure_class = if next_attempt_at.is_none() && error.contains("NetworkExhausted") {
+            permanent_failure_class_for(error, &taxonomy)
+        } else {
+            failure_class
+        };
 
         if let Err(e) = sqlx::query(
             "UPDATE download_queue SET status = 'failed', error_message = ?, last_error = ?, decision_reason = COALESCE(?, decision_reason), retry_count = retry_count + 1, failure_class = ?, next_attempt_at = ? WHERE id = ? AND status = 'downloading'"
@@ -3696,10 +3703,11 @@ impl DownloadWorker {
 
                 // Retry policy comes from the shared taxonomy: `is_terminal()`
                 // already covers credentials, entitlement, identity conflicts,
-                // rejected quality and provider-unavailable. The one extra clause
-                // is `NetworkExhausted`: the underlying transport error is
-                // retryable, but this operation already spent its retry budget, so
-                // the queue row must not be re-queued.
+                // rejected quality and provider-unavailable. `NetworkExhausted`
+                // (#862) agotó los reintentos en línea del stream, pero la fila
+                // sigue el mismo camino que el resto de fallos transitorios:
+                // `mark_failed` la reprograma con `next_attempt_at` dentro del
+                // presupuesto de reintentos y solo entonces la deja definitiva.
                 let taxonomy = classify_operation_error(
                     download_operation_type(s_name.as_deref()),
                     s_name.as_deref().unwrap_or("unknown"),
@@ -3709,7 +3717,6 @@ impl DownloadWorker {
                     || taxonomy.requires_user_action()
                     || is_auth_error
                     || is_ambiguous
-                    || error.contains("NetworkExhausted")
                     || error.starts_with("NoDownloadableSource:");
 
                 if is_permanent && is_expected_account_state_failure(&error, &taxonomy) {
@@ -5065,5 +5072,68 @@ mod active_queue_registry_tests {
 
         drop(second);
         assert!(state.active_queue_ids().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod network_exhausted_retry_tests {
+    async fn worker_with_downloading_row(
+        retry_count: i64,
+    ) -> (super::DownloadWorker, sqlx::SqlitePool) {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, service_name TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, decision_reason TEXT, failure_class TEXT, next_attempt_at TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO download_queue (id, status, service_name, retry_count) VALUES (9, 'downloading', 'qobuz', ?)",
+        )
+        .bind(retry_count)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let worker = super::DownloadWorker::new(pool.clone(), super::DownloadWorkerState::new(1));
+        (worker, pool)
+    }
+
+    const STREAM_ERROR: &str = "NetworkExhausted: Qobuz network stream exhausted retries: error sending request for url (https://stream.example.test/file) after 4 attempts";
+
+    /// #862: el agotamiento de red del stream ya no cierra la fila como
+    /// definitiva en el primer intento: queda `failed` con `next_attempt_at`
+    /// para que el claim la retome.
+    #[tokio::test]
+    async fn network_exhausted_is_rescheduled_with_backoff() {
+        let (worker, pool) = worker_with_downloading_row(0).await;
+        worker.mark_failed(9, STREAM_ERROR).await;
+        let row: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT status, retry_count, next_attempt_at FROM download_queue WHERE id = 9",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.0, "failed");
+        assert_eq!(row.1, 1);
+        assert!(
+            row.2.is_some(),
+            "un fallo de red transitorio debe programar next_attempt_at"
+        );
+    }
+
+    /// El reintento es acotado: con el presupuesto gastado la fila queda
+    /// definitiva y conserva la clase `network_exhausted`.
+    #[tokio::test]
+    async fn network_exhausted_is_bounded_by_retry_budget() {
+        let spent = i64::from(syncify_core_domain::job_state::MAX_AUTOMATIC_ATTEMPTS);
+        let (worker, pool) = worker_with_downloading_row(spent).await;
+        worker.mark_failed(9, STREAM_ERROR).await;
+        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT status, next_attempt_at, failure_class FROM download_queue WHERE id = 9",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.0, "failed");
+        assert!(row.1.is_none(), "sin presupuesto no hay más reintentos");
+        assert_eq!(row.2.as_deref(), Some("network_exhausted"));
     }
 }
