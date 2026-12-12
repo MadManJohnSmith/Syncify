@@ -32,7 +32,11 @@ import jev_systemone  # scripts/jev_systemone.py: scripts/ está en sys.path (py
 # o abren el navegador del sistema. El sandbox los haría inofensivos, pero la
 # exploración dejaría de ser útil.
 DENY = re.compile(r"(?i)\b(quit|exit|log ?out|sign ?out|disconnect|delete|remove|reset|wipe|purge|clear all|"
-                  r"salir|borrar|eliminar|desconectar|restablecer)\b")
+                  r"salir|borrar|eliminar|desconectar|restablecer)\b"
+                  # Abren un diálogo nativo del SO (GTK `FileChooser`) que el DOM no
+                  # puede cerrar: bloquea el hilo principal y el `eval` siguiente
+                  # agota el tiempo (#843, `explore_random` con semilla de ese día).
+                  r"|\b(browse|examinar|export|exportar|import|importar)\b")
 
 # Fallos de comando que el sandbox provoca a propósito y la UI ya gestiona: la
 # cuenta sembrada no tiene credenciales y no hay red. El envoltorio de `invoke`
@@ -44,6 +48,10 @@ EXPECTED_COMMAND_ERRORS = re.compile(
     r'|error sending request|dns error|Network is unreachable|request failed'  # sin red
     r'|A login window is already open'  # segundo «Connect» mientras uno sigue abierto
     r'|API key no configurada|API key not configured'  # Last.fm/claves opcionales: el aviso dice dónde configurarla
+    # El escenario no arranca PipeWire (`AUDIO = False`): el sandbox no tiene
+    # salida de audio y `player_load_track` la reclama al pulsar Play (#843).
+    # Los escenarios con `AUDIO = True` sí la tienen y no pasan por aquí.
+    r'|no default audio output available'
     r')'
     r'|^MusicBrainz search failed|^Last\.fm enrichment failed',  # la UI lo registra sin el texto del error; sin red siempre falla
     re.IGNORECASE,
@@ -237,8 +245,8 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
     for n in range(1, steps + 1):
         try:
             snap = observe(app)
-        except BridgeError as exc:
-            outcome.problem = f"paso {n}: la UI no responde al observar ({exc})"
+        except (BridgeError, OSError) as exc:  # OSError: el socket agotó el tiempo
+            outcome.problem = f"paso {n}: la UI no responde al observar ({exc!r})"
             break
         outcome.routes.add(snap["route"])
         try:
@@ -254,9 +262,9 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
         try:
             act(app, cand)
             app.settle(0.3)
-        except BridgeError as exc:
+        except (BridgeError, OSError) as exc:  # OSError: un eval que no vuelve deja trace.json y replay.py
             if "no encontrado" not in str(exc):
-                step.problem = f"acción falló: {exc}"
+                step.problem = f"acción falló: {exc!r}"
         step.ms = round((time.monotonic() - t0) * 1000, 1)
         problems = [step.problem] if step.problem else []
         if not session.app_running():
@@ -267,8 +275,8 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
                 problems += [f"consola: {e}" for e in errors[console_before:]
                              if not EXPECTED_COMMAND_ERRORS.search(e)]
                 console_before = len(errors)
-            except BridgeError as exc:
-                problems.append(f"UI colgada tras la acción ({exc})")
+            except (BridgeError, OSError) as exc:
+                problems.append(f"UI colgada tras la acción ({exc!r})")
         problems += [f"log: {line}" for line in _new_log_errors(session, seen_logs)]
         new, issues = classify(problems, known)
         for issue in issues:
