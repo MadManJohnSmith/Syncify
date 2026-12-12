@@ -4148,7 +4148,7 @@ where
         ReleaseKind::Unknown
     };
 
-    let item_track_number = Some(track_number).filter(|_| item_from_api);
+    let item_track_number = item_from_api.then_some(track_number);
 
     Ok(TidalSingleTrackResponse {
         item_isrc,

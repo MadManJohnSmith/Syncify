@@ -3124,7 +3124,7 @@ mod tests {
     }
 
     /// Fila de la compilación del catálogo: álbum, pista e ISRC propios.
-    fn compilation_catalog() -> ExpectedDelivery {
+    fn va_compilation_catalog() -> ExpectedDelivery {
         ExpectedDelivery {
             track_number: Some(13),
             ..edition_catalog("Backslide", "Arc", "Various Soundtrack", "USAT22400013")
@@ -3152,7 +3152,7 @@ mod tests {
 
         let failures = rejected_failures(verify_delivery_snapshot(
             &path,
-            &compilation_catalog(),
+            &va_compilation_catalog(),
             Some(&item),
             false,
             0.0,
@@ -3164,11 +3164,14 @@ mod tests {
         );
 
         let expected = expected_for_original_release(
-            &compilation_catalog(),
+            &va_compilation_catalog(),
             &chosen_original("Backslide", "USAT22400006"),
         );
         let outcome = verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None);
-        assert!(outcome.is_ok(), "el original elegido debe pasar: {outcome:?}");
+        assert!(
+            outcome.is_ok(),
+            "el original elegido debe pasar: {outcome:?}"
+        );
     }
 
     /// #860: contra el ítem elegido sigue habiendo gate: un fichero con otro
@@ -3176,7 +3179,7 @@ mod tests {
     #[test]
     fn a_refined_original_still_fails_when_the_file_is_not_the_chosen_item() {
         let expected = expected_for_original_release(
-            &compilation_catalog(),
+            &va_compilation_catalog(),
             &chosen_original("Backslide", "USAT22400006"),
         );
         for (album, isrc, track, field) in [
@@ -3190,7 +3193,11 @@ mod tests {
             let failures = rejected_failures(verify_delivery_snapshot(
                 &path,
                 &expected,
-                Some(&edition_item("Original LP", "USAT22400006", ReleaseKind::Album)),
+                Some(&edition_item(
+                    "Original LP",
+                    "USAT22400006",
+                    ReleaseKind::Album,
+                )),
                 false,
                 0.0,
                 None,
@@ -3214,7 +3221,7 @@ mod tests {
             "Backslide (Demo)",
             "Backslide (Instrumental)",
         ] {
-            let catalog = compilation_catalog();
+            let catalog = va_compilation_catalog();
             assert_eq!(
                 expected_for_original_release(&catalog, &chosen_original(title, "USAT22400006")),
                 catalog,
@@ -3224,12 +3231,12 @@ mod tests {
         // Con ISRC igual la identidad ya está probada; la remasterización es
         // neutra para el título.
         let same_isrc = expected_for_original_release(
-            &compilation_catalog(),
+            &va_compilation_catalog(),
             &chosen_original("Backslide - Live", "usat-22-400013"),
         );
         assert_eq!(same_isrc.album.as_deref(), Some("Original LP"));
         let remaster = expected_for_original_release(
-            &compilation_catalog(),
+            &va_compilation_catalog(),
             &chosen_original("Backslide (2011 Remaster)", "USAT22400006"),
         );
         assert_eq!(remaster.track_number, Some(6));
