@@ -40,6 +40,8 @@ VARIANT_KEYWORDS = (
 )
 
 _DURATION = re.compile(r"\((\d+):([0-5]\d)\)\s*$")
+#: Formato con metadatos: ``Título [3:32, 2005, Álbum, pista 3]``.
+_BRACKET_DURATION = re.compile(r"\s*\[(\d+):([0-5]\d),")
 _PAIR_LINE = re.compile(r"^(\d+)\s+(.+)$")
 _LABEL_TOKEN = re.compile(r"(\d+)\s*([SN?])")
 _ABSOLUTE_PATH = re.compile(r"(?<![\w])/(?:home|Users|tmp|var|mnt|media|opt|srv|root)/\S+")
@@ -72,7 +74,7 @@ class Pair:
 
     @property
     def variant_keywords(self) -> list[str]:
-        return variant_keywords(self.left + " " + self.right)
+        return variant_keywords(title_part(self.left) + " " + title_part(self.right))
 
     @property
     def redacted(self) -> str:
@@ -80,10 +82,17 @@ class Pair:
 
 
 def duration_seconds(side: str) -> int | None:
-    match = _DURATION.search(side or "")
+    match = _BRACKET_DURATION.search(side or "") or _DURATION.search(side or "")
     if not match:
         return None
     return int(match.group(1)) * 60 + int(match.group(2))
+
+
+def title_part(side: str) -> str:
+    """El título sin los metadatos entre corchetes (álbum, año): ahí las palabras
+    de variante son del disco, no de la grabación."""
+    match = _BRACKET_DURATION.search(side or "")
+    return side[: match.start()] if match else side
 
 
 def variant_keywords(text: str) -> list[str]:
