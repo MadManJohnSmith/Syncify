@@ -81,11 +81,16 @@ async function goToContentStep(wrapper: VueWrapper): Promise<void> {
   await clickNext(wrapper) // -> content
 }
 
-async function selectContent(wrapper: VueWrapper, label: string): Promise<void> {
-  const card = wrapper.findAll('.content-card').find(c => c.text().includes(label))
-  expect(card, `content card "${label}" should exist`).toBeTruthy()
-  await card!.trigger('click')
-  await flushPromises()
+/** Narrow the selection to exactly these cards: everything is selected by default (#873). */
+async function chooseContent(wrapper: VueWrapper, labels: string[]): Promise<void> {
+  for (const card of wrapper.findAll('.content-card')) {
+    const selected = card.classes().includes('bg-primary/5')
+    const wanted = labels.some(label => card.text().includes(label))
+    if (selected !== wanted) {
+      await card.trigger('click')
+      await flushPromises()
+    }
+  }
 }
 
 describe('M00 capability matrix gating', () => {
@@ -105,7 +110,7 @@ describe('M00 capability matrix gating', () => {
       const wrapper = await mountView()
       await goToContentStep(wrapper) // -> content
 
-      await selectContent(wrapper, 'Playlists')
+      await chooseContent(wrapper, ['Playlists'])
       await clickNext(wrapper) // -> destinations
 
       await wrapper.find(`[data-service-id="${service}"]`).trigger('click')
