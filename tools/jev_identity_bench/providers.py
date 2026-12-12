@@ -51,29 +51,43 @@ def adapt_none(state, questions: dict) -> tuple[object, dict]:
 
 
 def adapt_perplexity(state, questions: dict) -> tuple[object, dict]:
-    """Perplexity exige ``criteria`` o ``instructions`` en toda pregunta ``noul``.
+    """Perplexity exige ``instructions`` (o ``criteria``) en toda pregunta ``noul``.
 
-    Se rellena la que falte con el mismo texto de la pregunta: el texto
-    semántico no cambia, solo se duplica en el campo que el proveedor mira.
+    Las formulaciones del banco ya traen ``instructions``, y el proveedor
+    rechaza (400) un ``criteria`` de texto en una ``noul``: se verificó con un
+    par sintético antes de medir (fe de erratas del addendum v3). El adaptador
+    solo garantiza que ``instructions`` exista, con el mismo texto de la
+    pregunta; no añade ``criteria`` y no cambia el wording del banco.
     """
     adapted = copy.deepcopy(questions)
     for question in adapted.values():
-        instructions = question.get("instructions")
-        criteria = question.get("criteria")
-        if question.get("type") == "noul" and not criteria and instructions:
-            question["criteria"] = instructions
-        elif not instructions and isinstance(criteria, str):
-            question["instructions"] = criteria
+        if not question.get("instructions") and isinstance(question.get("criteria"), str):
+            question["instructions"] = question["criteria"]
     return copy.deepcopy(state), adapted
 
 
 def adapt_respan(state, questions: dict) -> tuple[object, dict]:
-    """Respan exige que ``state`` sea un string (o ``{input, output}``).
+    """Respan solo acepta preguntas ``noul`` con ``instructions`` en texto plano,
+    y ``state`` como string.
 
     Se serializa el mismo estado como JSON canónico: mismos datos, otra forma.
+    Un ``criteria`` de texto en la ``noul`` lo rechaza (400), así que no se
+    añade (fe de erratas del addendum v3). Las formulaciones ``choice`` y
+    ``score`` no tienen forma que Respan acepte: el orquestador no se las pide
+    (``supported_question_ids``).
     """
     text = state if isinstance(state, str) else canonical_json(state)
     return text, copy.deepcopy(questions)
+
+
+#: Tipos de pregunta que el proveedor acepta; ausente = todos.
+SUPPORTED_QUESTION_TYPES: dict[str, frozenset[str]] = {"respan": frozenset({"noul"})}
+
+
+def supported_question_ids(adapter: str, specs) -> list[str]:
+    """Las formulaciones que ese proveedor puede recibir, en el orden del banco."""
+    allowed = SUPPORTED_QUESTION_TYPES.get(adapter)
+    return [spec["id"] for spec in specs if allowed is None or spec["type"] in allowed]
 
 
 ADAPTERS: dict[str, Callable] = {

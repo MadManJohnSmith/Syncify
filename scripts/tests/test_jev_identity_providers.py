@@ -102,28 +102,24 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual((state, questions), (self.state, self.questions))
         self.assertIsNot(questions, self.questions)
 
-    def test_perplexity_only_fills_the_missing_field_with_the_same_text(self):
-        bare = {"x": {"type": "noul", "instructions": "How likely is it the same recording?"}}
-        _, adapted = providers.adapt_perplexity(self.state, bare)
-        self.assertEqual(adapted["x"]["criteria"], adapted["x"]["instructions"])
-        self.assertEqual(adapted["x"]["instructions"], bare["x"]["instructions"])
-        only_criteria = {"y": {"type": "noul", "criteria": "Same take?"}}
-        _, adapted = providers.adapt_perplexity(self.state, only_criteria)
-        self.assertEqual(adapted["y"]["instructions"], "Same take?")
-
-    def test_perplexity_leaves_the_frozen_wording_untouched(self):
+    def test_perplexity_keeps_the_frozen_wording_and_adds_no_criteria_to_noul(self):
         state, adapted = providers.adapt_perplexity(self.state, self.questions)
-        self.assertEqual(state, self.state)
-        for qid, question in self.questions.items():
-            self.assertEqual(adapted[qid]["instructions"], question["instructions"])
-            if question["type"] != "noul":
-                self.assertEqual(adapted[qid], question)
+        self.assertEqual((state, adapted), (self.state, self.questions))
+        only_criteria = {"y": {"type": "noul", "criteria": "Same take?"}}
+        _, fixed = providers.adapt_perplexity(self.state, only_criteria)
+        self.assertEqual(fixed["y"]["instructions"], "Same take?")
 
-    def test_respan_serializes_the_same_state_as_a_string(self):
-        state, questions = providers.adapt_respan(self.state, self.questions)
+    def test_respan_serializes_state_and_leaves_the_questions_alone(self):
+        state, adapted = providers.adapt_respan(self.state, self.questions)
         self.assertIsInstance(state, str)
         self.assertEqual(json.loads(state), self.state)
-        self.assertEqual(questions, self.questions)
+        self.assertEqual(adapted, self.questions)
+
+    def test_only_respan_restricts_the_formulations(self):
+        every = [spec["id"] for spec in QUESTION_SPECS]
+        self.assertEqual(providers.supported_question_ids("none", QUESTION_SPECS), every)
+        self.assertEqual(providers.supported_question_ids("perplexity", QUESTION_SPECS), every)
+        self.assertEqual(providers.supported_question_ids("respan", QUESTION_SPECS), ["noul_same_v1"])
 
     def test_adapters_do_not_mutate_their_input(self):
         before = copy.deepcopy((self.state, self.questions))
@@ -152,29 +148,31 @@ class ClientLoopbackTest(unittest.TestCase):
         self.assertEqual(set(decision.answers), {spec["id"] for spec in QUESTION_SPECS})
         self.assertEqual(decision.model, "vendor/model:free")
 
-    def test_perplexity_style_server_rejects_bare_noul_and_adapter_fixes_it(self):
+    def test_perplexity_style_server_accepts_the_frozen_questions_as_they_are(self):
         def strict(body, n):
             for question in body["questions"].values():
                 if question["type"] == "noul" and not (question.get("criteria") or question.get("instructions")):
                     return 400, {"error": "Noul question must have criteria or instructions"}
+                if question["type"] == "noul" and isinstance(question.get("criteria"), (str, list)):
+                    return 400, {"error": "["}
             return ok(body)
 
         server = FakeServer(self, strict)
         client, _ = self.client(server, adapter="perplexity")
-        bare = {"q": {"type": "noul"}}
         with self.assertRaises(providers.ProviderUnavailable) as raised:
-            client.decide({}, bare)
+            client.decide({}, {"q": {"type": "noul"}})
         self.assertEqual(str(raised.exception), "HTTP 400")
         self.assertEqual(len(server.seen), 1)  # 400: sin reintento
-        # con texto de pregunta, el adaptador lo copia al campo que mira el proveedor
-        fixed = {"q": {"type": "noul", "criteria": "Same recording?"}}
-        self.assertEqual(set(client.decide({}, fixed).answers), {"q"})
-        self.assertEqual(server.seen[-1]["body"]["questions"]["q"]["instructions"], "Same recording?")
+        self.assertEqual(set(self.decide(client).answers), {spec["id"] for spec in QUESTION_SPECS})
 
-    def test_respan_style_server_rejects_object_state_and_adapter_fixes_it(self):
+    def test_respan_style_server_needs_string_state_and_text_noul_only(self):
         def strict(body, n):
             if not isinstance(body["state"], str):
                 return 400, {"error": "state must be a string"}
+            for question in body["questions"].values():
+                if question["type"] != "noul" or not isinstance(question.get("instructions"), str) \
+                        or "criteria" in question:
+                    return 400, {"error": "Respan only accepts noul questions"}
             return ok(body)
 
         server = FakeServer(self, strict)
@@ -182,9 +180,13 @@ class ClientLoopbackTest(unittest.TestCase):
         with self.assertRaises(providers.ProviderUnavailable):
             self.decide(plain)
         client, _ = self.client(server, adapter="respan")
-        self.decide(client)
+        only_noul = build_questions(providers.supported_question_ids("respan", QUESTION_SPECS))
+        decision = client.decide(state_for(corpus()[0]), only_noul)
+        self.assertEqual(set(decision.answers), {"noul_same_v1"})
         sent = server.seen[-1]["body"]
         self.assertEqual(json.loads(sent["state"]), state_for(corpus()[0]))
+        self.assertEqual(sent["questions"]["noul_same_v1"]["instructions"],
+                         only_noul["noul_same_v1"]["instructions"])
 
     def test_questions_text_is_identical_across_adapters(self):
         server = FakeServer(self, lambda body, n: ok(body))
@@ -287,6 +289,15 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result.meta["second_pass_pairs"], 2)
         self.assertEqual(calls[1], 1)
         self.assertEqual(len(result.rows), 24 * len(QUESTION_SPECS))
+
+    def test_respan_run_asks_only_the_formulation_it_supports(self):
+        server = FakeServer(self, lambda body, n: ok(body))
+        client = providers.ProviderClient(server.url, "m", KEY, "respan", timeout=5, sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = compare.run_model(self.config(tmp), client, corpus()[:3], rate_limit_cooldown=0, sleep=lambda s: None)
+        self.assertTrue(all(set(call["body"]["questions"]) == {"noul_same_v1"} for call in server.seen))
+        self.assertEqual({row["question_id"] for row in result.rows}, {"noul_same_v1"})
+        self.assertEqual(compare.summarize_model("m", result)["questions_evaluated"], ["noul_same_v1"])
 
     def test_other_failures_are_not_given_a_second_pass(self):
         server = FakeServer(self, lambda body, n: (400, {"error": "bad"}))

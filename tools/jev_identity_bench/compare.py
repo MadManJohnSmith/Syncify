@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import bench, stats
 from .pairs import load_pairs
-from .providers import ADAPTERS, ProviderClient, ProviderUnavailable, read_key
+from .providers import ADAPTERS, ProviderClient, ProviderUnavailable, read_key, supported_question_ids
 from .questions import QUESTION_SPECS, question_hash
 
 #: Pre-registro v3: más de este porcentaje de pares con fallo HTTP/red = incompleto.
@@ -61,6 +61,8 @@ def run_model(config: bench.Config, client: ProviderClient, pairs, rate_limit_co
     Es la única repetición permitida (pre-registro v3): los demás fallos no se
     reintentan. Los pares ya decididos no se vuelven a pedir.
     """
+    if config.question_ids is None:
+        config.question_ids = supported_question_ids(client.adapter, QUESTION_SPECS)
     result = bench.run(config, client.decide, pairs)
     limited = {row["pair_id"] for row in result.rows if row["error"] and "HTTP 429" in row["error"]}
     if limited:
@@ -123,6 +125,7 @@ def summarize_model(model: str, result: bench.RunResult) -> dict:
         "model": model,
         "resolved": sorted({row["model_resolved"] for row in result.rows if row["model_resolved"]}),
         "pairs": len(pair_ids),
+        "questions_evaluated": sorted({row["question_id"] for row in result.rows}),
         "failed_pairs": len(failed),
         "failure_rate": failure_rate,
         "complete": failure_rate <= INCOMPLETE_FAILURE_RATE and bool(pair_ids),
@@ -199,15 +202,15 @@ def render_report(summaries: list[dict], best: dict, config: bench.Config, meta:
         f"- corpus sha256: {meta.get('pairs_sha256')}",
         f"- pares: {meta.get('pairs_count')}; semilla {config.seed}; bootstrap {config.bootstrap}",
         "", "## Resumen por modelo (candidata de cada modelo, elegida en entrenamiento)", "",
-        "| modelo | completa | candidata | cobertura | AUC entren. | AUC valid. | IC 95 % | regla v2 | "
+        "| modelo | completa | formulaciones | candidata | cobertura | AUC entren. | AUC valid. | IC 95 % | regla v2 | "
         "dif. vs regla | IC dif. | pares con error | latencia media (ms) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summaries:
         v = s["validation"] or {}
         diff = (v["auc"] - v["rule_auc"]) if v.get("auc") is not None and v.get("rule_auc") is not None else None
         lines.append(
-            f"| {s['model']} | {'sí' if s['complete'] else 'INCOMPLETA'} | {s['candidate']} "
+            f"| {s['model']} | {'sí' if s['complete'] else 'INCOMPLETA'} | {len(s['questions_evaluated'])}/{len(QUESTION_SPECS)} | {s['candidate']} "
             f"| {_f(s['candidate_coverage'], 2)} | {_f(s['candidate_training_auc'])} | {_f(v.get('auc'))} "
             f"| {_ci(v.get('ci'))} | {_f(v.get('rule_auc'))} | {_f(diff)} | {_ci(v.get('diff_ci'))} "
             f"| {s['failed_pairs']}/{s['pairs']} | {_f(s['mean_latency_ms'], 0)} |")

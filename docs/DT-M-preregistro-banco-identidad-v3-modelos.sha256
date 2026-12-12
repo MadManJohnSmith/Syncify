@@ -1,8 +1,8 @@
-# DT-M-banco-identidad/v3-modelos — hashes congelados antes de la primera llamada a los modelos añadidos.
-# Generado el 2026-12-11. Verificar desde la raíz: sha256sum -c docs/DT-M-preregistro-banco-identidad-v3-modelos.sha256
+# DT-M-banco-identidad/v3-modelos — hashes congelados antes de la primera llamada al corpus con los modelos añadidos.
+# Generado el 2026-12-11 (fe de erratas incluida; primera congelación en el commit b1e03377). Verificar desde la raíz: sha256sum -c docs/DT-M-preregistro-banco-identidad-v3-modelos.sha256
 # Corpus, partición y formulaciones: los del v2 (docs/DT-M-preregistro-banco-identidad-v2.sha256), sin cambios.
 # Regenerar solo con una fe de erratas fechada en el documento.
-f60b5a4c3dd5efc8a0e5ac04a114e5e396935cee5149e67ff937049f5a684791  docs/DT-M-preregistro-banco-identidad-v3-modelos.md
-2072784ca4cb59a4ff1fd04ee5ba46156647134f11d93f39e7fd6abe123c8ecb  tools/jev_identity_bench/providers.py
-daee2ea381e57f65540aa6b61a1a16ad4fa80ee01bbfd12bcb72d3277d1566a3  tools/jev_identity_bench/compare.py
-026b1e58cd5508e4da62642e88e09dc4124b51938a4a917ea9e95a611de2202a  scripts/tests/test_jev_identity_providers.py
+b74374185314cb78a802ebf4d0a5db0e3b29e476910356d5b3394295a8f269ba  docs/DT-M-preregistro-banco-identidad-v3-modelos.md
+c3c429f42a4d72243c63b9124fa053f56f597fa23d577e019d1464abea4a580d  tools/jev_identity_bench/providers.py
+168860edbb4581fa6d3c078158ade478e53ac7fb016a735f778502ccb4c93b6e  tools/jev_identity_bench/compare.py
+5c944232bd0364343393a4175193f68b48ba122517d6c6714b6d931a809b7c70  scripts/tests/test_jev_identity_providers.py

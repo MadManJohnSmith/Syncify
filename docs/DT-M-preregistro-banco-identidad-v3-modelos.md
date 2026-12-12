@@ -51,14 +51,23 @@ formulaciones llegan idénticas a todos los modelos, con los `question_hash` del
 v2.
 
 - `none`: el cuerpo del v2 sin cambios.
-- `perplexity`: a toda pregunta `noul` sin `criteria` se le añade `criteria`
-  con el **mismo** texto de sus `instructions` (y al revés si solo hubiera
-  `criteria`). Las cinco formulaciones del banco ya traen `instructions`, así
-  que el adaptador es, en la práctica, una garantía y no cambia nada de lo que
-  se envía; el motivo es el error 400 «Noul question must have criteria or
-  instructions» que el propietario observó con preguntas `noul` mínimas.
+- `perplexity`: garantiza que toda pregunta tenga `instructions` (si solo
+  trajera `criteria` de texto, lo copia). Las cinco formulaciones del banco ya
+  traen `instructions`, así que en la práctica **no cambia nada de lo que se
+  envía**. El error 400 «Noul question must have criteria or instructions» que
+  el propietario observó era de preguntas `noul` mínimas; las del banco lo
+  cumplen tal cual, y el proveedor rechaza un `criteria` de texto añadido a una
+  `noul` (ver fe de erratas), por eso no se añade.
 - `respan`: `state` se envía como el string de su JSON canónico
   (`canonical_json`), los mismos datos en otra forma, en lugar de un objeto.
+  Respan solo acepta preguntas `noul`: solo se le pide `noul_same_v1`
+  (`providers.supported_question_ids`); `direct_v1`, `master_v2`, `duration_v1`
+  y `score_same_v1` quedan **no evaluadas** para este modelo (no son
+  `needs_review`: no se piden). Su candidata es, por tanto, `noul_same_v1` sin
+  elección en entrenamiento, y su cobertura es la de esa única formulación.
+  El informe lo muestra como «1/5 formulaciones» y la conclusión sobre Respan
+  se redacta con esa salvedad: no es comparable uno a uno con los modelos que
+  eligen entre cinco.
 
 Ningún adaptador obliga a cambiar el texto semántico. Si el modelo rechaza una
 forma por una razón que no sea esa (por ejemplo, rechaza `choice` o `score`),
@@ -67,11 +76,11 @@ informa con esa cobertura o como incompleto.
 
 ### Prueba de contrato con un par sintético
 
-Antes de la corrida sobre el corpus se permite **una** llamada por modelo con
-un par **inventado** (sin títulos ni datos de la biblioteca) para comprobar que
-el transporte funciona y ver el mensaje de error del proveedor. Sus respuestas
-se descartan: no entran en ninguna métrica. Si revela que un adaptador debe
-cambiar la forma del mensaje (no el texto), el cambio se anota en una fe de
+Antes de la corrida sobre el corpus se permiten llamadas de ensayo con un par
+**inventado** (sin títulos ni datos de la biblioteca) para comprobar que el
+transporte funciona y ver el mensaje de error del proveedor. Sus respuestas se
+descartan: no entran en ninguna métrica. Si revelan que un adaptador debe
+cambiar la forma del mensaje (no el texto), el cambio se anota en la fe de
 erratas fechada de este fichero, con el hash nuevo, **antes** de tocar el
 corpus. Con el corpus no se hace ninguna llamada de ensayo.
 
@@ -188,4 +197,21 @@ biblioteca. Los ficheros del v2 (`bench.py`, `questions.py`, `pairs.py`,
 
 ## Fe de erratas
 
-(vacía a la fecha de congelación)
+**2026-12-11, antes de tocar el corpus.** La primera congelación (commit
+`b1e03377`) fijaba un adaptador `perplexity` que copiaba `instructions` a
+`criteria` en las `noul` y un adaptador `respan` que además copiaba el texto a
+`criteria`. Las llamadas de ensayo con un par sintético (unas 25 en total, sin
+datos del corpus, respuestas descartadas) mostraron:
+
+- `lingdt`: acepta las cinco formulaciones tal cual.
+- `pplx-decider-flash` y `pplx-decider`: aceptan `choice`, `score` y la `noul`
+  del banco tal cual (solo `instructions`); un `criteria` de texto o lista en
+  la `noul` da 400. El adaptador `perplexity` deja de añadir `criteria`.
+- `span-01-lite`: solo acepta `noul` (las demás dan 400, «Respan only accepts
+  noul questions…»), con `state` en string, y también rechaza un `criteria`
+  añadido. El adaptador `respan` deja de añadir `criteria` y el orquestador solo
+  le pide `noul_same_v1`.
+
+El texto semántico de ninguna formulación cambia. Cambia el alcance: Respan se
+evalúa con 1 de las 5 formulaciones, y eso se declara en el informe. Hashes
+regenerados en el `.sha256` con esta fe de erratas.
