@@ -20,7 +20,7 @@ if str(TOOLS) not in sys.path:
 
 from jev_identity_bench import bench, compare, providers  # noqa: E402
 from jev_identity_bench.pairs import Pair  # noqa: E402
-from jev_identity_bench.questions import QUESTION_SPECS, build_questions, canonical_json, state_for  # noqa: E402
+from jev_identity_bench.questions import QUESTION_SPECS, build_questions, state_for  # noqa: E402
 
 SYNTHETIC_LABELS = {
     1: "S", 2: "N", 3: "S", 4: "S", 5: "N", 6: "S", 7: "N", 8: "N",
