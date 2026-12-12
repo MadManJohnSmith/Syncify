@@ -379,6 +379,13 @@ pub fn sign_api_request(endpoint_path: &str, params: &mut Vec<(&str, String)>, a
     params.push(("request_sig", format!("{:x}", digest)));
 }
 
+/// Start offset of a `Content-Range: bytes <start>-<end>/<total>` header.
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    let range = value.trim().strip_prefix("bytes")?.trim_start();
+    let (start, _) = range.split_once('-')?;
+    start.trim().parse().ok()
+}
+
 /// Qobuz downloader using official signed API with proxy fallback
 pub struct QobuzDownloader {
     client: Client,
@@ -1660,6 +1667,9 @@ impl QobuzDownloader {
         // not from a hardcoded counter decided in this loop.
         let mut attempt: u32 = 0;
         let mut current_url = initial_download_url.to_string();
+        // Bytes already written by this call. Retries keep this prefix and ask
+        // for the remainder with `Range` instead of starting over (#808).
+        let mut resumed: u64 = 0;
         let initial_backoff = Duration::from_millis(500);
         let max_backoff = Duration::from_secs(10);
 
@@ -1671,19 +1681,34 @@ impl QobuzDownloader {
                     return Err(anyhow!("Download cancelled by user"));
                 }
             }
-            // Clean up partial staging file before each attempt
-            if staging_path.exists() {
+            if attempt == 0 {
+                // A staging file left by another execution is not part of this
+                // download: the first attempt always starts from byte 0.
                 let _ = tokio::fs::remove_file(staging_path).await;
+                resumed = 0;
+            } else if resumed > 0 {
+                // Never trust a partial file whose size no longer matches what
+                // this call wrote; restart from zero instead of appending.
+                let on_disk = tokio::fs::metadata(staging_path)
+                    .await
+                    .map(|meta| meta.len())
+                    .ok();
+                if on_disk != Some(resumed) {
+                    let _ = tokio::fs::remove_file(staging_path).await;
+                    resumed = 0;
+                }
             }
 
             QOBUZ_LIMITER.wait("qobuz").await;
 
-            let response_res = self
+            let mut request = self
                 .client
                 .get(&current_url)
-                .header("User-Agent", get_user_agent())
-                .send()
-                .await;
+                .header("User-Agent", get_user_agent());
+            if resumed > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={}-", resumed));
+            }
+            let response_res = request.send().await;
 
             let response = match response_res {
                 Ok(resp) => {
@@ -1693,15 +1718,16 @@ impl QobuzDownloader {
                     } else {
                         let taxonomy = classify_qobuz_http_failure(status, item_id);
                         attempt += 1;
-                        let _ = tokio::fs::remove_file(staging_path).await;
                         let max_attempts = crate::services::network_settings::max_attempts(
                             taxonomy.max_attempts(),
                         );
 
                         if !taxonomy.is_retryable() {
+                            let _ = tokio::fs::remove_file(staging_path).await;
                             return Err(anyhow!("Download failed: {}", taxonomy.ui_message()));
                         }
                         if attempt >= max_attempts {
+                            let _ = tokio::fs::remove_file(staging_path).await;
                             return Err(anyhow!(
                                 "NetworkExhausted: {} after {} attempts",
                                 taxonomy.ui_message(),
@@ -1759,11 +1785,11 @@ impl QobuzDownloader {
                         message: crate::download::cover_art::redact_url_queries(&e.to_string()),
                     };
                     attempt += 1;
-                    let _ = tokio::fs::remove_file(staging_path).await;
                     let max_attempts =
                         crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                     if attempt >= max_attempts {
+                        let _ = tokio::fs::remove_file(staging_path).await;
                         return Err(anyhow!(
                             "NetworkExhausted: {} after {} attempts",
                             taxonomy.ui_message(),
@@ -1798,18 +1824,47 @@ impl QobuzDownloader {
                 }
             };
 
-            let total_size_opt = response.content_length();
+            // A 200 answer to a Range request means the server ignored the
+            // header and is sending the whole body: appending would duplicate
+            // the prefix, so truncate and write from byte 0.
+            let mut restart_from_zero = false;
+            if resumed > 0 {
+                if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                    if let Some(value) = response.headers().get(reqwest::header::CONTENT_RANGE) {
+                        let start = value.to_str().ok().and_then(parse_content_range_start);
+                        if start != Some(resumed) {
+                            restart_from_zero = true;
+                        }
+                    }
+                } else {
+                    restart_from_zero = true;
+                }
+            }
+            if restart_from_zero {
+                resumed = 0;
+            }
+
+            let remaining_size_opt = response.content_length();
+            let total_size_opt = remaining_size_opt.map(|len| resumed.saturating_add(len));
             let mut tracker = ByteStreamTracker::new(item_id, "qobuz", total_size_opt);
             PROGRESS_TRACKER.update(DownloadProgress::downloading_bytes(
                 item_id,
                 "qobuz",
-                0,
+                resumed,
                 total_size_opt,
                 0.0,
                 0.0,
             ));
 
-            let raw_file = match File::create(staging_path).await {
+            let raw_file = if resumed > 0 {
+                tokio::fs::OpenOptions::new()
+                    .append(true)
+                    .open(staging_path)
+                    .await
+            } else {
+                File::create(staging_path).await
+            };
+            let raw_file = match raw_file {
                 Ok(f) => f,
                 Err(e) => {
                     let _ = tokio::fs::remove_file(staging_path).await;
@@ -1838,7 +1893,7 @@ impl QobuzDownloader {
                         }
                         downloaded += chunk.len() as u64;
 
-                        if let Some(progress) = tracker.on_bytes(downloaded, false) {
+                        if let Some(progress) = tracker.on_bytes(resumed + downloaded, false) {
                             PROGRESS_TRACKER.update(progress);
                         }
                     }
@@ -1850,6 +1905,20 @@ impl QobuzDownloader {
             }
 
             if let Some(err_msg) = stream_failed {
+                // Persist the BufWriter tail before retrying and take the real
+                // file size as the resume point: buffered bytes that never
+                // reached disk are not part of the prefix.
+                let flushed = file.flush().await.is_ok();
+                resumed = if flushed {
+                    tokio::fs::metadata(staging_path)
+                        .await
+                        .map(|meta| meta.len())
+                        .unwrap_or(0)
+                } else {
+                    let _ = tokio::fs::remove_file(staging_path).await;
+                    0
+                };
+
                 let taxonomy = ErrorTaxonomy::TemporaryNetworkFailure {
                     endpoint: "qobuz stream body".to_string(),
                     message: format!(
@@ -1858,11 +1927,11 @@ impl QobuzDownloader {
                     ),
                 };
                 attempt += 1;
-                let _ = tokio::fs::remove_file(staging_path).await;
                 let max_attempts =
                     crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                 if attempt >= max_attempts {
+                    let _ = tokio::fs::remove_file(staging_path).await;
                     return Err(anyhow!(
                         "NetworkExhausted: {} after {} attempts",
                         taxonomy.ui_message(),
@@ -1902,7 +1971,9 @@ impl QobuzDownloader {
                     message: format!("flush error: {}", e),
                 };
                 attempt += 1;
+                // A failed flush leaves no trustworthy prefix to resume from.
                 let _ = tokio::fs::remove_file(staging_path).await;
+                resumed = 0;
                 let max_attempts =
                     crate::services::network_settings::max_attempts(taxonomy.max_attempts());
                 if attempt >= max_attempts {
@@ -1919,12 +1990,16 @@ impl QobuzDownloader {
                 continue;
             }
 
-            if let Some(progress) = tracker.on_bytes(downloaded, true) {
+            let total_downloaded = resumed + downloaded;
+            if let Some(progress) = tracker.on_bytes(total_downloaded, true) {
                 PROGRESS_TRACKER.update(progress);
             }
 
-            info!("[Qobuz] Staging payload written: {} bytes", downloaded);
-            return Ok(downloaded);
+            info!(
+                "[Qobuz] Staging payload written: {} bytes",
+                total_downloaded
+            );
+            return Ok(total_downloaded);
         }
     }
 
