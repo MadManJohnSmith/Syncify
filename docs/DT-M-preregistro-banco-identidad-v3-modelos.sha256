@@ -2,7 +2,7 @@
 # Generado el 2026-12-11 (fe de erratas incluida; primera congelación en el commit b1e03377). Verificar desde la raíz: sha256sum -c docs/DT-M-preregistro-banco-identidad-v3-modelos.sha256
 # Corpus, partición y formulaciones: los del v2 (docs/DT-M-preregistro-banco-identidad-v2.sha256), sin cambios.
 # Regenerar solo con una fe de erratas fechada en el documento.
-b74374185314cb78a802ebf4d0a5db0e3b29e476910356d5b3394295a8f269ba  docs/DT-M-preregistro-banco-identidad-v3-modelos.md
-c3c429f42a4d72243c63b9124fa053f56f597fa23d577e019d1464abea4a580d  tools/jev_identity_bench/providers.py
+bad7a341eae5110414579b6554c023ba5a4542d45baa2665ea8029c691ff7965  docs/DT-M-preregistro-banco-identidad-v3-modelos.md
+13d9306e69c9108b63b55f664878ed5442664b05f77a0914b176b24b20a0b93e  tools/jev_identity_bench/providers.py
 168860edbb4581fa6d3c078158ade478e53ac7fb016a735f778502ccb4c93b6e  tools/jev_identity_bench/compare.py
-5c944232bd0364343393a4175193f68b48ba122517d6c6714b6d931a809b7c70  scripts/tests/test_jev_identity_providers.py
+fe3b9f08d39de2b87733823309a488ad0f89bea72a3f0d6b7ed696423978a05f  scripts/tests/test_jev_identity_providers.py

@@ -207,13 +207,21 @@ class ClientLoopbackTest(unittest.TestCase):
         self.assertEqual(client.stats.rate_limited, 2)
 
     def test_rate_limit_exhausted_is_http_429(self):
-        server = FakeServer(self, lambda body, n: (429, {"error": "daily"}))
+        server = FakeServer(self, lambda body, n: (429, {"error": "slow down"}))
         client, sleeps = self.client(server)
         with self.assertRaises(providers.ProviderUnavailable) as raised:
             self.decide(client)
         self.assertEqual(str(raised.exception), "HTTP 429")
         self.assertEqual(len(server.seen), 1 + len(providers.RATE_LIMIT_WAITS))
         self.assertEqual(sleeps, list(providers.RATE_LIMIT_WAITS))
+
+    def test_daily_limit_429_fails_at_once_without_backoff(self):
+        server = FakeServer(self, lambda body, n: (429, {"error": {"message": "Rate limit exceeded: free-models-per-day"}}))
+        client, sleeps = self.client(server)
+        with self.assertRaises(providers.ProviderUnavailable) as raised:
+            self.decide(client)
+        self.assertEqual(str(raised.exception), "HTTP 429 (límite diario)")
+        self.assertEqual((len(server.seen), sleeps), (1, []))
 
     def test_network_error_is_retried_exactly_once(self):
         server = FakeServer(self, lambda body, n: None if n == 1 else ok(body))

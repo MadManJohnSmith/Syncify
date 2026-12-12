@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -36,6 +37,8 @@ RATE_LIMIT_WAITS = (5.0, 10.0, 20.0, 40.0, 60.0)
 NETWORK_RETRY_WAIT = 2.0
 #: Tope a la cabecera ``Retry-After`` del proveedor.
 RETRY_AFTER_CAP = 60.0
+#: Un 429 cuyo cuerpo habla de un límite diario no se resuelve esperando minutos.
+_DAILY_LIMIT = re.compile(r"per[-_ ]day|daily", re.IGNORECASE)
 
 
 class ProviderUnavailable(RuntimeError):
@@ -162,9 +165,17 @@ class ProviderClient:
             except urllib.error.HTTPError as exc:
                 code = exc.code
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                daily = False
+                if code == 429:
+                    try:  # el cuerpo solo se inspecciona; no se guarda ni se registra
+                        daily = bool(_DAILY_LIMIT.search(exc.read(2048).decode("utf-8", "replace")))
+                    except OSError:
+                        pass
                 exc.close()
                 if code != 429:
                     raise ProviderUnavailable(f"HTTP {code}") from None
+                if daily:
+                    raise ProviderUnavailable("HTTP 429 (límite diario)") from None
                 if not rate_waits:
                     raise ProviderUnavailable("HTTP 429") from None
                 wait = rate_waits.pop(0)

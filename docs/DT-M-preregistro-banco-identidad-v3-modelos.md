@@ -215,3 +215,17 @@ datos del corpus, respuestas descartadas) mostraron:
 El texto semántico de ninguna formulación cambia. Cambia el alcance: Respan se
 evalúa con 1 de las 5 formulaciones, y eso se declara en el informe. Hashes
 regenerados en el `.sha256` con esta fe de erratas.
+
+**2026-12-11, tras la corrida de tres modelos y antes de la de Respan.** Las
+corridas de `lingdt`, `pplx-decider-flash` y `pplx-decider` terminaron sin
+errores y sin 429 (sus cifras son las primeras y únicas). La corrida de
+`span-01-lite` no produjo ninguna fila: la interrumpió un fallo externo del
+proceso (sin salida ni resultados) y una llamada de ensayo sintética mostró un
+429 con el cuerpo «Rate limit exceeded: free-models-per-day» del proveedor
+upstream. Un límite **diario** no se resuelve con el retroceso de 5 a 60 s
+(~2 min por llamada, ~4 h entre las dos pasadas): el cliente trata ahora un 429
+cuyo cuerpo menciona un límite diario como fallo inmediato `HTTP 429 (límite
+diario)`, sin esperas (el cuerpo solo se inspecciona, no se guarda). Sigue
+contando como 429 para la segunda pasada única, y la regla de «incompleto» (más
+del 20 % de pares con fallo) no cambia. No se sustituye el modelo. Hashes
+regenerados.
