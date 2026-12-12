@@ -3137,6 +3137,10 @@ pub fn finalize_flac_streaminfo_after_remux(
     })
 }
 
+/// Sufijo de los ficheros temporales del recorte de silencio. Un crash durante
+/// el recorte los deja huérfanos junto al FLAC final (#848).
+pub const SILENCE_TRIM_TMP_SUFFIX: &str = ".silencetrim.tmp.flac";
+
 /// Performs a lossless FLAC lead-in/lead-out trim via stream-copy remux (TASK-76).
 ///
 /// Copies the FLAC frames covering `[start_seconds, end_seconds)` verbatim into a
@@ -3162,7 +3166,7 @@ pub fn trim_flac_stream_copy(
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("FLAC trim input has invalid file name: {:?}", input_path))?;
 
-    let tmp_path = parent.join(format!("{}.silencetrim.tmp.flac", file_stem));
+    let tmp_path = parent.join(format!("{}{}", file_stem, SILENCE_TRIM_TMP_SUFFIX));
     let _ = std::fs::remove_file(&tmp_path);
 
     let mut cmd = hidden_std_command("ffmpeg");

@@ -265,6 +265,65 @@ async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
     .unwrap_or(false)
 }
 
+/// Antigüedad mínima de un temporal de recorte para considerarlo huérfano: uno
+/// más reciente puede ser de un recorte que está corriendo ahora mismo.
+pub const SILENCE_TRIM_ORPHAN_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Retira los `*.silencetrim.tmp.flac` huérfanos bajo `root` (#848).
+///
+/// El recorte de silencio escribe `<fichero>.silencetrim.tmp.flac` junto al
+/// FLAC y lo promueve o borra al terminar; si la app muere en medio, el
+/// temporal queda para siempre. Solo se toca lo que acaba exactamente en el
+/// sufijo y tiene al menos `min_age`; no se siguen enlaces simbólicos.
+/// Devuelve las rutas borradas.
+pub fn purge_orphan_silencetrim_tmp(root: &Path, min_age: std::time::Duration) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(12)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        if !name.ends_with(syncify_flac_writer::SILENCE_TRIM_TMP_SUFFIX) {
+            continue;
+        }
+        let old_enough = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|age| age >= min_age)
+            .unwrap_or(false);
+        if old_enough && std::fs::remove_file(entry.path()).is_ok() {
+            removed.push(entry.path().to_path_buf());
+        }
+    }
+    removed
+}
+
+/// Arranque: limpia los temporales de recorte huérfanos de la biblioteca.
+pub async fn cleanup_orphan_silencetrim_tmp(db: &SqlitePool) {
+    let library_root = match crate::commands::resolve_effective_download_paths(db).await {
+        Ok(paths) if !paths.library_root.trim().is_empty() => PathBuf::from(paths.library_root),
+        _ => return,
+    };
+    let removed = tokio::task::spawn_blocking(move || {
+        purge_orphan_silencetrim_tmp(&library_root, SILENCE_TRIM_ORPHAN_MIN_AGE)
+    })
+    .await
+    .unwrap_or_default();
+    if !removed.is_empty() {
+        info!(
+            removed = removed.len(),
+            "Startup: removed orphaned silence-trim temp files"
+        );
+    }
+}
+
 /// Purga los restos abandonados del staging (`.part`, portadas, letras) y poda
 /// los subdirectorios vacíos. Es una pasada de `walkdir` + stat + unlink: con la
 /// cola en tormenta puede recorrer miles de ficheros, así que corre entera en el
@@ -2307,5 +2366,54 @@ mod staging_guard_tests {
         std::fs::write(&part, b"partial").unwrap();
         assert!(remove_staging_file(&part, None).await);
         assert!(!part.exists());
+    }
+}
+
+#[cfg(test)]
+mod silencetrim_orphan_tests {
+    use super::purge_orphan_silencetrim_tmp;
+    use std::time::Duration;
+
+    /// #848: un crash durante el recorte deja el temporal junto al FLAC final;
+    /// al rearrancar se retira y el FLAC (y cualquier otro fichero) se queda.
+    #[test]
+    fn orphan_trim_temp_is_removed_and_the_final_flac_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/Album");
+        std::fs::create_dir_all(&album).unwrap();
+        let final_flac = album.join("01 - Song.flac");
+        let orphan = album.join("01 - Song.flac.silencetrim.tmp.flac");
+        let lookalike = album.join("02 - silencetrim.flac");
+        let sidecar = album.join("01 - Song.lrc");
+        for p in [&final_flac, &orphan, &lookalike, &sidecar] {
+            std::fs::write(p, b"x").unwrap();
+        }
+
+        let removed = purge_orphan_silencetrim_tmp(root.path(), Duration::ZERO);
+
+        assert_eq!(removed, vec![orphan.clone()]);
+        assert!(!orphan.exists());
+        assert!(final_flac.exists());
+        assert!(lookalike.exists(), "solo el sufijo exacto es del recorte");
+        assert!(sidecar.exists());
+    }
+
+    #[test]
+    fn a_fresh_trim_temp_may_belong_to_a_running_trim_and_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let tmp = root.path().join("01 - Song.flac.silencetrim.tmp.flac");
+        std::fs::write(&tmp, b"x").unwrap();
+
+        let removed = purge_orphan_silencetrim_tmp(root.path(), Duration::from_secs(3600));
+
+        assert!(removed.is_empty());
+        assert!(tmp.exists());
+    }
+
+    #[test]
+    fn missing_root_is_not_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("no-existe");
+        assert!(purge_orphan_silencetrim_tmp(&gone, Duration::ZERO).is_empty());
     }
 }

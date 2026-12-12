@@ -70,11 +70,45 @@ pub fn choose_destination(
         .unwrap_or_default()
 }
 
+/// ISRC en forma comparable: sin espacios ni guiones y en mayúsculas.
+fn normalize_isrc(isrc: &str) -> String {
+    isrc.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// `true` si ambos ISRC existen y son la misma grabación. Sin ISRC de alguno
+/// de los lados no se puede afirmar nada.
+pub fn same_isrc(existing: Option<&str>, wanted: Option<&str>) -> bool {
+    match (existing.map(normalize_isrc), wanted.map(normalize_isrc)) {
+        (Some(a), Some(b)) => !a.is_empty() && a == b,
+        _ => false,
+    }
+}
+
+/// Si el fichero de `path` es la misma grabación que se va a escribir (mismo
+/// ISRC en sus tags). Un fichero ilegible o sin ISRC cuenta como distinto.
+fn file_is_same_recording(path: &Path, wanted_isrc: Option<&str>) -> bool {
+    if wanted_isrc.is_none() {
+        return false;
+    }
+    match syncify_flac_writer::read_flac_metadata(path) {
+        Ok(meta) => same_isrc(meta.isrc.as_deref(), wanted_isrc),
+        Err(_) => false,
+    }
+}
+
 /// Clasifica `path` contra el ledger para la pista `track_id`.
+///
+/// Un fichero que el ledger no conoce pero cuyo ISRC es el de `wanted_isrc` es
+/// la misma pista (#848): un crash entre dejar el FLAC en su sitio y anotarlo
+/// en el ledger lo deja así, y reanudar no debe crear la variante `[Servicio id]`.
 pub async fn path_occupant(
     db: &crate::DbPool,
     path: &Path,
     track_id: Option<i64>,
+    wanted_isrc: Option<&str>,
 ) -> Result<PathOccupant, sqlx::Error> {
     let owners: Vec<(Option<i64>,)> =
         sqlx::query_as("SELECT track_id FROM downloads WHERE file_path = ?")
@@ -87,10 +121,19 @@ pub async fn path_occupant(
             _ => PathOccupant::OtherTrack,
         });
     }
-    Ok(if path.exists() {
-        PathOccupant::Unowned
+    if !path.exists() {
+        return Ok(PathOccupant::Free);
+    }
+    let probe_path = path.to_path_buf();
+    let wanted = wanted_isrc.map(str::to_string);
+    let same =
+        tokio::task::spawn_blocking(move || file_is_same_recording(&probe_path, wanted.as_deref()))
+            .await
+            .unwrap_or(false);
+    Ok(if same {
+        PathOccupant::SameTrack
     } else {
-        PathOccupant::Free
+        PathOccupant::Unowned
     })
 }
 
@@ -110,12 +153,16 @@ pub async fn track_edition_disambiguator(
 /// Resuelve el destino de una descarga contra el ledger. Sin BD no se puede
 /// saber de quién es un fichero existente, así que solo se escribe en la ruta
 /// de la plantilla si está libre en disco; si no, en la del servicio.
+///
+/// `isrc` permite reconocer, entre los ficheros que el ledger no conoce, el que
+/// ya es esta misma grabación (reanudación tras un crash) y reutilizar su ruta.
 pub async fn resolve_destination(
     db: Option<&crate::DbPool>,
     layout: &LibraryLayout,
     raw_path: &Path,
     track_id: Option<i64>,
     service_tag: Option<&str>,
+    isrc: Option<&str>,
 ) -> PathBuf {
     let Some(db) = db else {
         let candidates = destination_candidates(layout, raw_path, None, service_tag);
@@ -141,7 +188,7 @@ pub async fn resolve_destination(
 
     let mut occupants = Vec::with_capacity(candidates.len());
     for candidate in &candidates {
-        let occupant = path_occupant(db, candidate, track_id)
+        let occupant = path_occupant(db, candidate, track_id, isrc)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(path = %candidate.display(), %error, "[FileIdentity] Ledger lookup failed; treating path as taken");
@@ -302,7 +349,8 @@ mod tests {
         own(&db, 1, &raw).await;
 
         // Una segunda cuenta sirve la misma pista: misma ruta, sin « (1)».
-        let chosen = resolve_destination(Some(&db), &layout, &raw, Some(1), Some("Qobuz 9")).await;
+        let chosen =
+            resolve_destination(Some(&db), &layout, &raw, Some(1), Some("Qobuz 9"), None).await;
         assert_eq!(chosen, raw);
     }
 
@@ -319,13 +367,15 @@ mod tests {
             .await
             .unwrap();
 
-        let first = resolve_destination(Some(&db), &layout, &raw, Some(2), Some("Qobuz 22")).await;
+        let first =
+            resolve_destination(Some(&db), &layout, &raw, Some(2), Some("Qobuz 22"), None).await;
         assert_eq!(first, dir.path().join("Song [Remastered 2011].flac"));
 
         // Tras registrar la edición B, repetirla vuelve a la misma ruta.
         std::fs::write(&first, b"edition B").unwrap();
         own(&db, 2, &first).await;
-        let again = resolve_destination(Some(&db), &layout, &raw, Some(2), Some("Qobuz 22")).await;
+        let again =
+            resolve_destination(Some(&db), &layout, &raw, Some(2), Some("Qobuz 22"), None).await;
         assert_eq!(again, first);
         assert_eq!(std::fs::read(&raw).unwrap(), b"edition A");
     }
@@ -338,8 +388,70 @@ mod tests {
         let raw = dir.path().join("Song.flac");
         std::fs::write(&raw, b"user file").unwrap();
 
-        let chosen = resolve_destination(Some(&db), &layout, &raw, Some(3), Some("Qobuz 3")).await;
+        let chosen =
+            resolve_destination(Some(&db), &layout, &raw, Some(3), Some("Qobuz 3"), None).await;
         assert_eq!(chosen, dir.path().join("Song [Qobuz 3].flac"));
+    }
+
+    /// Escribe un FLAC mínimo (solo marca + comentarios Vorbis) con ISRC.
+    fn write_flac_with_isrc(path: &Path, isrc: &str) {
+        let mut tag = metaflac::Tag::new();
+        tag.set_vorbis("ISRC", vec![isrc]);
+        let mut bytes = Vec::new();
+        tag.write_to(&mut bytes).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn same_isrc_ignores_case_and_hyphens_and_needs_both_sides() {
+        assert!(same_isrc(Some("US-RC1-76-07839"), Some("usrc17607839")));
+        assert!(!same_isrc(Some("USRC17607839"), Some("USRC17607840")));
+        assert!(!same_isrc(None, Some("USRC17607839")));
+        assert!(!same_isrc(Some("USRC17607839"), None));
+        assert!(!same_isrc(Some("--"), Some("")));
+    }
+
+    /// #848: tras un crash el FLAC final quedó en su ruta sin fila en el
+    /// ledger; reanudar la misma pista (mismo ISRC) reutiliza la ruta en vez de
+    /// crear `Song [Qobuz 77].flac`.
+    #[tokio::test]
+    async fn resumed_track_reuses_unowned_file_with_same_isrc() {
+        let db = ledger_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_for(dir.path());
+        let raw = dir.path().join("Song.flac");
+        write_flac_with_isrc(&raw, "USRC17607839");
+
+        let chosen = resolve_destination(
+            Some(&db),
+            &layout,
+            &raw,
+            Some(5),
+            Some("Qobuz 77"),
+            Some("US-RC1-76-07839"),
+        )
+        .await;
+        assert_eq!(chosen, raw, "sin duplicado con sufijo de servicio");
+    }
+
+    #[tokio::test]
+    async fn unowned_file_with_other_isrc_still_gets_the_service_path() {
+        let db = ledger_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_for(dir.path());
+        let raw = dir.path().join("Song.flac");
+        write_flac_with_isrc(&raw, "GBAAA0000001");
+
+        let chosen = resolve_destination(
+            Some(&db),
+            &layout,
+            &raw,
+            Some(5),
+            Some("Qobuz 77"),
+            Some("USRC17607839"),
+        )
+        .await;
+        assert_eq!(chosen, dir.path().join("Song [Qobuz 77].flac"));
     }
 
     #[tokio::test]

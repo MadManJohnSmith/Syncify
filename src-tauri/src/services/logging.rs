@@ -819,9 +819,66 @@ pub fn init_logging_system(
         } else {
             let _ = registry.try_init();
         }
+
+        // Con el subscriber ya en pie, un panic en cualquier hilo debe dejar
+        // rastro en el log de la app y no solo en el stderr (#848).
+        install_panic_hook();
     });
 
     config
+}
+
+/// Texto de un payload de panic (`&str` o `String`; cualquier otro tipo no
+/// lleva mensaje recuperable).
+pub fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<payload sin mensaje>".to_string()
+    }
+}
+
+/// Línea de log de un panic: hilo, ubicación, mensaje y backtrace.
+pub fn format_panic_report(
+    thread: &str,
+    location: Option<&str>,
+    message: &str,
+    backtrace: &str,
+) -> String {
+    format!(
+        "thread '{}' panicked at {}: {}\nbacktrace:\n{}",
+        thread,
+        location.unwrap_or("<ubicación desconocida>"),
+        message,
+        backtrace
+    )
+}
+
+/// Instala (una sola vez por proceso) un panic hook que escribe el panic con
+/// `tracing::error!` y un backtrace capturado, y encadena el hook anterior
+/// para conservar la salida por stderr.
+pub fn install_panic_hook() {
+    static HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+    HOOK_ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let current = std::thread::current();
+            let thread = current.name().unwrap_or("<sin nombre>");
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            let message = panic_payload_message(info.payload());
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            tracing::error!(
+                target: "panic",
+                "{}",
+                format_panic_report(thread, location.as_deref(), &message, &backtrace)
+            );
+            previous(info);
+        }));
+    });
 }
 
 /// Sanitizes sensitive secrets such as Bearer tokens, JSON credentials, cookies, and passwords
@@ -1049,5 +1106,52 @@ mod tests {
         let sanitized_sp_dc = sanitize_log_message(sp_dc_log);
         assert!(!sanitized_sp_dc.contains("AQB_secret_session_token_value"));
         assert!(sanitized_sp_dc.contains("[REDACTED]"));
+    }
+    #[test]
+    fn el_mensaje_de_un_panic_se_extrae_de_str_y_string() {
+        let from_str = std::panic::catch_unwind(|| panic!("RefCell already borrowed"))
+            .expect_err("debe panickear");
+        assert_eq!(
+            panic_payload_message(from_str.as_ref()),
+            "RefCell already borrowed"
+        );
+        let from_string =
+            std::panic::catch_unwind(|| panic!("fallo {}", 7)).expect_err("debe panickear");
+        assert_eq!(panic_payload_message(from_string.as_ref()), "fallo 7");
+        assert!(panic_payload_message(&42_u8).contains("sin mensaje"));
+    }
+
+    #[test]
+    fn el_informe_de_panic_lleva_hilo_ubicacion_mensaje_y_backtrace() {
+        let report = format_panic_report("main", Some("tray.rs:455:19"), "boom", "frame 0");
+        assert!(report.contains("thread 'main'"), "{report}");
+        assert!(report.contains("tray.rs:455:19"), "{report}");
+        assert!(report.contains("boom"), "{report}");
+        assert!(report.contains("frame 0"), "{report}");
+        assert!(format_panic_report("t", None, "m", "b").contains("desconocida"));
+    }
+
+    /// #848: un panic en otro hilo termina en el log (con backtrace) y
+    /// instalar el hook dos veces no lo duplica.
+    #[test]
+    fn el_panic_hook_escribe_el_panic_en_el_log() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        install_panic_hook();
+        install_panic_hook();
+
+        let captured = CapturedConsole::default();
+        let subscriber = tracing_subscriber::registry().with(console_fmt_layer(captured.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = std::panic::catch_unwind(|| panic!("RefCell already borrowed"));
+        });
+        let out = String::from_utf8_lossy(&captured.0.lock().unwrap()).to_string();
+        assert!(out.contains("RefCell already borrowed"), "{out}");
+        assert!(out.contains("backtrace"), "{out}");
+        assert_eq!(
+            out.matches("panicked at").count(),
+            1,
+            "un panic = una entrada: {out}"
+        );
     }
 }

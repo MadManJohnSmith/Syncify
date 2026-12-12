@@ -3214,6 +3214,7 @@ impl QobuzDownloader {
                 &raw_final_path,
                 lyrics_identity.track_id(),
                 Some(&service_tag),
+                isrc_val.as_deref(),
             )
             .await;
             let target_dir = final_path.parent().unwrap_or(&out_dir);
