@@ -48,7 +48,7 @@ pub struct RefinedPlan {
 
 /// ¿Es compilación el álbum que la biblioteca da a la pista? Marcado como tal, o
 /// con «Various Artists» (o una variante) por artista de álbum.
-async fn library_album_is_compilation(db: &DbPool, track_id: i64) -> bool {
+pub(crate) async fn library_album_is_compilation(db: &DbPool, track_id: i64) -> bool {
     let flagged: Result<Option<i64>, _> = sqlx::query_scalar(
         "SELECT a.is_compilation FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
     )
