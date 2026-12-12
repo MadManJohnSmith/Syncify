@@ -295,10 +295,7 @@
                 <p class="text-text-secondary mb-6">The preview really matches your {{ getServiceName(svcSource) }} tracks against {{ getServiceName(svcDestination) }} (ISRC and metadata search) without adding anything</p>
 
                 <!-- Preview loading -->
-                <div v-if="migration.isPreviewing.value" class="flex items-center justify-center gap-3 py-12 text-text-secondary">
-                  <span class="material-symbols-outlined animate-spin text-primary text-2xl">sync</span>
-                  Matching your library against {{ getServiceName(svcDestination) }}...
-                </div>
+                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
 
                 <!-- Preview error -->
                 <div v-else-if="svcPreviewError" data-testid="svc-preview-error" class="rounded-xl border border-error/30 bg-error/5 p-6 text-center">
@@ -635,10 +632,7 @@
                 <p class="text-text-secondary mb-6" data-testid="preview-description">{{ previewDescription }}</p>
 
                 <!-- Preview loading -->
-                <div v-if="migration.isPreviewing.value" data-testid="preview-loading" class="flex items-center justify-center gap-3 py-12 text-text-secondary">
-                  <span class="material-symbols-outlined animate-spin text-primary text-2xl">sync</span>
-                  Loading match preview...
-                </div>
+                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
 
                 <!-- Preview error -->
                 <div v-else-if="previewError" data-testid="preview-error" class="rounded-xl border border-error/30 bg-error/5 p-6 text-center">
@@ -837,6 +831,7 @@
                   :starting="migration.isStartingMigration.value"
                   :error="transferError"
                   :ready-description="`Click &quot;Start Transfer&quot; to begin migrating ${readyTrackCount} to ${destinationNames}.`"
+                  :start-disabled-reason="startDisabledReason"
                   :ready-hint="destinationServices.length > 1 ? 'Multiple destinations are preview-only until each account has its own verified dry run; no remote write will start.' : 'This preview covers one destination only. Confirm the account and service before starting.'"
                   :progress="realProgress"
                   :activity-log="activityLog"
@@ -1315,6 +1310,7 @@ import { useMigration } from '../composables/useMigration'
 import { useToast, confirm } from '../composables/useToast'
 import { accountsApi } from '../api/accounts'
 import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
+import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.vue'
 import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
@@ -2004,7 +2000,8 @@ const canProceed = computed(() => {
       case 0: return svcSource.value !== '' && accountSelectionValid(svcSource.value, svcSourceAccount.value)
       case 1: return svcDestination.value !== '' && accountSelectionValid(svcDestination.value, svcDestinationAccount.value) && !unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)
       // The review step cannot advance into the job while preflight blocks it.
-      case 2: return servicePreflightBlock.value === null
+      // Nor while the dry run is still comparing tracks (#863).
+      case 2: return servicePreflightBlock.value === null && !migration.isPreviewing.value
       default: return true
     }
   }
@@ -2013,7 +2010,8 @@ const canProceed = computed(() => {
     case 1: return selectedContent.value.length > 0
     case 2: return destinationServices.value.length > 0 && destinationServices.value.every(id => accountSelectionValid(id, destinationAccounts.value[id] ?? null)) && !destinationServices.value.some(id => unsafeSameServicePair(id, sourceService.value, sourceAccount.value, destinationAccounts.value[id] ?? null)) && capabilityConflicts.value.length === 0
     // A failed preflight on the preview step must not advance to the job.
-    case 3: return transferPreflightBlock.value === null
+    // Nor while the dry run is still comparing tracks (#863).
+    case 3: return transferPreflightBlock.value === null && !migration.isPreviewing.value
     default: return true
   }
 })
@@ -2198,6 +2196,13 @@ const previewDescription = computed(() => {
   return `${base}.`
 })
 
+/** The preview failure shown next to the indicator: backend reason plus the usual hint. */
+function previewFailureText(): string {
+  const detail = migration.previewFailure.value
+  const hint = 'Check that the destination service is connected and try again.'
+  return detail ? `Could not load the match preview: ${detail} ${hint}` : `Could not load the match preview. ${hint}`
+}
+
 /** Load the real preview from the backend when the wizard reaches step 4. */
 async function loadPreview(): Promise<void> {
   previewError.value = null
@@ -2213,7 +2218,7 @@ async function loadPreview(): Promise<void> {
   }
   const result = await migration.preview(sourceService.value, destination, undefined, migration.defaultOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null)
   if (!result) {
-    previewError.value = 'Could not load the match preview. Check that the destination service is connected and try again.'
+    previewError.value = previewFailureText()
     return
   }
   previewedPair.value = pairKey(sourceService.value, sourceAccount.value, destination, destinationAccounts.value[destination] ?? null)
@@ -2231,7 +2236,7 @@ async function loadServicePreview(): Promise<void> {
   }
   const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value)
   if (!result) {
-    svcPreviewError.value = 'Could not load the match preview. Check that the destination service is connected and try again.'
+    svcPreviewError.value = previewFailureText()
     return
   }
   await loadReviewItems(svcSource.value, svcDestination.value)
@@ -2305,6 +2310,27 @@ const completedJobIds = ref<string[]>([])
 const readyTrackCount = computed(() => {
   const total = previewSummary.value.total
   return total !== null ? `${total.toLocaleString()} tracks` : 'your library'
+})
+
+/**
+ * Why Start Transfer is off (#863): the dry run is still comparing tracks,
+ * failed, or never produced a result for the chosen account pair. Empty once a
+ * current preview exists, so the button only refuses what the user can fix.
+ */
+const startDisabledReason = computed(() => {
+  if (migration.isPreviewing.value) {
+    const p = migration.previewProgress.value
+    return p && p.total > 0
+      ? `Comparing tracks… ${p.compared.toLocaleString('en-US')} / ${p.total.toLocaleString('en-US')}`
+      : 'Comparing tracks…'
+  }
+  const destination = destinationServices.value[0]
+  if (destination && !previewedPairMatches(destination)) {
+    return previewError.value
+      ? `No match preview yet: ${previewError.value}`
+      : 'No match preview yet. Go back to “Review matches” and wait for it to finish.'
+  }
+  return ''
 })
 
 async function startTransfer(): Promise<void> {

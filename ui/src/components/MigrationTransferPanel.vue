@@ -14,7 +14,12 @@
         {{ error }}
       </div>
 
-      <button @click="$emit('start')" data-testid="start-transfer-btn" :disabled="starting" class="px-8 py-4 bg-primary hover:bg-primary-hover text-on-accent rounded-xl text-lg font-semibold transition-colors shadow-lg shadow-primary/30 disabled:opacity-50 disabled:cursor-not-allowed">
+      <!-- #863: why Start is off (preview still running, failed or missing) -->
+      <p v-if="startDisabledReason" data-testid="start-disabled-reason" class="mb-4 text-sm text-amber-700 dark:text-amber-300">
+        {{ startDisabledReason }}
+      </p>
+
+      <button @click="$emit('start')" data-testid="start-transfer-btn" :disabled="starting || !!startDisabledReason" class="px-8 py-4 bg-primary hover:bg-primary-hover text-on-accent rounded-xl text-lg font-semibold transition-colors shadow-lg shadow-primary/30 disabled:opacity-50 disabled:cursor-not-allowed">
         <span class="flex items-center gap-3">
           <span class="material-symbols-outlined text-[24px]">play_arrow</span>
           {{ startLabel }}
@@ -180,6 +185,8 @@ defineProps({
   readyDescription: { type: String, required: true },
   readyHint: { type: String, default: '' },
   startLabel: { type: String, default: 'Start Transfer' },
+  /** When set, Start Transfer is disabled and this text says why (#863). */
+  startDisabledReason: { type: String, default: '' },
   progress: { type: Object as PropType<MigrationProgressDisplay>, required: true },
   activityLog: { type: Array as PropType<MigrationActivityEntry[]>, required: true },
 })

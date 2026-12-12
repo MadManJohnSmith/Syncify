@@ -30,6 +30,7 @@ import type {
     MigrationItem,
     MigrationTemplate,
     MigrationOptions,
+    MigrationPreviewProgress,
     MigrationPreviewResult,
     MigrationProgress,
     MigrationDestinationCapability,
@@ -53,6 +54,10 @@ export function useMigration() {
     // Current migration
     const currentJobId = ref<string | null>(null);
     const previewResult = ref<MigrationPreviewResult | null>(null);
+    // #863: live counters of the dry run in flight (null while none runs).
+    const previewProgress = ref<MigrationPreviewProgress | null>(null);
+    // Why the last dry run failed, as the backend reported it (#863).
+    const previewFailure = ref<string | null>(null);
     const progress = reactive<MigrationProgress>({
         job_id: '',
         current_item: 0,
@@ -82,6 +87,7 @@ export function useMigration() {
 
     // Event listener cleanup
     let progressUnlisten: UnlistenFn | null = null;
+    let previewProgressUnlisten: UnlistenFn | null = null;
 
     // Default options
     const defaultOptions: MigrationOptions = {
@@ -192,6 +198,8 @@ export function useMigration() {
         destinationAccountId?: number | null
     ): Promise<MigrationPreviewResult | null> {
         isPreviewing.value = true;
+        previewProgress.value = null;
+        previewFailure.value = null;
         try {
             previewResult.value = await previewMigration(
                 sourceService,
@@ -204,9 +212,11 @@ export function useMigration() {
             return previewResult.value;
         } catch (e) {
             console.error('Failed to preview migration:', e);
+            previewFailure.value = e instanceof Error ? e.message : String(e);
             return null;
         } finally {
             isPreviewing.value = false;
+            previewProgress.value = null;
         }
     }
 
@@ -394,6 +404,13 @@ export function useMigration() {
             });
         }
 
+        previewProgressUnlisten = await listen<MigrationPreviewProgress>(TauriEvents.MIGRATION_PREVIEW_PROGRESS, (event) => {
+            // A late event of a finished dry run must not resurrect the bar.
+            if (isPreviewing.value) {
+                previewProgress.value = event.payload;
+            }
+        });
+
         progressUnlisten = await listen<MigrationProgress>(TauriEvents.MIGRATION_PROGRESS, (event) => {
             const p = event.payload;
             progress.job_id = p.job_id;
@@ -421,6 +438,10 @@ export function useMigration() {
         if (progressUnlisten) {
             progressUnlisten();
             progressUnlisten = null;
+        }
+        if (previewProgressUnlisten) {
+            previewProgressUnlisten();
+            previewProgressUnlisten = null;
         }
     }
 
@@ -484,6 +505,8 @@ export function useMigration() {
         selectedJobItems,
         currentJobId,
         previewResult,
+        previewProgress,
+        previewFailure,
         progress,
         searchResults,
         supportedDestinations,
