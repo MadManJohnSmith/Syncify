@@ -14,9 +14,9 @@ Symfonium, Plexamp o cualquier reproductor que quieras.
 **[⬇ Descarga la última versión](https://github.com/MadManJohnSmith/Syncify/releases/latest)**
 · [Compila desde fuente](#compilar-desde-fuente) · [Documentación](docs/README.md)
 
-> **Estado de la release (2026-12-05):** las funciones de abajo están
-> publicadas en [Syncify v0.6.4](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.4),
-> una versión pequeña de estabilización en el camino a la salida de beta. El
+> **Estado de la release (2026-12-11):** las funciones de abajo están
+> publicadas en [Syncify v0.6.5](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.5),
+> una versión de estabilización en el camino a la salida de beta. El
 > enlace de descarga de arriba apunta a ella. Consulta
 > [verificación y limitaciones](#verificación-y-limitaciones) para saber qué no
 > está verificado en un entorno real.
@@ -275,18 +275,18 @@ silencio.
 **¿Está terminada la app?**
 
 No, y esta página no lo afirma. Syncify es previo a la 1.0, y las funciones
-descritas arriba están publicadas en v0.6.4. La release no demuestra el
+descritas arriba están publicadas en v0.6.5. La release no demuestra el
 comportamiento en entornos reales pendiente de
 [verificación y limitaciones](#verificación-y-limitaciones).
 
 ### Verificación y limitaciones
 
 Publicada como
-[v0.6.4](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.4)
-(2026-12-05). La puerta de release solo deja existir un tag sobre una revisión
+[v0.6.5](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.5)
+(2026-12-11). La puerta de release solo deja existir un tag sobre una revisión
 con una corrida de CI en verde, así que el tag no puede apuntar a un commit que
 no la pasó; notas en
-[las notas de la versión 0.6.4](docs/historico/RELEASE_NOTES_v0.6.4.md). Lo que
+[las notas de la versión 0.6.5](docs/historico/RELEASE_NOTES_v0.6.5.md). Lo que
 ni la release ni la CI en verde demuestran —cada punto con su ticket de
 verificación—:
 
@@ -298,11 +298,8 @@ verificación—:
   Windows no están verificados (#149).
 - **La red en vivo.** El mantenedor ejercitó con cuentas reales, en Linux, el
   login de Spotify y Tidal, la sincronización de la biblioteca y las descargas
-  de Tidal (FLAC, comprobado con `flac -t`). **Sin verificar aún con cuentas
-  reales tras esta release:** las descargas de Qobuz (el login se verificó con
-  una cuenta real en esta versión; las descargas funcionaban en versiones
-  anteriores pero no se han vuelto a comprobar), Deezer, SoundCloud y Apple
-  Music. El
+  de Tidal y Qobuz (FLAC). **Sin verificar aún con cuentas reales tras esta
+  release:** Deezer, SoundCloud y Apple Music. El
   enriquecimiento de metadatos contra servicios reales (MusicBrainz, Last.fm,
   AcoustID) está ejercitado solo en parte.
 - **Endpoints de letras.** El catálogo de 12 fuentes se re-verificó contra
