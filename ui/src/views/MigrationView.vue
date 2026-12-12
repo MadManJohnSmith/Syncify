@@ -435,13 +435,17 @@
                   </div>
                 </template>
 
+                <p class="text-sm text-text-secondary mb-4" data-testid="svc-collections">
+                  Collections to transfer: {{ serviceCollections.join(', ') }}.
+                </p>
+
                 <!-- M03b (#424): paginated, cancellable preview + preflight gate -->
                 <MigrationPreviewPanel
                   :source-service="svcSource"
                   :source-account-id="svcSourceAccount"
                   :destinations="servicePreviewDestinations"
-                  :collections="['tracks']"
-                  :options="migration.defaultOptions"
+                  :collections="serviceCollections"
+                  :options="{ ...migration.defaultOptions, create_playlists: serviceCollections.includes('playlists') }"
                   @preflight="onServicePreflight"
                 />
 
@@ -466,7 +470,7 @@
                   :starting="migration.isStartingMigration.value"
                   :error="svcError"
                   ready-title="Ready to migrate"
-                  :ready-description="`Click &quot;Start Transfer&quot; to begin migrating your saved ${getServiceName(svcSource)} tracks to ${getServiceName(svcDestination)}.`"
+                  :ready-description="`Click &quot;Start Transfer&quot; to begin migrating your saved ${getServiceName(svcSource)} library (${serviceCollections.join(', ')}) to ${getServiceName(svcDestination)}.`"
                   :progress="realProgress"
                   :activity-log="activityLog"
                   start-label="Start Transfer"
@@ -1928,6 +1932,19 @@ function destinationSupports(serviceId: string, collection: string): boolean {
     ?.some(cell => cell.collection === collection && cell.supported) ?? false
 }
 
+/** Collections the service → service mode carries (#873): the track favorites
+ *  plus every other collection the destination declares, so the default job
+ *  moves albums, artists and playlists too. A destination the matrix does not
+ *  list keeps the favorites-only job. */
+const serviceCollections = computed<string[]>(() => [
+  'tracks',
+  ...['albums', 'artists', 'playlists'].filter(collection =>
+    svcDestination.value !== '' && destinationSupports(svcDestination.value, collection)),
+])
+
+/** Every content card the destinations declare, in wizard order. */
+const ALL_CONTENT_IDS = ['favorites', 'playlists', 'albums', 'artists']
+
 const contentTypes = computed(() => [
   { id: 'favorites', label: 'Favorites & Tracks', icon: 'favorite', description: 'Saved tracks and favorites', disabled: !collectionDeclaredAnywhere('tracks') },
   { id: 'playlists', label: 'Playlists', icon: 'queue_music', description: 'Playlists and playlist tracks', disabled: !collectionDeclaredAnywhere('playlists') },
@@ -1943,7 +1960,18 @@ function collectionDeclaredAnywhere(collection: string): boolean {
   return false
 }
 
-const selectedContent = ref<string[]>(['favorites'])
+// Everything is selected by default (#873); the wizard only narrows it to what
+// the chosen destinations declare while the user has not picked content.
+const selectedContent = ref<string[]>([...ALL_CONTENT_IDS])
+const contentTouched = ref(false)
+
+/** Content ids every chosen destination declares; all of them with no destination yet. */
+function contentSupportedByDestinations(destinations: string[]): string[] {
+  return ALL_CONTENT_IDS.filter(contentId => {
+    const collection = MIGRATION_COLLECTION_BY_CONTENT[contentId]
+    return collection !== undefined && destinations.every(dest => destinationSupports(dest, collection))
+  })
+}
 
 /** Wire collections (M01) the selected content maps to, in selection order.
  *
@@ -1992,6 +2020,11 @@ watch(migration.capabilities, (caps) => {
       cap.collections.some(cell => cell.collection === collection && cell.supported))
   })
 })
+
+watch([destinationServices, migration.capabilities], ([destinations]) => {
+  if (contentTouched.value || destinations.length === 0 || migration.capabilities.value.length === 0) return
+  selectedContent.value = contentSupportedByDestinations(destinations)
+}, { deep: true })
 
 // Navigation
 const canProceed = computed(() => {
@@ -2068,6 +2101,7 @@ function prevStep() {
 function toggleContentType(id: string) {
   const contentType = contentTypes.value.find(c => c.id === id)
   if (!contentType || contentType.disabled) return
+  contentTouched.value = true
   const idx = selectedContent.value.indexOf(id)
   if (idx >= 0) {
     selectedContent.value.splice(idx, 1)
@@ -2423,12 +2457,12 @@ async function startServiceMigration(): Promise<void> {
   const options: MigrationOptions = {
     ...migration.defaultOptions,
     skip_unmatched: svcSkipNotFound.value,
-    // The service → service mode migrates the saved library; playlist
-    // creation belongs to the transfer wizard's content selection.
-    create_playlists: false,
+    // The service → service mode carries every collection the destination
+    // declares (#873); playlists are created whenever it is one of them.
+    create_playlists: serviceCollections.value.includes('playlists'),
   }
 
-  const jobId = await migration.start(svcSource.value, svcDestination.value, undefined, options, svcSourceAccount.value, svcDestinationAccount.value, ['tracks'])
+  const jobId = await migration.start(svcSource.value, svcDestination.value, undefined, options, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
 
   if (migration.progress.status === 'cancelled') {
     // The user cancelled while the job ran; do not show a completed screen.
@@ -2484,7 +2518,8 @@ function resetWizard() {
   destinationServices.value = []
   sourceAccount.value = null
   destinationAccounts.value = {}
-  selectedContent.value = ['favorites']
+  selectedContent.value = [...ALL_CONTENT_IDS]
+  contentTouched.value = false
   transferStarted.value = false
   transferComplete.value = false
   transferError.value = null
@@ -2605,6 +2640,7 @@ function useTemplate(template: MigrationTemplate): void {
     options = {}
   }
   selectedContent.value = options.create_playlists ? ['favorites', 'playlists'] : ['favorites']
+  contentTouched.value = true
   // Templates store a transfer-wizard selection: show that mode.
   assistantMode.value = 'transfer'
   currentStep.value = 0
