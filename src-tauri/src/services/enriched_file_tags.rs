@@ -60,6 +60,10 @@ struct DbValues {
     isrc: Option<String>,
     track_mbid: Option<String>,
     album_mbid: Option<String>,
+    artist_mbid: Option<String>,
+    albumartist_mbid: Option<String>,
+    release_group_mbid: Option<String>,
+    work_mbid: Option<String>,
     bpm: Option<u32>,
     key: Option<String>,
     energy: Option<f64>,
@@ -109,6 +113,16 @@ async fn load_track_file(db: &SqlitePool, track_id: i64) -> Result<Option<TrackF
         "SELECT d.id AS download_id, d.file_path, d.effective_service,
                 t.genre, t.record_label, t.release_year, t.isrc, t.musicbrainz_id,
                 al.musicbrainz_id AS album_mbid,
+                al.musicbrainz_release_group_id AS release_group_mbid,
+                t.musicbrainz_work_id AS work_mbid,
+                (SELECT a.musicbrainz_id FROM track_artists ta
+                 JOIN artists a ON a.id = ta.artist_id
+                 WHERE ta.track_id = t.id
+                 ORDER BY (ta.role IN ('main', 'primary')) DESC, a.id LIMIT 1) AS artist_mbid,
+                (SELECT a.musicbrainz_id FROM album_artists aa
+                 JOIN artists a ON a.id = aa.artist_id
+                 WHERE aa.album_id = t.album_id
+                 ORDER BY aa.is_primary DESC, a.id LIMIT 1) AS albumartist_mbid,
                 t.bpm, t.musical_key, t.energy, t.loudness,
                 t.replaygain_track_gain, t.replaygain_track_peak,
                 t.replaygain_album_gain, t.replaygain_album_peak
@@ -139,6 +153,10 @@ async fn load_track_file(db: &SqlitePool, track_id: i64) -> Result<Option<TrackF
         isrc: clean(get_s("isrc")),
         track_mbid: clean_mbid(get_s("musicbrainz_id")),
         album_mbid: clean_mbid(get_s("album_mbid")),
+        artist_mbid: clean_mbid(get_s("artist_mbid")),
+        albumartist_mbid: clean_mbid(get_s("albumartist_mbid")),
+        release_group_mbid: clean_mbid(get_s("release_group_mbid")),
+        work_mbid: clean_mbid(get_s("work_mbid")),
         bpm: get_f("bpm").filter(|b| *b > 0.0).map(|b| b.round() as u32),
         key: clean(get_s("musical_key")),
         energy: get_f("energy"),
@@ -256,6 +274,30 @@ fn flac_patch(values: &DbValues, existing: &HashSet<String>) -> (FlacMetadata, V
             fields.push("musicbrainz_album_id");
         }
     }
+    if let Some(v) = &values.artist_mbid {
+        if !has_any(existing, &["MUSICBRAINZ_ARTISTID"]) {
+            meta.musicbrainz_artist_id = Some(v.clone());
+            fields.push("musicbrainz_artist_id");
+        }
+    }
+    if let Some(v) = &values.albumartist_mbid {
+        if !has_any(existing, &["MUSICBRAINZ_ALBUMARTISTID"]) {
+            meta.musicbrainz_albumartist_id = Some(v.clone());
+            fields.push("musicbrainz_albumartist_id");
+        }
+    }
+    if let Some(v) = &values.release_group_mbid {
+        if !has_any(existing, &["MUSICBRAINZ_RELEASEGROUPID"]) {
+            meta.musicbrainz_release_group_id = Some(v.clone());
+            fields.push("musicbrainz_release_group_id");
+        }
+    }
+    if let Some(v) = &values.work_mbid {
+        if !has_any(existing, &["MUSICBRAINZ_WORKID"]) {
+            meta.musicbrainz_work_id = Some(v.clone());
+            fields.push("musicbrainz_work_id");
+        }
+    }
     if let Some(v) = values.bpm {
         if !has_any(existing, &["BPM", "TEMPO", "TBPM"]) {
             meta.bpm = Some(v);
@@ -319,6 +361,10 @@ fn flac_fields_after_policy(meta: &FlacMetadata, fields: Vec<&'static str>) -> V
             "label" => meta.label.is_some(),
             "musicbrainz_track_id" => meta.musicbrainz_track_id.is_some(),
             "musicbrainz_album_id" => meta.musicbrainz_album_id.is_some(),
+            "musicbrainz_artist_id" => meta.musicbrainz_artist_id.is_some(),
+            "musicbrainz_albumartist_id" => meta.musicbrainz_albumartist_id.is_some(),
+            "musicbrainz_release_group_id" => meta.musicbrainz_release_group_id.is_some(),
+            "musicbrainz_work_id" => meta.musicbrainz_work_id.is_some(),
             _ => true,
         })
         .collect()
@@ -377,6 +423,30 @@ fn mp4_patch(
             if !mp4_has(&tag, "MusicBrainz Album Id") {
                 meta.musicbrainz_album_id = Some(v.clone());
                 fields.push("musicbrainz_album_id");
+            }
+        }
+        if let Some(v) = &values.artist_mbid {
+            if !mp4_has(&tag, "MusicBrainz Artist Id") && !mp4_has(&tag, "MUSICBRAINZ_ARTISTID") {
+                meta.musicbrainz_artist_id = Some(v.clone());
+                fields.push("musicbrainz_artist_id");
+            }
+        }
+        if let Some(v) = &values.albumartist_mbid {
+            if !mp4_has(&tag, "MusicBrainz Album Artist Id") {
+                meta.musicbrainz_albumartist_id = Some(v.clone());
+                fields.push("musicbrainz_albumartist_id");
+            }
+        }
+        if let Some(v) = &values.release_group_mbid {
+            if !mp4_has(&tag, "MusicBrainz Release Group Id") {
+                meta.musicbrainz_release_group_id = Some(v.clone());
+                fields.push("musicbrainz_release_group_id");
+            }
+        }
+        if let Some(v) = &values.work_mbid {
+            if !mp4_has(&tag, "MusicBrainz Work Id") {
+                meta.musicbrainz_work_id = Some(v.clone());
+                fields.push("musicbrainz_work_id");
             }
         }
     }

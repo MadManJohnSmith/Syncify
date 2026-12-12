@@ -132,6 +132,45 @@ async fn finish_enrichment(
     Ok(())
 }
 
+/// Guarda el release group (en el álbum) y la obra (en la pista) que resolvió
+/// MusicBrainz, para que `retag_file_from_db` pueda escribirlos aunque la
+/// descarga se hiciera con MusicBrainz ocupado (#857). Solo rellena huecos y
+/// nunca falla el enriquecimiento: un error se anota y el resto sigue.
+async fn persist_release_group_and_work_ids(
+    db: &SqlitePool,
+    track_id: i64,
+    release_group_id: Option<&str>,
+    work_id: Option<&str>,
+) {
+    if let Some(work_id) = work_id.map(str::trim).filter(|v| !v.is_empty()) {
+        let result = sqlx::query(
+            "UPDATE tracks SET musicbrainz_work_id = ?
+             WHERE id = ? AND (musicbrainz_work_id IS NULL OR musicbrainz_work_id = '')",
+        )
+        .bind(work_id)
+        .bind(track_id)
+        .execute(db)
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(track_id, %error, "Could not persist the MusicBrainz work id");
+        }
+    }
+    if let Some(group_id) = release_group_id.map(str::trim).filter(|v| !v.is_empty()) {
+        let result = sqlx::query(
+            "UPDATE albums SET musicbrainz_release_group_id = ?
+             WHERE id = (SELECT album_id FROM tracks WHERE id = ?)
+               AND (musicbrainz_release_group_id IS NULL OR musicbrainz_release_group_id = '')",
+        )
+        .bind(group_id)
+        .bind(track_id)
+        .execute(db)
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(track_id, %error, "Could not persist the MusicBrainz release group id");
+        }
+    }
+}
+
 async fn skip_enrichment(db: &SqlitePool, track_id: i64) -> Result<(), String> {
     // The schema has no 'skipped' status; record the terminal no-op as completed.
     let updated = sqlx::query(
@@ -366,6 +405,13 @@ impl EnrichmentWorker {
         // 5. Update database on success
         let mb_id = result.musicbrainz_recording_id.value();
         finish_enrichment(&self.db, track_id, mb_id).await?;
+        persist_release_group_and_work_ids(
+            &self.db,
+            track_id,
+            result.musicbrainz_release_group_id.value(),
+            result.musicbrainz_work_id.value(),
+        )
+        .await;
         if mb_id.is_some() {
             // #673: el MBID hallado también va al fichero.
             crate::services::enriched_file_tags::sync_after_enrichment(&self.db, track_id).await;
@@ -436,6 +482,60 @@ mod persistence_tests {
         assert!(finish_enrichment(&db, 1, Some("mb-test")).await.is_err());
         let row: (Option<String>, String, String) = sqlx::query_as("SELECT t.musicbrainz_id, t.enrichment_status, ep.status FROM tracks t JOIN enrichment_progress ep ON ep.track_id=t.id AND ep.service='all' WHERE t.id=1").fetch_one(&db).await.unwrap();
         assert_eq!(row, (None, "pending".into(), "in_progress".into()));
+    }
+
+    #[tokio::test]
+    async fn release_group_and_work_ids_fill_only_empty_slots() {
+        let db = db().await;
+        sqlx::query("ALTER TABLE tracks ADD COLUMN album_id INTEGER")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE tracks ADD COLUMN musicbrainz_work_id TEXT")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE albums (
+                 id INTEGER PRIMARY KEY, musicbrainz_release_group_id TEXT)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO albums(id) VALUES (10)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tracks SET album_id = 10 WHERE id = 1")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        persist_release_group_and_work_ids(&db, 1, Some(" rg-1 "), Some("work-1")).await;
+        // Un segundo resultado no pisa el primero.
+        persist_release_group_and_work_ids(&db, 1, Some("rg-2"), Some("work-2")).await;
+        // Sin valor no se escribe nada.
+        persist_release_group_and_work_ids(&db, 1, None, Some("  ")).await;
+
+        let work: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_work_id FROM tracks WHERE id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let group: Option<String> =
+            sqlx::query_scalar("SELECT musicbrainz_release_group_id FROM albums WHERE id = 10")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(work.as_deref(), Some("work-1"));
+        assert_eq!(group.as_deref(), Some("rg-1"));
+    }
+
+    #[tokio::test]
+    async fn persisting_the_extra_ids_never_fails_on_a_legacy_schema() {
+        // La BD mínima de estos tests no tiene las columnas: solo se anota.
+        let db = db().await;
+        persist_release_group_and_work_ids(&db, 1, Some("rg"), Some("work")).await;
     }
 
     #[tokio::test]

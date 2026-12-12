@@ -30,7 +30,7 @@ relaxed, and the landmines. Start there.
 |---|---|
 | `README.en.md` (this file) | English |
 | `APP_FLOW.en.md` | English |
-| `features/` design specs (13 files) | Spanish only |
+| `features/` design specs (14 files) | Spanish only |
 | `adr/0001-identidad-de-tracks.md` | Spanish only |
 | `PLAN_UNIFICACION_IMPORTACION.md` | Spanish only |
 | `MATRIZ_PARIDAD_IMPORTACION.md` | Spanish only |
@@ -64,6 +64,9 @@ against the code.
   identity.
 - `features/metadata-enrichment.md`: enrichment from MusicBrainz, Last.fm and
   AcoustID, and the background worker.
+- `features/metadatos-descargas.md`: the field → tag map of what Qobuz, Tidal
+  and MusicBrainz contribute to a downloaded file (written, fetched but not
+  written, not fetched), with per-role credits and the known gaps.
 - `features/decisiones-tipadas.md`: design of the typed-decision layer
   (ADR-0026) — deterministic pieces before the beta closes, optional-model
   families after it; nothing implemented yet.

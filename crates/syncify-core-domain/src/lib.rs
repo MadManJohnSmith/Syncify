@@ -16,6 +16,7 @@ pub mod byte_validators;
 
 pub mod concurrency;
 pub mod cover_rules;
+pub mod credit_tags;
 pub mod errors;
 pub mod events;
 pub mod job_state;
@@ -40,6 +41,10 @@ pub use concurrency::{
     ConcurrencyStatsSummary, LockHierarchyLevel, LockOutcome, LockScope, LockTelemetry,
 };
 pub use cover_rules::{CoverPreservationPolicy, CoverType, CoverUpdateDecision};
+pub use credit_tags::{
+    composer_from_credit_string, credit_string_from_tidal_json, credit_tags_from_string,
+    CreditTags, CREDIT_VORBIS_KEYS,
+};
 pub use errors::{ErrorTaxonomy, PipelineError, RequiresAuthReason};
 pub use events::{PipelineProgressEvent, PipelineStepStatus};
 pub use layout::{
@@ -50,16 +55,16 @@ pub use layout::{
 pub use manifest::{BatchDownloadManifest, FavoritesBatchSummary, TrackManifestEntry};
 pub use metadata::{
     artist_matches, classify_album, classify_artist, classify_title, clean_mojibake, clean_title,
-    clean_title_and_extract_featured, decode_html_entities, extract_featured_artists,
-    has_album_remaster_marker, has_technical_role_prefix, is_placeholder_album,
-    is_placeholder_artist, is_placeholder_title, is_technical_role, is_valid_isrc,
-    is_various_artists_variant, normalize_compilation_artist, normalize_compilation_artist_name,
-    parse_credit_role_and_name, parse_credits_string, sanitize_album_title, sanitize_artist_name,
-    sanitize_track_title, score_tidal_candidate, score_tidal_release,
-    split_technical_role_and_name, strip_artist_role_annotations, strip_redundant_remaster,
-    title_matches, MetadataClassification, ProviderTrackIdentity, TidalAlbum, TidalArtist,
-    TidalMediaMetadata, TidalSearchResponse, TidalSearchTracks, TidalTrack,
-    CANONICAL_VARIOUS_ARTISTS,
+    clean_title_and_extract_featured, decode_html_entities, dedupe_copyright,
+    extract_featured_artists, has_album_remaster_marker, has_technical_role_prefix,
+    is_placeholder_album, is_placeholder_artist, is_placeholder_title, is_technical_role,
+    is_valid_isrc, is_various_artists_variant, normalize_compilation_artist,
+    normalize_compilation_artist_name, parse_credit_role_and_name, parse_credits_string,
+    sanitize_album_title, sanitize_artist_name, sanitize_track_title, score_tidal_candidate,
+    score_tidal_release, split_technical_role_and_name, strip_artist_role_annotations,
+    strip_redundant_remaster, title_matches, MetadataClassification, ProviderTrackIdentity,
+    TidalAlbum, TidalArtist, TidalMediaMetadata, TidalSearchResponse, TidalSearchTracks,
+    TidalTrack, CANONICAL_VARIOUS_ARTISTS,
 };
 pub use operation_recovery::{
     OperationJournalEntry, OperationPhase, OperationRecoveryDetail, OperationStatus, OperationType,
