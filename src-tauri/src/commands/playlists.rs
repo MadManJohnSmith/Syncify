@@ -1444,6 +1444,196 @@ pub async fn export_playlist_m3u(
 }
 
 // ============================================================================
+// #874 — .m3u8 AUTOMÁTICO EN LA BIBLIOTECA AL CERRAR UNA DESCARGA DE PLAYLIST
+// ============================================================================
+
+/// Carpeta de la biblioteca donde se escriben las listas para Symfonium.
+pub const LIBRARY_PLAYLISTS_DIR: &str = "Playlists";
+
+/// Nombre de fichero seguro (sin extensión) para una playlist: sin separadores,
+/// caracteres reservados de Windows ni puntos iniciales (la validación de
+/// escritura rechaza los ocultos).
+pub fn m3u_playlist_file_stem(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let limited: String = cleaned.trim().chars().take(120).collect();
+    let stem = limited.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if stem.is_empty() {
+        "playlist".to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Ruta de `target` relativa a `base_dir`, con `/` como separador (lo que lee
+/// Symfonium). `None` si no comparten raíz (p. ej. otra unidad en Windows).
+fn relative_path_from(base_dir: &std::path::Path, target: &std::path::Path) -> Option<String> {
+    use std::path::Component;
+    let base: Vec<Component<'_>> = base_dir.components().collect();
+    let tgt: Vec<Component<'_>> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(tgt.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for c in &base[common..] {
+        match c {
+            Component::Normal(_) => parts.push("..".to_string()),
+            _ => return None,
+        }
+    }
+    for c in &tgt[common..] {
+        match c {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Escribe o reescribe `<library_root>/Playlists/<nombre saneado>.m3u8` con las
+/// pistas de la playlist que existen en disco (orden de la playlist, rutas
+/// relativas a esa carpeta). Reutiliza la verificación, `build_m3u_content` y la
+/// validación de escritura del export manual; la raíz de la biblioteca se añade
+/// a los directorios permitidos. `Ok(None)` si ninguna pista existe en disco:
+/// no se escribe un fichero vacío.
+pub async fn write_playlist_m3u8_to_library(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    library_root: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM playlists WHERE id = ?")
+        .bind(playlist_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    let name = name.ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
+
+    let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
+    let library_root = library_root.to_path_buf();
+    let stem = m3u_playlist_file_stem(&name);
+
+    tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
+        let (verified, _missing, _content) = verify_playlist_files_for_m3u(entries);
+        if verified.is_empty() {
+            return Ok(None);
+        }
+
+        let mut bases = get_allowed_m3u_directories();
+        if let Ok(canon) = std::fs::canonicalize(&library_root) {
+            bases.push(canon);
+        }
+        bases.push(library_root.clone());
+
+        let target = library_root
+            .join(LIBRARY_PLAYLISTS_DIR)
+            .join(format!("{}.m3u8", stem));
+        let safe_target = validate_safe_m3u_write_path_with_bases(&target, &bases)?;
+        let dir = safe_target
+            .parent()
+            .ok_or_else(|| "Ruta de playlist sin directorio padre".to_string())?
+            .to_path_buf();
+
+        let relative: Vec<PlaylistM3uEntry> = verified
+            .into_iter()
+            .map(|mut e| {
+                if let Some(p) = e.file_path.clone() {
+                    let abs = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone().into());
+                    e.file_path = Some(
+                        relative_path_from(&dir, &abs)
+                            .unwrap_or_else(|| abs.to_string_lossy().replace('\\', "/")),
+                    );
+                }
+                e
+            })
+            .collect();
+        let content = build_m3u_content(&relative);
+
+        // Fichero temporal + rename: Symfonium nunca ve una lista a medias.
+        let tmp = dir.join(format!(".{}.m3u8.tmp", stem));
+        std::fs::write(&tmp, content.as_bytes())
+            .map_err(|e| format!("No se pudo escribir {}: {}", tmp.display(), e))?;
+        if let Err(e) = std::fs::rename(&tmp, &safe_target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "No se pudo escribir {}: {}",
+                safe_target.display(),
+                e
+            ));
+        }
+        Ok(Some(safe_target))
+    })
+    .await
+    .map_err(|e| format!("Error writing M3U file: {}", e))?
+}
+
+/// Playlist a la que pertenece un job de descarga (`kind = 'playlist'` con
+/// `playlistId` en su filtro). `None` para cualquier otro job.
+pub async fn playlist_id_for_download_job(
+    db: &sqlx::SqlitePool,
+    job_id: i64,
+) -> Result<Option<i64>, String> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT kind, filter_json FROM download_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Database error: {}", e))?;
+    let Some((kind, filter_json)) = row else {
+        return Ok(None);
+    };
+    if kind != "playlist" {
+        return Ok(None);
+    }
+    Ok(filter_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|value| value.get("playlistId").and_then(|id| id.as_i64())))
+}
+
+/// Cierre de un job de descarga de playlist con la raíz ya resuelta: reescribe
+/// el .m3u8 de su playlist. `Ok(None)` si el job no es de playlist o no hay
+/// pistas en disco.
+pub async fn write_playlist_m3u8_for_job_in_root(
+    db: &sqlx::SqlitePool,
+    job_id: i64,
+    library_root: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(playlist_id) = playlist_id_for_download_job(db, job_id).await? else {
+        return Ok(None);
+    };
+    write_playlist_m3u8_to_library(db, playlist_id, library_root).await
+}
+
+/// Gancho del cierre del job: resuelve la raíz de la biblioteca de los ajustes
+/// y escribe el .m3u8. Lo llama el watcher al ver la transición terminal.
+pub async fn write_playlist_m3u8_for_job(
+    db: &sqlx::SqlitePool,
+    job_id: i64,
+) -> Result<Option<std::path::PathBuf>, String> {
+    if playlist_id_for_download_job(db, job_id).await?.is_none() {
+        return Ok(None);
+    }
+    let paths = super::settings::resolve_effective_download_paths(db).await?;
+    write_playlist_m3u8_for_job_in_root(db, job_id, std::path::Path::new(&paths.library_root)).await
+}
+
+// ============================================================================
 // FE-6 — IMPORT DE PLAYLISTS DESDE ARCHIVO (.m3u/.m3u8, .csv, .txt)
 // ============================================================================
 

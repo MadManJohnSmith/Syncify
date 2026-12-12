@@ -93,6 +93,8 @@ describe('PlaylistView', () => {
                 qualityPreference: 'hires',
                 allowFallback: true,
                 jobKind: 'playlist',
+                // #874: the job remembers its playlist so closing it writes the .m3u8.
+                playlistId: expect.any(Number),
             },
         });
 

@@ -2235,6 +2235,7 @@ async function downloadMissingTracks() {
       qualityPreference: 'hires',
       allowFallback: true,
       jobKind: 'playlist',
+      playlistId,
     })
 
     const enqueued = res.enqueued

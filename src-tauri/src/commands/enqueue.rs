@@ -29,6 +29,8 @@ pub enum EnqueueDownloadsRequest {
         allow_fallback: Option<bool>,
         smart_studio_origin: Option<bool>,
         job_kind: Option<String>,
+        /// #874: playlist de origen; al cerrar el job se escribe su .m3u8.
+        playlist_id: Option<i64>,
     },
     /// Downloaded tracks again; the previous file stays until the new one lands.
     Redownload {
@@ -70,6 +72,7 @@ pub async fn enqueue_downloads(
             allow_fallback,
             smart_studio_origin,
             job_kind,
+            playlist_id,
         } => {
             let result = perform_enqueue_library_tracks(
                 &state.db,
@@ -80,6 +83,7 @@ pub async fn enqueue_downloads(
                 allow_fallback,
                 smart_studio_origin,
                 job_kind,
+                playlist_id,
             )
             .await?;
             // Sin watcher, un job con filas no pasaba nunca a terminal (#660 F15).
@@ -147,6 +151,7 @@ pub async fn perform_enqueue_library_tracks(
     allow_fallback: Option<bool>,
     smart_studio_origin: Option<bool>,
     job_kind: Option<String>,
+    playlist_id: Option<i64>,
 ) -> Result<EnqueueTracksResponse, String> {
     let kind = job_kind
         .map(|kind| kind.to_lowercase())
@@ -177,12 +182,35 @@ pub async fn perform_enqueue_library_tracks(
     )
     .await?;
 
-    sqlx::query("UPDATE download_jobs SET kind = ? WHERE id = ?")
-        .bind(kind)
-        .bind(result.job_id)
-        .execute(db)
-        .await
-        .map_err(|e| format!("Failed to label download job {}: {e}", result.job_id))?;
+    // #874: el job recuerda su playlist para escribir el .m3u8 al cerrarse.
+    // Se hace antes del refresh: un job que ya nace terminal también lo tiene.
+    let filter_json = match playlist_id {
+        Some(playlist_id) => {
+            let current: Option<Option<String>> =
+                sqlx::query_scalar("SELECT filter_json FROM download_jobs WHERE id = ?")
+                    .bind(result.job_id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| format!("Failed to read download job {}: {e}", result.job_id))?;
+            let mut filter: jobs::DownloadJobFilter = current
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            filter.playlist_id = Some(playlist_id);
+            Some(serde_json::to_string(&filter).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+
+    sqlx::query(
+        "UPDATE download_jobs SET kind = ?, filter_json = COALESCE(?, filter_json) WHERE id = ?",
+    )
+    .bind(kind)
+    .bind(filter_json)
+    .bind(result.job_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to label download job {}: {e}", result.job_id))?;
     // Encolado terminado: un job vacío o todo saltado pasa ya a terminal.
     jobs::refresh_job_status(db, result.job_id, Some(true))
         .await
