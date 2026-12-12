@@ -161,7 +161,7 @@ KNOWN_SHA256_HASHES: Dict[str, Dict[str, str]] = {
         "linux": "78b1c16a9fd032997ba92a60f46a64f795cd18ff335659dfdf6096df277b24d5",
     },
     "get-pip": {
-        "windows": "356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98",
+        "windows": "5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f",
     },
 }
 
