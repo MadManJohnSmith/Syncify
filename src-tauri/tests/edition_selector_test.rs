@@ -254,7 +254,11 @@ fn discovered_choice(album: &str, pool: &[EditionCandidate]) -> Option<String> {
 #[test]
 fn discovered_scope_prefers_the_catalog_album_then_studio_over_a_live_album() {
     let pool = [
-        discovered("live", "Arc Festival (Live at the Park)", ReleaseKind::Album),
+        discovered(
+            "live",
+            "Arc Festival (Live at the Park)",
+            ReleaseKind::Album,
+        ),
         discovered("studio", "Other Studio LP", ReleaseKind::Album),
         discovered("catalog", "Original LP", ReleaseKind::Album),
     ];
@@ -272,7 +276,11 @@ fn discovered_scope_prefers_the_catalog_album_then_studio_over_a_live_album() {
 /// no es un descarte si el catálogo mismo es un directo.
 #[test]
 fn discovered_scope_keeps_a_live_album_as_last_resort_or_when_the_catalog_is_live() {
-    let pool = [discovered("live", "Arc (Live at the Park)", ReleaseKind::Album)];
+    let pool = [discovered(
+        "live",
+        "Arc (Live at the Park)",
+        ReleaseKind::Album,
+    )];
     assert_eq!(
         discovered_choice("Original LP", &pool).as_deref(),
         Some("live")

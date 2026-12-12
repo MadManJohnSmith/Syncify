@@ -2355,7 +2355,9 @@ pub(crate) async fn resolve_original_release_source(
 
     for (query, search_title) in &queries {
         let search_expected = crate::download::identity::IdentityCandidate {
-            title: search_title.clone().unwrap_or_else(|| expected.title.clone()),
+            title: search_title
+                .clone()
+                .unwrap_or_else(|| expected.title.clone()),
             ..expected.clone()
         };
         let hits = match service_name.as_str() {
