@@ -1,6 +1,6 @@
 # VM de compilación (`cloud-build`)
 
-Las compilaciones y suites pesadas pueden correr en una VM de GCP (spot,
+Las compilaciones y suites pesadas corren por defecto en una VM de GCP (spot,
 `c2d-highcpu-32`: 32 vCPU, 62 GiB, Ubuntu 26.04 como `ubuntu-latest` del CI) en
 vez de en TARDIS (4C/8T) o gallifrey. En la sesión del consolidado #547
 (2026-11-30 → 12-01), 125 comandos de build/test sumaron 184.5 min de espera en
