@@ -807,6 +807,63 @@ async fn homonymous_playlists_write_distinct_m3u8_files_idempotently() {
     assert_eq!(entries.len(), 2, "un fichero por playlist: {entries:?}");
 }
 
+/// El temporal del `.m3u8` se crea en exclusiva: un symlink preexistente con
+/// ese nombre no se sigue ni se sobrescribe; se elimina la entrada y el fichero
+/// externo queda intacto.
+#[cfg(unix)]
+#[tokio::test]
+async fn m3u8_temp_symlink_is_removed_without_touching_its_target() {
+    let db = create_test_db().await;
+    let root = library_root();
+    let file = write_audio(root.path(), "Artist A/Album X/01 Song One.flac");
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (6, 'Symlink Mix')")
+        .execute(&db)
+        .await
+        .unwrap();
+    seed_playlist_track(
+        &db,
+        6,
+        0,
+        "Song One",
+        Some(60_000),
+        Some("Artist A"),
+        file.to_str(),
+    )
+    .await;
+    let job_id = seed_download_job(&db, "playlist", 6).await;
+
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(outside.path(), b"do not touch").unwrap();
+    let playlists_dir = root.path().join("Playlists");
+    std::fs::create_dir_all(&playlists_dir).unwrap();
+    let tmp = playlists_dir.join(".Symlink Mix.m3u8.tmp");
+    std::os::unix::fs::symlink(outside.path(), &tmp).unwrap();
+
+    let written = write_playlist_m3u8_for_job_in_root(&db, job_id, root.path())
+        .await
+        .unwrap()
+        .expect("el .m3u8 se escribe");
+
+    assert_eq!(
+        std::fs::read(outside.path()).unwrap(),
+        b"do not touch",
+        "el destino del symlink no se toca"
+    );
+    assert_eq!(
+        written,
+        playlists_dir
+            .canonicalize()
+            .unwrap()
+            .join("Symlink Mix.m3u8")
+    );
+    assert!(written.exists());
+    assert!(
+        std::fs::symlink_metadata(&tmp).is_err(),
+        "el temporal no queda"
+    );
+}
+
 /// Un job que no es de playlist no escribe nada; una playlist sin ninguna
 /// pista en disco tampoco deja un fichero vacío.
 #[tokio::test]

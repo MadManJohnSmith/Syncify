@@ -1591,9 +1591,27 @@ pub async fn write_playlist_m3u8_to_library(
         let content = build_m3u_content(&relative);
 
         // Fichero temporal + rename: Symfonium nunca ve una lista a medias.
+        // `create_new` no sigue symlinks: un `.tmp` preexistente (incluso uno
+        // que apunta fuera de la biblioteca) se borra por su propia entrada, y
+        // si reaparece en la carrera la creación falla en vez de escribir a
+        // través de él.
         let tmp = dir.join(format!(".{}.m3u8.tmp", stem));
-        std::fs::write(&tmp, content.as_bytes())
+        match std::fs::symlink_metadata(&tmp) {
+            Ok(_) => std::fs::remove_file(&tmp)
+                .map_err(|e| format!("No se pudo borrar {}: {}", tmp.display(), e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("No se pudo comprobar {}: {}", tmp.display(), e)),
+        }
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("No se pudo crear {}: {}", tmp.display(), e))?;
+        use std::io::Write;
+        tmp_file
+            .write_all(content.as_bytes())
             .map_err(|e| format!("No se pudo escribir {}: {}", tmp.display(), e))?;
+        drop(tmp_file);
         if let Err(e) = std::fs::rename(&tmp, &safe_target) {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!(
