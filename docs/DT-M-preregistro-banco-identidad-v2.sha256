@@ -1,0 +1,12 @@
+# DT-M-banco-identidad/v2 — hashes congelados antes de la primera llamada al modelo.
+# Generado el 2026-12-11. Verificar desde la raíz: sha256sum -c docs/DT-M-preregistro-banco-identidad-v2.sha256
+# Regenerar solo con una versión nueva del pre-registro.
+# Corpus (fuera del repo, no versionado; solo su hash): cf6a1f1cd5f6351cba79fa3b2d1066da33ccae488a4ca1e6a1c43fa8f5f80ae2  corpus-2026-12-11.jsonl
+cc75d6139f4fd1c3a05ff0b74cc2b9e6e9800c7f72de2d6fa8dc6193bc96f6e1  docs/DT-M-preregistro-banco-identidad-v2.md
+fce65cb117af09d4bce228ce24604eb5c9be51d0a7ff88bc39c4b4e3667432d5  tools/jev_identity_bench/__init__.py
+3a4cad32bc690667cc5efcea8dbfb1b12e11ffaedb6c1bad83bbaeb5282af7e8  tools/jev_identity_bench/__main__.py
+ade080af0ae7c9716c343f83d0199fe8707ae756cc340e9a4e8a4ea7ee393568  tools/jev_identity_bench/bench.py
+dbddb140402197d3f4c77a95b05e5cc79330e75cbf9182c81f2d15ad7a149272  tools/jev_identity_bench/pairs.py
+289bf7c43a5bf15ca3fa812e3260d993f234ed09f890eb2855e421de32f56c52  tools/jev_identity_bench/questions.py
+1a90f14ce1f0a11715f44b3af9e10536763dbc70252b11d05812c13d03840718  tools/jev_identity_bench/stats.py
+437b55fdfb428b7c54932b1a044946fe4ec7fe7ab49ba613e50ee8f8139e6d87  scripts/jev_systemone.py

@@ -252,6 +252,9 @@ class ExploreTest(unittest.TestCase):
             '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
         self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
             '[Tauri] Command "player_seek" failed: no track is loaded'))
+        # #843: sin `AUDIO = True` el sandbox no tiene salida de audio.
+        self.assertTrue(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "player_load_track" failed: no default audio output available: x'))
         # Un hallazgo conocido se anota y la exploración sigue; lo nuevo la para.
         known = [(re.compile(r"hallazgo conocido"), "#999")]
         new, issues = explore.classify(
@@ -269,6 +272,11 @@ class ExploreTest(unittest.TestCase):
         for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):
             self.assertTrue(explore.DENY.search(label), label)
         self.assertFalse(explore.DENY.search("Play Album"))
+        # #843: «Browse...» y los import/export abren un diálogo nativo del SO
+        # (GTK FileChooser) que bloquea el hilo principal.
+        for label in ("Browse...", "Examinar", "Export library", "Importar playlist"):
+            self.assertTrue(explore.DENY.search(label), label)
+        self.assertFalse(explore.DENY.search("Open album"))
 
 
 class A11yTest(unittest.TestCase):
