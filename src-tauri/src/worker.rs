@@ -3523,6 +3523,11 @@ impl DownloadWorker {
                             album: download_result.album.clone(),
                             track_number: Some(i64::from(download_result.track_number)),
                             isrc: download_result.item_isrc.clone(),
+                            artist: Some(download_result.artist.clone()),
+                            duration_secs: download_result
+                                .physical_audio
+                                .as_ref()
+                                .and_then(|physical| physical.duration_secs),
                         },
                     )
                 } else {
