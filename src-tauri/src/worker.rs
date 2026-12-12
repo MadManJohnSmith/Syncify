@@ -2834,6 +2834,9 @@ impl DownloadWorker {
             locked_track_source_id,
             preferred_account_id,
         };
+        // #860: la fuente es el lanzamiento original de una pista de compilación;
+        // la verificación de la entrega la juzga contra ese ítem.
+        let mut refined_original: Option<(String, String)> = None;
         let (quality, resolution_plan, live_dispatch_identity) =
             match crate::download::resolve_download_plan(
                 &self.db,
@@ -2872,10 +2875,18 @@ impl DownloadWorker {
                         _ => None,
                     };
                     let (plan, refined_identity) = match refined {
-                        Some(refined) => (
-                            refined.plan,
-                            Some((refined.service_name, refined.service_track_id)),
-                        ),
+                        Some(refined) => {
+                            if refined.original_release {
+                                refined_original = Some((
+                                    refined.service_name.clone(),
+                                    refined.service_track_id.clone(),
+                                ));
+                            }
+                            (
+                                refined.plan,
+                                Some((refined.service_name, refined.service_track_id)),
+                            )
+                        }
                         None => (plan, None),
                     };
                     let quality = plan.quality.effective.clone();
@@ -3391,6 +3402,27 @@ impl DownloadWorker {
                     &download_result.file_path,
                 ));
                 let require_cover = require_cover_art(embed_artwork, is_mp3, cover_expected);
+                // #860: entrega del lanzamiento original elegido por el refinamiento:
+                // álbum, pista e ISRC se comprueban contra ese ítem.
+                let expected_delivery = match &refined_original {
+                    Some((_, original_id))
+                        if download_result
+                            .effective_service_track_id
+                            .as_deref()
+                            .is_none_or(|delivered| delivered == original_id.as_str()) =>
+                    {
+                        crate::download::verification::expected_for_original_release(
+                            &expected_delivery,
+                            &crate::download::verification::ChosenOriginal {
+                                title: download_result.title.clone(),
+                                album: download_result.album.clone(),
+                                track_number: Some(i64::from(download_result.track_number)),
+                                isrc: download_result.item_isrc.clone(),
+                            },
+                        )
+                    }
+                    _ => expected_delivery,
+                };
                 let delivery_gate = self
                     .verify_then_complete(
                         queue_id,

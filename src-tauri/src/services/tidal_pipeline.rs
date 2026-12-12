@@ -167,6 +167,10 @@ pub struct TidalSingleTrackResponse {
     pub item_release_id: Option<String>,
     #[serde(default)]
     pub item_release_kind: ReleaseKind,
+    /// Track number of the delivered item (#860); `None` when the entity was
+    /// rebuilt from the database or the request.
+    #[serde(default)]
+    pub item_track_number: Option<i32>,
     pub manifest_entry: TrackManifestEntry,
     #[serde(default)]
     pub phase_timings: Option<DownloadPhaseTimings>,
@@ -4144,10 +4148,13 @@ where
         ReleaseKind::Unknown
     };
 
+    let item_track_number = Some(track_number).filter(|_| item_from_api);
+
     Ok(TidalSingleTrackResponse {
         item_isrc,
         item_release_id,
         item_release_kind,
+        item_track_number,
         success: true,
         track_id: tidal_id,
         title: track.title,
