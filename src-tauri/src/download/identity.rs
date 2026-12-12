@@ -221,6 +221,44 @@ pub fn same_release_title(a: &str, b: &str) -> bool {
     !a.is_empty() && a == comparable_title(b)
 }
 
+/// #872: ¿el título del lanzamiento es el de un directo («Live at …», «Album
+/// (Live)», «En Vivo», «Unplugged»)? Se reconocen palabras enteras y solo cuando
+/// «live» cierra el título o lo sigue un conector de directo: un álbum de
+/// estudio como «Live Through This» o «We Live Here» no cuenta.
+pub fn release_title_is_live(title: &str) -> bool {
+    const AFTER_LIVE: [&str; 9] = [
+        "at",
+        "in",
+        "from",
+        "on",
+        "session",
+        "sessions",
+        "version",
+        "recording",
+        "recordings",
+    ];
+    let words: Vec<String> = title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    let live_word = words.iter().enumerate().any(|(i, word)| {
+        word == "live"
+            && words
+                .get(i + 1)
+                .is_none_or(|next| AFTER_LIVE.contains(&next.as_str()))
+    });
+    live_word
+        || words.iter().any(|word| word == "unplugged")
+        || words.windows(2).any(|pair| {
+            matches!(
+                (pair[0].as_str(), pair[1].as_str()),
+                ("en", "vivo") | ("en", "directo") | ("en", "concierto") | ("in", "concert")
+            )
+        })
+}
+
 /// Title reduced to what names the take: no featured credits, no "Remaster" /
 /// "Album Version" qualifiers, no punctuation or case.
 fn comparable_title(title: &str) -> String {
@@ -276,6 +314,32 @@ fn is_neutral_qualifier(segment: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #872: «live» solo marca un directo cuando cierra el título o lo sigue un
+    /// conector; los títulos de estudio que contienen la palabra no se tocan.
+    #[test]
+    fn live_release_titles_are_recognised_by_whole_words() {
+        for title in [
+            "Live",
+            "Arc (Live)",
+            "Live at the Festival",
+            "Arc - Live from the Park",
+            "Arc En Vivo",
+            "Arc Unplugged",
+            "Arc in Concert",
+        ] {
+            assert!(release_title_is_live(title), "{title}");
+        }
+        for title in [
+            "Live Through This",
+            "We Live Here",
+            "Alive 2007",
+            "Original LP",
+            "Deliver",
+        ] {
+            assert!(!release_title_is_live(title), "{title}");
+        }
+    }
 
     /// Regression case #607: Qobuz labels the same ISRC on Mang Dynasty's
     /// "After Dark - Dub Mix" (367 s) and Mozez's "Run River" (459 s). The

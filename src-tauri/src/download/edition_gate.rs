@@ -6,8 +6,8 @@
 //! «primer resultado»: sin candidato demostrable no se elige nada.
 
 use super::identity::{
-    identity_conflicts, identity_score, pick_identity_candidate_for, same_recording_by_metadata,
-    IdentityCandidate,
+    identity_conflicts, identity_score, pick_identity_candidate_for, release_title_is_live,
+    same_recording_by_metadata, IdentityCandidate,
 };
 use super::resolver::{
     select_edition, DiscoveryCoverage, EditionCandidate, EditionDecision, EditionFacts,
@@ -200,6 +200,8 @@ fn title_words(title: &str) -> Vec<String> {
 
 /// #860: el tipo con el que una copia puede competir como lanzamiento original.
 ///
+/// - #872: un directo (por el título del lanzamiento) no es el original de una
+///   pista de estudio: cuenta como `Unknown`.
 /// - Un lanzamiento con título de recopilatorio propio cuenta como
 ///   `Compilation`, diga lo que diga el proveedor.
 /// - Por texto, la copia ha de llevar el mismo título que la pista, con sus
@@ -217,10 +219,30 @@ pub fn original_candidate_kind(
     if release_title.is_some_and(looks_like_best_of) {
         return ReleaseKind::Compilation;
     }
+    // #872: un directo no es el lanzamiento original de una pista de estudio.
+    let release_is_live = release_title.is_some_and(release_title_is_live);
+    if release_is_live && !release_title_is_live(expected_title) {
+        return ReleaseKind::Unknown;
+    }
     if proof == CatalogProof::Text && title_words(expected_title) != title_words(copy_title) {
         return ReleaseKind::Unknown;
     }
     kind
+}
+
+/// #872: título para una segunda consulta de texto: sin sufijo de remasterización
+/// («Song - 2011 Remaster») ni paréntesis o corchetes («Song (feat. X)»).
+/// `None` si no hay nada que quitar o no queda título. Solo cambia lo que se le
+/// pregunta al catálogo: la identidad de la copia se sigue juzgando con el
+/// título completo (#860).
+pub fn simplified_search_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    let cut = [" - ", "(", "["]
+        .iter()
+        .filter_map(|marker| title.find(*marker))
+        .min()?;
+    let simplified = title[..cut].trim();
+    (!simplified.is_empty() && simplified != title).then(|| simplified.to_string())
 }
 
 /// #830: de las copias ya ordenadas por `rank_editions` (tipo de lanzamiento y
@@ -244,6 +266,43 @@ pub fn order_original_releases(
         .collect();
     kept.sort_by_key(|(rank, _)| *rank);
     kept.into_iter().map(|(_, i)| i).collect()
+}
+
+/// #872: preferencia (menor = mejor) entre las copias de una misma grabación
+/// que halla la búsqueda de refresco de una fuente caducada.
+///
+/// 0. el álbum del catálogo (`catalog_album`);
+/// 1. un lanzamiento del propio artista (álbum, EP o sencillo);
+/// 2. un lanzamiento de tipo desconocido;
+/// 3. un directo, salvo que el catálogo sea él mismo un directo;
+/// 4. una compilación (por tipo o por título de recopilatorio): último recurso.
+///
+/// `catalog_album` es `None` cuando el álbum de la biblioteca es una
+/// compilación: no puede puntuar como «el álbum del catálogo» (#830).
+pub fn release_preference(
+    catalog_album: Option<&str>,
+    offered_album: Option<&str>,
+    kind: ReleaseKind,
+) -> u8 {
+    let catalog_album = catalog_album.map(str::trim).filter(|t| !t.is_empty());
+    let offered = offered_album.map(str::trim).filter(|t| !t.is_empty());
+    if let (Some(want), Some(got)) = (catalog_album, offered) {
+        if super::identity::same_release_title(want, got) {
+            return 0;
+        }
+    }
+    if kind == ReleaseKind::Compilation || offered.is_some_and(looks_like_best_of) {
+        return 4;
+    }
+    let offered_is_live = offered.is_some_and(release_title_is_live);
+    if offered_is_live && !catalog_album.is_some_and(release_title_is_live) {
+        return 3;
+    }
+    if kind.is_artist_release() {
+        1
+    } else {
+        2
+    }
 }
 
 fn edition_candidate(edition: &CatalogEdition) -> EditionCandidate {
@@ -451,5 +510,87 @@ mod tests {
             ),
             ReleaseKind::Album
         );
+    }
+
+    /// #872: el álbum del catálogo > el original del artista > desconocido >
+    /// directo > compilación; un directo cuenta si el catálogo es un directo.
+    #[test]
+    fn release_preference_orders_catalog_album_studio_live_compilation() {
+        let catalog = Some("Original LP");
+        let rank = |album: Option<&str>, kind| release_preference(catalog, album, kind);
+        assert_eq!(rank(Some("Original LP"), ReleaseKind::Album), 0);
+        assert_eq!(rank(Some("Early EP"), ReleaseKind::Ep), 1);
+        assert_eq!(rank(Some("Early LP"), ReleaseKind::Unknown), 2);
+        assert_eq!(rank(Some("Live at the Park"), ReleaseKind::Album), 3);
+        assert_eq!(rank(Some("Summer Mix 5"), ReleaseKind::Compilation), 4);
+        assert_eq!(rank(Some("The Best of Arc"), ReleaseKind::Album), 4);
+        assert_eq!(
+            release_preference(
+                Some("Live at the Park"),
+                Some("Live at the Park"),
+                ReleaseKind::Album
+            ),
+            0
+        );
+        assert_eq!(
+            release_preference(
+                Some("Live at the Hall"),
+                Some("Live at the Park"),
+                ReleaseKind::Album
+            ),
+            1,
+            "con un catálogo en directo, otro directo no se baja de rango"
+        );
+        // Álbum de la biblioteca compilación (`None`): ni él puntúa 0.
+        assert_eq!(
+            release_preference(None, Some("Summer Mix 5"), ReleaseKind::Compilation),
+            4
+        );
+        assert_eq!(
+            release_preference(None, Some("Original LP"), ReleaseKind::Album),
+            1
+        );
+    }
+
+    /// #872: un directo no es el lanzamiento original de una pista de estudio.
+    #[test]
+    fn a_live_album_is_not_the_original_release() {
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Album,
+                Some("Arc Festival (Live at the Park)"),
+                CatalogProof::Isrc,
+                "Lavish",
+                "Lavish"
+            ),
+            ReleaseKind::Unknown
+        );
+        assert_eq!(
+            original_candidate_kind(
+                ReleaseKind::Album,
+                Some("Arc Festival (Live at the Park)"),
+                CatalogProof::Isrc,
+                "Lavish (Live)",
+                "Lavish (Live)"
+            ),
+            ReleaseKind::Album,
+            "si la pista del catálogo es un directo, el directo puede ser el original"
+        );
+    }
+
+    /// #872: la segunda consulta de texto quita remaster y feat., y no inventa
+    /// un título cuando no hay nada que quitar.
+    #[test]
+    fn search_titles_drop_remaster_suffixes_and_featured_credits() {
+        assert_eq!(
+            simplified_search_title("Lavish - 2011 Remaster").as_deref(),
+            Some("Lavish")
+        );
+        assert_eq!(
+            simplified_search_title("Lavish (feat. Guest) [Remastered]").as_deref(),
+            Some("Lavish")
+        );
+        assert_eq!(simplified_search_title("Lavish"), None);
+        assert_eq!(simplified_search_title("(Intro) - Live"), None);
     }
 }
