@@ -1159,6 +1159,44 @@ async fn lyrics_format_mark_blocks(db: &DbPool, track_id: i64, format: &str) -> 
 /// MusicBrainz is disabled or finds nothing. The fields resolved by the
 /// pipeline (artist, album title, numbering, dates and the ISRC override) are
 /// layered on top by the caller.
+/// Cadena de créditos de una pista de Tidal a partir del resultado de pedirlos
+/// (#857). Un fallo de red, de autenticación o de formato nunca rompe la
+/// descarga: se anota y la pista sale sin créditos por rol.
+fn tidal_credit_string_from_fetch(
+    track_id: i64,
+    fetched: Result<serde_json::Value, impl std::fmt::Display>,
+) -> Option<String> {
+    match fetched {
+        Ok(response) => {
+            let credits = syncify_core_domain::credit_string_from_tidal_json(&response);
+            if credits.is_empty() {
+                debug!(track_id, "Tidal returned no per-role credits for the track");
+                None
+            } else {
+                Some(credits)
+            }
+        }
+        Err(error) => {
+            warn!(track_id, %error, "Tidal credits fetch failed; the download continues without per-role credits");
+            None
+        }
+    }
+}
+
+/// Pide `tracks/{id}/credits` y devuelve la cadena de créditos, o `None`.
+async fn fetch_tidal_credit_string(
+    downloader: &TidalDownloader,
+    track_id: i64,
+    country_code: &str,
+) -> Option<String> {
+    tidal_credit_string_from_fetch(
+        track_id,
+        downloader
+            .get_track_credits_with_country(track_id, country_code)
+            .await,
+    )
+}
+
 fn tidal_origin_metadata(track: &TidalTrack, album_label: Option<String>) -> OriginTrackMetadata {
     OriginTrackMetadata {
         title: Some(track.title.clone()),
@@ -2319,7 +2357,10 @@ where
             .await;
 
         // Apply all enriched fields to FlacMetadata
-        flac_meta.performers = Some(artist_name.clone());
+        // #857: créditos por rol de Tidal. Sin ellos (o si la consulta falla)
+        // `PERFORMER` sigue siendo el artista, como antes.
+        let tidal_credits = fetch_tidal_credit_string(&downloader, track.id, &country_code).await;
+        flac_meta.performers = Some(tidal_credits.clone().unwrap_or_else(|| artist_name.clone()));
 
         if let Some(label) = enriched.label.value() {
             flac_meta.label = Some(label.to_string());
@@ -2406,6 +2447,13 @@ where
         }
         if let Some(comp) = enriched.composer.value() {
             flac_meta.composer = Some(comp.to_string());
+        }
+        // El escritor no saca `COMPOSER` de los créditos: si ni Tidal ni el
+        // enriquecimiento dieron compositor, se usa el de los créditos.
+        if flac_meta.composer.is_none() {
+            flac_meta.composer = tidal_credits
+                .as_deref()
+                .and_then(syncify_core_domain::composer_from_credit_string);
         }
         if let Some(key) = enriched.initial_key.value() {
             flac_meta.initial_key = Some(key.to_string());
@@ -2830,6 +2878,8 @@ where
 
         // 6d. Apply & Verify MP4/M4A Tags using mp4ameta
         phase_tracker.start_phase(DownloadPhase::Tagging);
+        // #857: créditos por rol de Tidal (átomos libres de iTunes en el M4A).
+        let tidal_credits = fetch_tidal_credit_string(&downloader, track.id, &country_code).await;
         let mut mp4_meta = Mp4Metadata {
             title: track.title.clone(),
             artist: artist_name.clone(),
@@ -2837,6 +2887,7 @@ where
             album_artist: Some(pipeline_album_artist.clone()),
             composer: enriched.composer.value().map(|s| s.to_string()),
             performer: Some(artist_name.clone()),
+            credits: tidal_credits,
             genre: enriched.genre.value().map(|s| s.to_string()),
             release_year: Some(year_str.to_string()),
             release_date: Some(release_date.to_string()),
@@ -5830,5 +5881,39 @@ mod tidal_label_tests {
         };
         apply_mp4_label_policy(&mut mp4_meta, &Default::default());
         assert_eq!(mp4_meta.label.as_deref(), Some("X"));
+    }
+
+    /// #857: unos créditos que no llegan no rompen la descarga.
+    #[test]
+    fn a_failed_credits_fetch_yields_no_credits_instead_of_an_error() {
+        let failed: Result<serde_json::Value, String> = Err("HTTP 404 Not Found".to_string());
+        assert_eq!(tidal_credit_string_from_fetch(1, failed), None);
+
+        // Una respuesta con forma inesperada o vacía tampoco aporta nada.
+        for body in [
+            serde_json::json!({"userMessage": "no credits"}),
+            serde_json::json!([]),
+        ] {
+            let ok: Result<serde_json::Value, String> = Ok(body);
+            assert_eq!(tidal_credit_string_from_fetch(1, ok), None);
+        }
+    }
+
+    #[test]
+    fn a_credits_response_becomes_the_provider_credit_string() {
+        let response = serde_json::json!([
+            {"type": "Producer", "contributors": [{"name": "Ana Prueba", "id": 1}]},
+            {"type": "Mixing Engineer", "contributors": [{"name": "Beto Ejemplo", "id": 2}]},
+            {"type": "Composer", "contributors": [{"name": "Carla Muestra", "id": 3}]},
+        ]);
+        let credits = tidal_credit_string_from_fetch(7, Ok::<_, String>(response))
+            .expect("la respuesta trae créditos");
+        let tags = syncify_core_domain::credit_tags_from_string(&credits);
+        assert_eq!(tags.producer, vec!["Ana Prueba".to_string()]);
+        assert_eq!(tags.mixer, vec!["Beto Ejemplo".to_string()]);
+        assert_eq!(
+            syncify_core_domain::composer_from_credit_string(&credits).as_deref(),
+            Some("Carla Muestra")
+        );
     }
 }

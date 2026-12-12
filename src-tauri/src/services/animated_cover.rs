@@ -251,6 +251,23 @@ pub fn strip_album_edition_suffixes(title: &str) -> String {
 mod tests {
     use super::*;
 
+    /// #849: la variante de mayor resolución se prueba primero.
+    #[test]
+    fn tidal_video_cover_files_prefer_largest_first() {
+        assert_eq!(
+            TIDAL_VIDEO_COVER_FILES,
+            ["origin.mp4", "1280x1280.mp4", "640x640.mp4"]
+        );
+        let uuid = "d5e48fde-b33c-400a-a632-b1e667731cd4";
+        let album = serde_json::json!({ "videoCover": uuid });
+        let candidates = extract_tidal_video_candidates(&album);
+        let files: Vec<&str> = candidates
+            .iter()
+            .map(|url| url.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(files, ["origin.mp4", "1280x1280.mp4", "640x640.mp4"]);
+    }
+
     #[test]
     fn test_strip_album_edition_suffixes_is_utf8_safe() {
         // Regresión: el índice venía de to_lowercase() (cambia longitud con
@@ -470,9 +487,11 @@ const TIDAL_CATALOG_BASE: &str = "https://api.tidal.com/v1";
 /// País de la tienda Tidal para la búsqueda del álbum.
 const TIDAL_CATALOG_COUNTRIES: [&str; 2] = ["US", "ES"];
 
-/// Ficheros publicados por Tidal para un UUID de portada animada, en orden
-/// de preferencia (patrón verificado contra `resources.tidal.com/videos/`).
-const TIDAL_VIDEO_COVER_FILES: [&str; 3] = ["640x640.mp4", "1280x1280.mp4", "origin.mp4"];
+/// Ficheros publicados por Tidal para un UUID de portada animada, de mayor a
+/// menor resolución (patrón verificado contra `resources.tidal.com/videos/`).
+/// Los candidatos se prueban en este orden y el siguiente solo se intenta si
+/// la conversión del anterior falla (#849).
+const TIDAL_VIDEO_COVER_FILES: [&str; 3] = ["origin.mp4", "1280x1280.mp4", "640x640.mp4"];
 
 /// Límite de URLs de video por búsqueda para acotar llamadas.
 const TIDAL_MAX_ALBUM_LOOKUPS: usize = 5;

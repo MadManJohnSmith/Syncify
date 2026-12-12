@@ -25,7 +25,7 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
 ## Especificaciones de Módulos y Arquitectura Vigente
 
 - **`features/`**: especificaciones funcionales de los subsistemas principales
-  (13 ficheros). Cada una abre con un sello `**Estado de revisión:**` que dice
+  (14 ficheros). Cada una abre con un sello `**Estado de revisión:**` que dice
   cuándo se contrastó contra el árbol:
   - `auth-flow.md`: flujos de autenticación OAuth, PKCE y scraping de sesión,
     reconciliación multi-cuenta.
@@ -42,6 +42,9 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     el merge que conserva fuentes, pertenencias, favoritos y playlists (#383).
   - `metadata-enrichment.md`: enriquecimiento con MusicBrainz, Last.fm y
     AcoustID, y el worker de fondo.
+  - `metadatos-descargas.md`: mapa campo → etiqueta de lo que Qobuz, Tidal y
+    MusicBrainz aportan a un fichero descargado (escrito, obtenido y no
+    escrito, no obtenido), con los créditos por rol y los huecos conocidos.
   - `decisiones-tipadas.md`: diseño de la capa de decisiones tipadas
     (ADR-0026) — piezas deterministas antes del cierre de la beta y familias
     con modelo opcional después; nada implementado.

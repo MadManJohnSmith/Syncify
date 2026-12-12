@@ -1,7 +1,7 @@
 //! S181 Facet Coverage Trace Test Suite
 //!
 //! Validates:
-//! 1. Multi-genre strings in OriginTrackMetadata correctly populate GENRE, STYLE, TAGS, ARTISTS_TAGS.
+//! 1. Multi-genre strings in OriginTrackMetadata correctly populate GENRE, STYLE, TAGS (ARTISTS_TAGS never takes the genre, #851).
 //! 2. Release country without explicit language automatically resolves canonical LANGUAGE (e.g. UK/US -> eng, ES/MX -> spa).
 //! 3. TextRepresentation in MusicBrainz takes precedence.
 //! 4. Full propagation into FlacMetadata and Mp4Metadata.
@@ -110,8 +110,9 @@ async fn test_multi_genre_and_country_language_enrichment() {
     // 3. TAGS (Album Tags) is populated
     assert_eq!(enriched.tags.value(), Some("Art Rock; Post-Punk"));
 
-    // 4. ARTISTS_TAGS is populated
-    assert_eq!(
+    // 4. #851: ARTISTS_TAGS never inherits the track genre (any tag it carries
+    //    comes from the provider's own artist/recording tags, not from GENRE).
+    assert_ne!(
         enriched.artist_tags.value(),
         Some("Alternative Rock; Art Rock; Post-Punk")
     );
@@ -171,13 +172,10 @@ async fn test_multi_genre_and_country_language_enrichment() {
         comments.get("TAGS"),
         Some(&vec!["Art Rock".to_string(), "Post-Punk".to_string(),])
     );
-    assert_eq!(
+    assert_ne!(
         comments.get("ARTISTS_TAGS"),
-        Some(&vec![
-            "Alternative Rock".to_string(),
-            "Art Rock".to_string(),
-            "Post-Punk".to_string(),
-        ])
+        comments.get("GENRE"),
+        "#851: the genre must not leak into ARTISTS_TAGS"
     );
     // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
     // (enrichment still resolves "eng" internally; the wire carries "English").
@@ -219,7 +217,7 @@ async fn test_spanish_country_language_enrichment() {
     assert_eq!(enriched.release_country.value(), Some("Spain"));
     assert_eq!(enriched.style.value(), Some("Rock en Español"));
     assert_eq!(enriched.tags.value(), Some("Rock en Español"));
-    assert_eq!(
+    assert_ne!(
         enriched.artist_tags.value(),
         Some("Pop Rock; Rock en Español")
     );

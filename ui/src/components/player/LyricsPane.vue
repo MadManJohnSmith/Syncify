@@ -307,7 +307,11 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
 .karaoke-word {
   white-space: pre-wrap;
   cursor: pointer;
-  transition: color 0.15s ease;
+  /* #850: sin transición de color. Al pasar de «activa» (color transparente
+     sobre el degradado) a «cantada» (color de acento) un fundido de color
+     deja el texto semitransparente sin degradado: parpadeo al gris. El cambio
+     de estado debe ser instantáneo; el barrido ya lo da `--word-fill`. */
+  transition: none;
 }
 
 .karaoke-word--sung {

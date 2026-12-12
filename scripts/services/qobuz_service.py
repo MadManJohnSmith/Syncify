@@ -18,6 +18,17 @@ from services.service_base import (
 from services.metadata_enrichment import enrich_metadata
 
 
+def _best_artwork_url(image) -> Optional[str]:
+    """Mayor variante de portada que expone el payload de Qobuz (#849).
+
+    `extralarge` gana a `large` (600 px) cuando la API la incluye. La mejora
+    a `_max`/`_org` la hace el descargador de Rust, que sabe caer a `large`.
+    """
+    if not image:
+        return None
+    return image.get("extralarge") or image.get("large")
+
+
 class QobuzService(MusicService):
     """
     Qobuz music service implementation.
@@ -391,7 +402,7 @@ class QobuzService(MusicService):
                     
                     # Get album artwork URLs
                     image_data = album.get('image', {})
-                    artwork_url = image_data.get('large') if image_data else None
+                    artwork_url = _best_artwork_url(image_data)
                     
                     # Get BPM if available
                     bpm = data.get('bpm')
@@ -606,7 +617,7 @@ class QobuzService(MusicService):
             label=(data.get("label") or {}).get("name"),
             genres=[genre["name"]] if genre.get("name") else [],
             track_count=data.get("tracks_count"),
-            artwork_url=image.get("large") or image.get("extralarge"),
+            artwork_url=_best_artwork_url(image),
             upc=data.get("upc"),
         )
 

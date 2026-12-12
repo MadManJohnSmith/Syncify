@@ -16,6 +16,10 @@ pub struct Mp4Metadata {
     pub album_artist: Option<String>,
     pub composer: Option<String>,
     pub performer: Option<String>,
+    /// Cadena de créditos del proveedor (`Nombre, Rol - Nombre, Rol`, #857).
+    /// Se reparte por rol en átomos libres de iTunes (`PRODUCER`, `MIXER`,
+    /// `ENGINEER`, …) igual que el FLAC lo hace en comentarios Vorbis.
+    pub credits: Option<String>,
     pub genre: Option<String>,
     pub release_year: Option<String>,
     pub release_date: Option<String>,
@@ -44,6 +48,7 @@ pub struct Mp4Metadata {
     pub musicbrainz_album_id: Option<String>,
     pub musicbrainz_albumartist_id: Option<String>,
     pub musicbrainz_release_group_id: Option<String>,
+    pub musicbrainz_work_id: Option<String>,
     pub acoustid_id: Option<String>,
     pub acoustid_fingerprint: Option<String>,
     pub replaygain_track_gain: Option<String>,
@@ -606,6 +611,46 @@ fn write_duration_field(
     }
 }
 
+/// Escribe los créditos por rol como átomos libres `----:com.apple.iTunes:*`,
+/// una entrada de datos por persona, y el compositor en `©wrt` si el proveedor
+/// no dio uno (#857).
+///
+/// Sin créditos con rol no toca nada: `PERFORMER` conserva el valor de
+/// `Mp4Metadata::performer`. Con ellos, las claves gestionadas se sustituyen
+/// en bloque (también las que quedan vacías), como en el escritor FLAC.
+fn write_credit_atoms(tag: &mut Tag, metadata: &Mp4Metadata) {
+    let Some(raw) = metadata.credits.as_deref().filter(|c| !c.trim().is_empty()) else {
+        return;
+    };
+    let credits = syncify_core_domain::credit_tags_from_string(raw);
+    if credits.is_empty() {
+        return;
+    }
+
+    for (key, values) in credits.entries() {
+        if key == "COMPOSER" {
+            continue;
+        }
+        tag.remove_data_of(&FreeformIdent::new_borrowed("com.apple.iTunes", key));
+        for value in values.iter().filter(|v| !v.trim().is_empty()) {
+            tag.add_data(
+                FreeformIdent::new_borrowed("com.apple.iTunes", key),
+                Data::Utf8(value.trim().to_string()),
+            );
+        }
+    }
+
+    // `©wrt` solo del compositor del proveedor; si falta, el de los créditos.
+    let has_composer = metadata
+        .composer
+        .as_deref()
+        .is_some_and(|c| !c.trim().is_empty())
+        || tag.composers().next().is_some();
+    if !has_composer && !credits.composer.is_empty() {
+        tag.set_composer(credits.composer.join("; "));
+    }
+}
+
 /// Apply metadata tags to an MP4/M4A file using `mp4ameta`
 pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), String> {
     if !file_path.exists() {
@@ -757,6 +802,8 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
         }
     }
 
+    write_credit_atoms(&mut tag, metadata);
+
     if let Some(ref od) = metadata.original_date {
         if !od.trim().is_empty() {
             let ident = FreeformIdent::new_static("com.apple.iTunes", "ORIGINALDATE");
@@ -767,7 +814,7 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
     // Copyright (cprt)
     if let Some(ref cprt) = metadata.copyright {
         if !cprt.trim().is_empty() {
-            tag.set_copyright(cprt.trim());
+            tag.set_copyright(syncify_core_domain::dedupe_copyright(cprt));
         }
     }
 
@@ -939,6 +986,13 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
             let ident =
                 FreeformIdent::new_static("com.apple.iTunes", "MusicBrainz Release Group Id");
             tag.set_data(ident, Data::Utf8(mb_rg.trim().to_string()));
+        }
+    }
+
+    if let Some(ref mb_work) = metadata.musicbrainz_work_id {
+        if !mb_work.trim().is_empty() {
+            let ident = FreeformIdent::new_static("com.apple.iTunes", "MusicBrainz Work Id");
+            tag.set_data(ident, Data::Utf8(mb_work.trim().to_string()));
         }
     }
 

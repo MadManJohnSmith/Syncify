@@ -1319,6 +1319,67 @@ impl TidalDownloader {
         ))
     }
 
+    /// Créditos por rol de una pista (#857): `GET /v1/tracks/{id}/credits`.
+    ///
+    /// Devuelve el JSON tal cual (una lista de `{type, contributors}`); el
+    /// reparto en etiquetas lo hace `syncify_core_domain::credit_string_from_tidal_json`.
+    /// Solo consulta el endpoint oficial, con un tiempo máximo corto: unos
+    /// créditos que no llegan no deben retrasar ni romper una descarga, y el
+    /// llamador trata cualquier `Err` como «sin créditos».
+    pub async fn get_track_credits_with_country(
+        &self,
+        track_id: i64,
+        country_code: &str,
+    ) -> Result<serde_json::Value> {
+        let client_creds_token = self.get_access_token().await.ok();
+        let user_tok = match self.check_auth_status(None).await {
+            TidalAuthStatus::UserToken(t) => Some(t),
+            _ => None,
+        };
+
+        let tokens = match (user_tok, client_creds_token) {
+            (Some(ut), Some(cc)) => vec![ut, cc],
+            (Some(ut), None) => vec![ut],
+            (None, Some(cc)) => vec![cc],
+            (None, None) => return Err(anyhow!("Tidal authentication required for credits")),
+        };
+
+        let url = format!(
+            "https://api.tidal.com/v1/tracks/{}/credits?countryCode={}",
+            track_id, country_code
+        );
+        let mut last_error = String::from("no token available");
+        for token in &tokens {
+            let sent = self
+                .client
+                .get(&url)
+                .timeout(Duration::from_secs(10))
+                .header("Authorization", format!("Bearer {}", token))
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
+                .send()
+                .await;
+            match sent {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.json::<serde_json::Value>().await {
+                        Ok(body) => return Ok(body),
+                        Err(e) => last_error = format!("unreadable credits body: {e}"),
+                    }
+                }
+                Ok(resp) => last_error = format!("HTTP {}", resp.status()),
+                Err(e) => last_error = format!("request failed: {e}"),
+            }
+        }
+
+        Err(anyhow!(
+            "Failed to fetch Tidal credits for track ID {}: {}",
+            track_id,
+            last_error
+        ))
+    }
+
     /// Get album metadata by Tidal numeric album ID
     pub async fn get_album(&self, album_id: i64) -> Result<TidalAlbum> {
         self.get_album_with_country(album_id, "US").await

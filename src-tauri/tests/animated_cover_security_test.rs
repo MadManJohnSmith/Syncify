@@ -268,11 +268,11 @@ fn test_extract_tidal_video_candidates_prefers_videocover_uuid() {
         "un UUID expande a los 3 ficheros: {candidates:?}"
     );
     assert!(
-        candidates[0].ends_with("/640x640.mp4"),
-        "orden de preferencia: {candidates:?}"
+        candidates[0].ends_with("/origin.mp4"),
+        "orden de preferencia (mayor resolución primero, #849): {candidates:?}"
     );
     assert!(candidates[1].ends_with("/1280x1280.mp4"));
-    assert!(candidates[2].ends_with("/origin.mp4"));
+    assert!(candidates[2].ends_with("/640x640.mp4"));
 }
 
 #[test]

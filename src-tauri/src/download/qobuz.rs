@@ -2371,6 +2371,32 @@ impl QobuzDownloader {
         }
     }
 
+    /// #849: prueba las variantes de mayor resolución de la portada de Qobuz
+    /// (`_max`, `_org`) y cae a la URL original (`large`, 600 px) si ninguna
+    /// responde o supera el límite de bytes de `cover_art`.
+    async fn fetch_best_static_cover_for_qobuz(
+        client: &reqwest::Client,
+        url: &str,
+        identity: Option<&crate::download::cover_art::CoverIdentity>,
+        cancel_token: Option<&CancellationToken>,
+        staging_path: &Path,
+    ) -> Result<Option<crate::download::cover_art::CoverFetch>, anyhow::Error> {
+        for candidate in crate::download::cover_art::qobuz_cover_url_candidates(url) {
+            if let Some(cover) = Self::fetch_static_cover_for_qobuz(
+                client,
+                &candidate,
+                identity,
+                cancel_token,
+                staging_path,
+            )
+            .await?
+            {
+                return Ok(Some(cover));
+            }
+        }
+        Ok(None)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn process_downloaded_staging<'a>(
         &'a self,
@@ -2502,7 +2528,12 @@ impl QobuzDownloader {
                 .and_then(|l| l.name.clone());
             let barcode_val = track.album.as_ref().and_then(|a| a.upc.clone());
             let explicit_val = track.parental_warning;
-            let copyright_val = track.copyright.clone();
+            // #851: Qobuz repite a veces el aviso («2020 Sello 2020 Sello»).
+            let copyright_val = track
+                .copyright
+                .as_deref()
+                .map(syncify_core_domain::dedupe_copyright)
+                .filter(|c| !c.is_empty());
             let performers_val = track
                 .performers
                 .clone()
@@ -2576,7 +2607,7 @@ impl QobuzDownloader {
 
                 let mut raw_jpeg_bytes: Option<Vec<u8>> = None;
                 if let Some(ref curl) = cover_url {
-                    if let Some(cover) = QobuzDownloader::fetch_static_cover_for_qobuz(
+                    if let Some(cover) = QobuzDownloader::fetch_best_static_cover_for_qobuz(
                         &self.client,
                         curl,
                         cover_identity.as_ref(),
@@ -3188,6 +3219,7 @@ impl QobuzDownloader {
                 &raw_final_path,
                 lyrics_identity.track_id(),
                 Some(&service_tag),
+                isrc_val.as_deref(),
             )
             .await;
             let target_dir = final_path.parent().unwrap_or(&out_dir);
