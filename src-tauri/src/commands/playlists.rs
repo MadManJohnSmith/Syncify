@@ -1506,6 +1506,32 @@ fn relative_path_from(base_dir: &std::path::Path, target: &std::path::Path) -> O
     Some(parts.join("/"))
 }
 
+/// Nombre de fichero estable para una playlist. El nombre saneado se comparte
+/// entre playlists homónimas (y entre nombres distintos que sanean igual), así
+/// que solo la de menor id local conserva `<nombre>.m3u8`; las demás añaden
+/// ` [<id local>]`. La regla no depende del orden de escritura y reescribir la
+/// misma playlist reutiliza siempre su fichero.
+async fn playlist_m3u8_file_stem(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    name: &str,
+) -> Result<String, String> {
+    let plain = m3u_playlist_file_stem(name);
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM playlists")
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    let first_id = rows
+        .iter()
+        .filter(|(_, other)| m3u_playlist_file_stem(other) == plain)
+        .map(|(id, _)| *id)
+        .min();
+    Ok(match first_id {
+        Some(first_id) if first_id < playlist_id => format!("{} [{}]", plain, playlist_id),
+        _ => plain,
+    })
+}
+
 /// Escribe o reescribe `<library_root>/Playlists/<nombre saneado>.m3u8` con las
 /// pistas de la playlist que existen en disco (orden de la playlist, rutas
 /// relativas a esa carpeta). Reutiliza la verificación, `build_m3u_content` y la
@@ -1526,7 +1552,7 @@ pub async fn write_playlist_m3u8_to_library(
 
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
     let library_root = library_root.to_path_buf();
-    let stem = m3u_playlist_file_stem(&name);
+    let stem = playlist_m3u8_file_stem(db, playlist_id, &name).await?;
 
     tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
         let (verified, _missing, _content) = verify_playlist_files_for_m3u(entries);

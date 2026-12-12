@@ -719,6 +719,94 @@ async fn playlist_job_close_rewrites_the_same_m3u8_instead_of_duplicating() {
     );
 }
 
+/// Dos playlists distintas con el mismo nombre no comparten fichero: la de
+/// menor id local conserva `<nombre>.m3u8` y la otra usa ` [<id>]`. Reescribir
+/// una mantiene su fichero y actualiza solo su contenido.
+#[tokio::test]
+async fn homonymous_playlists_write_distinct_m3u8_files_idempotently() {
+    let db = create_test_db().await;
+    let root = library_root();
+    let file_a = write_audio(root.path(), "Artist A/Album A/01 A.flac");
+    let file_b = write_audio(root.path(), "Artist B/Album B/01 B.flac");
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (7, 'Same Name'), (8, 'Same Name')")
+        .execute(&db)
+        .await
+        .unwrap();
+    seed_playlist_track(
+        &db,
+        7,
+        0,
+        "Song A",
+        Some(60_000),
+        Some("Artist A"),
+        file_a.to_str(),
+    )
+    .await;
+    seed_playlist_track(
+        &db,
+        8,
+        0,
+        "Song B",
+        Some(61_000),
+        Some("Artist B"),
+        file_b.to_str(),
+    )
+    .await;
+    let first_job = seed_download_job(&db, "playlist", 7).await;
+    let second_job = seed_download_job(&db, "playlist", 8).await;
+
+    let first = write_playlist_m3u8_for_job_in_root(&db, first_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = write_playlist_m3u8_for_job_in_root(&db, second_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let playlists_dir = root.path().join("Playlists").canonicalize().unwrap();
+    assert_eq!(first, playlists_dir.join("Same Name.m3u8"));
+    assert_eq!(second, playlists_dir.join("Same Name [8].m3u8"));
+    assert_ne!(first, second);
+    let first_content = std::fs::read_to_string(&first).unwrap();
+    let second_content = std::fs::read_to_string(&second).unwrap();
+    assert!(first_content.contains("Song A"));
+    assert!(!first_content.contains("Song B"));
+    assert!(second_content.contains("Song B"));
+    assert!(!second_content.contains("Song A"));
+
+    // Reescribir la primera añade su pista nueva en el MISMO fichero y deja
+    // intacto el de la homónima.
+    let file_a2 = write_audio(root.path(), "Artist A/Album A/02 A2.flac");
+    seed_playlist_track(
+        &db,
+        7,
+        1,
+        "Song A2",
+        Some(62_000),
+        Some("Artist A"),
+        file_a2.to_str(),
+    )
+    .await;
+    let rewrite_job = seed_download_job(&db, "playlist", 7).await;
+    let rewrite = write_playlist_m3u8_for_job_in_root(&db, rewrite_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rewrite, first, "la misma playlist reutiliza su fichero");
+    let rewritten = std::fs::read_to_string(&rewrite).unwrap();
+    assert_eq!(rewritten.matches("#EXTINF").count(), 2);
+    assert!(rewritten.contains("Song A2"));
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), second_content);
+
+    let entries: Vec<_> = std::fs::read_dir(playlists_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries.len(), 2, "un fichero por playlist: {entries:?}");
+}
+
 /// Un job que no es de playlist no escribe nada; una playlist sin ninguna
 /// pista en disco tampoco deja un fichero vacío.
 #[tokio::test]

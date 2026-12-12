@@ -383,6 +383,23 @@ objeto `playlistsApi`, entre otros); las vistas no invocan `invoke` directamente
 
 ---
 
+## Archivo `.m3u8` automático en la biblioteca (#874)
+
+Al cerrar un job de descarga de playlist (`kind = 'playlist'`), el watcher
+reescribe `Playlists/<nombre>.m3u8` dentro de la biblioteca con las pistas que
+existen en disco, en el orden de la playlist y con rutas relativas a esa
+carpeta (`commands/playlists.rs::write_playlist_m3u8_to_library`). Si la
+playlist ya tenía todas las pistas descargadas no hay job que cierre: la vista
+invoca el comando fino `write_playlist_m3u8`, que usa el mismo escritor, y
+avisa del resultado.
+
+Los nombres no son únicos: dos playlists distintas pueden llamarse igual (y
+dos nombres distintos pueden sanear al mismo fichero). Para no pisarse, la
+playlist con el **id local menor** conserva `<nombre>.m3u8`; las demás añaden
+` [<id local>]` (por ejemplo `Mix [42].m3u8`). La regla depende solo de los ids
+y del nombre saneado, no del orden de escritura, así que reescribir la misma
+playlist reutiliza siempre su fichero y actualiza su contenido.
+
 ## Puntos de ruptura conocidos
 
 1. **CASCADE on account deletion**: Deleting an account CASCADE-deletes all its playlists AND their playlist_tracks. This is intentional but destructive.
