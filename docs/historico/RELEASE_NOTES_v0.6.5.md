@@ -20,7 +20,8 @@ arrancar y ninguna borra música, favoritos ni historial.
 - **La puerta de entrega es más justa.** Acepta sufijos de versión
   (Deluxe, Remastered), puntuación, acentos, varios artistas y ediciones con
   ISRC distinto de la misma grabación. Sigue rechazando una duración fuera de
-  tolerancia, una versión en vivo distinta o un álbum distinto (#796, #831).
+  tolerancia, una versión en vivo distinta o un ISRC distinto con otro álbum
+  (#796, #831).
 - **La concurrencia se sostiene.** Un hueco libre se repone al momento, en
   vez de esperar a que termine la ola (#827).
 - **Borrar ficheros y volver a descargar funciona.** «Ya descargada» comprueba
