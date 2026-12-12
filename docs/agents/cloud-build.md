@@ -19,6 +19,10 @@ Medido en la VM el 2026-12-12 sobre `origin/main`:
 - La VM es **solo para compilar y probar**. No se lanzan agentes ni se guardan
   credenciales ahí (ni tokens de proveedores, ni `gh`). El agente sigue en la
   máquina local y solo invoca `cloud-build run`.
+- `cloud-build run` copia **todo archivo no versionado que `.gitignore` no
+  excluya**. Un secreto dentro del checkout (por ejemplo un `.npmrc` con token
+  en la raíz) viajaría a la VM: ignóralo en `.gitignore` o guárdalo fuera del
+  checkout. `.env` ya está ignorado.
 - No sustituye a las puertas: CI sigue siendo la autoridad, y
   `tools/prepush-check.sh` puede correr en local o en la VM indistintamente.
 - La VM se apaga sola tras 20 min sin trabajo. Si es reclamada (spot), el
@@ -68,7 +72,10 @@ fallan dos tests (`animated_cover_mp4_sidecar_test`,
 cloud-build run -- 'export SYNCIFY_ANIMATED_WEBP_E2E=0 \
   && cargo check --workspace --all-targets --locked \
   && cargo clippy --workspace --all-targets --locked -- -D warnings \
-  && cargo nextest run --workspace --locked --no-fail-fast'
+  && cargo fmt --all -- --check \
+  && cargo nextest run --workspace --locked --no-fail-fast \
+  && cargo test --workspace --locked --doc \
+  && cargo test --locked --test batch_50_audit_test -- --test-threads=1'
 
 # Tests offline (igual que CI; la VM ya permite user namespaces)
 cloud-build run -- "SYNCIFY_ANIMATED_WEBP_E2E=0 unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline'"
@@ -78,10 +85,15 @@ cloud-build run -- 'fnm use 20 && npm --prefix ui run build && npm --prefix ui r
 cloud-build run -- '.venv/bin/python -m unittest discover -s scripts/tests'
 
 # Build de producción y traer el AppImage/DEB a ~/Downloads/cloud-build/<host>-<carpeta>/
+# Solo copia los artefactos de la versión actual (tauri.conf.json); el
+# staging se vacía antes para no traer builds anteriores.
 cloud-build run --pull .cache-bundle/ -- \
   'python3 scripts/dependency_manager.py place-external \
-   && fnm use 20 && npm run build && mkdir -p .cache-bundle \
-   && cp -r "${CARGO_TARGET_DIR:-target}"/release/bundle/{appimage,deb} .cache-bundle/'
+   && fnm use 20 && npm run build \
+   && v=$(node -p "require(\"./src-tauri/tauri.conf.json\").version") \
+   && b="${CARGO_TARGET_DIR:-target}/release/bundle" \
+   && rm -rf .cache-bundle && mkdir -p .cache-bundle \
+   && cp "$b"/appimage/*_"$v"_*.AppImage "$b"/deb/*_"$v"_*.deb .cache-bundle/'
 ```
 
 `--pull` acepta rutas relativas al directorio del comando o absolutas en la VM.
