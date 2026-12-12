@@ -16,9 +16,7 @@ JSON envelope is asserted at the end of this file.
 """
 
 import io
-import json
 import os
-import subprocess
 import sys
 import tarfile
 import tempfile

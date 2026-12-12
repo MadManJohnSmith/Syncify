@@ -10,7 +10,6 @@
   cargo-mutants sale 4 y la puerta no llega a comparar los suelos.
 """
 
-import json
 import os
 import subprocess
 import sys

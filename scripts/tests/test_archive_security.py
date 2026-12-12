@@ -6,7 +6,6 @@ Verifies that malicious zip and tar archives containing relative paths ('../')
 or absolute paths cannot escape the designated destination directory.
 """
 
-import os
 import sys
 import io
 import tarfile

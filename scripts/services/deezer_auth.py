@@ -84,7 +84,6 @@ class DeezerAuth:
         
         async with async_playwright() as p:
             # Use a dedicated profile in user temp directory
-            import os
             import tempfile
             profile_dir = Path(tempfile.gettempdir()) / "syncify_browser_profiles" / "deezer"
             profile_dir.mkdir(parents=True, exist_ok=True)

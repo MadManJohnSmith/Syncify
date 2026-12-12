@@ -38,8 +38,6 @@ except ImportError:
     sys.modules["aiohttp"] = MagicMock()
 
 import auth_bridge  # noqa: E402
-from bridge_python import python_executable  # noqa: E402
-from services import browser_launcher  # noqa: E402
 from services import tidal_auth  # noqa: E402
 
 VERIFICATION_URL = "https://link.tidal.com/XYZ789"

@@ -4,10 +4,8 @@ MusicBrainz Matcher - Match tracks to MusicBrainz database.
 Provides ISRC-based and fuzzy metadata matching for enriching track metadata.
 """
 
-import asyncio
-import re
 from dataclasses import dataclass
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 
 try:
     import musicbrainzngs

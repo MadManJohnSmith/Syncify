@@ -6,7 +6,6 @@ Opens verification URL in user's browser for login.
 """
 
 import asyncio
-import base64
 import json
 import os
 import sys

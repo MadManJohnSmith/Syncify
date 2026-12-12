@@ -34,7 +34,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from services.service_base import ServiceCredentials, ServiceType
 from services.tidal_auth import (
-    PUBLIC_TIDAL_CLIENT_CREDENTIALS,
     PUBLIC_TIDAL_CLIENT_ID,
     PUBLIC_TIDAL_CLIENT_ID_PKCE,
     PUBLIC_TIDAL_CLIENT_SECRET,
