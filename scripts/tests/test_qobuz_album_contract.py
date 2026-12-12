@@ -20,8 +20,19 @@ except ModuleNotFoundError:
     from unittest.mock import MagicMock
     sys.modules["aiohttp"] = MagicMock()
 
-from services.qobuz_service import QobuzService
+from services.qobuz_service import QobuzService, _best_artwork_url
 from services.service_base import DownloadQuality, ServiceCredentials, ServiceType, TrackMetadata
+
+
+class QobuzArtworkUrlTests(unittest.TestCase):
+    def test_prefers_extralarge_over_large(self):
+        image = {"large": "https://example.invalid/x_600.jpg", "extralarge": "https://example.invalid/x_max.jpg"}
+        self.assertEqual(_best_artwork_url(image), "https://example.invalid/x_max.jpg")
+
+    def test_falls_back_to_large_then_none(self):
+        self.assertEqual(_best_artwork_url({"large": "https://example.invalid/x_600.jpg"}), "https://example.invalid/x_600.jpg")
+        self.assertIsNone(_best_artwork_url({}))
+        self.assertIsNone(_best_artwork_url(None))
 
 
 class QobuzAlbumContractTests(unittest.IsolatedAsyncioTestCase):

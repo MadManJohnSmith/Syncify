@@ -2371,6 +2371,32 @@ impl QobuzDownloader {
         }
     }
 
+    /// #849: prueba las variantes de mayor resolución de la portada de Qobuz
+    /// (`_max`, `_org`) y cae a la URL original (`large`, 600 px) si ninguna
+    /// responde o supera el límite de bytes de `cover_art`.
+    async fn fetch_best_static_cover_for_qobuz(
+        client: &reqwest::Client,
+        url: &str,
+        identity: Option<&crate::download::cover_art::CoverIdentity>,
+        cancel_token: Option<&CancellationToken>,
+        staging_path: &Path,
+    ) -> Result<Option<crate::download::cover_art::CoverFetch>, anyhow::Error> {
+        for candidate in crate::download::cover_art::qobuz_cover_url_candidates(url) {
+            if let Some(cover) = Self::fetch_static_cover_for_qobuz(
+                client,
+                &candidate,
+                identity,
+                cancel_token,
+                staging_path,
+            )
+            .await?
+            {
+                return Ok(Some(cover));
+            }
+        }
+        Ok(None)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn process_downloaded_staging<'a>(
         &'a self,
@@ -2576,7 +2602,7 @@ impl QobuzDownloader {
 
                 let mut raw_jpeg_bytes: Option<Vec<u8>> = None;
                 if let Some(ref curl) = cover_url {
-                    if let Some(cover) = QobuzDownloader::fetch_static_cover_for_qobuz(
+                    if let Some(cover) = QobuzDownloader::fetch_best_static_cover_for_qobuz(
                         &self.client,
                         curl,
                         cover_identity.as_ref(),

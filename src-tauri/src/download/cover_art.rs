@@ -498,6 +498,49 @@ fn shared_cache() -> &'static CoverCache {
     CACHE.get_or_init(CoverCache::new)
 }
 
+/// Variantes de una portada de Qobuz, de mayor a menor resolución (#849).
+///
+/// La API de Qobuz entrega `image.large` como `<id>_600.jpg`; el CDN sirve el
+/// mismo recurso como `<id>_max.jpg` y `<id>_org.jpg` (el original subido).
+/// Se prueba primero `_max` (acotada), luego `_org`, y la URL original queda
+/// siempre al final como último recurso. Una URL que no es de Qobuz, no es
+/// `_<ancho>.jpg` o ya es `_max`/`_org` se devuelve sin tocar.
+pub fn qobuz_cover_url_candidates(url: &str) -> Vec<String> {
+    let original = url.trim();
+    let fallback = vec![original.to_string()];
+    let Ok(parsed) = reqwest::Url::parse(original) else {
+        return fallback;
+    };
+    let host_ok = parsed.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "qobuz.com" || host.ends_with(".qobuz.com")
+    });
+    if !host_ok || !matches!(parsed.scheme(), "http" | "https") {
+        return fallback;
+    }
+    let path = parsed.path();
+    let Some((dir, file)) = path.rsplit_once('/') else {
+        return fallback;
+    };
+    let Some(stem) = file.strip_suffix(".jpg") else {
+        return fallback;
+    };
+    let Some((id, width)) = stem.rsplit_once('_') else {
+        return fallback;
+    };
+    if id.is_empty() || width.is_empty() || !width.bytes().all(|b| b.is_ascii_digit()) {
+        return fallback;
+    }
+    let mut candidates = Vec::with_capacity(3);
+    for variant in ["max", "org"] {
+        let mut upgraded = parsed.clone();
+        upgraded.set_path(&format!("{dir}/{id}_{variant}.jpg"));
+        candidates.push(upgraded.to_string());
+    }
+    candidates.push(original.to_string());
+    candidates
+}
+
 /// Production cover seam. Supply an identity only when account and edition are
 /// both known; otherwise retrieval deliberately remains uncached.
 pub async fn fetch_cover(
@@ -521,6 +564,51 @@ mod tests {
     use tokio::task::JoinSet;
 
     const COVER: &[u8] = b"synthetic-cover";
+
+    #[test]
+    fn qobuz_cover_candidates_rewrite_600_to_max_org_then_original() {
+        let large = "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_600.jpg";
+        assert_eq!(
+            qobuz_cover_url_candidates(large),
+            vec![
+                "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_max.jpg".to_string(),
+                "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_org.jpg".to_string(),
+                large.to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn qobuz_cover_candidates_rewrite_other_widths_and_keep_query() {
+        let thumb = "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_230.jpg?v=2";
+        let candidates = qobuz_cover_url_candidates(thumb);
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(
+            candidates[0],
+            "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_max.jpg?v=2"
+        );
+        assert_eq!(candidates[2], thumb);
+    }
+
+    #[test]
+    fn qobuz_cover_candidates_leave_foreign_and_already_large_urls_untouched() {
+        for url in [
+            "https://resources.tidal.com/images/a/b/c/d/e/1280x1280.jpg",
+            "https://evil.example/qobuz.com/covers/x_600.jpg",
+            "https://notqobuz.com/covers/x_600.jpg",
+            "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_max.jpg",
+            "https://static.qobuz.com/images/covers/ab/cd/0123456789abc_org.jpg",
+            "https://static.qobuz.com/images/covers/ab/cd/cover.jpg",
+            "https://static.qobuz.com/images/covers/ab/cd/_600.jpg",
+            "not-a-url",
+        ] {
+            assert_eq!(
+                qobuz_cover_url_candidates(url),
+                vec![url.to_string()],
+                "{url}"
+            );
+        }
+    }
 
     #[derive(Clone)]
     struct ResponsePlan {
