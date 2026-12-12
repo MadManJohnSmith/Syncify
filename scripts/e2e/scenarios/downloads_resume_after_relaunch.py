@@ -8,11 +8,6 @@ from e2e import fixtures
 
 TAGS = {"smoke", "failures"}
 
-# La cuenta del fixture no tiene credenciales a propósito: las tres filas
-# recuperadas se reintentan y terminan en `failed` porque la cuenta pide
-# autenticación. Es el desenlace esperado, no un fallo de la recuperación.
-ALLOWED_LOG_ERRORS = [r"RequiresAuth: Qobuz account authentication required"]
-
 # Estados que la recuperación no debe tocar (ADR-0022).
 TERMINAL = {"failed", "cancelled", "complete"}
 
