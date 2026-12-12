@@ -165,9 +165,10 @@ async fn seed_job(pool: &SqlitePool, job_id: &str, status: &str) {
         .unwrap();
     sqlx::query(
         "INSERT INTO migration_jobs (id, source_service, destination_service, options, status, total_items)
-         VALUES (?, 'spotify', 'qobuz', '{}', ?, 0)",
+         VALUES (?, 'spotify', 'qobuz', ?, ?, 0)",
     )
     .bind(job_id)
+    .bind(serde_json::to_string(&options()).unwrap())
     .bind(status)
     .execute(pool)
     .await
