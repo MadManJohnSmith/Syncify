@@ -3728,7 +3728,10 @@ async fn process_album_item<G: AlbumTransferGateway>(
     }
 
     let status = if match_confidence < context.options.match_threshold {
-        if context.options.skip_unmatched {
+        // A search that failed operationally is retryable, not "no match":
+        // `skip_unmatched` only applies to a clean Ok(None)/low-confidence
+        // result, so the error is kept and `retry_failed_items` can retry it.
+        if match_error.is_none() && context.options.skip_unmatched {
             "skipped"
         } else {
             "failed"
@@ -4054,7 +4057,9 @@ async fn process_artist_item<G: ArtistTransferGateway>(
     }
 
     let status = if match_confidence < context.options.match_threshold {
-        if context.options.skip_unmatched {
+        // Mismo criterio que en álbumes: un fallo de búsqueda se registra como
+        // `failed` con su error para que sea reintentable.
+        if match_error.is_none() && context.options.skip_unmatched {
             "skipped"
         } else {
             "failed"

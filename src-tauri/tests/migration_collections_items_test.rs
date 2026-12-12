@@ -70,6 +70,9 @@ struct FakeQobuz {
     track_matches: HashMap<String, String>,
     album_catalogue: Vec<RemoteAlbumCandidate>,
     artist_catalogue: Vec<RemoteArtistCandidate>,
+    /// Títulos cuya búsqueda remota falla operativamente (no es «sin match»).
+    album_search_errors: HashSet<String>,
+    artist_search_errors: HashSet<String>,
     written: Mutex<Vec<String>>,
     searches: Mutex<u32>,
 }
@@ -80,6 +83,8 @@ impl FakeQobuz {
             track_matches: HashMap::new(),
             album_catalogue: Vec::new(),
             artist_catalogue: Vec::new(),
+            album_search_errors: HashSet::new(),
+            artist_search_errors: HashSet::new(),
             written: Mutex::new(Vec::new()),
             searches: Mutex::new(0),
         }
@@ -127,6 +132,9 @@ impl AlbumTransferGateway for FakeQobuz {
         album: &MigrationSourceAlbum,
     ) -> Result<Option<(String, f64, &'static str)>, String> {
         *self.searches.lock().unwrap() += 1;
+        if self.album_search_errors.contains(&album.title) {
+            return Err("qobuz album search unavailable".to_string());
+        }
         Ok(pick_remote_album_match(album, &self.album_catalogue))
     }
 
@@ -146,6 +154,9 @@ impl ArtistTransferGateway for FakeQobuz {
         artist: &MigrationSourceArtist,
     ) -> Result<Option<(String, f64, &'static str)>, String> {
         *self.searches.lock().unwrap() += 1;
+        if self.artist_search_errors.contains(&artist.name) {
+            return Err("qobuz artist search unavailable".to_string());
+        }
         Ok(pick_remote_artist_match(artist, &self.artist_catalogue))
     }
 
@@ -417,6 +428,107 @@ async fn remote_search_does_not_invent_a_match_for_another_edition() {
     assert_eq!(items[0].2, "skipped");
     assert_eq!(items[0].4, None, "no destination id is fabricated");
     assert!(gateway.written().is_empty());
+}
+
+/// Un fallo operativo de la búsqueda remota (Err) no es «sin match»: con
+/// `skip_unmatched` el ítem debe quedar `failed` con su error para que
+/// `retry_failed_items` lo recupere. Solo un Ok(None) limpio se salta.
+#[tokio::test]
+async fn remote_search_errors_are_failed_and_retryable_with_skip_unmatched() {
+    let pool = setup_test_db().await;
+    seed_job(&pool, "search-errors", "running").await;
+    let app = test_app(pool.clone());
+
+    let mut gateway = FakeQobuz::new();
+    gateway
+        .album_search_errors
+        .insert("Broken Album".to_string());
+    gateway
+        .artist_search_errors
+        .insert("Broken Artist".to_string());
+    let albums = vec![
+        MigrationSourceAlbum {
+            external_id: "sp-alb-error".to_string(),
+            title: "Broken Album".to_string(),
+            artist: "Fixture Artist".to_string(),
+        },
+        MigrationSourceAlbum {
+            external_id: "sp-alb-missing".to_string(),
+            title: "Missing Album".to_string(),
+            artist: "Fixture Artist".to_string(),
+        },
+    ];
+    let artists = vec![
+        MigrationSourceArtist {
+            external_id: "sp-art-error".to_string(),
+            name: "Broken Artist".to_string(),
+        },
+        MigrationSourceArtist {
+            external_id: "sp-art-missing".to_string(),
+            name: "Missing Artist".to_string(),
+        },
+    ];
+    let mut counters = MigrationCounters::default();
+    let total = 4;
+    let started = std::time::Instant::now();
+
+    run_album_collection(
+        &pool,
+        app.handle(),
+        "search-errors",
+        "spotify",
+        "qobuz",
+        None,
+        &albums,
+        &gateway,
+        &options(),
+        &mut counters,
+        0,
+        total,
+        started,
+    )
+    .await
+    .unwrap();
+    run_artist_collection(
+        &pool,
+        app.handle(),
+        "search-errors",
+        "spotify",
+        "qobuz",
+        None,
+        &artists,
+        &gateway,
+        &options(),
+        &mut counters,
+        2,
+        total,
+        started,
+    )
+    .await
+    .unwrap();
+
+    let items = job_items(&pool, "search-errors").await;
+    let by_source = |source: &str| {
+        items
+            .iter()
+            .find(|row| row.1 == source)
+            .unwrap_or_else(|| panic!("missing item {source}: {items:?}"))
+    };
+    for source in ["sp-alb-error", "sp-art-error"] {
+        let row = by_source(source);
+        assert_eq!(row.2, "failed", "operational search error is retryable");
+        assert!(
+            row.5
+                .as_deref()
+                .is_some_and(|error| error.contains("unavailable")),
+            "the gateway error is kept: {row:?}"
+        );
+    }
+    for source in ["sp-alb-missing", "sp-art-missing"] {
+        let row = by_source(source);
+        assert_eq!(row.2, "skipped", "a clean no-match is skipped");
+        assert_eq!(row.5, None);
+    }
 }
 
 /// Una playlist que el destino no puede crear queda como ítem `failed` con su
