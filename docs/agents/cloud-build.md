@@ -25,7 +25,7 @@ Medido en la VM el 2026-12-12 sobre `origin/main`:
   checkout. `.env` ya está ignorado.
 - No sustituye a las puertas: CI sigue siendo la autoridad, y
   `tools/prepush-check.sh` puede correr en local o en la VM indistintamente.
-- La VM se apaga sola tras 20 min sin trabajo. Si es reclamada (spot), el
+- La VM se apaga sola tras 10 min sin trabajo. Si es reclamada (spot), el
   comando falla con error de SSH: se reintenta y `cloud-build` la vuelve a
   encender.
 
