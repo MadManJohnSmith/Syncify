@@ -324,3 +324,68 @@ async fn test_mp4_symfonium_tag_parity() {
 
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 }
+
+/// #875: el género localizado por la cuenta de Qobuz se escribe en su forma
+/// canónica en inglés también en el M4A, y el idioma conocido de la letra va en
+/// `©lng`.
+#[tokio::test]
+async fn test_mp4_localized_genre_is_written_in_english() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "syncify_localized_genre_m4a_{}",
+        uuid::Uuid::new_v4()
+    ));
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+    let m4a_path = temp_dir.join("localized_genre_track.m4a");
+
+    let ffmpeg_out = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=stereo",
+            "-t",
+            "1",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            m4a_path.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .expect("ffmpeg must be available to build the M4A fixture");
+    assert!(
+        ffmpeg_out.status.success(),
+        "ffmpeg dummy M4A generation failed: {}",
+        String::from_utf8_lossy(&ffmpeg_out.stderr)
+    );
+
+    let mp4_meta = Mp4Metadata {
+        title: "Cancion de prueba".to_string(),
+        artist: "Ana Prueba".to_string(),
+        album: "Album de prueba".to_string(),
+        genre: Some("Alternativa & Indie; Electrónica; Electronic".to_string()),
+        language: Some("es".to_string()),
+        track_number: 1,
+        track_total: 1,
+        disc_number: 1,
+        disc_total: 1,
+        ..Default::default()
+    };
+
+    let verification = apply_and_verify_mp4_tags(&m4a_path, &mp4_meta)
+        .expect("MP4 tag writing and verification must succeed");
+    assert!(
+        verification.tags_match,
+        "Tags must match: {:?}",
+        verification.mismatches
+    );
+
+    let tag = Tag::read_from_path(&m4a_path).expect("Must read tagged M4A file");
+    assert_eq!(tag.genre(), Some("Alternative & Indie; Electronic"));
+    let read_lang = tag.strings_of(&mp4ameta::Fourcc(*b"\xa9lng")).next();
+    assert_eq!(read_lang, Some("Spanish"));
+
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}

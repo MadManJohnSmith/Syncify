@@ -384,7 +384,12 @@ pub struct QobuzGenre {
 impl QobuzAlbum {
     /// Nombre de género plano para `OriginTrackMetadata.genre`.
     pub fn genre_name(&self) -> Option<String> {
-        self.genre.as_ref().and_then(|g| g.name.clone())
+        // #875: Qobuz devuelve el nombre en el idioma de la cuenta; se lleva a su
+        // forma canónica en inglés antes de que llegue a ningún tag.
+        self.genre
+            .as_ref()
+            .and_then(|g| g.name.as_deref())
+            .map(syncify_metadata_domain::canonicalize_genre)
     }
 }
 

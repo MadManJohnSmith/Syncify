@@ -92,6 +92,14 @@ pub struct QobuzGenre {
     pub name: String,
 }
 
+impl QobuzGenre {
+    /// #875: Qobuz localiza el nombre según la cuenta («Electrónica», «Bandas
+    /// sonoras de cine»); los tags y la BD llevan la forma canónica en inglés.
+    pub fn english_name(&self) -> String {
+        syncify_metadata_domain::canonicalize_genre(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QobuzPerformer {
     pub name: String,
@@ -2551,7 +2559,7 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.genre.as_ref())
-                .map(|g| g.name.clone());
+                .map(|g| g.english_name());
             let mut resolved_release_type: Option<String> = None;
             let mut resolved_media: Option<String> = None;
             let mut resolved_barcode = barcode_val.clone();
@@ -2926,7 +2934,7 @@ impl QobuzDownloader {
                         .album
                         .as_ref()
                         .and_then(|a| a.genre.as_ref())
-                        .map(|g| g.name.clone()),
+                        .map(|g| g.english_name()),
                     bpm: track.bpm,
                     track_number: Some(track_num),
                     disc_number: Some(disc_num),
@@ -2991,7 +2999,7 @@ impl QobuzDownloader {
                     .album
                     .as_ref()
                     .and_then(|a| a.genre.as_ref())
-                    .map(|g| g.name.clone())
+                    .map(|g| g.english_name())
                 {
                     flac_meta.genre = Some(g.clone());
                     resolved_genre = Some(g.clone());
@@ -3018,7 +3026,12 @@ impl QobuzDownloader {
                     flac_meta.media_type = Some(media_t.to_string());
                     resolved_media = Some(media_t.to_string());
                 }
-                if let Some(lang) = enriched.language.value() {
+                // #875: el idioma de la letra manda; sin letra o sin evidencia
+                // queda el del enriquecimiento y, si no hay, no se escribe.
+                let lyrics_language = resolved_lyrics_res
+                    .as_ref()
+                    .and_then(|res| res.language_if_known());
+                if let Some(lang) = lyrics_language.as_deref().or(enriched.language.value()) {
                     flac_meta.language = Some(lang.to_string());
                 }
                 if let Some(comp) = enriched.compilation.value() {
