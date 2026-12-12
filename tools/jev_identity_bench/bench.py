@@ -72,6 +72,10 @@ class Config:
     bootstrap: int = 2000
     limit: int | None = None
     simulated: bool = False
+    #: Lotes del corpus por rango de id, p. ej. ``{"A": (1, 24)}``. Solo descriptivo.
+    strata: dict[str, tuple[int, int]] = field(default_factory=dict)
+    #: Lote del que salió el wording de las preguntas: se excluye en la sensibilidad.
+    development_stratum: str | None = None
 
 
 @dataclass
@@ -273,8 +277,18 @@ def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,
         "seed": config.seed,
         "bootstrap_resamples": config.bootstrap,
         "repo_commit": repo_commit(),
+        "pairs_sha256": file_sha256(config.pairs_path),
+        "pairs_count": len(pairs),
+        "concurrency": config.concurrency,
     }
     return RunResult(rows=rows, pairs=pairs, config=config, run_id=run_id, started_utc=started, meta=meta)
+
+
+def file_sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def repo_commit() -> str | None:
@@ -332,15 +346,7 @@ def metrics_by_question(result: RunResult) -> dict[str, dict]:
 def baseline_metrics(result: RunResult) -> dict[str, float | None]:
     pairs = [pair for pair in result.pairs if pair.label in {"S", "N"}]
     labels = [1 if pair.label == "S" else 0 for pair in pairs]
-    rule_scores = []
-    for pair in pairs:
-        difference = pair.duration_difference_s
-        if difference is None:
-            rule_scores.append(0.5)
-        elif difference <= RULE_MAX_DURATION_DELTA_S and not pair.variant_keywords:
-            rule_scores.append(1.0)
-        else:
-            rule_scores.append(0.0)
+    rule_scores = [rule_score(pair) for pair in pairs]
     return {
         "random": 0.5,
         "frequency": stats.auc([0.5] * len(pairs), labels),
@@ -424,6 +430,115 @@ def adoption_gate(result: RunResult) -> dict:
     }
 
 
+def rule_score(pair: Pair) -> float:
+    """Regla determinista v2: 1 = S, 0 = N, 0.5 = abstención (sin duraciones)."""
+    difference = pair.duration_difference_s
+    if difference is None:
+        return 0.5
+    return 1.0 if difference <= RULE_MAX_DURATION_DELTA_S and not pair.variant_keywords else 0.0
+
+
+def parse_strata(text: str) -> dict[str, tuple[int, int]]:
+    """``A=1-24,B=25-54`` -> ``{"A": (1, 24), "B": (25, 54)}``."""
+    strata = {}
+    for item in filter(None, (part.strip() for part in text.split(","))):
+        name, _, span = item.partition("=")
+        low, _, high = span.partition("-")
+        strata[name.strip()] = (int(low), int(high))
+    return strata
+
+
+def _auc_block(scores: list[float], rule: list[float], labels: list[int], config: Config) -> dict:
+    return {
+        "n": len(labels),
+        "positives": sum(labels),
+        "auc": stats.auc(scores, labels),
+        "ci": stats.bootstrap_auc_ci(scores, labels, resamples=config.bootstrap, seed=config.seed),
+        "rule_auc": stats.auc(rule, labels),
+        "diff_ci": stats.bootstrap_auc_diff_ci(scores, rule, labels, resamples=config.bootstrap,
+                                               seed=config.seed),
+    }
+
+
+def adoption_decision(result: RunResult) -> dict:
+    """Criterio de adopción del pre-registro v2, aplicado una sola vez.
+
+    Candidata única: la formulación de mayor AUC en entrenamiento (empate: orden
+    de ``QUESTION_SPECS``). Se juzga en validación con el IC bootstrap sembrado
+    y contra la regla v2. Las demás formulaciones son descriptivas.
+    """
+    gate = adoption_gate(result)
+    split = split_ids(result.pairs, seed=result.config.seed)
+    pair_by_id = {pair.pair_id: pair for pair in result.pairs}
+    scores: dict[str, dict[int, float]] = {}
+    for row in labeled_rows(result.rows):
+        scores.setdefault(row["question_id"], {})[row["pair_id"]] = row["p_same_effective"]
+    order = [spec["id"] for spec in QUESTION_SPECS if spec["id"] in scores]
+
+    def labels_of(ids: list[int]) -> list[int]:
+        return [1 if pair_by_id[i].label == "S" else 0 for i in ids]
+
+    training = {}
+    for question_id in order:
+        ids = [i for i in split["training"] if i in scores[question_id]]
+        training[question_id] = stats.auc([scores[question_id][i] for i in ids], labels_of(ids))
+    ranked = [q for q in order if training[q] is not None]
+    candidate = max(ranked, key=lambda q: (training[q], -order.index(q))) if ranked else None
+    decision = {"gate": gate, "training_auc": training, "candidate": candidate, "adopt": False,
+                "checks": {}, "validation": None, "operating_point": None, "sensitivity": None,
+                "strata": []}
+    if candidate is None:
+        return decision
+    ids = [i for i in split["validation"] if i in scores[candidate]]
+    cand = [scores[candidate][i] for i in ids]
+    rule = [rule_score(pair_by_id[i]) for i in ids]
+    labels = labels_of(ids)
+    block = _auc_block(cand, rule, labels, result.config)
+    decision["validation"] = block
+    lower = block["ci"][0] if block["ci"] else None
+    decision["checks"] = {
+        "ci_lower_ge_0.70": lower is not None and lower >= 0.70,
+        "auc_ge_0.80": block["auc"] is not None and block["auc"] >= 0.80,
+        "beats_rule_v2": (block["auc"] is not None and block["rule_auc"] is not None
+                          and block["auc"] > block["rule_auc"]),
+    }
+    decision["adopt"] = gate["eligible"] and all(decision["checks"].values())
+    climb = hill_climb(result, candidate)
+    threshold = climb.get("threshold") if climb["applicable"] else None
+    decision["operating_point"] = {
+        "hill_climb": climb,
+                "accuracy_at_0.5": stats.accuracy(cand, labels, 0.5),
+        "balanced_accuracy_at_0.5": stats.balanced_accuracy(cand, labels, 0.5),
+        "accuracy_at_threshold": stats.accuracy(cand, labels, threshold) if threshold is not None else None,
+        "rule_accuracy": stats.accuracy(rule, labels, 1.0),
+        "rule_balanced_accuracy": stats.balanced_accuracy(rule, labels, 1.0),
+        "rule_abstentions": sum(1 for value in rule if value == 0.5),
+    }
+    development = result.config.development_stratum
+    if development and development in result.config.strata:
+        low, high = result.config.strata[development]
+        kept = [i for i in ids if not low <= i <= high]
+        decision["sensitivity"] = {
+            "excluded": development,
+            **_auc_block([scores[candidate][i] for i in kept], [rule_score(pair_by_id[i]) for i in kept],
+                         labels_of(kept), result.config),
+        }
+    groups = dict(result.config.strata)
+    for name, (low, high) in groups.items():
+        every = [i for i in sorted(pair_by_id) if low <= i <= high and i in scores[candidate]]
+        decision["strata"].append({"name": name, **_auc_block(
+            [scores[candidate][i] for i in every], [rule_score(pair_by_id[i]) for i in every],
+            labels_of(every), result.config)})
+    for name, known in (("con duraciones", True), ("sin duraciones", False)):
+        every = [i for i in sorted(pair_by_id)
+                 if (pair_by_id[i].duration_difference_s is not None) == known and i in scores[candidate]]
+        if every:
+            decision["strata"].append({"name": name, **_auc_block(
+                [scores[candidate][i] for i in every], [rule_score(pair_by_id[i]) for i in every],
+                labels_of(every), result.config)})
+    return decision
+
+
 def hill_climb(result: RunResult, question_id: str | None = None) -> dict:
     """Ajuste de umbral solo si el pre-registro lo permite; si no, no aplicable."""
     split = split_ids(result.pairs, seed=result.config.seed)
@@ -472,6 +587,54 @@ def _fmt(value, digits: int = 3) -> str:
     if isinstance(value, float):
         return f"{value:.{digits}f}"
     return str(value)
+
+
+def _interval(value) -> str:
+    return f"[{value[0]:.3f}, {value[1]:.3f}]" if value else "n/a"
+
+
+def adoption_section(decision: dict) -> list[str]:
+    lines = ["", "## Decisión de adopción (pre-registro v2)", ""]
+    if decision["candidate"] is None:
+        return lines + ["- sin candidata: ninguna formulación tiene AUC en entrenamiento.", ""]
+    training = ", ".join(f"{q} {_fmt(v)}" for q, v in decision["training_auc"].items())
+    block = decision["validation"]
+    lines += [
+        f"- AUC en entrenamiento: {training}.",
+        f"- candidata (mayor AUC en entrenamiento): {decision['candidate']}.",
+        f"- validación: n={block['n']} ({block['positives']} S); AUC {_fmt(block['auc'])} "
+        f"IC 95 % {_interval(block['ci'])}; regla v2 {_fmt(block['rule_auc'])}; "
+        f"diferencia pareada IC 95 % {_interval(block['diff_ci'])}.",
+        "- criterios: " + ", ".join(f"{name}={'sí' if ok else 'no'}" for name, ok in decision["checks"].items()) + ".",
+    ]
+    point = decision["operating_point"]
+    climb = point["hill_climb"]
+    lines.append(
+        f"- punto de operación en validación: exactitud a 0.5 {_fmt(point['accuracy_at_0.5'])} "
+        f"(balanceada {_fmt(point['balanced_accuracy_at_0.5'])}); "
+        f"regla v2 {_fmt(point['rule_accuracy'])} (balanceada {_fmt(point['rule_balanced_accuracy'])}, "
+        f"{point['rule_abstentions']} abstenciones)."
+    )
+    if climb["applicable"]:
+        lines.append(
+            f"- umbral del hill climb {_fmt(climb['threshold'])}: exactitud balanceada "
+            f"{_fmt(climb['balanced_accuracy_training'])} en entrenamiento, "
+            f"{_fmt(climb['balanced_accuracy_validation'])} en validación."
+        )
+    if decision["sensitivity"]:
+        sens = decision["sensitivity"]
+        lines.append(
+            f"- sensibilidad sin el lote {sens['excluded']}: n={sens['n']} ({sens['positives']} S); "
+            f"AUC {_fmt(sens['auc'])} IC 95 % {_interval(sens['ci'])}; regla v2 {_fmt(sens['rule_auc'])}."
+        )
+    for stratum in decision["strata"]:
+        lines.append(
+            f"- grupo {stratum['name']}: n={stratum['n']} ({stratum['positives']} S); "
+            f"AUC {_fmt(stratum['auc'])} IC 95 % {_interval(stratum['ci'])}; regla v2 {_fmt(stratum['rule_auc'])}."
+        )
+    lines.append(f"- veredicto: {'ADOPTAR (solo sombra)' if decision['adopt'] else 'NO se adopta'}"
+                 + ("" if decision["gate"]["eligible"] else f" (suelo: {'; '.join(decision['gate']['blockers'])})") + ".")
+    return lines + [""]
 
 
 def build_report(result: RunResult) -> str:
@@ -530,6 +693,7 @@ def build_report(result: RunResult) -> str:
         )
     else:
         lines.append(f"- {climb['reason']} ({climb['counts']}).")
+    lines += adoption_section(adoption_decision(result))
     gate = adoption_gate(result)
     if gate["eligible"]:
         reading = (
@@ -599,6 +763,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=539)
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--strata", default="", help="lotes descriptivos por rango de id, p. ej. A=1-24,B=25-54")
+    parser.add_argument("--development-stratum", default=None,
+                        help="lote del que salió el wording; se excluye en la sensibilidad")
     parser.add_argument("--dry-run", action="store_true", help="construye estados y hashes sin llamar al modelo")
     return parser.parse_args(argv)
 
@@ -627,6 +794,8 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap=args.bootstrap,
         limit=args.limit,
         simulated=simulated,
+        strata=parse_strata(args.strata),
+        development_stratum=args.development_stratum,
     )
     decide = real_client(args.model) if args.client == "real" else simulated_client
     result = run(config, decide, pairs)

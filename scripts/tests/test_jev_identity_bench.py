@@ -76,6 +76,17 @@ class PairsTest(unittest.TestCase):
         self.assertEqual(pair.duration_difference_s, 196)
         self.assertIsNone(duration_seconds("sin duración"))
 
+    def test_bracket_format_durations_and_title_only_variants(self):
+        pair = Pair(1, "Track A [3:32, 2005, Live at Somewhere, pista 3]",
+                    "Track A - Remastered [3:33, 2011, Remixed Hits, pista 1, recopilación]", "S")
+        self.assertEqual(pair.left_duration_s, 212)
+        self.assertEqual(pair.right_duration_s, 213)
+        self.assertEqual(pair.duration_difference_s, 1.0)
+        self.assertEqual(pair.variant_keywords, [])
+        live = Pair(2, "Track B [3:00, 2005, X, pista 1]", "Track B (Live) [3:40, 2005, X, pista 1]", "N")
+        self.assertEqual(live.variant_keywords, ["live"])
+        self.assertEqual(duration_seconds("Plain (4:08)"), 248)
+
     def test_variant_keywords(self):
         self.assertEqual(variant_keywords("Live, Acoustic"), ["acoustic", "live"])
         self.assertEqual(variant_keywords("Remastered 2011"), [])
@@ -278,6 +289,105 @@ class RunTest(unittest.TestCase):
         self.assertTrue(climb["applicable"])
         self.assertEqual(climb["balanced_accuracy_training"], 1.0)
         self.assertEqual(climb["balanced_accuracy_validation"], 1.0)
+
+
+def decision_corpus() -> list[Pair]:
+    """100 pares sintéticos: S con Δ de 1 s; N con Δ de 30 s; 10 N parecen S a la regla."""
+    corpus = []
+    for i in range(1, 51):
+        corpus.append(Pair(i, f"T{i} (3:00)", f"- Remaster (3:01)", "S"))
+    for i in range(51, 101):
+        right = "(3:01)" if i > 90 else "(3:30)"
+        corpus.append(Pair(i, f"T{i} (3:00)", f"- Take {right}", "N"))
+    return corpus
+
+
+def decision_result(corpus: list[Pair], score_for, out: Path, strata=None, development=None):
+    rows = []
+    for pair in corpus:
+        for question_id, bias in (("direct_v1", 0.0), ("master_v2", 1.0)):
+            value = score_for(pair, bias)
+            rows.append({"pair_id": pair.pair_id, "label": pair.label, "question_id": question_id,
+                         "p_same": value, "p_same_effective": value, "confidence": 0.9,
+                         "needs_review": False})
+    cfg = config(corpus, out)
+    cfg.strata = strata or {}
+    cfg.development_stratum = development
+    return bench.RunResult(rows=rows, pairs=corpus, config=cfg, run_id="d", started_utc="2026-12-11T00:00:00+00:00")
+
+
+class AdoptionDecisionTest(unittest.TestCase):
+    def test_parse_strata(self):
+        self.assertEqual(bench.parse_strata("A=1-24, B=25-54"), {"A": (1, 24), "B": (25, 54)})
+        self.assertEqual(bench.parse_strata(""), {})
+
+    def test_paired_diff_interval_is_seeded_and_signed(self):
+        labels = [1, 1, 1, 0, 0, 0] * 5
+        good = [0.9, 0.8, 0.7, 0.2, 0.1, 0.3] * 5
+        flat = [0.5] * 30
+        first = stats.bootstrap_auc_diff_ci(good, flat, labels, resamples=100, seed=7)
+        self.assertEqual(first, stats.bootstrap_auc_diff_ci(good, flat, labels, resamples=100, seed=7))
+        self.assertGreater(first[0], 0)
+        self.assertIsNone(stats.bootstrap_auc_diff_ci([0.1], [0.2, 0.3], [1]))
+
+    def test_perfect_candidate_is_adopted_and_beats_rule(self):
+        corpus = decision_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: 0.95 if p.label == "S" else 0.05, Path(tmp),
+                                     strata={"A": (1, 10)}, development="A")
+            decision = bench.adoption_decision(result)
+            report = bench.build_report(result)
+        self.assertTrue(decision["gate"]["eligible"])
+        self.assertEqual(decision["candidate"], "direct_v1")
+        self.assertEqual(decision["validation"]["auc"], 1.0)
+        self.assertLess(decision["validation"]["rule_auc"], 1.0)
+        self.assertTrue(all(decision["checks"].values()))
+        self.assertTrue(decision["adopt"])
+        self.assertEqual(decision["sensitivity"]["excluded"], "A")
+        self.assertIn("ADOPTAR (solo sombra)", report)
+        self.assertIn("candidata (mayor AUC en entrenamiento): direct_v1", report)
+
+    def test_candidate_is_picked_on_training_not_validation(self):
+        corpus = decision_corpus()
+        split = bench.split_ids(corpus)
+        validation = set(split["validation"])
+
+        def score(pair, bias):
+            if bias:  # master_v2: perfecta en entrenamiento y mala en validación
+                good = pair.label == "S"
+                if pair.pair_id in validation:
+                    good = not good
+                return 0.95 if good else 0.05
+            return 0.95 if pair.label == "S" else 0.05 if pair.pair_id % 2 else 0.97
+        with tempfile.TemporaryDirectory() as tmp:
+            decision = bench.adoption_decision(decision_result(corpus, score, Path(tmp)))
+        self.assertEqual(decision["candidate"], "master_v2")
+        self.assertEqual(decision["validation"]["auc"], 0.0)
+        self.assertFalse(decision["adopt"])
+        self.assertFalse(decision["checks"]["auc_ge_0.80"])
+
+    def test_candidate_that_only_ties_the_rule_is_not_adopted(self):
+        corpus = decision_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: bench.rule_score(p), Path(tmp))
+            decision = bench.adoption_decision(result)
+        self.assertFalse(decision["checks"]["beats_rule_v2"])
+        self.assertFalse(decision["adopt"])
+
+    def test_small_corpus_never_adopts(self):
+        corpus = labeled_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = decision_result(corpus, lambda p, bias: 0.95 if p.label == "S" else 0.05, Path(tmp))
+            decision = bench.adoption_decision(result)
+        self.assertFalse(decision["gate"]["eligible"])
+        self.assertFalse(decision["adopt"])
+        self.assertIn("NO se adopta", bench.build_report(result))
+
+    def test_abstentions_stay_neutral_and_rule_abstains_without_durations(self):
+        no_durations = Pair(1, "Artista A", "Artista B", "S")
+        self.assertEqual(bench.rule_score(no_durations), 0.5)
+        self.assertEqual(bench.rule_score(Pair(2, "T (3:00)", "- Mono (3:00)", "N")), 0.0)
+        self.assertEqual(bench.rule_score(Pair(3, "T (3:00)", "- Remaster (3:04)", "S")), 1.0)
 
 
 if __name__ == "__main__":
