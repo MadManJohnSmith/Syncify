@@ -291,6 +291,14 @@ fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'stati
     }
 }
 
+/// Un fallo permanente por falta de cuenta (`RequiresAuth`, clase
+/// `auth_invalid`) es un estado esperado de la cuenta, no un fallo de la app:
+/// la fila queda `failed` con su motivo y el log lo cuenta como WARN. Las
+/// pruebas e2e tratan cualquier ERROR del log como defecto (#843).
+fn is_expected_account_state_failure(error: &str, taxonomy: &ErrorTaxonomy) -> bool {
+    permanent_failure_class_for(error, taxonomy) == "auth_invalid"
+}
+
 /// `Instant` del veredicto a la fecha UTC que SQLite compara con `datetime('now')`.
 fn sqlite_utc_timestamp(at: std::time::Instant) -> String {
     let delay = at.saturating_duration_since(std::time::Instant::now());
@@ -3704,14 +3712,25 @@ impl DownloadWorker {
                     || error.contains("NetworkExhausted")
                     || error.starts_with("NoDownloadableSource:");
 
-                tracing::error!(
-                    queue_id,
-                    service = s_name.as_deref().unwrap_or("unknown"),
-                    track_id,
-                    error = %error,
-                    permanent = is_permanent,
-                    "Download failed"
-                );
+                if is_permanent && is_expected_account_state_failure(&error, &taxonomy) {
+                    tracing::warn!(
+                        queue_id,
+                        service = s_name.as_deref().unwrap_or("unknown"),
+                        track_id,
+                        error = %error,
+                        permanent = is_permanent,
+                        "Download failed"
+                    );
+                } else {
+                    tracing::error!(
+                        queue_id,
+                        service = s_name.as_deref().unwrap_or("unknown"),
+                        track_id,
+                        error = %error,
+                        permanent = is_permanent,
+                        "Download failed"
+                    );
+                }
 
                 if is_permanent {
                     self.mark_permanent_failure_with_route(
@@ -4282,6 +4301,42 @@ impl DownloadWorkerState {
             max_concurrent: self.max_concurrent(),
             is_running: running,
             is_paused: paused,
+        }
+    }
+}
+
+#[cfg(test)]
+mod expected_account_state_tests {
+    use super::*;
+
+    fn taxonomy_for(error: &str) -> ErrorTaxonomy {
+        classify_operation_error(download_operation_type(None), "unknown", error)
+    }
+
+    /// #843: una fila recuperada sin cuenta termina `failed` por `RequiresAuth`;
+    /// eso es un estado de la cuenta y no debe registrarse como ERROR.
+    #[test]
+    fn requires_auth_is_an_expected_account_state() {
+        let error = "RequiresAuth: Qobuz account authentication required. Automatic fallback aborted.";
+        let taxonomy = taxonomy_for(error);
+        assert!(is_expected_account_state_failure(error, &taxonomy));
+        assert_eq!(permanent_failure_class_for(error, &taxonomy), "auth_invalid");
+    }
+
+    #[test]
+    fn real_failures_stay_errors() {
+        for error in [
+            "FileVerificationFailed: truncated flac",
+            "DeliveryVerificationFailed: identity mismatch",
+            "NoDownloadableSource: nothing to download",
+            "NetworkExhausted: retries spent",
+            "disk full while writing staging file",
+        ] {
+            let taxonomy = taxonomy_for(error);
+            assert!(
+                !is_expected_account_state_failure(error, &taxonomy),
+                "{error:?} es un fallo real y debe seguir en ERROR"
+            );
         }
     }
 }
