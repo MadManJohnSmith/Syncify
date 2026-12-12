@@ -2184,7 +2184,7 @@ const previewError = ref<string | null>(null)
 const transferConfirmed = ref(false)
 const previewedPair = ref<string | null>(null)
 const pairKey = (source: string, sourceAccountId: number | null, dest: string, destAccountId: number | null) =>
-  JSON.stringify([source, sourceAccountId, dest, destAccountId])
+  JSON.stringify([source, sourceAccountId, dest, destAccountId, [...selectedCollections.value].sort()])
 const previewedPairMatches = (dest: string) =>
   previewedPair.value !== null && previewedPair.value === pairKey(sourceService.value, sourceAccount.value, dest, destinationAccounts.value[dest] ?? null) && migration.previewResult.value !== null
 const visibleReviewCount = ref(25)
@@ -2250,7 +2250,7 @@ async function loadPreview(): Promise<void> {
     previewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
     return
   }
-  const result = await migration.preview(sourceService.value, destination, undefined, migration.defaultOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null)
+  const result = await migration.preview(sourceService.value, destination, undefined, migration.defaultOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
   if (!result) {
     previewError.value = previewFailureText()
     return
@@ -2268,7 +2268,7 @@ async function loadServicePreview(): Promise<void> {
     svcPreviewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
     return
   }
-  const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value)
+  const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
   if (!result) {
     svcPreviewError.value = previewFailureText()
     return

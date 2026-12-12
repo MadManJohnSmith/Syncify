@@ -281,6 +281,10 @@ pub async fn preview_migration<R: tauri::Runtime>(
     options: MigrationOptions,
     source_account_id: Option<i64>,
     destination_account_id: Option<i64>,
+    // M01: collections the caller selected. The legacy track-only preview
+    // keeps reading tracks when None; an explicit selection without `tracks`
+    // previews no track matches, mirroring what the job would transfer.
+    collections: Option<Vec<String>>,
 ) -> Result<MigrationPreviewResult, String> {
     validate_migration_account_pair(
         &source_service,
@@ -306,13 +310,21 @@ pub async fn preview_migration<R: tauri::Runtime>(
         });
     }
 
-    let tracks = fetch_migration_source_tracks(
-        &state.db,
-        &source_service,
-        playlist_ids.as_deref(),
-        source_account_id,
-    )
-    .await?;
+    let requested_collections =
+        crate::services::migration_preview::parse_preview_collections(collections.as_deref())?;
+    let tracks_requested = requested_collections.is_empty()
+        || requested_collections.contains(&MigrationCollection::Tracks);
+    let tracks = if tracks_requested {
+        fetch_migration_source_tracks(
+            &state.db,
+            &source_service,
+            playlist_ids.as_deref(),
+            source_account_id,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
 
     let isrc_map = prefetch_isrc_map(&state.db, &tracks).await;
     let local_dest_matches =

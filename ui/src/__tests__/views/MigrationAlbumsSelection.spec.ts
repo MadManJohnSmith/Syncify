@@ -121,6 +121,49 @@ describe('M01 favorite albums in the transfer wizard', () => {
     wrapper.unmount()
   })
 
+  it('preview carries the selected collections and a selection change invalidates it', async () => {
+    const calls: InvokeCalls = []
+    backend(calls)
+    const wrapper = await mountView()
+
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await clickNext(wrapper) // -> content
+    await chooseContent(wrapper, ['Favorites & Tracks'])
+    await clickNext(wrapper) // -> destinations
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await flushPromises()
+    await clickNext(wrapper) // -> review (preview runs)
+    await flushPromises()
+
+    const previewCall = calls.find(c => c.cmd === 'preview_migration')
+    expect(previewCall, 'preview_migration should run').toBeTruthy()
+    expect((previewCall!.args as { collections?: string[] }).collections).toEqual(['tracks'])
+
+    const state = (wrapper.vm as any).$.setupState
+    expect(state.previewedPairMatches('qobuz')).toBe(true)
+
+    // Back to the content step and add albums without loading a new preview:
+    // the previous dry run no longer describes the selection.
+    const back = wrapper.findAll('button').find(b => b.text().includes('Back'))
+    expect(back, 'button "Back" should exist').toBeTruthy()
+    await back!.trigger('click') // -> destinations
+    await flushPromises()
+    const backToContent = wrapper.findAll('button').find(b => b.text().includes('Back'))
+    await backToContent!.trigger('click') // -> content
+    await flushPromises()
+    await chooseContent(wrapper, ['Favorites & Tracks', 'Favorite Albums'])
+    await flushPromises()
+    expect(state.previewedPairMatches('qobuz')).toBe(false)
+
+    // Going forward again previews the new selection, not the stale one.
+    await clickNext(wrapper) // -> destinations
+    await clickNext(wrapper) // -> review (preview runs)
+    await flushPromises()
+    const previewCalls = calls.filter(c => c.cmd === 'preview_migration')
+    expect((previewCalls[previewCalls.length - 1]!.args as { collections?: string[] }).collections).toEqual(['tracks', 'albums'])
+    wrapper.unmount()
+  })
+
   it('never sends playlists without the track read that feeds them', async () => {
     const calls: InvokeCalls = []
     backend(calls)
