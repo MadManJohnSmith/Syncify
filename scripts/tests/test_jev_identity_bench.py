@@ -8,9 +8,14 @@ import copy
 import csv
 import io
 import json
+import os
 import sys
 import tempfile
+import threading
 import unittest
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
@@ -388,6 +393,78 @@ class AdoptionDecisionTest(unittest.TestCase):
         self.assertEqual(bench.rule_score(no_durations), 0.5)
         self.assertEqual(bench.rule_score(Pair(2, "T (3:00)", "- Mono (3:00)", "N")), 0.0)
         self.assertEqual(bench.rule_score(Pair(3, "T (3:00)", "- Remaster (3:04)", "S")), 1.0)
+
+
+class LoopbackServerTest(unittest.TestCase):
+    """El cliente real contra un servidor falso en loopback: sin red externa ni clave real."""
+
+    def serve(self, handler_for):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append({"auth": self.headers.get("Authorization"), "body": body})
+                status, payload = handler_for(body)
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join()))
+        return f"http://127.0.0.1:{server.server_address[1]}/v1/systemone", seen
+
+    def run_bench(self, url: str, corpus: list[Pair]):
+        env = {"OPENCODE_API_KEY": "loopback-test-key", "no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # urllib deja el HTTPError del 500 sin cerrar
+            decide = bench.real_client()
+            import jev_systemone
+            with mock.patch.object(jev_systemone, "URL", url):
+                result = bench.run(config(corpus, Path(tmp)), decide, corpus, run_id="loopback")
+            return result, bench.write_outputs(result)["scores"].read_text()
+
+    def test_real_client_round_trip_records_resolved_model_and_hash(self):
+        def answer(body):
+            questions = body["questions"]
+            return 200, {"model": "jev-1.13-free", "usage": {"cost": 0, "opencode": {"billing_source": "free"}},
+                         "answers": {qid: {"type": "noul", "noul": 0.9, "confidence": 0.9}
+                                     if question["type"] == "noul" else
+                                     {"type": "choice", "choice": next(iter(question["criteria"])),
+                                      "confidence": 0.9}
+                                     if question["type"] == "choice" else
+                                     {"type": "score", "score": 4, "confidence": 0.9}
+                                     for qid, question in questions.items()}}
+
+        url, seen = self.serve(answer)
+        corpus = labeled_corpus()[:3]
+        result, scores = self.run_bench(url, corpus)
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(call["auth"] == "Bearer loopback-test-key" for call in seen))
+        self.assertTrue(all(call["body"]["model"] == "jev-1.13-free" for call in seen))
+        self.assertEqual(len(result.rows), 3 * len(SPEC_BY_ID))
+        self.assertTrue(all(row["model_resolved"] == "jev-1.13-free" and not row["simulated"] for row in result.rows))
+        self.assertTrue(all(row["question_hash"] and row["billing"] == "free" for row in result.rows))
+        self.assertFalse(any(row["needs_review"] for row in result.rows))
+        self.assertNotIn("loopback-test-key", scores)
+
+    def test_http_failure_is_needs_review_without_retry(self):
+        url, seen = self.serve(lambda body: (500, {"error": "boom"}))
+        corpus = labeled_corpus()[:2]
+        result, scores = self.run_bench(url, corpus)
+        self.assertEqual(len(seen), 2)  # una sola llamada por par: sin reintento
+        self.assertTrue(all(row["needs_review"] and row["p_same_effective"] == 0.5 for row in result.rows))
+        self.assertTrue(all("HTTP 500" in row["error"] for row in result.rows))
+        self.assertNotIn("loopback-test-key", scores)
 
 
 if __name__ == "__main__":
