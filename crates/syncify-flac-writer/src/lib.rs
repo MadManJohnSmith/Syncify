@@ -4442,6 +4442,58 @@ mod tests {
         assert_eq!(vorbis_values(&temp_file.path, "ARTISTS_TAGS"), None);
     }
 
+    /// #875: el género localizado por la cuenta de Qobuz se escribe en su forma
+    /// canónica en inglés, y el mismo género llegado en inglés no se duplica.
+    #[test]
+    fn localized_genres_are_written_in_their_english_form() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            genre: Some("Alternativa & Indie; Electrónica; Electronic".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "GENRE"),
+            Some(vec![
+                "Alternative & Indie".to_string(),
+                "Electronic".to_string()
+            ])
+        );
+
+        // La verificación compara contra la misma forma canónica.
+        let verified = verify_flac_tags(&temp_file.path, &meta).unwrap();
+        assert!(verified.tags_match, "{:?}", verified.mismatches);
+    }
+
+    /// #875: `LANGUAGE` solo se escribe cuando el llamador lo conoce; sin valor
+    /// no se inventa uno.
+    #[test]
+    fn language_is_written_only_when_known() {
+        let temp_file = create_test_flac_file();
+        let known = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            language: Some("es".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &known).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "LANGUAGE"),
+            Some(vec!["Spanish".to_string()])
+        );
+
+        let unknown_file = create_test_flac_file();
+        let unknown = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Ana Prueba".to_string(),
+            ..Default::default()
+        };
+        apply_flac_tags(&unknown_file.path, &unknown).unwrap();
+        assert_eq!(vorbis_values(&unknown_file.path, "LANGUAGE"), None);
+    }
+
     /// A genre made only of terms the genre fusion rejects (moods here) is not
     /// lost: it is written as given, split on its separators.
     #[test]

@@ -197,6 +197,28 @@ impl LyricsResolution {
         detect_language_heuristic(text)
     }
 
+    /// #875: idioma de la letra solo cuando hay evidencia. A diferencia de
+    /// [`Self::language`], no cae en inglés por defecto ante un texto que no se
+    /// reconoce, y quita las marcas de tiempo del LRC antes de mirar el texto.
+    /// `None` = no se conoce; el llamador no debe inventar un valor.
+    pub fn language_if_known(&self) -> Option<String> {
+        if self.is_instrumental {
+            return None;
+        }
+        let plain = self
+            .plain_text
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string);
+        let text = plain.or_else(|| {
+            self.synced_content
+                .as_deref()
+                .map(strip_lrc_timestamps)
+                .filter(|t| !t.trim().is_empty())
+        })?;
+        detect_language_confident(&text)
+    }
+
     /// Generate unified tag contract for Vorbis tags (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCIFY_LYRICS_SOURCE`) and sidecar `.lrc`
     pub fn to_tag_contract(&self) -> LyricsTagContract {
         if self.status != ResolutionStatus::Resolved || self.is_instrumental {
@@ -641,6 +663,32 @@ pub fn calculate_confidence_score(
 
     let score: f32 = (base_score * line_factor) - dur_penalty;
     score.clamp(0.0f32, 1.0f32)
+}
+
+/// Palabras funcionales del inglés que bastan para afirmar que un texto lo es.
+const ENGLISH_EVIDENCE_WORDS: &[&str] = &[
+    "the", "and", "you", "i", "to", "me", "my", "your", "it", "in", "is", "of", "that", "we",
+    "for", "on", "with", "this", "all", "be", "are", "was", "not", "just", "can", "like", "love",
+    "oh", "baby", "don't", "i'm", "it's", "got", "when", "they", "she", "he", "but", "so",
+];
+
+/// Cuántas palabras de [`ENGLISH_EVIDENCE_WORDS`] hacen falta para dar «en».
+const ENGLISH_EVIDENCE_MIN_HITS: usize = 3;
+
+/// Como [`detect_language_heuristic`], pero sin su inglés por defecto: «en» solo
+/// si el texto trae palabras inglesas reconocibles. El resto de idiomas conserva
+/// el criterio de la heurística (escritura o marcadores). `None` = no se sabe.
+pub fn detect_language_confident(text: &str) -> Option<String> {
+    let detected = detect_language_heuristic(text)?;
+    if detected != "en" {
+        return Some(detected);
+    }
+    let lower = text.to_lowercase();
+    let hits = lower
+        .split(|c: char| !c.is_alphabetic() && c != '\'')
+        .filter(|w| ENGLISH_EVIDENCE_WORDS.contains(w))
+        .count();
+    (hits >= ENGLISH_EVIDENCE_MIN_HITS).then(|| "en".to_string())
 }
 
 /// Heuristic language detection (detects CJK, Polish, Spanish, German, French, English default)
@@ -1637,6 +1685,57 @@ mod mutation_regressions {
     }
 
     // ---- detección de idioma ----
+
+    #[test]
+    fn language_if_known_does_not_default_to_english() {
+        let resolution = |plain: Option<&str>, synced: Option<&str>| {
+            let mut res = LyricsResolution::new_not_found("test", "strategy");
+            res.plain_text = plain.map(str::to_string);
+            res.synced_content = synced.map(str::to_string);
+            res
+        };
+        // Texto sin marcadores reconocibles: la heurística diría «en», aquí no se sabe.
+        assert_eq!(
+            resolution(Some("lorem ipsum dolor sit amet"), None).language_if_known(),
+            None
+        );
+        assert_eq!(
+            resolution(Some("Parole di una canzone qualsiasi"), None).language_if_known(),
+            None
+        );
+        assert_eq!(resolution(None, None).language_if_known(), None);
+        assert_eq!(resolution(Some("   "), None).language_if_known(), None);
+        // Con evidencia se rellena.
+        assert_eq!(
+            resolution(Some("I love you and you love me"), None).language_if_known(),
+            Some("en".to_string())
+        );
+        assert_eq!(
+            resolution(Some("Quiero respirar tu cuello despacito"), None).language_if_known(),
+            Some("es".to_string())
+        );
+        assert_eq!(
+            resolution(Some("こんにちは世界"), None).language_if_known(),
+            Some("ja".to_string())
+        );
+    }
+
+    #[test]
+    fn language_if_known_reads_synced_lyrics_without_timestamps() {
+        let mut res = LyricsResolution::new_not_found("test", "strategy");
+        res.synced_content = Some(
+            "[00:01.00]I love you\n[00:03.50]and you love me\n[00:06.00]<00:06.00>oh baby"
+                .to_string(),
+        );
+        assert_eq!(res.language_if_known(), Some("en".to_string()));
+        // Solo marcas de tiempo: nada que detectar.
+        res.synced_content = Some("[00:01.00]\n[00:03.50]".to_string());
+        assert_eq!(res.language_if_known(), None);
+        // Una pista instrumental no tiene idioma.
+        res.synced_content = Some("[00:01.00]I love you and you love me".to_string());
+        res.is_instrumental = true;
+        assert_eq!(res.language_if_known(), None);
+    }
 
     #[test]
     fn language_detection_by_script_and_markers() {
