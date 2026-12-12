@@ -49,7 +49,8 @@ export function derivePlaybackStatus(input: PlaybackStatusInput): PlaybackStatus
     if (message) return classifyPlaybackError(message)
     if (input.isLoadingSource || input.awaitingNext) return 'loading'
     if (!input.hasTrack) return 'idle'
-    if (input.isBuffering) return 'buffering'
+    // El buffer solo cuenta mientras el usuario quiere reproducir: una pausa suya manda.
+    if (input.isBuffering && input.isPlaying) return 'buffering'
     if (input.ended) return 'ended'
     return input.isPlaying ? 'playing' : 'paused'
 }

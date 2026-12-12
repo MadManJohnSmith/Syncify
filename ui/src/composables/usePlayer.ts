@@ -625,6 +625,10 @@ function bindEngineEvents(): void {
         if (tick.state === 'playing') {
             trackEnded.value = false;
             awaitingNext.value = false;
+            // #821: el motor solo se pausa por buffer; si suena, no hay buffer
+            // pendiente aunque un `stream-state` de una pista ya sustituida lo
+            // haya dejado marcado.
+            isBuffering.value = false;
         }
         positionSec.value = tick.positionSec;
         setPlayerCrossfadeState(tick.crossfade);
@@ -637,6 +641,10 @@ function bindEngineEvents(): void {
     });
     void onPlayerStreamState(state => {
         if (state.seq !== engineSeq) return;
+        // #821: con una carga en vuelo `engineSeq` sigue siendo el de la pista
+        // que se está sustituyendo; su `buffering` tardío dejaba el spinner
+        // puesto sobre la pista nueva, que ya no lo recibe.
+        if (isLoadingSource.value) return;
         // Tras el final natural el motor ya no espera datos: un `buffering`
         // tardío no puede dejar el spinner colgado (#799).
         isBuffering.value = state.buffering && !trackEnded.value;
@@ -778,6 +786,11 @@ function removePending(entryId: string): void {
 async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
     if (advanced.seq <= engineSeq) return;
     const previous = currentEntry.value;
+    // #821: lo que la UI ya conoce de la entrada (cola o historial) se pinta ya;
+    // esperar a `get_track_metadata` dejaba la pista anterior en pantalla (o
+    // ninguna) mientras la nueva ya sonaba.
+    const knownTrack = [...queue.value, ...history.value]
+        .find(entry => entry.entryId === advanced.entryId)?.track;
     engineSeq = advanced.seq;
     loadedPath = advanced.trackId > 0
         ? `backend:${advanced.trackId}`
@@ -832,7 +845,12 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
         updateMediaSessionMetadata(track);
         return;
     }
-    currentEntry.value = nextEntry;
+    if (knownTrack) {
+        currentEntry.value = { ...nextEntry, track: knownTrack };
+        updateMediaSessionMetadata(knownTrack);
+    } else {
+        currentEntry.value = nextEntry;
+    }
     try {
         const meta = await getTrackMetadata(advanced.trackId);
         if (advanced.seq !== engineSeq) return;
@@ -1476,6 +1494,9 @@ function pausePlayback(): void {
     if (engineState !== 'playing') return;
     engineState = 'paused';
     isPlaying.value = false;
+    // #821: la pausa del usuario manda sobre el buffer (el backend deja de
+    // reanudar por buffer, pero no avisa): «en pausa», no «buffering».
+    isBuffering.value = false;
     setMediaSessionPlaybackState('paused');
     void playerPause()
         .then(() => {

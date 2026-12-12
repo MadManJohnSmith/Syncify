@@ -258,10 +258,12 @@ export function wordFillPercent(
   startSec: number,
   endSec: number | null,
   positionSec: number,
+  decimals = 0,
 ): number {
   if (positionSec <= startSec) return 0;
   if (endSec === null) return 100;
   if (endSec <= startSec) return 100;
   if (positionSec >= endSec) return 100;
-  return Math.round(((positionSec - startSec) / (endSec - startSec)) * 100);
+  const scale = 10 ** decimals;
+  return Math.round(((positionSec - startSec) / (endSec - startSec)) * 100 * scale) / scale;
 }

@@ -188,6 +188,72 @@ async fn test_bd1_force_redownload_prefers_latest_queue_identity_over_ledger() {
     );
 }
 
+/// #828: pedir una re-descarga mientras la pista se descarga no borra la fila
+/// en curso. El worker la sigue poseyendo (si no, descarta la entrega por
+/// «queue row disappeared»), el job original conserva su fila y el job nuevo
+/// declara la pista como omitida en vez de cerrarse con contadores vacíos.
+#[tokio::test]
+async fn force_redownload_keeps_the_in_flight_queue_row() {
+    let db = setup_test_db().await;
+    let track_id = seed_track(&db, "In Flight Song", Some("USBD10000099")).await;
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, quality_score, available) VALUES (?, 2, 'qobuz-candidate', 'FLAC', 95, 1)",
+    )
+    .bind(track_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let first_job: i64 = sqlx::query_scalar(
+        "INSERT INTO download_jobs (kind, status, requested_count) VALUES ('single', 'running', 1) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let in_flight: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, job_id, service_name, service_track_id) VALUES (?, 'downloading', ?, 'qobuz', 'qb-flight') RETURNING id",
+    )
+    .bind(track_id)
+    .bind(first_job)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    let (state, _temp) = make_app_state(db.clone());
+    let second_job = perform_force_redownload_tracks(&state, vec![track_id], None, None)
+        .await
+        .expect("force redownload must succeed");
+
+    let rows: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id, status, job_id FROM download_queue WHERE track_id = ? ORDER BY id",
+    )
+    .bind(track_id)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(in_flight, "downloading".to_string(), Some(first_job))],
+        "the in-flight row must survive untouched and no duplicate may be queued"
+    );
+
+    let (status, skipped, completed, failed): (String, i64, i64, i64) = sqlx::query_as(
+        "SELECT status, skipped_count, completed_count, failed_count FROM download_jobs WHERE id = ?",
+    )
+    .bind(second_job)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        skipped, 1,
+        "the reused track counts as skipped in the new job"
+    );
+    assert_eq!((completed, failed), (0, 0));
+    assert_ne!(
+        status, "running",
+        "a job with nothing of its own must close"
+    );
+}
+
 #[tokio::test]
 async fn test_bd1_force_redownload_identity_sources_table() {
     struct Case {

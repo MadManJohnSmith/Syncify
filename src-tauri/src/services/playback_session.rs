@@ -181,6 +181,9 @@ pub(crate) struct PendingGapless {
     pub(crate) entry_id: String,
     pub(crate) path: PathBuf,
     pub(crate) target: StreamTarget,
+    /// La entrada es la cabeza de los pendientes (`PlayHead`): su relevo se
+    /// puede anunciar a la UI sin esperar a la transición del agregado (#821).
+    pub(crate) announce_early: bool,
 }
 
 /// Relevo gapless observado por el ticker: generación nueva y entrada activa.
@@ -188,6 +191,10 @@ pub(crate) struct PendingGapless {
 pub struct GaplessAdvanced {
     pub seq: u64,
     pub entry_id: String,
+    /// Identidad de lo que ya suena, para anunciarlo antes de persistir (#821).
+    pub target: StreamTarget,
+    /// Ver [`PendingGapless::announce_early`].
+    pub announce_early: bool,
 }
 
 /// Resultado de intentar precargar la siguiente entrada de la cola.
@@ -237,6 +244,25 @@ pub(crate) struct PlayerCore {
     /// Siguiente pista ya encadenada en el motor (#136): su entrada de cola,
     /// el fichero que suena y el target para la nueva sesión de escucha.
     pub(crate) gapless_next: Option<PendingGapless>,
+    /// Último ticket de apertura entregado a `open_target` (#821): cada
+    /// petición toma el siguiente y solo la más reciente puede publicar una
+    /// generación. Sin él, una carga lenta (stream) que termina después de otra
+    /// rápida (local) sobrescribía al motor con la pista que el usuario ya
+    /// había dejado atrás.
+    pub(crate) open_ticket: u64,
+}
+
+impl PlayerCore {
+    /// Toma el ticket de una petición de apertura: la más reciente manda.
+    pub(crate) fn claim_open_ticket(&mut self) -> u64 {
+        self.open_ticket += 1;
+        self.open_ticket
+    }
+
+    /// `true` si otra petición de apertura tomó un ticket posterior.
+    pub(crate) fn is_superseded(&self, ticket: u64) -> bool {
+        self.open_ticket != ticket
+    }
 }
 
 /// Resolución de streaming inyectable (ADR-0024): producción delega en
@@ -319,6 +345,37 @@ fn state_str(state: EngineState) -> &'static str {
 
 fn engine_error(err: EngineError) -> String {
     err.to_string()
+}
+
+/// Error de una carga retirada porque otra petición más reciente tomó el
+/// relevo (último clic gana). No es un fallo de reproducción.
+pub(crate) const REPLACED_LOAD_ERROR: &str = "carga reemplazada por otra pista";
+
+/// `true` si el error es el de una carga retirada por otra más reciente.
+pub(crate) fn is_replaced_load(error: &str) -> bool {
+    error.starts_with("carga reemplazada")
+}
+
+/// `true` si el motor no encontró el fichero de caché que se le pidió cargar.
+fn is_cache_file_missing(error: &str) -> bool {
+    error == EngineError::FileNotFound.to_string()
+}
+
+/// Ejecuta `attempt` y, si falla porque el fichero de caché del stream ya no
+/// existe, lo repite una vez: la segunda pasada resuelve y descarga de nuevo
+/// en lugar de dejar la pista en el error (#821).
+async fn retry_if_cache_vanished<T, F, Fut>(mut attempt: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
+    match attempt().await {
+        Err(error) if is_cache_file_missing(&error) => {
+            tracing::warn!("streaming: la caché de la pista desapareció; se resuelve de nuevo");
+            attempt().await
+        }
+        other => other,
+    }
 }
 
 pub(crate) fn lock_core(
@@ -502,6 +559,9 @@ impl PlayerState {
         .await
     }
 
+    /// Abre `target`; si la caché del stream desapareció entre validarla y
+    /// cargarla, lo vuelve a resolver una vez en lugar de quedarse en el error
+    /// (#821).
     async fn open_target<R: tauri::Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -511,6 +571,23 @@ impl PlayerState {
         autoplay: bool,
         volume: f64,
     ) -> Result<PlayerLoadResult, String> {
+        retry_if_cache_vanished(|| {
+            self.open_target_once(app, cache, db, target.clone(), autoplay, volume)
+        })
+        .await
+    }
+
+    async fn open_target_once<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        cache: &StreamCacheState,
+        db: &SqlitePool,
+        target: StreamTarget,
+        autoplay: bool,
+        volume: f64,
+    ) -> Result<PlayerLoadResult, String> {
+        // Esta petición es la más reciente hasta que otra tome el siguiente.
+        let ticket = lock_core(self)?.claim_open_ticket();
         let track_id = target.track_id();
         // P09b (#428): el EQ persistido se aplica antes de abrir la pista. La
         // lectura es tolerante: si la fila KV falta o está corrupta el ajuste
@@ -554,8 +631,11 @@ impl PlayerState {
                     .map_err(|e| e.to_string())?;
             if let Some(path) = local {
                 if Path::new(&path).is_file() {
-                    cache.cancel_current();
                     let mut core = lock_core(self)?;
+                    if core.is_superseded(ticket) {
+                        return Err(REPLACED_LOAD_ERROR.to_string());
+                    }
+                    cache.cancel_current();
                     let duration =
                         load_path_into_core(&mut core, Path::new(&path), autoplay, volume)?;
                     core.seq += 1;
@@ -662,9 +742,14 @@ impl PlayerState {
         }
 
         // Nueva generación: la sesión anterior se cancela antes de publicar el seq.
-        cache.cancel_current();
+        // Una petición más reciente ya tomó el relevo: esta se retira sin
+        // cancelar su sesión ni tocar el motor.
         let seq = {
             let mut core = lock_core(self)?;
+            if core.is_superseded(ticket) {
+                return Err(REPLACED_LOAD_ERROR.to_string());
+            }
+            cache.cancel_current();
             core.seq += 1;
             core.ended_reported = false;
             core.seq
@@ -979,6 +1064,8 @@ impl PlayerState {
                     gapless_advanced = Some(GaplessAdvanced {
                         seq: core.seq,
                         entry_id: next.entry_id,
+                        target: next.target,
+                        announce_early: next.announce_early,
                     });
                 } else {
                     core.gapless_next = Some(next);
@@ -998,6 +1085,7 @@ impl PlayerState {
             listen_credited,
             listen_anchor,
             gapless_next: _,
+            open_ticket: _,
             eq: _,
             crossfade: _,
         } = &mut *core;
@@ -1112,14 +1200,14 @@ impl PlayerState {
         use crate::services::playback_advance::{decide_auto_advance, AdvanceDecision};
 
         let snapshot = crate::commands::playback_queue::perform_get_playback_queue(db).await?;
-        let (entry_id, track_id) = match decide_auto_advance(&snapshot) {
-            AdvanceDecision::PlayHead { entry_id, track_id } => (entry_id, track_id),
-            AdvanceDecision::ReplayCurrent { entry_id, track_id } => (entry_id, track_id),
+        let (entry_id, track_id, announce_early) = match decide_auto_advance(&snapshot) {
+            AdvanceDecision::PlayHead { entry_id, track_id } => (entry_id, track_id, true),
+            AdvanceDecision::ReplayCurrent { entry_id, track_id } => (entry_id, track_id, false),
             AdvanceDecision::RebuildCycle {
                 head_entry_id,
                 head_track_id,
                 ..
-            } => (head_entry_id, head_track_id),
+            } => (head_entry_id, head_track_id, false),
             AdvanceDecision::Stop => return Ok(PrefetchOutcome::Skipped),
         };
         let entry = snapshot
@@ -1222,6 +1310,7 @@ impl PlayerState {
                     entry_id: entry_id.clone(),
                     path,
                     target,
+                    announce_early,
                 });
                 Ok(PrefetchOutcome::Queued { entry_id })
             }
@@ -2078,5 +2167,72 @@ fn serve_pending_seek(
     } else {
         session.set_pending_seek(target);
         FrontierOutcome::Quiet
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn la_peticion_de_apertura_mas_reciente_retira_a_las_anteriores() {
+        let mut core = PlayerCore::default();
+        let lenta = core.claim_open_ticket();
+        assert!(!core.is_superseded(lenta), "sola, la petición manda");
+
+        let rapida = core.claim_open_ticket();
+
+        assert!(core.is_superseded(lenta), "la lenta ya no puede publicar");
+        assert!(!core.is_superseded(rapida));
+    }
+
+    #[test]
+    fn solo_la_carga_retirada_se_distingue_de_un_fallo_real() {
+        assert!(is_replaced_load(REPLACED_LOAD_ERROR));
+        assert!(is_replaced_load("carga reemplazada"));
+        assert!(!is_replaced_load("sin fuente: la resolución falló"));
+    }
+
+    #[tokio::test]
+    async fn una_cache_desaparecida_se_resuelve_de_nuevo_una_vez() {
+        let attempts = AtomicUsize::new(0);
+
+        let result = retry_if_cache_vanished(|| async {
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(engine_error(EngineError::FileNotFound)),
+                _ => Ok("reproduciendo"),
+            }
+        })
+        .await;
+
+        assert_eq!(result, Ok("reproduciendo"));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn otro_error_no_se_reintenta_y_la_cache_que_sigue_ausente_se_intenta_solo_dos_veces() {
+        let attempts = AtomicUsize::new(0);
+        let result: Result<(), String> = retry_if_cache_vanished(|| async {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err("El proveedor rechazó el stream (HTTP 403)".to_string())
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "un fallo real no se repite"
+        );
+
+        attempts.store(0, Ordering::SeqCst);
+        let result: Result<(), String> = retry_if_cache_vanished(|| async {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err(engine_error(EngineError::FileNotFound))
+        })
+        .await;
+        assert_eq!(result, Err("audio file not found".to_string()));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "un único reintento");
     }
 }

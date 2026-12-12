@@ -765,6 +765,15 @@ async fn el_relevo_gapless_avanza_la_cola_sin_player_ended_ni_recarga() {
     assert_eq!(tick.state, "playing");
     assert!((tick.position_sec - 1.0).abs() < 1e-6, "B lleva ~1 s");
 
+    // #821: el relevo se anuncia con lo que el ticker ya sabe, sin esperar a
+    // la transición del agregado en SQLite.
+    let announced = super::PlayerAdvancedPayload::from_gapless_relay(&advanced)
+        .expect("la cabeza de los pendientes se anuncia al instante");
+    assert_eq!(announced.seq, advanced.seq);
+    assert_eq!(announced.track_id, b);
+    assert_eq!(announced.entry_id, ids[1]);
+    assert!(announced.previous_entry_id.is_none() && announced.pending_entry_ids.is_none());
+
     // La transición del agregado se aplica sin volver a cargar el motor.
     let payload = super::run_gapless_advance(app.handle(), advanced.seq, &advanced.entry_id)
         .await
@@ -773,6 +782,8 @@ async fn el_relevo_gapless_avanza_la_cola_sin_player_ended_ni_recarga() {
     assert_eq!(payload.seq, advanced.seq);
     assert_eq!(payload.track_id, b);
     assert_eq!(payload.entry_id, ids[1]);
+    // El resultado de la transición no repite el anuncio ya emitido.
+    assert!(payload.repeats(&announced));
     assert!(
         !handle.log()[log_after_load..].iter().any(|op| op == "stop"),
         "aplicar la transición no debe recargar ni parar el motor"
@@ -786,6 +797,42 @@ async fn el_relevo_gapless_avanza_la_cola_sin_player_ended_ni_recarga() {
     assert_eq!(snapshot.pending.len(), 0);
     assert_eq!(snapshot.history.last().expect("A").track_id, a);
     assert!((snapshot.position_sec - 1.0).abs() < 1e-6);
+}
+
+/// #821: solo la cabeza de los pendientes se anuncia al instante; `repeat one`
+/// y `repeat all` llevan datos que únicamente la transición conoce.
+#[test]
+fn el_anuncio_inmediato_del_relevo_gapless_solo_cubre_la_cabeza_de_pendientes() {
+    use crate::services::playback_session::GaplessAdvanced;
+
+    let mut advanced = GaplessAdvanced {
+        seq: 7,
+        entry_id: "entry-ephemeral".into(),
+        target: StreamTarget::Provider(ProviderStreamItem {
+            entry_id: "entry-ephemeral".into(),
+            service_id: 3,
+            service_track_id: "svc-track".into(),
+        }),
+        announce_early: true,
+    };
+
+    let early = super::PlayerAdvancedPayload::from_gapless_relay(&advanced)
+        .expect("la entrada efímera también se anuncia");
+    assert_eq!(early.track_id, 0, "una efímera no tiene Track");
+    assert_eq!(early.service_id, Some(3));
+    assert_eq!(early.service_track_id.as_deref(), Some("svc-track"));
+
+    // Un resultado con datos de la transición (ciclo reconstruido, previous)
+    // no es un duplicado: la UI los necesita.
+    let mut with_cycle = early.clone();
+    with_cycle.pending_entry_ids = Some(vec!["entry-b".into()]);
+    assert!(!with_cycle.repeats(&early));
+    let mut other_entry = early.clone();
+    other_entry.entry_id = "entry-other".into();
+    assert!(!other_entry.repeats(&early));
+
+    advanced.announce_early = false;
+    assert!(super::PlayerAdvancedPayload::from_gapless_relay(&advanced).is_none());
 }
 
 // ---------------------------------------------------------------------------

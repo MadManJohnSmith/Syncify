@@ -312,7 +312,6 @@ pub async fn check_queue_guardrail_for_quality(
     .await?;
 
     let requested_tier = requested_audio_tier(requested_quality);
-    let mut upgrade_pending = false;
     for (matched_track_id, file_path, file_format, bit_depth, sample_rate) in dl_matches {
         match tokio::fs::metadata(&file_path).await {
             Ok(metadata) if metadata.is_file() => {
@@ -326,7 +325,6 @@ pub async fn check_queue_guardrail_for_quality(
                     _ => false,
                 };
                 if is_upgrade {
-                    upgrade_pending = true;
                     continue;
                 }
                 return Ok(Some(QueueGuardrailMatch::AlreadyDownloaded {
@@ -340,14 +338,17 @@ pub async fn check_queue_guardrail_for_quality(
         }
     }
 
-    // 2. Check if already active in download queue (status not failed/cancelled)
+    // 2. Check if already active in download queue (status not failed/cancelled).
+    // #828: una fila `complete` nunca cuenta como encolada. Si llegamos aquí
+    // sin un fichero existente que la respalde (carpeta borrada, o una mejora
+    // de calidad pedida), reutilizarla saltaría la descarga en silencio.
     let q_match: Option<(i64, i64, String)> = sqlx::query_as(
         r#"
         SELECT dq.id, dq.track_id, dq.status
         FROM download_queue dq
         LEFT JOIN tracks t ON t.id = dq.track_id
         WHERE dq.status NOT IN ('cancelled', 'failed')
-          AND NOT (?7 AND dq.status = 'complete')
+          AND dq.status != 'complete'
           AND (
               dq.track_id = ?1
               OR (
@@ -390,7 +391,6 @@ pub async fn check_queue_guardrail_for_quality(
     .bind(t_dur)
     .bind(t_art_id)
     .bind(&norm_artist)
-    .bind(upgrade_pending)
     .fetch_optional(db)
     .await?;
 
@@ -1866,6 +1866,7 @@ const S197_QOBUZ_ISRC_COPIES: i32 = 50;
 const S197_TIDAL_ALBUM_LOOKUPS: usize = 12;
 
 /// A downloadable source found in a provider catalogue.
+#[derive(Clone)]
 pub(crate) struct CatalogSource {
     pub service_id: i64,
     pub service_name: String,
@@ -1877,6 +1878,10 @@ pub(crate) struct CatalogSource {
     /// same recording imported on another release). It is not moved there:
     /// the queue row carries the identity and the resolver reads it back.
     pub borrowed: bool,
+    /// What the provider says the item's release is (#830).
+    pub release_kind: crate::download::resolver::ReleaseKind,
+    /// Catalogue duration of the item, for the ±2 s text rule of #830.
+    pub duration_ms: i64,
 }
 
 /// How a catalogue is searched: the exact identifier first, then the text.
@@ -1985,6 +1990,7 @@ async fn search_tidal_catalog(
     db: &crate::DbPool,
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
+    classify_releases: bool,
 ) -> Result<Vec<CatalogSource>, String> {
     use crate::download::edition_gate::{coverage_of, CatalogEdition};
     use crate::download::resolver::ReleaseKind;
@@ -2066,6 +2072,39 @@ async fn search_tidal_catalog(
         ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
     }
 
+    // #830: choosing the original release needs every copy's kind, not only the
+    // top one's. One lookup per distinct release, bounded like the loop above.
+    if classify_releases {
+        for &i in &ranked {
+            if asked.len() >= S197_TIDAL_ALBUM_LOOKUPS {
+                break;
+            }
+            let Some(album_id) = candidates[i].album_id else {
+                continue;
+            };
+            if editions[i].release_kind != ReleaseKind::Unknown || !asked.insert(album_id) {
+                continue;
+            }
+            match client.get_album(album_id).await {
+                Ok(album) => {
+                    let kind = ReleaseKind::from_provider_evidence(
+                        album.album_type.as_deref(),
+                        album.release_artist().as_deref(),
+                    );
+                    for (edition, hit) in editions.iter_mut().zip(&candidates) {
+                        if hit.album_id == Some(album_id) {
+                            edition.release_kind = kind;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(album_id, error = %e, "[S197] Tidal release lookup failed");
+                }
+            }
+        }
+        ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
+    }
+
     Ok(ranked
         .into_iter()
         .map(|i| {
@@ -2079,6 +2118,8 @@ async fn search_tidal_catalog(
                 sample_rate,
                 quality_score: None,
                 borrowed: false,
+                release_kind: editions[i].release_kind,
+                duration_ms: hit.duration_ms,
             }
         })
         .collect())
@@ -2152,6 +2193,8 @@ async fn search_qobuz_catalog(
                     sample_rate,
                     quality_score: Some(quality_score),
                     borrowed: false,
+                    release_kind: editions[i].release_kind,
+                    duration_ms: hit.duration_ms,
                 }
             })
             .collect(),
@@ -2197,7 +2240,7 @@ pub(crate) async fn resolve_catalog_source(
         for query in &queries {
             let hits = match service_name.as_str() {
                 "qobuz" => search_qobuz_catalog(db, *query, expected).await,
-                _ => search_tidal_catalog(db, *query, expected).await,
+                _ => search_tidal_catalog(db, *query, expected, false).await,
             };
             let hits = match hits {
                 Ok(hits) => hits,
@@ -2238,8 +2281,115 @@ pub(crate) async fn resolve_catalog_source(
     None
 }
 
+/// #830: the same recording on a release of the artist's own, for a track whose
+/// library album is a compilation.
+///
+/// Asks `service` by ISRC and then by text (same identity gate as
+/// [`resolve_catalog_source`], the text hit also within ±2 s) and keeps the
+/// copies on an album, EP or single, best kind first. Compilations and copies of
+/// unknown kind never count as the original. The library album is not passed to
+/// the ranking: it names a compilation and would pull its own copies to the top.
+/// `current_item` is the item the plan already uses on `service`: when it is as
+/// good as the best original it stays (`None`: nothing to change).
+pub(crate) async fn resolve_original_release_source(
+    db: &crate::DbPool,
+    track_id: i64,
+    isrc: Option<&str>,
+    expected: &crate::download::identity::IdentityCandidate,
+    service: &str,
+    current_item: Option<&str>,
+) -> Option<CatalogSource> {
+    use crate::download::edition_gate::{
+        order_original_releases, original_release_rank, CatalogProof,
+    };
+    let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
+    let text_searchable = !expected.title.trim().is_empty()
+        && !expected.artist.trim().is_empty()
+        && expected.duration_ms > 0;
+    let queries: Vec<CatalogQuery<'_>> = isrc
+        .map(CatalogQuery::Isrc)
+        .into_iter()
+        .chain(text_searchable.then_some(CatalogQuery::Metadata))
+        .collect();
+    let (service_name, service_id) = catalog_services_by_priority(db)
+        .await
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(service))?;
+    let expected = crate::download::identity::IdentityCandidate {
+        album: None,
+        track_number: None,
+        ..expected.clone()
+    };
+
+    for query in &queries {
+        let hits = match service_name.as_str() {
+            "qobuz" => search_qobuz_catalog(db, *query, &expected).await,
+            _ => search_tidal_catalog(db, *query, &expected, true).await,
+        };
+        let hits = match hits {
+            Ok(hits) => hits,
+            Err(e) if s197_is_missing_session_error(&e) => {
+                tracing::debug!("[S197] {} skipped (no active session): {}", service_name, e);
+                return None;
+            }
+            Err(e) => {
+                tracing::warn!("[S197] {} catalogue search failed: {}", service_name, e);
+                continue;
+            }
+        };
+        let proof = match query {
+            CatalogQuery::Isrc(_) => CatalogProof::Isrc,
+            CatalogQuery::Metadata => CatalogProof::Text,
+        };
+        let copies: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.release_kind, hit.duration_ms))
+            .collect();
+        let mut order = order_original_releases(expected.duration_ms, proof, &copies);
+        let best_rank = order
+            .first()
+            .and_then(|&i| original_release_rank(hits[i].release_kind));
+        if let Some(position) = current_item.and_then(|current| {
+            order.iter().position(|&i| {
+                hits[i].service_track_id == current
+                    && original_release_rank(hits[i].release_kind) == best_rank
+            })
+        }) {
+            // The item in use is already an original of the best kind.
+            order.swap(0, position);
+        }
+        for i in order {
+            let mut hit = hits[i].clone();
+            if current_item == Some(hit.service_track_id.as_str()) {
+                return None;
+            }
+            hit.service_id = service_id;
+            match claim_catalog_source(db, track_id, &mut hit).await {
+                Ok(true) => {
+                    tracing::info!(
+                        track_id,
+                        service = %hit.service_name,
+                        service_track_id = %hit.service_track_id,
+                        borrowed = hit.borrowed,
+                        "[S197] Original release source resolved"
+                    );
+                    return Some(hit);
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!(
+                    "[S197] Failed to persist {} source for track {}: {}",
+                    hit.service_name,
+                    track_id,
+                    e
+                ),
+            }
+        }
+    }
+    None
+}
+
 /// Downloadable catalogues that can be searched, in the configured priority.
-async fn catalog_services_by_priority(db: &crate::DbPool) -> Vec<(String, i64)> {
+pub(crate) async fn catalog_services_by_priority(db: &crate::DbPool) -> Vec<(String, i64)> {
     sqlx::query_as(
         r#"
         SELECT LOWER(s.name), s.id
@@ -3125,14 +3275,40 @@ pub async fn perform_force_redownload_tracks(
             None => (None, None),
         };
 
+        // #828: una descarga en curso no se pisa. Borrar su fila hacía que el
+        // worker descartara la entrega («queue row disappeared») y dejaba el
+        // job que la pidió sin filas ni contadores. La descarga en vuelo ya
+        // entrega un fichero nuevo: se reutiliza y la pista cuenta como
+        // omitida en este job.
+        let in_flight: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM download_queue WHERE track_id = ? AND status = 'downloading' \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(tid)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| format!("Failed to check the in-flight download of track {tid}: {e}"))?;
+        if let Some(queue_id) = in_flight {
+            tracing::info!(
+                track_id = *tid,
+                queue_id,
+                "force_redownload_tracks: track is already downloading; reusing the in-flight row"
+            );
+            continue;
+        }
+
         // 1. Remove existing queue items for this track. La fila de
         // `downloads` no se toca: el worker la reemplaza al promover la
         // entrega nueva, y si el intento falla la pista sigue siendo local.
+        // El filtro por estado cubre la carrera con un claim del worker entre
+        // la comprobación de arriba y este borrado.
         let _ = crate::db::write_or_log(
             "perform_force_redownload_tracks",
-            sqlx::query("DELETE FROM download_queue WHERE track_id = ?")
-                .bind(tid)
-                .execute(&state.db),
+            sqlx::query(
+                "DELETE FROM download_queue WHERE track_id = ? AND status != 'downloading'",
+            )
+            .bind(tid)
+            .execute(&state.db),
         )
         .await;
 
@@ -3187,6 +3363,12 @@ pub async fn perform_force_redownload_tracks(
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
+
+    // Sin filas propias (todo reutilizado o saltado) el job no tiene nada que
+    // lo cierre: se resuelve ya, con los contadores reales (#828).
+    crate::download::jobs::refresh_job_status(&state.db, job_id, Some(true))
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(job_id)
 }

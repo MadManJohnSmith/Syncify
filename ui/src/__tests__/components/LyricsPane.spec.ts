@@ -151,4 +151,101 @@ describe('LyricsPane (#793)', () => {
       expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(true)
     })
   })
+  // #823: entre ticks de posición el relleno avanza por frame sin re-renderizar.
+  describe('interpolación por frame (#823)', () => {
+    let now = 0
+    let queue: Array<() => void> = []
+
+    beforeEach(() => {
+      now = 1000
+      queue = []
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+      vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+        queue.push(cb)
+        return queue.length
+      })
+      vi.stubGlobal('cancelAnimationFrame', () => {
+        queue = []
+      })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    function runFrame(atMs: number) {
+      now = atMs
+      const pending = queue
+      queue = []
+      pending.forEach(cb => cb())
+    }
+
+    it('el relleno avanza entre ticks escribiendo --word-fill en el DOM, sin re-render', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.0, playing: true },
+      })
+      const word = wrapper.get('[data-testid="lyric-word-0-0"]').element as HTMLElement
+      expect(word.style.getPropertyValue('--word-fill')).toBe('0%')
+      const renderedVnodeStyle = word.getAttribute('style')
+
+      runFrame(1100) // +0.1 s: 1.0→1.4 = 25 %
+      expect(word.style.getPropertyValue('--word-fill')).toBe('25%')
+      runFrame(1200)
+      expect(word.style.getPropertyValue('--word-fill')).toBe('50%')
+      expect(renderedVnodeStyle).not.toBe(word.getAttribute('style'))
+      // Sigue siendo el mismo nodo: no se volvió a montar la línea.
+      expect(wrapper.get('[data-testid="lyric-word-0-0"]').element).toBe(word)
+    })
+
+    it('al cruzar a la palabra siguiente entre ticks cambian los estados', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.3, playing: true },
+      })
+      runFrame(1200) // 1.5: «Hel» (1.0→1.4) cantada, «lo » activa
+      await nextTick()
+      expect(wrapper.get('[data-testid="lyric-word-0-0"]').classes()).toContain('karaoke-word--sung')
+      expect(wrapper.get('[data-testid="lyric-word-0-1"]').classes()).toContain('karaoke-word--active')
+    })
+
+    it('un tick nuevo re-ancla: seek hacia atrás retrocede el relleno', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.3, playing: true },
+      })
+      runFrame(1100) // 1.4 → palabra 1 activa
+      await nextTick()
+      await wrapper.setProps({ positionSec: 1.1 }) // seek hacia atrás
+      const word = wrapper.get('[data-testid="lyric-word-0-0"]')
+      expect(word.classes()).toContain('karaoke-word--active')
+      expect(word.attributes('style')).toContain('--word-fill: 25%')
+    })
+
+    it('en pausa no hay bucle de frames y la posición queda anclada al tick', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.2, playing: false },
+      })
+      expect(queue).toHaveLength(0)
+      runFrame(5000)
+      expect(wrapper.get('[data-testid="lyric-word-0-0"]').attributes('style')).toContain('--word-fill: 50%')
+
+      await wrapper.setProps({ playing: true })
+      expect(queue).toHaveLength(1)
+      await wrapper.setProps({ playing: false })
+      expect(queue).toHaveLength(0)
+    })
+
+    it('con movimiento reducido no se programa ningún frame', () => {
+      mockReducedMotion(true)
+      mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2, playing: true } })
+      expect(queue).toHaveLength(0)
+    })
+
+    it('al desmontar se cancela el bucle', () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.2, playing: true },
+      })
+      expect(queue).toHaveLength(1)
+      wrapper.unmount()
+      expect(queue).toHaveLength(0)
+    })
+  })
 })

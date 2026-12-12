@@ -208,13 +208,52 @@ export function wordFill(
     positionSec: number,
     nextLineStartSec: number | null,
     reducedMotion = false,
+    decimals = 0,
 ): number {
     const word = words[wordIndex];
     if (!word) return 0;
     const end = word.endSec ?? resolveWordEndSec(words as LyricWord[], wordIndex, nextLineStartSec);
-    const percent = wordFillPercent(word.startSec, end, positionSec);
+    const percent = wordFillPercent(word.startSec, end, positionSec, decimals);
     if (!reducedMotion) return percent;
     return positionSec >= word.startSec ? 100 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Interpolación de la posición entre ticks (#823)
+// ---------------------------------------------------------------------------
+
+/**
+ * Tope de lo que se extrapola desde el último tick. El motor emite la posición
+ * unas pocas veces por segundo; si los ticks se paran (buffering, motor
+ * ocupado) el relleno no puede seguir corriendo con una posición inventada.
+ */
+export const MAX_EXTRAPOLATION_SEC = 0.75;
+
+/** Último tick real de posición y el instante local (ms) en que llegó. */
+export interface PositionAnchor {
+    positionSec: number;
+    atMs: number;
+}
+
+/**
+ * Posición estimada en `nowMs` a partir del último tick. En pausa (o con un
+ * reloj que retrocede) es el propio tick: nunca se avanza sin reproducir. Un
+ * seek no se trata aquí: al llegar el tick nuevo se re-ancla y la estimación
+ * parte de ahí, también hacia atrás. Con `durationSec > 0` no pasa del final.
+ */
+export function interpolatePosition(
+    anchor: PositionAnchor,
+    nowMs: number,
+    playing: boolean,
+    playbackRate = 1,
+    durationSec = 0,
+): number {
+    const { positionSec, atMs } = anchor;
+    if (!playing || !Number.isFinite(nowMs) || nowMs <= atMs) return positionSec;
+    const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+    const elapsedSec = Math.min(((nowMs - atMs) / 1000) * rate, MAX_EXTRAPOLATION_SEC);
+    const estimated = positionSec + elapsedSec;
+    return durationSec > 0 ? Math.min(estimated, Math.max(positionSec, durationSec)) : estimated;
 }
 
 // ---------------------------------------------------------------------------

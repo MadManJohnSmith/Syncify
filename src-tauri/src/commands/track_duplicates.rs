@@ -33,7 +33,7 @@ use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::commands::library_query::{DOWNLOAD_QUALITY_SQL, DOWNLOAD_STATUS_SQL};
-use crate::services::identity_duplicates::{find_merge_groups, MergeGroup};
+use crate::services::identity_duplicates::{find_merge_groups, find_same_song_groups, MergeGroup};
 use crate::services::track_duplicates::{self, DuplicateCluster, TrackMerge, TrackMergeError};
 use crate::services::track_identity::normalize_isrc;
 
@@ -161,6 +161,9 @@ pub struct DuplicateClusterView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeProposalView {
+    /// `identity` (#779: una fila sin ISRC) o `same_song` (#814: la misma
+    /// canción con ISRC distinto en otro lanzamiento; pide revisión).
+    pub rule: String,
     pub keep: DuplicateTrack,
     pub merge: Vec<DuplicateTrack>,
 }
@@ -398,26 +401,35 @@ pub async fn get_merge_proposals(db: &SqlitePool) -> Result<Vec<MergeProposalVie
         .acquire()
         .await
         .map_err(|e| format!("duplicate proposal connection failed: {e}"))?;
-    let groups = find_merge_groups(&mut conn)
+    let identity = find_merge_groups(&mut conn)
+        .await
+        .map_err(|e| format!("duplicate proposal lookup failed: {e}"))?;
+    let same_song = find_same_song_groups(&mut conn)
         .await
         .map_err(|e| format!("duplicate proposal lookup failed: {e}"))?;
     drop(conn);
+    let groups: Vec<(&'static str, MergeGroup)> = identity
+        .into_iter()
+        .map(|group| ("identity", group))
+        .chain(same_song.into_iter().map(|group| ("same_song", group)))
+        .collect();
     let ids: Vec<i64> = groups
         .iter()
-        .flat_map(|group| {
+        .flat_map(|(_, group)| {
             std::iter::once(group.keep_track_id).chain(group.merge_track_ids.iter().copied())
         })
         .collect();
-    let mut tracks = load_some(db, &ids).await?;
+    let tracks = load_some(db, &ids).await?;
     Ok(groups
         .into_iter()
-        .filter_map(|group| {
+        .filter_map(|(rule, group)| {
             Some(MergeProposalView {
-                keep: tracks.remove(&group.keep_track_id)?,
+                rule: rule.to_string(),
+                keep: tracks.get(&group.keep_track_id)?.clone(),
                 merge: group
                     .merge_track_ids
                     .iter()
-                    .filter_map(|id| tracks.remove(id))
+                    .filter_map(|id| tracks.get(id).cloned())
                     .collect(),
             })
         })

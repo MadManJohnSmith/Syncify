@@ -67,6 +67,8 @@ export interface DuplicateCluster {
 
 /** Filas de una misma grabación (#779): la que queda y las que se pliegan. */
 export interface MergeProposal {
+    /** `identity` (#779) o `same_song` (#814: otro ISRC, pide revisión). */
+    rule: 'identity' | 'same_song';
     keep: DuplicateTrack;
     merge: DuplicateTrack[];
 }

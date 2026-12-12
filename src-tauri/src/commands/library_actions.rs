@@ -768,7 +768,14 @@ async fn classify_block(
         return classify_metadata_edit(conn, fields, ids).await;
     }
 
-    let sql = classification_sql(action, ids);
+    // #828: «ya descargada» solo si el fichero existe; una fila de `downloads`
+    // cuyo fichero se borró fuera de la app no excluye la pista.
+    let present_downloads = if matches!(action, LibraryBatchAction::QueueDownload { .. }) {
+        tracks_with_present_download_file(&mut *conn, ids).await?
+    } else {
+        Vec::new()
+    };
+    let sql = classification_sql(action, ids, &present_downloads);
     let mut query = sqlx::query_as::<_, (i64, Option<String>)>(&sql);
     if let Some(playlist_id) = action.playlist_id() {
         query = query.bind(playlist_id);
@@ -799,14 +806,48 @@ async fn classify_block(
     })
 }
 
+/// Pistas del bloque con al menos una fila de `downloads` cuyo fichero existe
+/// en disco (#828). Un fichero no verificable (sin permiso, montaje caído) no
+/// cuenta como presente: no debe bloquear una descarga pedida a mano.
+async fn tracks_with_present_download_file(
+    conn: &mut SqliteConnection,
+    ids: &[i64],
+) -> Result<Vec<i64>, String> {
+    let sql = format!(
+        "SELECT track_id, file_path FROM downloads \
+         WHERE track_id IN ({}) AND file_path IS NOT NULL AND TRIM(file_path) != ''",
+        inline_ids(ids)
+    );
+    let rows: Vec<(i64, String)> = sqlx::query_as(&sql)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("ficheros descargados del bloque: {e}"))?;
+    let mut present = Vec::new();
+    for (track_id, file_path) in rows {
+        if present.contains(&track_id) {
+            continue;
+        }
+        if matches!(tokio::fs::metadata(&file_path).await, Ok(m) if m.is_file()) {
+            present.push(track_id);
+        }
+    }
+    Ok(present)
+}
+
 /// SQL de clasificación. Las listas de ids son `i64` interpolados (no
 /// portadores de SQL); la playlist, cuando aplica, va como bind.
-fn classification_sql(action: &LibraryBatchAction, ids: &[i64]) -> String {
+/// `present_downloads` son las pistas cuyo fichero descargado existe (#828).
+fn classification_sql(
+    action: &LibraryBatchAction,
+    ids: &[i64],
+    present_downloads: &[i64],
+) -> String {
+    let present = inline_ids(present_downloads);
     let ids = inline_ids(ids);
     match action {
         LibraryBatchAction::QueueDownload { .. } => format!(
             "SELECT t.id, CASE \
-               WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL) THEN 'already_downloaded' \
+               WHEN t.id IN ({present}) THEN 'already_downloaded' \
                WHEN EXISTS (SELECT 1 FROM download_queue dq WHERE dq.track_id = t.id AND dq.status IN ('queued', 'downloading')) THEN 'already_queued' \
                WHEN NOT EXISTS ( \
                    SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \

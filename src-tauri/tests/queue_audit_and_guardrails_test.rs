@@ -518,3 +518,85 @@ async fn get_queue_without_order_by_id_keeps_queue_order() {
         vec![ids[1], ids[0]]
     );
 }
+
+/// #828: borrar los ficheros fuera de la app deja filas `downloads` y filas
+/// `complete` de la cola huérfanas. Ninguna debe hacer pasar la pista por
+/// «ya descargada» ni por «ya en cola»: hay que volver a encolarla.
+#[tokio::test]
+async fn deleted_file_with_complete_queue_row_is_enqueued_again() {
+    use syncify_tauri_lib::commands::queue::perform_add_to_queue;
+    use syncify_tauri_lib::commands::{check_queue_guardrail_for_quality, QueueGuardrailMatch};
+
+    let db = create_test_db().await;
+    let music_dir = tempfile::tempdir().unwrap();
+    let track: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Gone', 200000) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let file = music_dir.path().join("Gone.flac");
+    std::fs::write(&file, b"fLaC").unwrap();
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, source_service_id, file_format) VALUES (?, ?, 2, 'FLAC')",
+    )
+    .bind(track)
+    .bind(file.to_str().unwrap())
+    .execute(&db)
+    .await
+    .unwrap();
+    let finished_row: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, priority, position) VALUES (?, 'complete', 50, 1) RETURNING id",
+    )
+    .bind(track)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    let present = check_queue_guardrail_for_quality(&db, track, None, None, None, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        present,
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+
+    std::fs::remove_file(&file).unwrap();
+    let gone = check_queue_guardrail_for_quality(&db, track, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        gone, None,
+        "a finished queue row without its file must not block, got {gone:?}"
+    );
+
+    let new_row = perform_add_to_queue(
+        &db,
+        track,
+        Some(50),
+        None,
+        None,
+        Some(2),
+        Some("qobuz".to_string()),
+        None,
+        Some("qobuz_gone_1".to_string()),
+        None,
+        Some("Gone".to_string()),
+        Some("Artist".to_string()),
+        None,
+        None,
+        Some(false),
+        Some(true),
+        None,
+        None,
+    )
+    .await
+    .expect("the track must be enqueued again");
+    assert_ne!(new_row, finished_row, "a new row, not the finished one");
+    let status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(new_row)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
+}

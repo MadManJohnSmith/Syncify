@@ -58,6 +58,7 @@
           </button>
 
           <button
+            v-if="hasBooklet"
             @click="activeTab = 'booklet'"
             data-testid="tab-booklet"
             :class="[
@@ -68,7 +69,6 @@
             <span class="material-symbols-outlined text-sm">menu_book</span>
             <span>Booklet</span>
             <span
-              v-if="hasBooklet"
               class="w-1.5 h-1.5 rounded-full bg-accent"
               title="Booklet available"
             ></span>
@@ -423,6 +423,8 @@
               v-if="lyricsDocument.quality !== 'none'"
               :lyrics-document="lyricsDocument"
               :position-sec="positionSec"
+              :playing="isPlaying"
+              :playback-rate="playbackRate"
               @seek="seek"
             />
 
@@ -829,6 +831,7 @@ const current = player.current ?? ref(null)
 const isPlaying = player.isPlaying ?? ref(false)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
+const playbackRate = player.playbackRate ?? ref(1)
 const shuffle = player.shuffle ?? ref(false)
 const repeat = player.repeat ?? ref('off')
 const volume = player.volume ?? ref(1)
@@ -1327,6 +1330,13 @@ watch(isFullscreenOpen, (isOpen) => {
 watch(activeTab, (tab) => {
   if (tab === 'queue') resetQueueWindow()
 }, { flush: 'post' })
+
+// #822: la pestaña Booklet solo existe mientras la pista tiene booklet. Si
+// estaba abierta y la pista nueva no lo tiene, el panel se queda sin pestaña
+// que lo sostenga: volver a Lyrics.
+watch(hasBooklet, (available) => {
+  if (!available && activeTab.value === 'booklet') activeTab.value = 'lyrics'
+})
 
 onMounted(() => {
   if (typeof window !== 'undefined') {

@@ -190,14 +190,28 @@ pub fn same_recording_by_metadata(
     expected: &IdentityCandidate,
     candidate: &IdentityCandidate,
 ) -> bool {
+    same_recording_within(expected, candidate, METADATA_MATCH_DURATION_TOLERANCE_MS)
+}
+
+/// Duration tolerance of the «same song across releases» key (#814): tighter
+/// than the 5 s gate because both rows already carry an ISRC and differ only by
+/// release (album, single, deluxe, compilation, remaster).
+pub const SAME_SONG_DURATION_TOLERANCE_MS: i64 = 2_000;
+
+/// [`same_recording_by_metadata`] with the duration tolerance chosen by the
+/// caller. Same strictness on title and artist.
+pub fn same_recording_within(
+    expected: &IdentityCandidate,
+    candidate: &IdentityCandidate,
+    tolerance_ms: i64,
+) -> bool {
     let title = comparable_title(&expected.title);
     !title.is_empty()
         && title == comparable_title(&candidate.title)
         && artist_matches(&expected.artist, &candidate.artist)
         && expected.duration_ms > 0
         && candidate.duration_ms > 0
-        && (expected.duration_ms - candidate.duration_ms).abs()
-            <= METADATA_MATCH_DURATION_TOLERANCE_MS
+        && (expected.duration_ms - candidate.duration_ms).abs() <= tolerance_ms
 }
 
 /// ¿Nombran el mismo release? Ignora mayúsculas, puntuación y calificadores

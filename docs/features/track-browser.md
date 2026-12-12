@@ -137,6 +137,38 @@ faltaban. La fila plegada se conserva para deshacer, pero no se lista, no se
 descarga y el sync no vuelve a enlazar con ella; su álbum sigue listando y
 descargando la pista (`track_album_links`).
 
+**La misma canción en otro lanzamiento** (#814). Dos filas con ISRC distinto,
+mismo título comparable y artista, duración a ±2 s y que no sean dos posiciones
+del mismo álbum (`find_same_song_groups`). El sencillo y el álbum, el deluxe, la
+recopilación, el máster nuevo. «Live», «Remix» y «Acoustic» siguen en el título
+comparable y separan; una versión explícita y una limpia tampoco se juntan. Un
+ISRC distinto puede ser otra mezcla, así que la vista marca estas propuestas
+(`rule: same_song`) para revisarlas y entran por el mismo
+`apply_track_merge_proposals`. La fila plegada conserva su ISRC (para deshacer);
+el sync que traiga ese código enlaza con la fila que quedó, no con la plegada.
+
+**Álbumes y artistas repetidos** (#815, #816). La sección «Albums and artists» de
+la misma vista pide `preview_library_dedup` (no escribe) y aplica con
+`apply_library_dedup` (una transacción; vuelve a detectar y rechaza lo que ya no
+es lo que se mostró). Álbumes: mismo UPC (sin ceros a la izquierda), o título
+comparable (sin Deluxe, Remastered, [Explicit], - EP ni año), artista principal
+y mismo número de pistas; un UPC o un id de proveedor distinto, una compilación o
+un título «Live» nunca se proponen. Artistas: nombres que solo difieren en
+mayúsculas, puntos o espacios **con evidencia** (id externo compartido, una pista
+con los dos, una grabación o un álbum del mismo título); un id externo
+contradictorio lo impide, así «Air» y «A.I.R.» no se fusionan sin evidencia. La
+fusión pasa pistas, créditos, pertenencias de cuenta, favorito e ids de
+proveedor a la fila que queda y no borra ninguna pista ni descarga. No hay
+deshacer para álbumes y artistas.
+
+**Álbumes vacíos y ISRC** (0151, #817). Los álbumes sin pista propia ni enlazada
+quedan marcados `is_stub` y no cuentan en los totales del dashboard (los
+favoritos sí); `purge_orphan_empty_albums` ya no borra favoritos ni álbumes que
+solo conservan pistas por `track_album_links`. El ISRC se guarda en mayúsculas y
+sin guiones por disparador, sea cual sea la ruta de importación, y un disparador
+descarta el segundo crédito del mismo artista (variante de puntos o mayúsculas)
+en una pista.
+
 **Clústeres de clave fuerte.** ISRC canónico o huella acústica (vista
 `track_duplicate_clusters` de 0131), con motivos, claves, pistas, diff campo a
 campo, fuentes, cuentas, descarga y calidad. La fusión es manual: se elige
