@@ -210,6 +210,13 @@ pub async fn poll_job(
                 }
             });
         }
+        // #874: la descarga de una playlist deja su .m3u8 en la biblioteca.
+        let db = db.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = crate::commands::write_playlist_m3u8_for_job(&db, job_id).await {
+                tracing::warn!(job_id, %error, "[job_events] could not write playlist m3u8");
+            }
+        });
     }
     Ok(Some(event.terminal))
 }
