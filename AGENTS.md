@@ -21,9 +21,14 @@ Desde la raíz. El target de Rust va **fuera del repo** y es **uno por
 checkout**: `/tmp` es un tmpfs de 12 GB en esta máquina y un target compartido
 entre worktrees inventa errores de tipos de otro árbol
 (`docs/agents/wiki/entorno.md`).
-Las puertas completas y los builds de producción pueden correr en la VM de
-compilación con `cloud-build run -- <comando>` (solo builds, sin agentes):
-`docs/agents/cloud-build.md`.
+**Por defecto, las puertas completas y los builds de producción corren en la VM
+de compilación** con `cloud-build run -- '<comando>'` (solo builds, sin agentes),
+con las recetas de `docs/agents/cloud-build.md`. Esto incluye `check`/`clippy`/
+`nextest`/doctests de abajo, la suite sin red, el build de la UI y el AppImage.
+En local solo van el `cargo check` incremental de un cambio pequeño, `cargo fmt`,
+`npm run dev` y el plan B si `cloud-build` falla dos veces seguidas. El reporte
+dice dónde corrió cada puerta. El bloque de abajo es la lista de puertas, no una
+orden de correrlas en local.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
