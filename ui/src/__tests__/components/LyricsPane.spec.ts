@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import LyricsPane from '@/components/player/LyricsPane.vue'
 import { buildLyricsDocument } from '@/utils/lyricsPresentation'
 import { AUTO_SCROLL_RESUME_MS } from '@/composables/useLyricsAutoScroll'
+import paneSource from '@/components/player/LyricsPane.vue?raw'
 
 const ELRC = '[00:01.00]<00:01.00>Hel<00:01.40>lo <00:02.00>world\n[00:08.00]Second line\n[00:20.00]Third line'
 
@@ -205,6 +206,60 @@ describe('LyricsPane (#793)', () => {
       await nextTick()
       expect(wrapper.get('[data-testid="lyric-word-0-0"]').classes()).toContain('karaoke-word--sung')
       expect(wrapper.get('[data-testid="lyric-word-0-1"]').classes()).toContain('karaoke-word--active')
+    })
+
+    // #850: parpadeo al gris al cambiar la palabra activa.
+    it('en la frontera entre palabras la saliente queda cantada al 100 % en el mismo fotograma en que la entrante pasa a activa', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.3, playing: true },
+      })
+      const out = () => wrapper.get('[data-testid="lyric-word-0-0"]')
+      const inc = () => wrapper.get('[data-testid="lyric-word-0-1"]')
+
+      runFrame(1099) // 1.399: «Hel» aún activa, casi llena
+      await nextTick()
+      expect(out().classes()).toContain('karaoke-word--active')
+      expect(inc().classes()).toContain('karaoke-word--pending')
+
+      runFrame(1100) // 1.400: la frontera
+      await nextTick()
+      // Mismo fotograma: saliente cantada (sin gradiente ni relleno parcial), entrante activa a 0 %.
+      expect(out().classes()).toContain('karaoke-word--sung')
+      expect(out().classes()).not.toContain('karaoke-word--active')
+      expect(out().attributes('style') ?? '').not.toContain('--word-fill')
+      expect(inc().classes()).toContain('karaoke-word--active')
+      expect(inc().attributes('style')).toContain('--word-fill: 0%')
+    })
+
+    it('recorriendo la frontera fotograma a fotograma ninguna palabra cantada vuelve a un estado no cantado', async () => {
+      const wrapper = mount(LyricsPane, {
+        props: { lyricsDocument: docOf(ELRC), positionSec: 1.38, playing: true },
+      })
+      let sungBefore = false
+      for (let ms = 1000; ms <= 1120; ms += 5) { // 1.38 → ~1.50 s en pasos de 5 ms
+        runFrame(ms)
+        await nextTick()
+        const first = wrapper.get('[data-testid="lyric-word-0-0"]')
+        const second = wrapper.get('[data-testid="lyric-word-0-1"]')
+        if (sungBefore) expect(first.classes()).toContain('karaoke-word--sung')
+        sungBefore = first.classes().includes('karaoke-word--sung')
+        // Una palabra posterior nunca está activa mientras la anterior sigue sin cantar.
+        if (second.classes().includes('karaoke-word--active')) {
+          expect(first.classes()).toContain('karaoke-word--sung')
+        }
+        // Lo activo siempre lleva su relleno: nunca un fotograma sin variable.
+        const active = wrapper.findAll('.karaoke-word--active')
+        expect(active).toHaveLength(1)
+        expect(active[0].attributes('style')).toMatch(/--word-fill: \d/)
+      }
+      expect(sungBefore).toBe(true)
+    })
+
+    it('los estilos de palabra no animan el color: el cambio activa→cantada es instantáneo', () => {
+      const rule = /\.karaoke-word\s*\{([^}]*)\}/.exec(paneSource)
+      expect(rule).not.toBeNull()
+      const body = rule![1].replace(/\/\*[\s\S]*?\*\//g, '')
+      expect(body).not.toMatch(/transition\s*:\s*(?!none)[^\s;]/)
     })
 
     it('un tick nuevo re-ancla: seek hacia atrás retrocede el relleno', async () => {
