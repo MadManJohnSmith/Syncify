@@ -21,6 +21,9 @@ Desde la raíz. El target de Rust va **fuera del repo** y es **uno por
 checkout**: `/tmp` es un tmpfs de 12 GB en esta máquina y un target compartido
 entre worktrees inventa errores de tipos de otro árbol
 (`docs/agents/wiki/entorno.md`).
+Las puertas completas y los builds de producción pueden correr en la VM de
+compilación con `cloud-build run -- <comando>` (solo builds, sin agentes):
+`docs/agents/cloud-build.md`.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
