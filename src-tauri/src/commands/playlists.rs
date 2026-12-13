@@ -1281,7 +1281,7 @@ pub fn validate_safe_m3u_write_path_with_bases(
 
     if !parent.exists() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear el directorio {}: {}", parent.display(), e))?;
+            .map_err(|e| format!("Could not create the directory {}: {}", parent.display(), e))?;
     }
 
     // 8. Canonicalize parent directory and verify containment
@@ -1356,7 +1356,7 @@ pub fn write_m3u_to_disk(path: &str, contents: &str) -> Result<u64, String> {
     let safe_target = validate_safe_m3u_write_path(target)?;
 
     std::fs::write(&safe_target, contents)
-        .map_err(|e| format!("No se pudo escribir {}: {}", safe_target.display(), e))?;
+        .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
     Ok(contents.len() as u64)
 }
 
@@ -1598,27 +1598,23 @@ pub async fn write_playlist_m3u8_to_library(
         let tmp = dir.join(format!(".{}.m3u8.tmp", stem));
         match std::fs::symlink_metadata(&tmp) {
             Ok(_) => std::fs::remove_file(&tmp)
-                .map_err(|e| format!("No se pudo borrar {}: {}", tmp.display(), e))?,
+                .map_err(|e| format!("Could not remove {}: {}", tmp.display(), e))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("No se pudo comprobar {}: {}", tmp.display(), e)),
+            Err(e) => return Err(format!("Could not inspect {}: {}", tmp.display(), e)),
         }
         let mut tmp_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .map_err(|e| format!("No se pudo crear {}: {}", tmp.display(), e))?;
+            .map_err(|e| format!("Could not create {}: {}", tmp.display(), e))?;
         use std::io::Write;
         tmp_file
             .write_all(content.as_bytes())
-            .map_err(|e| format!("No se pudo escribir {}: {}", tmp.display(), e))?;
+            .map_err(|e| format!("Could not write {}: {}", tmp.display(), e))?;
         drop(tmp_file);
         if let Err(e) = std::fs::rename(&tmp, &safe_target) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!(
-                "No se pudo escribir {}: {}",
-                safe_target.display(),
-                e
-            ));
+            return Err(format!("Could not write {}: {}", safe_target.display(), e));
         }
         Ok(Some(safe_target))
     })
