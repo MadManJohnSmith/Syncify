@@ -529,7 +529,7 @@ mod tests {
         dfla.extend_from_slice(&0u32.to_be_bytes()); // version/flags
         dfla.push(0x01); // PADDING, not the last block
         dfla.extend_from_slice(&(padding_len as u32).to_be_bytes()[1..]);
-        dfla.extend(std::iter::repeat(0x80u8).take(padding_len));
+        dfla.extend(std::iter::repeat_n(0x80u8, padding_len));
         dfla.push(0x80); // last block + STREAMINFO
         dfla.extend_from_slice(&[0x00, 0x00, 34]);
         dfla.extend_from_slice(&si);
