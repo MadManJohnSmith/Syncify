@@ -7604,6 +7604,29 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                             .image
                             .as_ref()
                             .and_then(|img| img.large.clone().or_else(|| img.small.clone()));
+                        // #887: con el detalle completo, completa en `favorites` lo que
+                        // la página no traía (UPC, portada, título).
+                        if was_expansion_request {
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::favorite_collections::record_favorite_album(
+                                    db,
+                                    account_id,
+                                    qobuz_service_id,
+                                    crate::services::favorite_collections::FavoriteAlbum {
+                                        provider_album_id: &alb_id,
+                                        title: full_album.title.as_deref().unwrap_or_default(),
+                                        artist_name: full_album
+                                            .artist
+                                            .as_ref()
+                                            .and_then(|a| a.name.as_deref()),
+                                        upc: full_album.upc.as_deref(),
+                                        image_url: album_cover.as_deref(),
+                                    },
+                                ),
+                            )
+                            .await;
+                        }
                         let (release_date_val, release_year_val) = match full_album.released_at {
                             Some(ts) => {
                                 let date_str = chrono::DateTime::from_timestamp(ts, 0)
