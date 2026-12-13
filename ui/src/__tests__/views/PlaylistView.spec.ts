@@ -93,11 +93,43 @@ describe('PlaylistView', () => {
                 qualityPreference: 'hires',
                 allowFallback: true,
                 jobKind: 'playlist',
+                // #874: the job remembers its playlist so closing it writes the .m3u8.
+                playlistId: expect.any(Number),
             },
         });
 
         // Banner shows the engine summary as-is
         expect(wrapper.text()).toContain('Download queue: 2 queued');
+        expect(invokeCalls.find(c => c.cmd === 'write_playlist_m3u8')).toBeUndefined();
+    });
+
+    it('Modo B writes the library .m3u8 when every track is already downloaded', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                return makePage([
+                    { id: 301, title: 'T1', duration_ms: 1000, download_status: 'downloaded', file_path: '/a.flac' },
+                    { id: 302, title: 'T2', duration_ms: 2000, download_status: 'downloaded', file_path: '/b.flac' }
+                ]);
+            }
+            if (cmd === 'write_playlist_m3u8') return '/library/Playlists/Chill Vibes.m3u8';
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await openPlaylistAndDownloadDialog(wrapper);
+
+        const modeB = bodyButtons().find(b => b.textContent?.includes('missing tracks'));
+        expect(modeB).toBeDefined();
+        modeB!.click();
+        await flushPromises();
+
+        const writeCalls = invokeCalls.filter(c => c.cmd === 'write_playlist_m3u8');
+        expect(writeCalls).toHaveLength(1);
+        expect(writeCalls[0].args).toEqual({ playlistId: 1 });
+        expect(invokeCalls.find(c => c.cmd === 'enqueue_downloads')).toBeUndefined();
     });
 
     it('Modo A exports the complete M3U even when only the first page is loaded', async () => {

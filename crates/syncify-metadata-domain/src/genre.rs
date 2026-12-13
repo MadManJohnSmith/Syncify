@@ -299,6 +299,135 @@ const CANONICAL_GENRE_VARIANTS: &[(&[&str], &str)] = &[
     (&["2 Tone", "Two Tone"], "2 Tone"),
 ];
 
+/// #875: nombres de género que Qobuz devuelve en el idioma de la cuenta, con su
+/// forma canónica en inglés. Cada fila es `(canónico, variantes localizadas)`; el
+/// canónico se incluye a sí mismo para que la función sea idempotente y fije la
+/// capitalización.
+///
+/// La coincidencia es EXACTA sobre [`localized_genre_key`] (minúsculas, `&`/`-`/`_`
+/// plegados a espacio, **con** diacríticos): así «Electrónica» (es) pasa a
+/// «Electronic» pero «Electronica» (el género inglés de AllMusic) queda como está.
+/// Nunca se coincide por subcadena. Un nombre sin fila pasa intacto: no se inventa.
+const LOCALIZED_GENRE_TO_ENGLISH: &[(&str, &[&str])] = &[
+    (
+        "Alternative & Indie",
+        &[
+            "Alternative & Indie",
+            "Alternativa & Indie",
+            "Alternativa e Indie",
+            "Alternativa y Indie",
+            "Alternatif & Indé",
+            "Alternatif & Indie",
+        ],
+    ),
+    (
+        "Electronic",
+        &[
+            "Electronic",
+            "Electrónica",
+            "Électronique",
+            "Elektronisch",
+            "Elektronik",
+            "Elettronica",
+            "Eletrônica",
+            "Elektronische Musik",
+            "Música electrónica",
+        ],
+    ),
+    (
+        "Soundtrack",
+        &[
+            "Soundtrack",
+            "Soundtracks",
+            "Bandas sonoras de cine",
+            "Bandas sonoras",
+            "Banda sonora",
+            "Bandes originales de films",
+            "Bandes originales",
+            "Musiques de films",
+            "Filmmusik",
+            "Colonne sonore",
+            "Trilhas sonoras",
+            "Filmmuziek",
+        ],
+    ),
+    (
+        "Classical",
+        &[
+            "Classical",
+            "Clásica",
+            "Música clásica",
+            "Classique",
+            "Klassik",
+            "Classica",
+            "Clássica",
+            "Klassiek",
+        ],
+    ),
+    (
+        "World",
+        &[
+            "World",
+            "Música del mundo",
+            "Musiques du monde",
+            "Weltmusik",
+            "Musica del mondo",
+            "Música do mundo",
+            "Wereldmuziek",
+        ],
+    ),
+    (
+        "Alternative Rock",
+        &[
+            "Alternative Rock",
+            "Rock alternativo",
+            "Rock alternatif",
+            "Alternative-Rock",
+        ],
+    ),
+    ("Opera", &["Opera", "Ópera", "Opéra", "Oper"]),
+    (
+        "Children's",
+        &[
+            "Children's",
+            "Infantil",
+            "Música infantil",
+            "Enfants",
+            "Kinder",
+            "Bambini",
+            "Infantis",
+            "Kinderen",
+        ],
+    ),
+];
+
+/// Clave de coincidencia de [`LOCALIZED_GENRE_TO_ENGLISH`]: minúsculas, `&`/`-`/`_`
+/// plegados a espacio y espacios colapsados. Conserva los diacríticos a propósito.
+fn localized_genre_key(term: &str) -> String {
+    term.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if matches!(c, '&' | '-' | '_') { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Forma canónica en inglés de un género localizado (#875), o `None` si el
+/// nombre no está en la tabla. Idempotente: el nombre canónico se devuelve a sí
+/// mismo.
+pub fn localized_genre_to_english(term: &str) -> Option<&'static str> {
+    let key = localized_genre_key(term);
+    if key.is_empty() {
+        return None;
+    }
+    LOCALIZED_GENRE_TO_ENGLISH
+        .iter()
+        .find(|(_, variants)| variants.iter().any(|v| localized_genre_key(v) == key))
+        .map(|(canonical, _)| *canonical)
+}
+
 /// Normalized exact-match key for a genre variant: lowercase, diacritic-free,
 /// '&'-/'-'/_'-folded to spaces, standalone 'and' dropped, whitespace collapsed.
 /// Used ONLY for table lookup — output values always come from CANONICAL_GENRE_VARIANTS.
@@ -342,6 +471,10 @@ pub fn canonicalize_genre(term: &str) -> String {
                 return (*canonical).to_string();
             }
         }
+    }
+    // #875: nombres localizados por la cuenta (Qobuz) -> inglés.
+    if let Some(english) = localized_genre_to_english(trimmed) {
+        return english.to_string();
     }
     trimmed.to_string()
 }
@@ -699,6 +832,73 @@ mod tests {
         ] {
             assert_eq!(fuse_genres(&[input]), [expected], "{input:?}");
         }
+    }
+
+    /// #875: Qobuz devuelve el género en el idioma de la cuenta. La forma
+    /// canónica es el inglés, sea cual sea el país.
+    #[test]
+    fn localized_qobuz_genres_become_english() {
+        for (input, expected) in [
+            ("Alternativa & Indie", "Alternative & Indie"),
+            ("Alternatif & Indé", "Alternative & Indie"),
+            ("Electrónica", "Electronic"),
+            ("Électronique", "Electronic"),
+            ("Elektronisch", "Electronic"),
+            ("Bandas sonoras de cine", "Soundtrack"),
+            ("Bandes originales de films", "Soundtrack"),
+            ("Clásica", "Classical"),
+            ("Música del mundo", "World"),
+            ("Rock alternativo", "Alternative Rock"),
+            ("ELECTRÓNICA", "Electronic"),
+            ("  electrónica  ", "Electronic"),
+        ] {
+            assert_eq!(canonicalize_genre(input), expected, "{input:?}");
+            assert_eq!(fuse_genres(&[input]), [expected], "fusion de {input:?}");
+        }
+    }
+
+    /// Idempotente: aplicar la normalización a su propia salida no cambia nada,
+    /// y los géneros ya en inglés (de otras fuentes) quedan como están.
+    #[test]
+    fn localized_genre_normalisation_is_idempotent_and_leaves_english_alone() {
+        for (canonical, variants) in LOCALIZED_GENRE_TO_ENGLISH {
+            assert_eq!(canonicalize_genre(canonical), *canonical);
+            for variant in *variants {
+                let once = canonicalize_genre(variant);
+                assert_eq!(once, *canonical, "{variant:?}");
+                assert_eq!(canonicalize_genre(&once), once, "{variant:?}");
+            }
+        }
+        for english in [
+            "Alternative Rock",
+            "Electronic",
+            "Jazz",
+            "Video Game Soundtrack",
+        ] {
+            assert_eq!(canonicalize_genre(english), english);
+        }
+        // Sin acento es otro término (género inglés de AllMusic): no se toca.
+        assert_eq!(canonicalize_genre("Electronica"), "Electronica");
+        // Sin coincidencia exacta no se inventa nada.
+        assert_eq!(
+            canonicalize_genre("Electrónica experimental"),
+            "Electrónica experimental"
+        );
+        assert_eq!(localized_genre_to_english(""), None);
+        assert_eq!(localized_genre_to_english("Shoegaze"), None);
+    }
+
+    /// El mismo género en español (Qobuz) e inglés (otra fuente) es uno solo.
+    #[test]
+    fn the_same_genre_in_two_languages_fuses_to_one() {
+        assert_eq!(
+            fuse_genres(&["Electrónica", "Electronic", "Alternative Rock"]),
+            ["Electronic", "Alternative Rock"]
+        );
+        assert_eq!(
+            format_fused_genres(&["Bandas sonoras de cine; Clásica"]).as_deref(),
+            Some("Soundtrack; Classical")
+        );
     }
 
     /// STYLE, MOOD y TAGS solo se parten por ';': ahí la barra es parte de un

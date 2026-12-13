@@ -384,7 +384,12 @@ pub struct QobuzGenre {
 impl QobuzAlbum {
     /// Nombre de género plano para `OriginTrackMetadata.genre`.
     pub fn genre_name(&self) -> Option<String> {
-        self.genre.as_ref().and_then(|g| g.name.clone())
+        // #875: Qobuz devuelve el nombre en el idioma de la cuenta; se lleva a su
+        // forma canónica en inglés antes de que llegue a ningún tag.
+        self.genre
+            .as_ref()
+            .and_then(|g| g.name.as_deref())
+            .map(syncify_metadata_domain::canonicalize_genre)
     }
 }
 
@@ -506,6 +511,9 @@ pub struct QobuzArtistsResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct QobuzArtistsContainer {
     pub items: Vec<QobuzArtist>,
+    // `artist/search` can omit the total; the favorites reader never needed it
+    // to be optional, so the default only widens what parses.
+    #[serde(default)]
     #[allow(dead_code)]
     // Campo del contrato de datos: el adaptador lee el total del JSON crudo; se conserva el tipo completo.
     pub total: i32,
@@ -971,6 +979,28 @@ impl QobuzClient {
 
         self.api_request("favorite/getUserFavorites", params, true)
             .await
+    }
+
+    /// Search the Qobuz catalogue for albums (`album/search`). Used by the
+    /// migration engine to resolve an album the local mirror does not know.
+    pub async fn search_albums(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<QobuzAlbumsResponse, String> {
+        let params = vec![("query", query.to_string()), ("limit", limit.to_string())];
+        self.api_request("album/search", params, true).await
+    }
+
+    /// Search the Qobuz catalogue for artists (`artist/search`). Used by the
+    /// migration engine to resolve an artist the local mirror does not know.
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<QobuzArtistsResponse, String> {
+        let params = vec![("query", query.to_string()), ("limit", limit.to_string())];
+        self.api_request("artist/search", params, true).await
     }
 
     /// Add a track to Qobuz favorites (favorite/create?track_ids=...)

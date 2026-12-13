@@ -48,7 +48,7 @@ pub struct RefinedPlan {
 
 /// ¿Es compilación el álbum que la biblioteca da a la pista? Marcado como tal, o
 /// con «Various Artists» (o una variante) por artista de álbum.
-async fn library_album_is_compilation(db: &DbPool, track_id: i64) -> bool {
+pub(crate) async fn library_album_is_compilation(db: &DbPool, track_id: i64) -> bool {
     let flagged: Result<Option<i64>, _> = sqlx::query_scalar(
         "SELECT a.is_compilation FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
     )
@@ -210,4 +210,93 @@ pub async fn refine_plan_source(
             None
         }
     }
+}
+
+/// #872: tras una entrega verificada del lanzamiento original (#830), la pista
+/// de la biblioteca deja de colgar de la compilación y pasa al álbum original
+/// del artista, para que la app no la muestre bajo «Various Artists».
+///
+/// Solo actúa si el álbum actual de la pista es una compilación y la pista
+/// tiene un artista primario que no sea «Various Artists». El álbum original
+/// se reutiliza si el artista ya lo tiene en la biblioteca (misma cadena de
+/// título, sin mayúsculas) y, si no, se crea. `Ok(false)`: no había nada que
+/// cambiar. La compilación no se borra.
+pub async fn reassociate_to_original_album(
+    db: &DbPool,
+    track_id: i64,
+    original_album_title: &str,
+    track_number: Option<i32>,
+    disc_number: Option<i32>,
+) -> Result<bool, sqlx::Error> {
+    let title = original_album_title.trim();
+    if title.is_empty()
+        || syncify_core_domain::metadata::is_various_artists_variant(title)
+        || !library_album_is_compilation(db, track_id).await
+    {
+        return Ok(false);
+    }
+    let artists: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT ar.id, ar.name FROM track_artists ta \
+         JOIN artists ar ON ar.id = ta.artist_id \
+         WHERE ta.track_id = ? AND ta.role = 'primary' ORDER BY ar.id",
+    )
+    .bind(track_id)
+    .fetch_all(db)
+    .await?;
+    let Some((artist_id, _)) = artists
+        .into_iter()
+        .find(|(_, name)| !syncify_core_domain::metadata::is_various_artists_variant(name))
+    else {
+        return Ok(false);
+    };
+
+    let mut tx = db.begin().await?;
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT a.id FROM albums a JOIN album_artists aa ON aa.album_id = a.id \
+         WHERE aa.artist_id = ? AND a.is_compilation = 0 \
+           AND LOWER(TRIM(a.title)) = LOWER(TRIM(?)) ORDER BY a.id LIMIT 1",
+    )
+    .bind(artist_id)
+    .bind(title)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let album_id = match existing {
+        Some(id) => id,
+        None => {
+            let id: i64 = sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
+                .bind(title)
+                .fetch_one(&mut *tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)",
+            )
+            .bind(id)
+            .bind(artist_id)
+            .execute(&mut *tx)
+            .await?;
+            id
+        }
+    };
+    // #881: la posición de la compilación no describe la edición original.
+    // Solo se pisa cuando la entrega verificada la conoce (> 0).
+    let track_number = track_number.filter(|number| *number > 0);
+    let disc_number = disc_number.filter(|number| *number > 0);
+    sqlx::query(
+        "UPDATE tracks SET album_id = ?, \
+         track_number = COALESCE(?, track_number), \
+         disc_number = COALESCE(?, disc_number) WHERE id = ?",
+    )
+    .bind(album_id)
+    .bind(track_number)
+    .bind(disc_number)
+    .bind(track_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(
+        track_id,
+        album_id,
+        "[WF-RES-01] Track re-associated from the compilation to the original album"
+    );
+    Ok(true)
 }

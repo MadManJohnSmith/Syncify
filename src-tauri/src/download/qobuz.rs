@@ -92,6 +92,14 @@ pub struct QobuzGenre {
     pub name: String,
 }
 
+impl QobuzGenre {
+    /// #875: Qobuz localiza el nombre según la cuenta («Electrónica», «Bandas
+    /// sonoras de cine»); los tags y la BD llevan la forma canónica en inglés.
+    pub fn english_name(&self) -> String {
+        syncify_metadata_domain::canonicalize_genre(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QobuzPerformer {
     pub name: String,
@@ -1220,14 +1228,47 @@ impl QobuzDownloader {
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzTrack> {
+        self.search_by_metadata_strict_for_album(
+            track_name,
+            artist_name,
+            expected_duration_sec,
+            None,
+            user_auth_token,
+        )
+        .await
+    }
+
+    /// [`Self::search_by_metadata_strict`] sabiendo el álbum que el catálogo da a
+    /// la pista (#872): entre copias del mismo título, el álbum del catálogo va
+    /// antes que el lanzamiento del artista, este antes que un directo y la
+    /// compilación es el último recurso (`edition_gate::release_preference`).
+    /// `catalog_album` es `None` si el álbum del catálogo es una compilación.
+    pub async fn search_by_metadata_strict_for_album(
+        &self,
+        track_name: &str,
+        artist_name: &str,
+        expected_duration_sec: i32,
+        catalog_album: Option<&str>,
+        user_auth_token: Option<&str>,
+    ) -> Result<QobuzTrack> {
         let mut tracks = self
             .fetch_metadata_candidates(track_name, artist_name, user_auth_token)
             .await?;
 
+        // #881: `title_matches`/`clean_title` pliegan «(Live)» sobre el título
+        // base; la toma pedida se conserva aparte para no elegir el estudio
+        // cuando el catálogo pidió un directo (o al revés). El ruido de
+        // remaster no cuenta como otra toma.
+        let expected_take = crate::download::verification::recording_take_key(track_name);
         let filter_strict = |items: Vec<QobuzTrack>| -> Vec<QobuzTrack> {
             items
                 .into_iter()
                 .filter(|track| {
+                    if crate::download::verification::recording_take_key(&track.title)
+                        != expected_take
+                    {
+                        return false;
+                    }
                     if !title_matches(track_name, &track.title) {
                         return false;
                     }
@@ -1316,7 +1357,12 @@ impl QobuzDownloader {
             let first_norm = norm(&live_matches[0].title);
             let same_title = live_matches.iter().all(|m| norm(&m.title) == first_norm);
             if same_title {
-                let rank = |t: &QobuzTrack| -> (i32, i32, i32) {
+                let rank = |t: &QobuzTrack| -> (i32, i32, i32, i32) {
+                    let preference = crate::download::edition_gate::release_preference(
+                        catalog_album,
+                        t.album.as_ref().map(|a| a.title.as_str()),
+                        Self::release_kind(t),
+                    );
                     let own_album = t
                         .album
                         .as_ref()
@@ -1328,7 +1374,7 @@ impl QobuzDownloader {
                         .unwrap_or(false) as i32;
                     let bd = t.max_bit_depth.unwrap_or(16);
                     let dur_diff = -(t.duration - expected_duration_sec).abs();
-                    (own_album, bd, dur_diff)
+                    (-i32::from(preference), own_album, bd, dur_diff)
                 };
                 live_matches.sort_by_key(|a| std::cmp::Reverse(rank(a)));
                 return Ok(live_matches.remove(0));
@@ -2626,7 +2672,7 @@ impl QobuzDownloader {
                 .album
                 .as_ref()
                 .and_then(|a| a.genre.as_ref())
-                .map(|g| g.name.clone());
+                .map(|g| g.english_name());
             let mut resolved_release_type: Option<String> = None;
             let mut resolved_media: Option<String> = None;
             let mut resolved_barcode = barcode_val.clone();
@@ -3001,7 +3047,7 @@ impl QobuzDownloader {
                         .album
                         .as_ref()
                         .and_then(|a| a.genre.as_ref())
-                        .map(|g| g.name.clone()),
+                        .map(|g| g.english_name()),
                     bpm: track.bpm,
                     track_number: Some(track_num),
                     disc_number: Some(disc_num),
@@ -3066,7 +3112,7 @@ impl QobuzDownloader {
                     .album
                     .as_ref()
                     .and_then(|a| a.genre.as_ref())
-                    .map(|g| g.name.clone())
+                    .map(|g| g.english_name())
                 {
                     flac_meta.genre = Some(g.clone());
                     resolved_genre = Some(g.clone());
@@ -3093,7 +3139,12 @@ impl QobuzDownloader {
                     flac_meta.media_type = Some(media_t.to_string());
                     resolved_media = Some(media_t.to_string());
                 }
-                if let Some(lang) = enriched.language.value() {
+                // #875: el idioma de la letra manda; sin letra o sin evidencia
+                // queda el del enriquecimiento y, si no hay, no se escribe.
+                let lyrics_language = resolved_lyrics_res
+                    .as_ref()
+                    .and_then(|res| res.language_if_known());
+                if let Some(lang) = lyrics_language.as_deref().or(enriched.language.value()) {
                     flac_meta.language = Some(lang.to_string());
                 }
                 if let Some(comp) = enriched.compilation.value() {

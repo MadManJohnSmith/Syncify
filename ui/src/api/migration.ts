@@ -106,7 +106,8 @@ export async function previewMigration(
     playlistIds?: string[],
     options?: MigrationOptions,
     sourceAccountId?: number | null,
-    destinationAccountId?: number | null
+    destinationAccountId?: number | null,
+    collections?: string[]
 ): Promise<MigrationPreviewResult> {
     validateMigrationAccounts(sourceService, destinationService, sourceAccountId, destinationAccountId);
     return invoke('preview_migration', {
@@ -115,6 +116,7 @@ export async function previewMigration(
         playlistIds,
         sourceAccountId: sourceAccountId ?? null,
         destinationAccountId: destinationAccountId ?? null,
+        collections,
         options: options || {
             match_threshold: 0.80,
             skip_unmatched: true,

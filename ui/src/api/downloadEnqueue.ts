@@ -30,6 +30,8 @@ export interface TracksDownloadRequest {
     smartStudioOrigin?: boolean
     /** How the download job groups the rows. */
     jobKind?: 'single' | 'selection' | 'album' | 'artist' | 'playlist'
+    /** Playlist of origin: closing the job writes its .m3u8 into the library. */
+    playlistId?: number
 }
 
 export interface RedownloadRequest {

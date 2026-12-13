@@ -10,7 +10,9 @@
 
 use sqlx::sqlite::SqlitePool;
 use std::sync::{Arc, Mutex};
-use syncify_tauri_lib::download::source_refinement::{refine_plan_source, RefineTrack};
+use syncify_tauri_lib::download::source_refinement::{
+    reassociate_to_original_album, refine_plan_source, RefineTrack,
+};
 use syncify_tauri_lib::download::{
     resolve_download_plan, DownloadIntent, DownloadPlan, ResolutionExclusions,
 };
@@ -1040,4 +1042,390 @@ async fn a_remaster_is_not_redirected_to_an_earlier_unremastered_release() {
         .await
         .is_none());
     assert_eq!(source_of(&db, track, "qobuz").await.as_deref(), Some("940"));
+}
+
+// ---------------------------------------------------------------- #872 ----
+
+fn compilation_library() -> Library<'static> {
+    Library {
+        title: "Backslide",
+        artist: "Arc",
+        album: "musique",
+        isrc: Some(ARC_ISRC),
+        duration_ms: 200_000,
+        various_artists_album: false,
+        flagged_compilation: true,
+    }
+}
+
+/// Pistas cuyo álbum de la biblioteca es una compilación (lo que la app cuenta
+/// bajo «Various Artists»).
+async fn tracks_under_compilations(db: &SqlitePool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id WHERE a.is_compilation = 1",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// #872: un directo de festival con el mismo ISRC no es el lanzamiento original;
+/// el álbum de estudio gana aunque el directo llegue antes en la búsqueda.
+#[tokio::test]
+async fn a_live_album_is_not_chosen_as_the_original_release() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, _requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            900,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Summer Mix 5",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            902,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Arc Festival (Live at the Park)",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            901,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = compilation_library();
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "900").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    let refined = refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .expect("hay un álbum de estudio");
+    assert_eq!(primary_of(&refined.plan), ("qobuz", "901"));
+}
+
+/// #872: si lo único que hay fuera de la compilación es un directo, la pista se
+/// queda donde está: otro disco no es el original.
+#[tokio::test]
+async fn a_live_album_alone_does_not_replace_the_compilation_source() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, _requests) = qobuz_catalog(qobuz_page(vec![
+        qobuz_item(
+            900,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Summer Mix 5",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            902,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Arc Festival (Live at the Park)",
+            "album",
+            "Arc",
+        ),
+    ]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = compilation_library();
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "900").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    assert!(refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .is_none());
+    assert_eq!(source_of(&db, track, "qobuz").await.as_deref(), Some("900"));
+}
+
+/// #872: una consulta de texto con «- 2011 Remaster» no encuentra nada en el
+/// catálogo; la segunda, sin el sufijo, sí. La copia sigue juzgándose contra el
+/// título completo (#860).
+#[tokio::test]
+async fn the_original_is_searched_again_without_the_remaster_suffix() {
+    let _env = ENV_LOCK.lock().await;
+    let full = qobuz_page(vec![
+        qobuz_item(
+            940,
+            "Backslide - 2011 Remaster",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Summer Mix 5",
+            "compilation",
+            "Various Artists",
+        ),
+        qobuz_item(
+            941,
+            "Backslide - 2011 Remaster",
+            "Arc",
+            200,
+            "USAT22400941",
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+    ]);
+    let empty = qobuz_page(vec![]);
+    let (base, requests) = spawn_mock(Arc::new(move |target: &str| {
+        if target.contains("Remaster") {
+            (200, empty.clone())
+        } else {
+            (200, full.clone())
+        }
+    }))
+    .await;
+    let _qobuz = EnvGuard::set(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &base,
+    );
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = Library {
+        title: "Backslide - 2011 Remaster",
+        artist: "Arc",
+        album: "Summer Mix 5",
+        isrc: None,
+        duration_ms: 200_000,
+        various_artists_album: false,
+        flagged_compilation: true,
+    };
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, QOBUZ, "940").await;
+    let (intent, plan) = plan_of(&db, track).await;
+
+    let refined = refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .expect("la segunda consulta halla el original");
+    assert_eq!(primary_of(&refined.plan), ("qobuz", "941"));
+    assert!(
+        requests.lock().unwrap().len() >= 2,
+        "se probó más de una consulta de texto"
+    );
+}
+
+/// #872: tras entregar el original, la pista deja de colgar de la compilación y
+/// pasa al álbum original del artista (se crea si no existe).
+#[tokio::test]
+async fn a_delivered_original_moves_the_track_out_of_the_compilation() {
+    let db = fresh_db().await;
+    let lib = compilation_library();
+    let track = library_track(&db, &lib).await;
+    assert_eq!(tracks_under_compilations(&db).await, 1, "antes");
+
+    let moved = reassociate_to_original_album(&db, track, "Original LP", None, None)
+        .await
+        .unwrap();
+
+    assert!(moved);
+    assert_eq!(tracks_under_compilations(&db).await, 0, "después");
+    let (title, compilation, artist): (String, i64, String) = sqlx::query_as(
+        "SELECT a.title, a.is_compilation, ar.name FROM tracks t \
+         JOIN albums a ON a.id = t.album_id \
+         JOIN album_artists aa ON aa.album_id = a.id \
+         JOIN artists ar ON ar.id = aa.artist_id WHERE t.id = ?",
+    )
+    .bind(track)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (title.as_str(), compilation, artist.as_str()),
+        ("Original LP", 0, "Arc")
+    );
+    assert!(
+        !reassociate_to_original_album(&db, track, "Original LP", None, None)
+            .await
+            .unwrap(),
+        "ya está en el original: nada que cambiar"
+    );
+}
+
+/// #881: al pasar del álbum de compilación al original también se actualiza la
+/// posición verificada de la entrega; conservar disco 2 / pista 13 de la
+/// compilación dejaba la ficha del original mal y una descarga posterior podía
+/// rechazarse.
+#[tokio::test]
+async fn reassociation_uses_the_verified_position_from_the_delivered_original() {
+    let db = fresh_db().await;
+    let track = library_track(&db, &compilation_library()).await;
+    sqlx::query("UPDATE tracks SET track_number = 13, disc_number = 2 WHERE id = ?")
+        .bind(track)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        reassociate_to_original_album(&db, track, "Original LP", Some(6), Some(1))
+            .await
+            .unwrap()
+    );
+
+    let (album, is_compilation, track_number, disc_number): (
+        String,
+        i64,
+        Option<i64>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT a.title, a.is_compilation, t.track_number, t.disc_number FROM tracks t \
+         JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!((album.as_str(), is_compilation), ("Original LP", 0));
+    assert_eq!((track_number, disc_number), (Some(6), Some(1)));
+}
+
+/// #881: una petición «(Live)» no puede caer en el estudio solo porque
+/// `clean_title` pliegue el calificativo; la toma pedida se conserva antes de
+/// aplicar la preferencia de release.
+#[tokio::test]
+async fn a_live_request_keeps_the_live_take_in_strict_metadata_search() {
+    let _env = ENV_LOCK.lock().await;
+    let body = qobuz_page(vec![
+        qobuz_item(
+            1,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            2,
+            "Backslide (Live)",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Arc Festival (Live at the Park)",
+            "album",
+            "Arc",
+        ),
+    ]);
+    let (_qobuz, _requests) = qobuz_catalog(body).await;
+    let downloader = syncify_tauri_lib::download::qobuz::QobuzDownloader::new();
+
+    let chosen = downloader
+        .search_by_metadata_strict("Backslide (Live)", "Arc", 200, None)
+        .await
+        .expect("el directo pedido existe");
+    assert_eq!(chosen.id, 2, "se elige la toma Live, no el estudio");
+}
+
+/// #872: si el artista ya tiene el álbum original en la biblioteca, se reutiliza;
+/// y una pista de un álbum normal no se toca.
+#[tokio::test]
+async fn the_existing_original_album_is_reused_and_regular_albums_are_untouched() {
+    let db = fresh_db().await;
+    let regular = Library {
+        album: "Original LP",
+        flagged_compilation: false,
+        ..compilation_library()
+    };
+    let owner = library_track(&db, &regular).await;
+    let compilation = Library {
+        title: "Other Song",
+        isrc: None,
+        ..compilation_library()
+    };
+    let track = library_track(&db, &compilation).await;
+    let original_album: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = ?")
+        .bind(owner)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
+        .bind(original_album)
+        .bind(artist_id(&db, "Arc").await)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        reassociate_to_original_album(&db, track, "original lp", None, None)
+            .await
+            .unwrap()
+    );
+    let now: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = ?")
+        .bind(track)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(now, original_album, "se reutiliza el álbum del artista");
+
+    assert!(
+        !reassociate_to_original_album(&db, owner, "Another LP", None, None)
+            .await
+            .unwrap(),
+        "un álbum que no es compilación no se mueve"
+    );
+}
+
+/// #872: en la búsqueda de refresco de Qobuz, el álbum del catálogo gana a un
+/// directo y a una compilación aunque estos tengan mayor resolución.
+#[tokio::test]
+async fn the_stale_refresh_search_prefers_the_catalog_album_over_live_and_compilations() {
+    let _env = ENV_LOCK.lock().await;
+    let item = |id: i64, depth: i64, album: &str, release_type: &str, album_artist: &str| {
+        serde_json::json!({
+            "id": id,
+            "title": "Backslide",
+            "duration": 200,
+            "maximum_bit_depth": depth,
+            "performer": {"name": "Arc"},
+            "album": {"title": album, "release_type": release_type,
+                      "artist": {"name": album_artist}}
+        })
+    };
+    let body = qobuz_page(vec![
+        item(1, 24, "Summer Mix 5", "compilation", "Various Artists"),
+        item(2, 24, "Arc Festival (Live at the Park)", "album", "Arc"),
+        item(3, 16, "Original LP", "album", "Arc"),
+    ]);
+    let (_qobuz, _requests) = qobuz_catalog(body).await;
+    let downloader = syncify_tauri_lib::download::qobuz::QobuzDownloader::new();
+
+    let with_catalog = downloader
+        .search_by_metadata_strict_for_album("Backslide", "Arc", 200, Some("Original LP"), None)
+        .await
+        .expect("hay un ganador");
+    assert_eq!(with_catalog.id, 3);
+
+    // Sin álbum de catálogo (la biblioteca tiene una compilación) el estudio del
+    // artista sigue yendo antes que el directo y la compilación.
+    let without_catalog = downloader
+        .search_by_metadata_strict_for_album("Backslide", "Arc", 200, None, None)
+        .await
+        .expect("hay un ganador");
+    assert_eq!(without_catalog.id, 3);
 }
