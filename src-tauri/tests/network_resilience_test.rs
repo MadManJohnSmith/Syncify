@@ -267,3 +267,236 @@ async fn test_staging_part_file_cleaned_between_retries() {
         "Staging file must not contain leftover bytes from previous attempt"
     );
 }
+
+// ============================================================
+// #808: reanudación dentro de la misma llamada con HTTP Range
+// ============================================================
+
+fn resume_payload() -> Vec<u8> {
+    (0..96u32)
+        .map(|index| (index.wrapping_mul(37) % 251) as u8)
+        .collect()
+}
+
+async fn read_request_head(socket: &mut tokio::net::TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                buf.extend_from_slice(&chunk[..read]);
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn request_range(request: &str) -> Option<String> {
+    request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("range")
+            .then(|| value.trim().to_string())
+    })
+}
+
+fn response_head(status: &str, content_length: usize, extra: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {content_length}\r\n{extra}Connection: close\r\n\r\n"
+    )
+}
+
+#[tokio::test]
+async fn test_qobuz_truncated_body_resumes_with_range_and_partial_content() {
+    let payload = resume_payload();
+    let half = payload.len() / 2;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+
+    let server_ranges = ranges.clone();
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        // Intento 1: declara el cuerpo completo, entrega solo la mitad y corta.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = response_head("200 OK", server_payload.len(), "");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload[..half]).await.unwrap();
+        socket.flush().await.unwrap();
+        drop(socket);
+
+        // Intento 2: debe pedir exactamente el sufijo que falta.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let content_range = format!(
+            "Content-Range: bytes {}-{}/{}\r\n",
+            half,
+            server_payload.len() - 1,
+            server_payload.len()
+        );
+        let head = response_head(
+            "206 Partial Content",
+            server_payload.len() - half,
+            &content_range,
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload[half..]).await.unwrap();
+        socket.flush().await.unwrap();
+    });
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let staging_path = temp_dir.path().join("resume.part");
+    let downloader = QobuzDownloader::new();
+    let url = format!("http://127.0.0.1:{}/stream", port);
+
+    let bytes = downloader
+        .download_to_staging(&url, &staging_path, "item_resume")
+        .await
+        .expect("el 206 completa la descarga");
+    server.await.unwrap();
+
+    assert_eq!(bytes, payload.len() as u64);
+    assert_eq!(
+        tokio::fs::read(&staging_path).await.unwrap(),
+        payload,
+        "El fichero reanudado debe contener el cuerpo completo una sola vez"
+    );
+    assert_eq!(
+        ranges.lock().unwrap().clone(),
+        vec![None, Some(format!("bytes={}-", half))],
+        "El primer intento va sin Range; el reintento pide el sufijo exacto"
+    );
+}
+
+#[tokio::test]
+async fn test_qobuz_retry_200_ignoring_range_restarts_from_zero() {
+    let payload = resume_payload();
+    let half = payload.len() / 2;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+
+    let server_ranges = ranges.clone();
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        // Intento 1: corta el cuerpo a la mitad.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = response_head("200 OK", server_payload.len(), "");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload[..half]).await.unwrap();
+        socket.flush().await.unwrap();
+        drop(socket);
+
+        // Intento 2: ignora el Range y responde 200 con el cuerpo completo.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = response_head("200 OK", server_payload.len(), "");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload).await.unwrap();
+        socket.flush().await.unwrap();
+    });
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let staging_path = temp_dir.path().join("ignored_range.part");
+    let downloader = QobuzDownloader::new();
+    let url = format!("http://127.0.0.1:{}/stream", port);
+
+    let bytes = downloader
+        .download_to_staging(&url, &staging_path, "item_ignored_range")
+        .await
+        .expect("el 200 completo termina la descarga");
+    server.await.unwrap();
+
+    assert_eq!(bytes, payload.len() as u64);
+    assert_eq!(
+        tokio::fs::read(&staging_path).await.unwrap(),
+        payload,
+        "Un 200 que ignora el Range debe truncar, no duplicar el prefijo"
+    );
+    assert_eq!(
+        ranges.lock().unwrap().clone(),
+        vec![None, Some(format!("bytes={}-", half))],
+        "El reintento sí pidió el sufijo antes de que el servidor lo ignorara"
+    );
+}
+
+#[tokio::test]
+async fn test_qobuz_stale_partial_file_discards_offset_and_restarts() {
+    let payload = resume_payload();
+    let half = payload.len() / 2;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let temp_dir = tempfile::tempdir().unwrap();
+    let staging_path = temp_dir.path().join("stale_partial.part");
+
+    let server_ranges = ranges.clone();
+    let server_payload = payload.clone();
+    let server_staging = staging_path.clone();
+    let server = tokio::spawn(async move {
+        // Intento 1: corta el cuerpo a la mitad.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = response_head("200 OK", server_payload.len(), "");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload[..half]).await.unwrap();
+        socket.flush().await.unwrap();
+        drop(socket);
+
+        // Intento 2: responde 429 con Retry-After largo y, durante la espera,
+        // sustituye el parcial por otro de tamaño distinto. El cliente ya
+        // reconcilió su offset antes de esta petición, así que el cambio es
+        // exactamente el estado obsoleto que la comprobación de disco debe
+        // descartar.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.flush().await.unwrap();
+        drop(socket);
+
+        tokio::fs::remove_file(&server_staging).await.unwrap();
+        tokio::fs::write(&server_staging, b"STALE").await.unwrap();
+
+        // Intento 3: sin Range, desde cero.
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await;
+        server_ranges.lock().unwrap().push(request_range(&request));
+        let head = response_head("200 OK", server_payload.len(), "");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&server_payload).await.unwrap();
+        socket.flush().await.unwrap();
+    });
+
+    let downloader = QobuzDownloader::new();
+    let url = format!("http://127.0.0.1:{}/stream", port);
+
+    let bytes = downloader
+        .download_to_staging(&url, &staging_path, "item_stale_partial")
+        .await
+        .expect("el tercer intento completa la descarga");
+    server.await.unwrap();
+
+    assert_eq!(bytes, payload.len() as u64);
+    assert_eq!(
+        tokio::fs::read(&staging_path).await.unwrap(),
+        payload,
+        "El parcial obsoleto no debe superponerse al cuerpo nuevo"
+    );
+    assert_eq!(
+        ranges.lock().unwrap().clone(),
+        vec![None, Some(format!("bytes={}-", half)), None],
+        "Con el parcial en disco distinto del offset se reinicia sin Range"
+    );
+}
