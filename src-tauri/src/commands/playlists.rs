@@ -1506,6 +1506,32 @@ fn relative_path_from(base_dir: &std::path::Path, target: &std::path::Path) -> O
     Some(parts.join("/"))
 }
 
+/// Nombre de fichero estable para una playlist. El nombre saneado se comparte
+/// entre playlists homónimas (y entre nombres distintos que sanean igual), así
+/// que solo la de menor id local conserva `<nombre>.m3u8`; las demás añaden
+/// ` [<id local>]`. La regla no depende del orden de escritura y reescribir la
+/// misma playlist reutiliza siempre su fichero.
+async fn playlist_m3u8_file_stem(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    name: &str,
+) -> Result<String, String> {
+    let plain = m3u_playlist_file_stem(name);
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM playlists")
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    let first_id = rows
+        .iter()
+        .filter(|(_, other)| m3u_playlist_file_stem(other) == plain)
+        .map(|(id, _)| *id)
+        .min();
+    Ok(match first_id {
+        Some(first_id) if first_id < playlist_id => format!("{} [{}]", plain, playlist_id),
+        _ => plain,
+    })
+}
+
 /// Escribe o reescribe `<library_root>/Playlists/<nombre saneado>.m3u8` con las
 /// pistas de la playlist que existen en disco (orden de la playlist, rutas
 /// relativas a esa carpeta). Reutiliza la verificación, `build_m3u_content` y la
@@ -1526,7 +1552,7 @@ pub async fn write_playlist_m3u8_to_library(
 
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
     let library_root = library_root.to_path_buf();
-    let stem = m3u_playlist_file_stem(&name);
+    let stem = playlist_m3u8_file_stem(db, playlist_id, &name).await?;
 
     tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
         let (verified, _missing, _content) = verify_playlist_files_for_m3u(entries);
@@ -1565,9 +1591,27 @@ pub async fn write_playlist_m3u8_to_library(
         let content = build_m3u_content(&relative);
 
         // Fichero temporal + rename: Symfonium nunca ve una lista a medias.
+        // `create_new` no sigue symlinks: un `.tmp` preexistente (incluso uno
+        // que apunta fuera de la biblioteca) se borra por su propia entrada, y
+        // si reaparece en la carrera la creación falla en vez de escribir a
+        // través de él.
         let tmp = dir.join(format!(".{}.m3u8.tmp", stem));
-        std::fs::write(&tmp, content.as_bytes())
+        match std::fs::symlink_metadata(&tmp) {
+            Ok(_) => std::fs::remove_file(&tmp)
+                .map_err(|e| format!("No se pudo borrar {}: {}", tmp.display(), e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("No se pudo comprobar {}: {}", tmp.display(), e)),
+        }
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("No se pudo crear {}: {}", tmp.display(), e))?;
+        use std::io::Write;
+        tmp_file
+            .write_all(content.as_bytes())
             .map_err(|e| format!("No se pudo escribir {}: {}", tmp.display(), e))?;
+        drop(tmp_file);
         if let Err(e) = std::fs::rename(&tmp, &safe_target) {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!(
@@ -1631,6 +1675,25 @@ pub async fn write_playlist_m3u8_for_job(
     }
     let paths = super::settings::resolve_effective_download_paths(db).await?;
     write_playlist_m3u8_for_job_in_root(db, job_id, std::path::Path::new(&paths.library_root)).await
+}
+
+/// Escribe el `.m3u8` de una playlist bajo demanda (#874): la UI lo invoca
+/// cuando no hay nada que descargar y ningún job cerrará para escribirlo.
+/// Reutiliza la misma resolución de raíz y el mismo escritor que el cierre
+/// del job; `None` cuando no hay ninguna pista en disco.
+#[tauri::command]
+pub async fn write_playlist_m3u8(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<Option<String>, String> {
+    let paths = super::settings::resolve_effective_download_paths(&state.db).await?;
+    let written = write_playlist_m3u8_to_library(
+        &state.db,
+        playlist_id,
+        std::path::Path::new(&paths.library_root),
+    )
+    .await?;
+    Ok(written.map(|path| path.to_string_lossy().into_owned()))
 }
 
 // ============================================================================

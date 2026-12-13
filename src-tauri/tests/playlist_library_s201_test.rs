@@ -719,6 +719,151 @@ async fn playlist_job_close_rewrites_the_same_m3u8_instead_of_duplicating() {
     );
 }
 
+/// Dos playlists distintas con el mismo nombre no comparten fichero: la de
+/// menor id local conserva `<nombre>.m3u8` y la otra usa ` [<id>]`. Reescribir
+/// una mantiene su fichero y actualiza solo su contenido.
+#[tokio::test]
+async fn homonymous_playlists_write_distinct_m3u8_files_idempotently() {
+    let db = create_test_db().await;
+    let root = library_root();
+    let file_a = write_audio(root.path(), "Artist A/Album A/01 A.flac");
+    let file_b = write_audio(root.path(), "Artist B/Album B/01 B.flac");
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (7, 'Same Name'), (8, 'Same Name')")
+        .execute(&db)
+        .await
+        .unwrap();
+    seed_playlist_track(
+        &db,
+        7,
+        0,
+        "Song A",
+        Some(60_000),
+        Some("Artist A"),
+        file_a.to_str(),
+    )
+    .await;
+    seed_playlist_track(
+        &db,
+        8,
+        0,
+        "Song B",
+        Some(61_000),
+        Some("Artist B"),
+        file_b.to_str(),
+    )
+    .await;
+    let first_job = seed_download_job(&db, "playlist", 7).await;
+    let second_job = seed_download_job(&db, "playlist", 8).await;
+
+    let first = write_playlist_m3u8_for_job_in_root(&db, first_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = write_playlist_m3u8_for_job_in_root(&db, second_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let playlists_dir = root.path().join("Playlists").canonicalize().unwrap();
+    assert_eq!(first, playlists_dir.join("Same Name.m3u8"));
+    assert_eq!(second, playlists_dir.join("Same Name [8].m3u8"));
+    assert_ne!(first, second);
+    let first_content = std::fs::read_to_string(&first).unwrap();
+    let second_content = std::fs::read_to_string(&second).unwrap();
+    assert!(first_content.contains("Song A"));
+    assert!(!first_content.contains("Song B"));
+    assert!(second_content.contains("Song B"));
+    assert!(!second_content.contains("Song A"));
+
+    // Reescribir la primera añade su pista nueva en el MISMO fichero y deja
+    // intacto el de la homónima.
+    let file_a2 = write_audio(root.path(), "Artist A/Album A/02 A2.flac");
+    seed_playlist_track(
+        &db,
+        7,
+        1,
+        "Song A2",
+        Some(62_000),
+        Some("Artist A"),
+        file_a2.to_str(),
+    )
+    .await;
+    let rewrite_job = seed_download_job(&db, "playlist", 7).await;
+    let rewrite = write_playlist_m3u8_for_job_in_root(&db, rewrite_job, root.path())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rewrite, first, "la misma playlist reutiliza su fichero");
+    let rewritten = std::fs::read_to_string(&rewrite).unwrap();
+    assert_eq!(rewritten.matches("#EXTINF").count(), 2);
+    assert!(rewritten.contains("Song A2"));
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), second_content);
+
+    let entries: Vec<_> = std::fs::read_dir(playlists_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries.len(), 2, "un fichero por playlist: {entries:?}");
+}
+
+/// El temporal del `.m3u8` se crea en exclusiva: un symlink preexistente con
+/// ese nombre no se sigue ni se sobrescribe; se elimina la entrada y el fichero
+/// externo queda intacto.
+#[cfg(unix)]
+#[tokio::test]
+async fn m3u8_temp_symlink_is_removed_without_touching_its_target() {
+    let db = create_test_db().await;
+    let root = library_root();
+    let file = write_audio(root.path(), "Artist A/Album X/01 Song One.flac");
+
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (6, 'Symlink Mix')")
+        .execute(&db)
+        .await
+        .unwrap();
+    seed_playlist_track(
+        &db,
+        6,
+        0,
+        "Song One",
+        Some(60_000),
+        Some("Artist A"),
+        file.to_str(),
+    )
+    .await;
+    let job_id = seed_download_job(&db, "playlist", 6).await;
+
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(outside.path(), b"do not touch").unwrap();
+    let playlists_dir = root.path().join("Playlists");
+    std::fs::create_dir_all(&playlists_dir).unwrap();
+    let tmp = playlists_dir.join(".Symlink Mix.m3u8.tmp");
+    std::os::unix::fs::symlink(outside.path(), &tmp).unwrap();
+
+    let written = write_playlist_m3u8_for_job_in_root(&db, job_id, root.path())
+        .await
+        .unwrap()
+        .expect("el .m3u8 se escribe");
+
+    assert_eq!(
+        std::fs::read(outside.path()).unwrap(),
+        b"do not touch",
+        "el destino del symlink no se toca"
+    );
+    assert_eq!(
+        written,
+        playlists_dir
+            .canonicalize()
+            .unwrap()
+            .join("Symlink Mix.m3u8")
+    );
+    assert!(written.exists());
+    assert!(
+        std::fs::symlink_metadata(&tmp).is_err(),
+        "el temporal no queda"
+    );
+}
+
 /// Un job que no es de playlist no escribe nada; una playlist sin ninguna
 /// pista en disco tampoco deja un fichero vacío.
 #[tokio::test]

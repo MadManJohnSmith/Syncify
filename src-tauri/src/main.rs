@@ -1609,6 +1609,8 @@ fn main() {
             commands::get_local_playlist_tracks,
             // S201: playlist download mode A (verify + M3U export)
             commands::export_playlist_m3u,
+            // #874: library .m3u8 on demand when no download job will close.
+            commands::write_playlist_m3u8,
             // FE-6: import de playlists desde archivo (.m3u/.m3u8/.csv/.txt)
             commands::import_playlist_from_file,
             commands::get_audio_quality_distribution,

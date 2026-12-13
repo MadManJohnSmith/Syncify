@@ -33,6 +33,19 @@ fn bpm_enabled(value: Option<&str>) -> bool {
     matches!(value, Some("true" | "1"))
 }
 
+/// #881: la excepción de «lanzamiento original» solo se aplica cuando la
+/// entrega NO es otra compilación conocida. Si el ítem entregado es una
+/// compilación distinta, el esperado conserva el álbum del catálogo para que el
+/// gate la mande a revisión; un lanzamiento del artista (álbum/EP/single) o un
+/// tipo desconocido mantienen la excepción anterior.
+fn should_apply_catalog_exception(
+    catalog_is_compilation: bool,
+    delivered_release_kind: crate::download::resolver::ReleaseKind,
+) -> bool {
+    catalog_is_compilation
+        && delivered_release_kind != crate::download::resolver::ReleaseKind::Compilation
+}
+
 /// S185: Decide whether a download error is EVIDENCE of a dead auth session and
 /// therefore justifies permanently marking the service account credentials_invalid.
 ///
@@ -3499,7 +3512,10 @@ impl DownloadWorker {
                         &self.db, track_id,
                     )
                     .await;
-                let expected_delivery = if catalog_is_compilation {
+                let expected_delivery = if should_apply_catalog_exception(
+                    catalog_is_compilation,
+                    download_result.item_release_kind,
+                ) {
                     crate::download::verification::expected_for_compilation_catalog(
                         &expected_delivery,
                         &crate::download::verification::ChosenOriginal {
@@ -3507,6 +3523,11 @@ impl DownloadWorker {
                             album: download_result.album.clone(),
                             track_number: Some(i64::from(download_result.track_number)),
                             isrc: download_result.item_isrc.clone(),
+                            artist: Some(download_result.artist.clone()),
+                            duration_secs: download_result
+                                .physical_audio
+                                .as_ref()
+                                .and_then(|physical| physical.duration_secs),
                         },
                     )
                 } else {
@@ -3602,6 +3623,8 @@ impl DownloadWorker {
                                 &self.db,
                                 track_id,
                                 &download_result.album,
+                                Some(download_result.track_number),
+                                Some(download_result.disc_number),
                             )
                             .await
                         {
@@ -4450,6 +4473,31 @@ impl DownloadWorkerState {
             is_running: running,
             is_paused: paused,
         }
+    }
+}
+
+#[cfg(test)]
+mod catalog_delivery_exception_tests {
+    use super::should_apply_catalog_exception;
+    use crate::download::resolver::ReleaseKind;
+
+    /// #881: una compilación entregada distinta de la del catálogo no activa la
+    /// excepción; el gate conserva el álbum del catálogo y no la da por buena.
+    #[test]
+    fn a_different_compilation_does_not_apply_the_original_release_exception() {
+        assert!(!should_apply_catalog_exception(
+            true,
+            ReleaseKind::Compilation
+        ));
+    }
+
+    /// La excepción del lanzamiento del artista sigue aplicando cuando el ítem
+    /// entregado es álbum/EP/single, no una compilación.
+    #[test]
+    fn an_artist_release_keeps_the_original_release_exception() {
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Album));
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Ep));
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Single));
     }
 }
 

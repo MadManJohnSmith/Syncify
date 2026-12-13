@@ -990,7 +990,7 @@ import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
-import { playlistsApi, exportPlaylistM3u, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import type {
   Playlist,
@@ -2222,7 +2222,18 @@ async function downloadMissingTracks() {
       .filter(id => Number.isFinite(id))
 
     if (missingIds.length === 0) {
-      toast.info('Nothing to download', 'You already have all tracks in this playlist.')
+      // #874: no job will close for this playlist, so the .m3u8 is written
+      // now with the same backend writer the job close uses.
+      try {
+        const filePath = await writePlaylistM3u8(playlistId)
+        if (filePath) {
+          toast.success('Playlist file updated', 'You already have all tracks in this playlist; its .m3u8 was rewritten.')
+        } else {
+          toast.info('Nothing to download', 'You already have all tracks in this playlist; no downloaded file was found to list.')
+        }
+      } catch (error: any) {
+        toast.error('Could not write playlist file', String(error?.message || error || ''))
+      }
       showDownloadModal.value = false
       return
     }

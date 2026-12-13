@@ -281,6 +281,10 @@ pub async fn preview_migration<R: tauri::Runtime>(
     options: MigrationOptions,
     source_account_id: Option<i64>,
     destination_account_id: Option<i64>,
+    // M01: collections the caller selected. The legacy track-only preview
+    // keeps reading tracks when None; an explicit selection without `tracks`
+    // previews no track matches, mirroring what the job would transfer.
+    collections: Option<Vec<String>>,
 ) -> Result<MigrationPreviewResult, String> {
     validate_migration_account_pair(
         &source_service,
@@ -306,13 +310,21 @@ pub async fn preview_migration<R: tauri::Runtime>(
         });
     }
 
-    let tracks = fetch_migration_source_tracks(
-        &state.db,
-        &source_service,
-        playlist_ids.as_deref(),
-        source_account_id,
-    )
-    .await?;
+    let requested_collections =
+        crate::services::migration_preview::parse_preview_collections(collections.as_deref())?;
+    let tracks_requested = requested_collections.is_empty()
+        || requested_collections.contains(&MigrationCollection::Tracks);
+    let tracks = if tracks_requested {
+        fetch_migration_source_tracks(
+            &state.db,
+            &source_service,
+            playlist_ids.as_deref(),
+            source_account_id,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
 
     let isrc_map = prefetch_isrc_map(&state.db, &tracks).await;
     let local_dest_matches =
@@ -3716,7 +3728,10 @@ async fn process_album_item<G: AlbumTransferGateway>(
     }
 
     let status = if match_confidence < context.options.match_threshold {
-        if context.options.skip_unmatched {
+        // A search that failed operationally is retryable, not "no match":
+        // `skip_unmatched` only applies to a clean Ok(None)/low-confidence
+        // result, so the error is kept and `retry_failed_items` can retry it.
+        if match_error.is_none() && context.options.skip_unmatched {
             "skipped"
         } else {
             "failed"
@@ -4042,7 +4057,9 @@ async fn process_artist_item<G: ArtistTransferGateway>(
     }
 
     let status = if match_confidence < context.options.match_threshold {
-        if context.options.skip_unmatched {
+        // Mismo criterio que en álbumes: un fallo de búsqueda se registra como
+        // `failed` con su error para que sea reintentable.
+        if match_error.is_none() && context.options.skip_unmatched {
             "skipped"
         } else {
             "failed"
@@ -4328,9 +4345,12 @@ async fn fetch_job_destination_playlists(
              AND mi.status IN ('transferred', 'preexisting')
              AND mi.destination_track_id IS NOT NULL
              AND (mj.source_account_id IS NULL OR p.account_id = mj.source_account_id)
-             AND EXISTS (
-                 SELECT 1 FROM json_each(mj.source_playlist_ids) selected
-                 WHERE selected.value = COALESCE(p.external_id, CAST(p.id AS TEXT))
+             AND (
+                 mj.source_playlist_ids IS NULL
+                 OR EXISTS (
+                     SELECT 1 FROM json_each(mj.source_playlist_ids) selected
+                     WHERE selected.value = COALESCE(p.external_id, CAST(p.id AS TEXT))
+                 )
              )
            ORDER BY p.name COLLATE NOCASE, pt.position"#,
     )
@@ -5046,9 +5066,12 @@ async fn fetch_job_playlist_source_ids(
            FROM playlists p
            JOIN migration_jobs mj ON mj.id = ? AND p.source_service = mj.source_service
            WHERE (mj.source_account_id IS NULL OR p.account_id = mj.source_account_id)
-             AND EXISTS (
-                 SELECT 1 FROM json_each(mj.source_playlist_ids) selected
-                 WHERE selected.value = COALESCE(p.external_id, CAST(p.id AS TEXT))
+             AND (
+                 mj.source_playlist_ids IS NULL
+                 OR EXISTS (
+                     SELECT 1 FROM json_each(mj.source_playlist_ids) selected
+                     WHERE selected.value = COALESCE(p.external_id, CAST(p.id AS TEXT))
+                 )
              )
            ORDER BY p.id"#,
     )
@@ -6382,6 +6405,75 @@ mod migration_tests {
             selected,
             vec![("First playlist".into(), vec!["qb-song".into()])]
         );
+
+        // La UI arranca con `playlist_ids = undefined`: el job guarda NULL y
+        // eso significa «todas las playlists de la cuenta de origen», no
+        // «ninguna». Las dos consultas de la fase de playlists lo entienden y
+        // el espejo crea sus ítems.
+        sqlx::query(
+            "INSERT INTO migration_jobs (id, source_service, destination_service, options, status, source_account_id, source_playlist_ids) VALUES ('legacy-null', 'spotify', 'qobuz', '{}', 'running', NULL, NULL)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO migration_items (job_id, source_track_id, source_track_title, source_track_artist, status, destination_track_id) VALUES ('legacy-null', 'sp-song', 'Song', 'Artist', 'transferred', 'qb-song')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let null_playlists = fetch_job_destination_playlists(&db, "legacy-null")
+            .await
+            .unwrap();
+        assert_eq!(
+            null_playlists, all,
+            "NULL reads every playlist of the source account"
+        );
+        let null_source_ids = fetch_job_playlist_source_ids(&db, "legacy-null")
+            .await
+            .unwrap();
+        assert_eq!(null_source_ids.len(), 2, "both source playlist ids resolve");
+
+        let app = tauri::test::mock_app();
+        let provider = crate::sync::playlist_write::FakePlaylistWriteProvider::new();
+        let job_playlists: Vec<JobPlaylist> = null_playlists
+            .iter()
+            .map(|(name, dest_ids)| JobPlaylist {
+                source_id: null_source_ids
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| name.clone()),
+                name: name.clone(),
+                dest_ids: dest_ids.clone(),
+            })
+            .collect();
+        let mut counters = MigrationCounters::default();
+        let recorded = run_playlist_phase(
+            &db,
+            app.handle(),
+            "legacy-null",
+            "qobuz",
+            None,
+            &provider,
+            Vec::new(),
+            job_playlists,
+            &MigrationOptions {
+                create_playlists: true,
+                ..Default::default()
+            },
+            &mut counters,
+            0,
+            std::time::Instant::now(),
+        )
+        .await;
+        assert_eq!(recorded, 2, "both playlists reach the destination mirror");
+        let playlist_items: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM migration_items WHERE job_id = 'legacy-null' AND kind = 'playlist'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(playlist_items, 2);
     }
 
     #[tokio::test]

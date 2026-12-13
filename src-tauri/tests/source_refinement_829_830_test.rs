@@ -1239,7 +1239,7 @@ async fn a_delivered_original_moves_the_track_out_of_the_compilation() {
     let track = library_track(&db, &lib).await;
     assert_eq!(tracks_under_compilations(&db).await, 1, "antes");
 
-    let moved = reassociate_to_original_album(&db, track, "Original LP")
+    let moved = reassociate_to_original_album(&db, track, "Original LP", None, None)
         .await
         .unwrap();
 
@@ -1260,11 +1260,86 @@ async fn a_delivered_original_moves_the_track_out_of_the_compilation() {
         ("Original LP", 0, "Arc")
     );
     assert!(
-        !reassociate_to_original_album(&db, track, "Original LP")
+        !reassociate_to_original_album(&db, track, "Original LP", None, None)
             .await
             .unwrap(),
         "ya está en el original: nada que cambiar"
     );
+}
+
+/// #881: al pasar del álbum de compilación al original también se actualiza la
+/// posición verificada de la entrega; conservar disco 2 / pista 13 de la
+/// compilación dejaba la ficha del original mal y una descarga posterior podía
+/// rechazarse.
+#[tokio::test]
+async fn reassociation_uses_the_verified_position_from_the_delivered_original() {
+    let db = fresh_db().await;
+    let track = library_track(&db, &compilation_library()).await;
+    sqlx::query("UPDATE tracks SET track_number = 13, disc_number = 2 WHERE id = ?")
+        .bind(track)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    assert!(
+        reassociate_to_original_album(&db, track, "Original LP", Some(6), Some(1))
+            .await
+            .unwrap()
+    );
+
+    let (album, is_compilation, track_number, disc_number): (
+        String,
+        i64,
+        Option<i64>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT a.title, a.is_compilation, t.track_number, t.disc_number FROM tracks t \
+         JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!((album.as_str(), is_compilation), ("Original LP", 0));
+    assert_eq!((track_number, disc_number), (Some(6), Some(1)));
+}
+
+/// #881: una petición «(Live)» no puede caer en el estudio solo porque
+/// `clean_title` pliegue el calificativo; la toma pedida se conserva antes de
+/// aplicar la preferencia de release.
+#[tokio::test]
+async fn a_live_request_keeps_the_live_take_in_strict_metadata_search() {
+    let _env = ENV_LOCK.lock().await;
+    let body = qobuz_page(vec![
+        qobuz_item(
+            1,
+            "Backslide",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Original LP",
+            "album",
+            "Arc",
+        ),
+        qobuz_item(
+            2,
+            "Backslide (Live)",
+            "Arc",
+            200,
+            ARC_ISRC,
+            "Arc Festival (Live at the Park)",
+            "album",
+            "Arc",
+        ),
+    ]);
+    let (_qobuz, _requests) = qobuz_catalog(body).await;
+    let downloader = syncify_tauri_lib::download::qobuz::QobuzDownloader::new();
+
+    let chosen = downloader
+        .search_by_metadata_strict("Backslide (Live)", "Arc", 200, None)
+        .await
+        .expect("el directo pedido existe");
+    assert_eq!(chosen.id, 2, "se elige la toma Live, no el estudio");
 }
 
 /// #872: si el artista ya tiene el álbum original en la biblioteca, se reutiliza;
@@ -1296,9 +1371,11 @@ async fn the_existing_original_album_is_reused_and_regular_albums_are_untouched(
         .await
         .unwrap();
 
-    assert!(reassociate_to_original_album(&db, track, "original lp")
-        .await
-        .unwrap());
+    assert!(
+        reassociate_to_original_album(&db, track, "original lp", None, None)
+            .await
+            .unwrap()
+    );
     let now: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = ?")
         .bind(track)
         .fetch_one(&db)
@@ -1307,7 +1384,7 @@ async fn the_existing_original_album_is_reused_and_regular_albums_are_untouched(
     assert_eq!(now, original_album, "se reutiliza el álbum del artista");
 
     assert!(
-        !reassociate_to_original_album(&db, owner, "Another LP")
+        !reassociate_to_original_album(&db, owner, "Another LP", None, None)
             .await
             .unwrap(),
         "un álbum que no es compilación no se mueve"

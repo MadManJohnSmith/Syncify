@@ -107,6 +107,13 @@ pub struct ChosenOriginal {
     pub album: String,
     pub track_number: Option<i64>,
     pub isrc: Option<String>,
+    /// Artista que la API atribuyó a la entrega (#881). La excepción de ISRC
+    /// distinto exige que coincida con el artista esperado.
+    pub artist: Option<String>,
+    /// Duración física del fichero entregado en segundos (#881). La excepción
+    /// de ISRC distinto exige que el catálogo y la física se conozcan y difieran
+    /// como mucho ±2 s.
+    pub duration_secs: Option<f64>,
 }
 
 /// #860: lo que se espera de una entrega cuya fuente es el lanzamiento original
@@ -116,9 +123,9 @@ pub struct ChosenOriginal {
 ///
 /// La identidad de la grabación frente al catálogo se acepta con ISRC igual o
 /// con la regla determinista: mismo título sin calificativo de otra toma («Live»,
-/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…) y la duración física a ±2 s
-/// del catálogo, que comprueba el propio gate. Sin ninguna de las dos se
-/// devuelve el esperado intacto y la entrega falla como siempre.
+/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…), duración de catálogo y física
+/// conocidas a ±2 s y artista entregado coincidente. Sin ISRC igual ni esas
+/// tres pruebas se devuelve el esperado intacto y la entrega falla como siempre.
 pub fn expected_for_original_release(
     expected: &ExpectedDelivery,
     chosen: &ChosenOriginal,
@@ -128,8 +135,27 @@ pub fn expected_for_original_release(
     let same_isrc = matches!((&catalog_isrc, &chosen_isrc), (Some(a), Some(b)) if a == b);
     let same_take =
         crate::download::identity::same_release_title(chosen.title.trim(), expected.title.trim());
+    // #881: un ISRC distinto no se reescribe solo porque el título coincida.
+    // La toma pedida debe estar corroborada por duración conocida (±2 s) y por
+    // el artista entregado (con la normalización de alias ya existente).
+    let catalog_duration = non_zero_catalog_duration(expected);
+    let physical_duration = chosen
+        .duration_secs
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    let duration_agrees = matches!(
+        (catalog_duration, physical_duration),
+        (Some(catalog_ms), Some(physical))
+            if (physical - catalog_ms as f64 / 1000.0).abs() <= DURATION_TOLERANCE_SECS
+    );
+    let artist_agrees = chosen
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|artist| !artist.is_empty())
+        .is_some_and(|artist| artists_match(artist, expected.artist.trim()));
+    let same_recording = same_take && duration_agrees && artist_agrees;
     let album = chosen.album.trim();
-    if album.is_empty() || !(same_isrc || same_take) {
+    if album.is_empty() || !(same_isrc || same_recording) {
         return expected.clone();
     }
     ExpectedDelivery {
@@ -780,6 +806,28 @@ const EDITION_KEYWORDS: &[&str] = &[
 fn is_year_token(word: &str) -> bool {
     let bytes = word.as_bytes();
     bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// #881: identidad de la toma que nombra un título. Los descriptores de otra
+/// grabación se conservan normalizados y ordenados; el ruido de remaster no
+/// aporta nada, así que «Song», «Song (2009 Remaster)» y «Song (Deluxe)»
+/// comparten la toma de estudio (clave vacía). «Live at Wembley» y «Live»
+/// comparten la toma «live»: el recinto no cambia la grabación.
+pub(crate) fn recording_take_key(title: &str) -> String {
+    let key = title_key(title);
+    let mut takes: Vec<&str> = key
+        .split_whitespace()
+        .filter(|word| {
+            RECORDING_DESCRIPTORS.contains(word)
+                || matches!(
+                    *word,
+                    "edit" | "edited" | "rerecorded" | "re-recorded" | "re-record"
+                )
+        })
+        .collect();
+    takes.sort_unstable();
+    takes.dedup();
+    takes.join(" ")
 }
 
 /// Decide si el texto entre corchetes (o tras el último guion) es un
@@ -3276,6 +3324,8 @@ mod tests {
             album: "Original LP".to_string(),
             track_number: Some(6),
             isrc: Some(isrc.to_string()),
+            artist: Some("Arc".to_string()),
+            duration_secs: Some(200.0),
         }
     }
 
@@ -3348,6 +3398,63 @@ mod tests {
         }
     }
 
+    /// #881: con ISRC distinto, el título no basta: la duración conocida (±2 s)
+    /// y el artista entregado deben corroborar la toma. Un ISRC igual sigue
+    /// acreditando la grabación sin esas dos pruebas.
+    #[test]
+    fn a_different_isrc_needs_duration_and_artist_evidence() {
+        let catalog = va_compilation_catalog();
+
+        let mut wrong_artist = chosen_original("Backslide", "USAT22400006");
+        wrong_artist.artist = Some("Some Other Artist".to_string());
+        assert_eq!(
+            expected_for_original_release(&catalog, &wrong_artist),
+            catalog,
+            "otro artista no acredita la grabación"
+        );
+
+        let mut unknown_duration = catalog.clone();
+        unknown_duration.catalog_duration_ms = None;
+        assert_eq!(
+            expected_for_original_release(
+                &unknown_duration,
+                &chosen_original("Backslide", "USAT22400006")
+            ),
+            unknown_duration,
+            "sin duración de catálogo no hay evidencia"
+        );
+
+        let mut zero_duration = catalog.clone();
+        zero_duration.catalog_duration_ms = Some(0);
+        assert_eq!(
+            expected_for_original_release(
+                &zero_duration,
+                &chosen_original("Backslide", "USAT22400006")
+            ),
+            zero_duration,
+            "una duración de catálogo 0 es desconocida"
+        );
+
+        let mut unknown_physical = chosen_original("Backslide", "USAT22400006");
+        unknown_physical.duration_secs = None;
+        assert_eq!(
+            expected_for_original_release(&catalog, &unknown_physical),
+            catalog,
+            "sin duración física no hay evidencia"
+        );
+
+        let mut same_isrc = chosen_original("Backslide - Live", "USAT22400013");
+        same_isrc.artist = None;
+        same_isrc.duration_secs = None;
+        let accepted = expected_for_original_release(&catalog, &same_isrc);
+        assert_eq!(
+            accepted.album.as_deref(),
+            Some("Original LP"),
+            "el mismo ISRC acredita la grabación"
+        );
+        assert_eq!(accepted.track_number, Some(6));
+    }
+
     /// #860: la regla determinista no admite otra toma con ISRC distinto.
     #[test]
     fn a_refined_original_with_a_variant_title_keeps_the_catalog_expectation() {
@@ -3415,6 +3522,8 @@ mod tests {
             album: "Various Soundtrack (Deluxe Edition)".to_string(),
             track_number: Some(13),
             isrc: Some("USAT22400013".to_string()),
+            artist: Some("Arc".to_string()),
+            duration_secs: Some(200.0),
         };
         assert_eq!(
             expected_for_compilation_catalog(&catalog, &same_album_delivery),

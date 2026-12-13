@@ -195,7 +195,8 @@ export function useMigration() {
         playlistIds?: string[],
         options: MigrationOptions = defaultOptions,
         sourceAccountId?: number | null,
-        destinationAccountId?: number | null
+        destinationAccountId?: number | null,
+        collections?: string[]
     ): Promise<MigrationPreviewResult | null> {
         isPreviewing.value = true;
         previewProgress.value = null;
@@ -207,7 +208,8 @@ export function useMigration() {
                 playlistIds,
                 options,
                 sourceAccountId,
-                destinationAccountId
+                destinationAccountId,
+                collections
             );
             return previewResult.value;
         } catch (e) {
