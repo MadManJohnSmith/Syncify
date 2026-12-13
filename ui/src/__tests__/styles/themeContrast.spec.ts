@@ -3,11 +3,14 @@
 // this fails (fix the theme, not the test).
 //   · normal text: ≥ 4.5:1 · large text and controls: ≥ 3:1
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { contrastRatio } from '@/utils/colorContrast'
 import { THEMES } from '@/composables/useTheme'
 import { resolveColor, resolveSurfaces } from '../helpers/themeTokens'
 
 const NORMAL_TEXT = 4.5
+const WHITE = { r: 255, g: 255, b: 255 }
 const LARGE_TEXT_OR_CONTROL = 3
 
 /** Chameleon recomputes its tokens from the cover's hue (--tint-h) and intensity (--tint-k). */
@@ -67,5 +70,34 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
       const accent = resolveColor(c.themeId, token, s.bg, c.overrides)
       expect(contrastRatio(onAccent, accent), `--on-accent over ${token}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
     }
+  })
+})
+
+// #893: the `dark:` variant paints `dark:text-white` (471 uses). It may only
+// match themes whose surfaces carry white text; Riso is light paper (1.12:1).
+describe('dark: variant follows the theme brightness (#893)', () => {
+  const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+  const variant = css.match(/@custom-variant\s+dark\s*\([^;]*;/)?.[0] ?? ''
+  const darkThemes = new Set([...variant.matchAll(/\[data-theme="([\w-]+)"\]/g)].map((m) => m[1]))
+
+  it('main.css declares the dark: variant by theme', () => {
+    expect(darkThemes.size).toBeGreaterThan(0)
+  })
+
+  it.each(THEMES.map((t) => [t.id] as const))('%s: in dark: only if white text is legible on its surfaces', (id) => {
+    const s = resolveSurfaces(id)
+    const whiteLegible = Object.values(s).every((bg) => contrastRatio(WHITE, bg) >= NORMAL_TEXT)
+    expect(darkThemes.has(id), `white over ${id} surfaces legible: ${whiteLegible}`).toBe(whiteLegible)
+  })
+
+  it('the shell never paints unconditional white text on hover or active items', () => {
+    const app = readFileSync(resolve(__dirname, '../../App.vue'), 'utf8')
+    const classValues = [...app.matchAll(/(?:^|\s)(?:class|active-class)="([^"]*)"/g)].map((m) => m[1])
+    const activeValues = [...app.matchAll(/(?:^|\s)active-class="([^"]*)"/g)].map((m) => m[1])
+    const offenders = [
+      ...classValues.flatMap((v) => v.split(/\s+/).filter((t) => /^hover:!?text-white$/.test(t))),
+      ...activeValues.flatMap((v) => v.split(/\s+/).filter((t) => /^!?text-white$/.test(t))),
+    ]
+    expect(offenders).toEqual([])
   })
 })
