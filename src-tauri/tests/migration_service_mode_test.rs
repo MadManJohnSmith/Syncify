@@ -171,6 +171,7 @@ async fn test_preview_migration_refuses_without_destination_account_instead_of_e
         options(),
         None,
         None,
+        None,
     )
     .await;
 
@@ -222,6 +223,7 @@ async fn test_preview_migration_reports_real_totals_from_the_source_library() {
         "qobuz".to_string(),
         None,
         options(),
+        None,
         None,
         None,
     )
@@ -572,6 +574,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
             options(),
             source,
             destination,
+            None,
         )
         .await;
         assert!(
@@ -590,6 +593,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         options(),
         None,
         Some(b),
+        None,
     )
     .await;
     assert!(case_variant
@@ -604,6 +608,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         options(),
         Some(a),
         Some(b),
+        None,
     )
     .await;
     // Both account ids pass validation. These fixture credentials are empty,

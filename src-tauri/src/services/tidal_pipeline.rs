@@ -2432,7 +2432,12 @@ where
         if let Some(media_t) = enriched.media_type.value() {
             flac_meta.media_type = Some(media_t.to_string());
         }
-        if let Some(lang) = enriched.language.value() {
+        // #875: el idioma de la letra manda; sin letra o sin evidencia queda el
+        // del enriquecimiento y, si no hay, no se escribe.
+        let lyrics_language = resolved_lyrics_res
+            .as_ref()
+            .and_then(|res| res.language_if_known());
+        if let Some(lang) = lyrics_language.as_deref().or(enriched.language.value()) {
             flac_meta.language = Some(lang.to_string());
         }
         if let Some(comp) = enriched.compilation.value() {
@@ -2723,6 +2728,7 @@ where
         );
 
         let mut m4a_lyrics_str: Option<String> = None;
+        let mut m4a_lyrics_language: Option<String> = None;
         let lyrics_service = crate::download::lyrics::pipeline_from_db(db).await;
         let lyrics_storage = lyrics_service.storage_policy();
         let duration_sec = track.duration as f64;
@@ -2778,6 +2784,7 @@ where
                                 None
                             };
                             lyrics_result_str = format!("{}_{:?}", res.provider, res.sync_type);
+                            m4a_lyrics_language = res.language_if_known();
 
                             // Sidecar .lrc ONLY if valid synced lyrics exist (KaraokeWordSynced or LineSynced)
                             if let Some(ref lrc_content) = sidecar_opt {
@@ -2927,7 +2934,10 @@ where
             catalog_number: enriched.catalog_number.value().map(|s| s.to_string()),
             barcode: enriched.barcode.value().map(|s| s.to_string()),
             release_country: enriched.release_country.value().map(|s| s.to_string()),
-            language: enriched.language.value().map(|s| s.to_string()),
+            // #875: el idioma de la letra manda sobre el del enriquecimiento.
+            language: m4a_lyrics_language
+                .clone()
+                .or_else(|| enriched.language.value().map(|s| s.to_string())),
             copyright: enriched
                 .copyright
                 .value()

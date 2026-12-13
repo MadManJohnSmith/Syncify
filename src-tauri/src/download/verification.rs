@@ -107,6 +107,13 @@ pub struct ChosenOriginal {
     pub album: String,
     pub track_number: Option<i64>,
     pub isrc: Option<String>,
+    /// Artista que la API atribuyó a la entrega (#881). La excepción de ISRC
+    /// distinto exige que coincida con el artista esperado.
+    pub artist: Option<String>,
+    /// Duración física del fichero entregado en segundos (#881). La excepción
+    /// de ISRC distinto exige que el catálogo y la física se conozcan y difieran
+    /// como mucho ±2 s.
+    pub duration_secs: Option<f64>,
 }
 
 /// #860: lo que se espera de una entrega cuya fuente es el lanzamiento original
@@ -116,9 +123,9 @@ pub struct ChosenOriginal {
 ///
 /// La identidad de la grabación frente al catálogo se acepta con ISRC igual o
 /// con la regla determinista: mismo título sin calificativo de otra toma («Live»,
-/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…) y la duración física a ±2 s
-/// del catálogo, que comprueba el propio gate. Sin ninguna de las dos se
-/// devuelve el esperado intacto y la entrega falla como siempre.
+/// «Acoustic», «Remix», «Mono», «Edit», «Demo»…), duración de catálogo y física
+/// conocidas a ±2 s y artista entregado coincidente. Sin ISRC igual ni esas
+/// tres pruebas se devuelve el esperado intacto y la entrega falla como siempre.
 pub fn expected_for_original_release(
     expected: &ExpectedDelivery,
     chosen: &ChosenOriginal,
@@ -128,8 +135,27 @@ pub fn expected_for_original_release(
     let same_isrc = matches!((&catalog_isrc, &chosen_isrc), (Some(a), Some(b)) if a == b);
     let same_take =
         crate::download::identity::same_release_title(chosen.title.trim(), expected.title.trim());
+    // #881: un ISRC distinto no se reescribe solo porque el título coincida.
+    // La toma pedida debe estar corroborada por duración conocida (±2 s) y por
+    // el artista entregado (con la normalización de alias ya existente).
+    let catalog_duration = non_zero_catalog_duration(expected);
+    let physical_duration = chosen
+        .duration_secs
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    let duration_agrees = matches!(
+        (catalog_duration, physical_duration),
+        (Some(catalog_ms), Some(physical))
+            if (physical - catalog_ms as f64 / 1000.0).abs() <= DURATION_TOLERANCE_SECS
+    );
+    let artist_agrees = chosen
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|artist| !artist.is_empty())
+        .is_some_and(|artist| artists_match(artist, expected.artist.trim()));
+    let same_recording = same_take && duration_agrees && artist_agrees;
     let album = chosen.album.trim();
-    if album.is_empty() || !(same_isrc || same_take) {
+    if album.is_empty() || !(same_isrc || same_recording) {
         return expected.clone();
     }
     ExpectedDelivery {
@@ -139,6 +165,29 @@ pub fn expected_for_original_release(
         isrc: chosen_isrc,
         ..expected.clone()
     }
+}
+
+/// #871: la regla de [`expected_for_original_release`] para cualquier entrega
+/// cuyo álbum de catálogo es una compilación o «Various Artists», sea cual sea
+/// la ruta que produjo el plan (refinamiento, resolución viva por ISRC o fuente
+/// bloqueada). Si el ítem entregado es del mismo álbum que el catálogo no hay
+/// otro lanzamiento que corroborar y el esperado queda intacto: álbum y pista
+/// del catálogo siguen siendo gates. La identidad de la grabación se exige igual
+/// que en #860 (ISRC igual, o mismo título sin calificativo de otra toma y
+/// duración física a ±2 s).
+pub fn expected_for_compilation_catalog(
+    expected: &ExpectedDelivery,
+    chosen: &ChosenOriginal,
+) -> ExpectedDelivery {
+    let delivered_album = chosen.album.trim();
+    let catalog_album = expected.album.as_deref().map(str::trim).unwrap_or_default();
+    if !delivered_album.is_empty()
+        && !catalog_album.is_empty()
+        && same_album(delivered_album, catalog_album)
+    {
+        return expected.clone();
+    }
+    expected_for_original_release(expected, chosen)
 }
 
 /// Evidencia de una sola verificación de entrega. El worker reutiliza la
@@ -481,6 +530,15 @@ fn verify_tags(
                     "[Delivery gate] same ISRC: the file title lacks the version suffix the catalog keeps; accepted"
                 );
                 title_mismatch = None;
+            } else if same_title_ignoring_version_noise(file_title, expected.title.trim()) {
+                // #871: remaster, «Mono LP Version», puntuación y espacios no
+                // cambian la grabación que el ISRC ya acredita.
+                tracing::info!(
+                    file_title,
+                    catalog_title = expected.title.as_str(),
+                    "[Delivery gate] same ISRC: the titles differ only in version noise or punctuation; accepted"
+                );
+                title_mismatch = None;
             } else {
                 // #861: con el mismo ISRC, la diferencia puede explicarla el
                 // álbum de un lado, la escritura bilingüe o la numeración de
@@ -623,10 +681,16 @@ fn album_key(value: &str) -> String {
 
 /// #831: ¿nombran el mismo álbum una vez quitados los sufijos de versión?
 fn same_album(delivered: &str, catalog: &str) -> bool {
-    delivered.eq_ignore_ascii_case(catalog) || {
-        let key = album_key(catalog);
-        !key.is_empty() && key == album_key(delivered)
+    if delivered.eq_ignore_ascii_case(catalog) {
+        return true;
     }
+    let key = album_key(catalog);
+    if !key.is_empty() && key == album_key(delivered) {
+        return true;
+    }
+    // #871: «Album: The Story» y «Album - The Story» nombran el mismo álbum.
+    let loose = album_key(&punctuation_free(catalog));
+    !loose.is_empty() && loose == album_key(&punctuation_free(delivered))
 }
 
 /// #831: el ISRC del ítem entregado y el del catálogo difieren, pero es la misma
@@ -667,8 +731,16 @@ fn same_recording_on_another_edition(
         return false;
     };
     let duration_agrees = (physical - catalog_ms as f64 / 1000.0).abs() <= DURATION_TOLERANCE_SECS;
+    // #871: la posición también es evidencia de que es la misma edición del
+    // mismo álbum; con otra posición el ISRC distinto sigue siendo un rechazo.
+    let track_agrees = match (expected.track_number, delivered.track_number) {
+        (Some(catalog), Some(file)) => catalog == file,
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
     item_album_agrees
         && duration_agrees
+        && track_agrees
         && same_album(file_album, catalog_album)
         && titles_match(file_title, expected.title.trim())
         && artists_match(file_artist, expected.artist.trim())
@@ -734,6 +806,28 @@ const EDITION_KEYWORDS: &[&str] = &[
 fn is_year_token(word: &str) -> bool {
     let bytes = word.as_bytes();
     bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// #881: identidad de la toma que nombra un título. Los descriptores de otra
+/// grabación se conservan normalizados y ordenados; el ruido de remaster no
+/// aporta nada, así que «Song», «Song (2009 Remaster)» y «Song (Deluxe)»
+/// comparten la toma de estudio (clave vacía). «Live at Wembley» y «Live»
+/// comparten la toma «live»: el recinto no cambia la grabación.
+pub(crate) fn recording_take_key(title: &str) -> String {
+    let key = title_key(title);
+    let mut takes: Vec<&str> = key
+        .split_whitespace()
+        .filter(|word| {
+            RECORDING_DESCRIPTORS.contains(word)
+                || matches!(
+                    *word,
+                    "edit" | "edited" | "rerecorded" | "re-recorded" | "re-record"
+                )
+        })
+        .collect();
+    takes.sort_unstable();
+    takes.dedup();
+    takes.join(" ")
 }
 
 /// Decide si el texto entre corchetes (o tras el último guion) es un
@@ -818,9 +912,14 @@ fn is_edition_word(word: &str) -> bool {
 /// guion (« - Remastered 2012», « - Mono», « - 2001 Mix»). Repite hasta punto
 /// fijo porque un título puede traer más de un calificativo.
 fn strip_edition_qualifiers(title: &str) -> String {
+    strip_qualifiers_with(title, is_edition_qualifier)
+}
+
+/// [`strip_edition_qualifiers`] con el criterio de «calificativo» a elección.
+fn strip_qualifiers_with(title: &str, is_qualifier: fn(&str) -> bool) -> String {
     let mut current = normalize_spacing(title);
     for _ in 0..4 {
-        let next = strip_one_qualifier(&current);
+        let next = strip_one_qualifier(&current, is_qualifier);
         if next == current {
             break;
         }
@@ -829,7 +928,7 @@ fn strip_edition_qualifiers(title: &str) -> String {
     current
 }
 
-fn strip_one_qualifier(title: &str) -> String {
+fn strip_one_qualifier(title: &str, is_qualifier: fn(&str) -> bool) -> String {
     let chars: Vec<char> = title.chars().collect();
     let mut kept = String::with_capacity(title.len());
     let mut i = 0;
@@ -839,7 +938,7 @@ fn strip_one_qualifier(title: &str) -> String {
             let close = if open == '(' { ')' } else { ']' };
             if let Some(end) = find_matching_bracket(&chars, i, open, close) {
                 let inner: String = chars[i + 1..end].iter().collect();
-                if is_edition_qualifier(&inner) {
+                if is_qualifier(&inner) {
                     i = end + 1;
                     continue;
                 }
@@ -852,7 +951,7 @@ fn strip_one_qualifier(title: &str) -> String {
     for separator in [" - ", " – ", " — "] {
         if let Some(position) = collapsed.rfind(separator) {
             let tail = &collapsed[position + separator.len()..];
-            if is_edition_qualifier(tail) {
+            if is_qualifier(tail) {
                 return normalize_spacing(&collapsed[..position]);
             }
         }
@@ -1062,6 +1161,94 @@ fn version_suffix(longer: &str, shorter: &str) -> Option<String> {
         return None;
     }
     Some(version.to_string())
+}
+
+/// Palabras que, dentro de un grupo de versión, no describen otra toma sino el
+/// máster o la edición (#871): «2008 Remastered Original Mono LP Version».
+const VERSION_NOISE_WORDS: &[&str] = &[
+    "remaster",
+    "remastered",
+    "re-master",
+    "re-mastered",
+    "version",
+    "edition",
+    "mono",
+    "stereo",
+    "lp",
+    "album",
+    "deluxe",
+    "expanded",
+    "reissue",
+    "re-issue",
+    "anniversary",
+    "the",
+    "and",
+    "original",
+    "digital",
+    "digitally",
+];
+
+/// Palabras de [`VERSION_NOISE_WORDS`] que solas no bastan para llamar «ruido»
+/// a un grupo: «(The Original)» no es un calificativo de máster.
+const VERSION_NOISE_CONNECTORS: &[&str] = &["the", "and", "original", "digital", "digitally"];
+
+/// #871: ¿es todo el grupo ruido de máster o de versión? Los años se ignoran;
+/// «Live», «Remix», «Acoustic», «Demo», «Instrumental» o cualquier palabra que
+/// no sea de máster («Edit», «Rerecorded»…) lo descartan: esas son otra toma.
+fn is_version_noise_group(text: &str) -> bool {
+    let lowered = normalize_spacing(text).to_lowercase();
+    let words: Vec<&str> = lowered
+        .split(' ')
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty() && !is_year_token(word))
+        .collect();
+    if words.is_empty()
+        || words
+            .iter()
+            .any(|word| RECORDING_DESCRIPTORS.contains(word))
+    {
+        return false;
+    }
+    words.iter().all(|word| VERSION_NOISE_WORDS.contains(word))
+        && words
+            .iter()
+            .any(|word| !VERSION_NOISE_CONNECTORS.contains(word))
+}
+
+/// #871: texto plegado en el que los apóstrofos desaparecen y el resto de la
+/// puntuación pasa a espacio, salvo guiones y corchetes, que delimitan el
+/// calificativo de versión. «Wot's...Uh» → «wots uh».
+fn punctuation_free(value: &str) -> String {
+    let spaced: String = fold_key(value)
+        .chars()
+        .filter(|c| !matches!(*c, '\'' | '\u{2019}' | '`'))
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '(' | ')' | '[' | ']') {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    normalize_spacing(&spaced)
+}
+
+/// Título sin ruido de versión ni puntuación, para comparar con el ISRC ya
+/// acreditado (#871).
+fn version_noise_key(title: &str) -> String {
+    title_key(&strip_qualifiers_with(
+        &punctuation_free(title),
+        is_version_noise_group,
+    ))
+}
+
+/// #871: con el mismo ISRC, dos títulos que solo difieren en sufijos de máster o
+/// de versión, en la puntuación o en los espacios son la misma grabación. Una
+/// toma distinta (Live, Remix, Acoustic, Demo, Edit, Rerecorded…) deja claves
+/// distintas y sigue yendo a revisión.
+fn same_title_ignoring_version_noise(file_title: &str, catalog_title: &str) -> bool {
+    let file = version_noise_key(file_title);
+    !file.is_empty() && file == version_noise_key(catalog_title)
 }
 
 /// Álbum del ítem entregado, si lo trae.
@@ -3137,6 +3324,8 @@ mod tests {
             album: "Original LP".to_string(),
             track_number: Some(6),
             isrc: Some(isrc.to_string()),
+            artist: Some("Arc".to_string()),
+            duration_secs: Some(200.0),
         }
     }
 
@@ -3209,6 +3398,63 @@ mod tests {
         }
     }
 
+    /// #881: con ISRC distinto, el título no basta: la duración conocida (±2 s)
+    /// y el artista entregado deben corroborar la toma. Un ISRC igual sigue
+    /// acreditando la grabación sin esas dos pruebas.
+    #[test]
+    fn a_different_isrc_needs_duration_and_artist_evidence() {
+        let catalog = va_compilation_catalog();
+
+        let mut wrong_artist = chosen_original("Backslide", "USAT22400006");
+        wrong_artist.artist = Some("Some Other Artist".to_string());
+        assert_eq!(
+            expected_for_original_release(&catalog, &wrong_artist),
+            catalog,
+            "otro artista no acredita la grabación"
+        );
+
+        let mut unknown_duration = catalog.clone();
+        unknown_duration.catalog_duration_ms = None;
+        assert_eq!(
+            expected_for_original_release(
+                &unknown_duration,
+                &chosen_original("Backslide", "USAT22400006")
+            ),
+            unknown_duration,
+            "sin duración de catálogo no hay evidencia"
+        );
+
+        let mut zero_duration = catalog.clone();
+        zero_duration.catalog_duration_ms = Some(0);
+        assert_eq!(
+            expected_for_original_release(
+                &zero_duration,
+                &chosen_original("Backslide", "USAT22400006")
+            ),
+            zero_duration,
+            "una duración de catálogo 0 es desconocida"
+        );
+
+        let mut unknown_physical = chosen_original("Backslide", "USAT22400006");
+        unknown_physical.duration_secs = None;
+        assert_eq!(
+            expected_for_original_release(&catalog, &unknown_physical),
+            catalog,
+            "sin duración física no hay evidencia"
+        );
+
+        let mut same_isrc = chosen_original("Backslide - Live", "USAT22400013");
+        same_isrc.artist = None;
+        same_isrc.duration_secs = None;
+        let accepted = expected_for_original_release(&catalog, &same_isrc);
+        assert_eq!(
+            accepted.album.as_deref(),
+            Some("Original LP"),
+            "el mismo ISRC acredita la grabación"
+        );
+        assert_eq!(accepted.track_number, Some(6));
+    }
+
     /// #860: la regla determinista no admite otra toma con ISRC distinto.
     #[test]
     fn a_refined_original_with_a_variant_title_keeps_the_catalog_expectation() {
@@ -3240,5 +3486,272 @@ mod tests {
             &chosen_original("Backslide (2011 Remaster)", "USAT22400006"),
         );
         assert_eq!(remaster.track_number, Some(6));
+    }
+
+    // ---- #871: original del artista por cualquier ruta, ISRC regional y ruido de versión ----
+
+    /// #871 (1): la fila del catálogo es de una compilación y el plan, venga de
+    /// donde venga, entregó el álbum original del artista: otro ISRC, otro
+    /// álbum, otra posición. La regla de #860 aplica sin pasar por el
+    /// refinamiento.
+    #[test]
+    fn a_compilation_catalog_accepts_the_artists_original_by_any_route() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("original.flac");
+        write_original_case(&path, "Backslide", "Original LP", "USAT22400006", "6");
+        let item = edition_item("Original LP", "USAT22400006", ReleaseKind::Album);
+        let expected = expected_for_compilation_catalog(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        let outcome = verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None);
+        assert!(
+            outcome.is_ok(),
+            "el original entregado debe pasar: {outcome:?}"
+        );
+    }
+
+    /// #871 (1): si el ítem entregado es del mismo álbum que el catálogo no hay
+    /// otro lanzamiento que corroborar: álbum y pista del catálogo siguen siendo
+    /// gate.
+    #[test]
+    fn a_compilation_catalog_keeps_its_checks_for_a_delivery_from_the_same_album() {
+        let catalog = va_compilation_catalog();
+        let same_album_delivery = ChosenOriginal {
+            title: "Backslide".to_string(),
+            album: "Various Soundtrack (Deluxe Edition)".to_string(),
+            track_number: Some(13),
+            isrc: Some("USAT22400013".to_string()),
+            artist: Some("Arc".to_string()),
+            duration_secs: Some(200.0),
+        };
+        assert_eq!(
+            expected_for_compilation_catalog(&catalog, &same_album_delivery),
+            catalog
+        );
+    }
+
+    /// #871 (1): la identidad de la grabación sigue siendo gate: otra toma, otro
+    /// título o una duración fuera de ±2 s no pasan aunque el álbum sea otro.
+    #[test]
+    fn a_compilation_catalog_still_rejects_another_take_or_duration() {
+        for title in [
+            "Backslide - Live",
+            "Backslide (Acoustic)",
+            "Backslide - Remix",
+            "Backslide (Mono)",
+            "Backslide - Radio Edit",
+            "Backslide (Demo)",
+            "Some Other Song",
+        ] {
+            let catalog = va_compilation_catalog();
+            assert_eq!(
+                expected_for_compilation_catalog(&catalog, &chosen_original(title, "USAT22400006")),
+                catalog,
+                "{title}"
+            );
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("long.flac");
+        write_flac_for_edition_case(
+            &path,
+            "Backslide",
+            "Arc",
+            "Original LP",
+            "USAT22400006",
+            207,
+        );
+        let expected = expected_for_compilation_catalog(
+            &va_compilation_catalog(),
+            &chosen_original("Backslide", "USAT22400006"),
+        );
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path,
+            &expected,
+            Some(&edition_item(
+                "Original LP",
+                "USAT22400006",
+                ReleaseKind::Album,
+            )),
+            false,
+            0.0,
+            None,
+        ));
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("duration out of tolerance")),
+            "{failures:?}"
+        );
+    }
+
+    /// Entrega con el ISRC regional del ítem (`GB…`) frente al del catálogo
+    /// (`US…`), con álbum, pista y duración a elección.
+    fn regional_isrc_gate(
+        file_title: &str,
+        file_album: &str,
+        file_track: &str,
+        seconds: u64,
+    ) -> Result<VerifiedDelivery, DeliveryFailure> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("regional.flac");
+        write_original_case(&path, file_title, file_album, "GBAYE0000871", file_track);
+        if seconds != 200 {
+            write_flac_for_edition_case(
+                &path,
+                file_title,
+                "Arc",
+                file_album,
+                "GBAYE0000871",
+                seconds,
+            );
+            let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+            tag.vorbis_comments_mut()
+                .set("TRACKNUMBER", vec![file_track]);
+            tag.write_to_path(&path).unwrap();
+        }
+        let expected = ExpectedDelivery {
+            track_number: Some(5),
+            ..edition_catalog("Invented Song", "Arc", "Invented Album", "USAT22400871")
+        };
+        let item = edition_item(file_album, "GBAYE0000871", ReleaseKind::Album);
+        verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None)
+    }
+
+    /// #871 (2): mismo título, artista, álbum (normalizado), pista y duración con
+    /// un ISRC regional distinto es la misma grabación.
+    #[test]
+    fn a_regional_isrc_is_accepted_when_title_album_track_and_duration_agree() {
+        for album in [
+            "Invented Album",
+            "invented album",
+            "Invented Album (Deluxe Edition)",
+        ] {
+            assert_accepted(regional_isrc_gate("Invented Song", album, "5", 200), album);
+        }
+        assert_accepted(
+            regional_isrc_gate("Invented Song", "Invented Album", "5", 201),
+            "duración a 1 s",
+        );
+    }
+
+    /// #871 (2): quitar cualquiera de las evidencias deja el rechazo de hoy.
+    #[test]
+    fn a_regional_isrc_is_still_rejected_without_the_full_evidence() {
+        for (title, album, track, seconds, case) in [
+            ("Invented Song", "Another Album", "5", 200, "otro álbum"),
+            ("Invented Song", "Invented Album", "7", 200, "otra pista"),
+            ("Invented Song", "Invented Album", "5", 207, "otra duración"),
+            ("Another Song", "Invented Album", "5", 200, "otro título"),
+            (
+                "Invented Song - Live",
+                "Invented Album",
+                "5",
+                200,
+                "otra toma",
+            ),
+        ] {
+            let failures = rejected_failures(regional_isrc_gate(title, album, track, seconds));
+            assert!(
+                failures.iter().any(|f| f.contains("isrc mismatch")),
+                "{case}: {failures:?}"
+            );
+        }
+    }
+
+    /// #871 (2): el álbum se normaliza también en la puntuación.
+    #[test]
+    fn album_names_differing_only_in_punctuation_are_the_same_album() {
+        assert!(same_album(
+            "Invented Album: The Story",
+            "Invented Album - The Story"
+        ));
+        assert!(same_album("Rock 'n' Roll", "Rock n Roll"));
+        assert!(!same_album("Invented Album", "Another Album"));
+    }
+
+    /// #871 (3): con el mismo ISRC, el ruido de máster y de versión, la
+    /// puntuación y los espacios no cambian la grabación.
+    #[test]
+    fn same_isrc_accepts_version_noise_punctuation_and_spacing() {
+        let cases = [
+            (
+                "Invented Song (Mono LP Version)",
+                "Invented Album",
+                "Invented Song (2008 Remastered Original Mono LP Version)",
+                "Invented Album",
+            ),
+            (
+                "Don't...Stop",
+                "Invented Album",
+                "Dont ... Stop - 2011 Remastered Version",
+                "Invented Album",
+            ),
+            (
+                "One, Two, Three",
+                "The Mono Album",
+                "One Two Three - The Mono Album",
+                "The Mono Album",
+            ),
+            (
+                "Invented  Song",
+                "Invented Album",
+                "Invented Song  (Remastered 2009)",
+                "Invented Album",
+            ),
+            (
+                "Invented Song",
+                "Live At The Venue",
+                "Invented Song - Live At The Venue/1991",
+                "Invented Song",
+            ),
+        ];
+        for (file_title, file_album, catalog_title, catalog_album) in cases {
+            assert_accepted(
+                gate_with_albums(
+                    file_title,
+                    file_album,
+                    catalog_title,
+                    catalog_album,
+                    (None, None),
+                ),
+                &format!("'{file_title}' vs '{catalog_title}'"),
+            );
+        }
+    }
+
+    /// #871 (3): una toma distinta sigue yendo a revisión aunque el ISRC sea el
+    /// mismo, y sin ISRC el ruido de versión no acredita nada.
+    #[test]
+    fn same_isrc_still_reviews_another_take_and_noise_needs_the_isrc() {
+        for file_title in [
+            "Invented Song (Rerecorded)",
+            "Invented Song - Remix",
+            "Invented Song (Acoustic)",
+            "Invented Song - Demo",
+            "Invented Song (Radio Edit)",
+            "Invented Song - Live At Nowhere",
+        ] {
+            assert_title_review(
+                gate_with_albums(
+                    file_title,
+                    "Invented Album",
+                    "Invented Song (2008 Remastered Version)",
+                    "Invented Album",
+                    (None, None),
+                ),
+                file_title,
+            );
+        }
+        let failures = rejected_failures(gate_without_isrc(
+            "Don't...Stop",
+            "Verified Artist",
+            "Dont ... Stop - 2011 Remastered Version",
+            "Verified Artist",
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("tag 'title' mismatch")),
+            "{failures:?}"
+        );
     }
 }

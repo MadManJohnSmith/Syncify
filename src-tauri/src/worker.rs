@@ -33,6 +33,19 @@ fn bpm_enabled(value: Option<&str>) -> bool {
     matches!(value, Some("true" | "1"))
 }
 
+/// #881: la excepción de «lanzamiento original» solo se aplica cuando la
+/// entrega NO es otra compilación conocida. Si el ítem entregado es una
+/// compilación distinta, el esperado conserva el álbum del catálogo para que el
+/// gate la mande a revisión; un lanzamiento del artista (álbum/EP/single) o un
+/// tipo desconocido mantienen la excepción anterior.
+fn should_apply_catalog_exception(
+    catalog_is_compilation: bool,
+    delivered_release_kind: crate::download::resolver::ReleaseKind,
+) -> bool {
+    catalog_is_compilation
+        && delivered_release_kind != crate::download::resolver::ReleaseKind::Compilation
+}
+
 /// S185: Decide whether a download error is EVIDENCE of a dead auth session and
 /// therefore justifies permanently marking the service account credentials_invalid.
 ///
@@ -305,6 +318,48 @@ fn sqlite_utc_timestamp(at: std::time::Instant) -> String {
     let when = std::time::SystemTime::now() + delay;
     let dt: chrono::DateTime<chrono::Utc> = when.into();
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// #871: ¿ya rechazó el gate de entrega este mismo ítem del proveedor para esta
+/// pista en las últimas 24 h, en otra fila de la cola? Descargar el fichero
+/// completo otra vez daría el mismo veredicto. La fila misma queda fuera: un
+/// reintento manual (que limpia su error) vuelve a intentarlo, y solo cuentan
+/// las filas que siguen `failed` con un veredicto real del gate (no las que
+/// solo remiten a otro rechazo). Un fallo de lectura no bloquea la descarga.
+async fn delivery_already_rejected_for_item(
+    db: &SqlitePool,
+    queue_id: i64,
+    track_id: i64,
+    service: &str,
+    service_track_id: &str,
+) -> bool {
+    let found: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT id FROM download_queue \
+         WHERE track_id = ? AND id != ? AND status = 'failed' \
+           AND error_message LIKE 'DeliveryVerificationFailed:%' \
+           AND error_message NOT LIKE '%not downloaded again%' \
+           AND LOWER(effective_service) = LOWER(?) AND effective_service_track_id = ? \
+           AND started_at >= datetime('now', '-1 day') \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(track_id)
+    .bind(queue_id)
+    .bind(service)
+    .bind(service_track_id)
+    .fetch_optional(db)
+    .await;
+    match found {
+        Ok(row) => row.is_some(),
+        Err(error) => {
+            tracing::warn!(
+                queue_id,
+                track_id,
+                %error,
+                "[Worker] Could not read earlier delivery rejections; downloading anyway"
+            );
+            false
+        }
+    }
 }
 
 /// Punto 3: ¿procede intentar una resolución viva por ISRC cuando el resolver
@@ -3122,6 +3177,43 @@ impl DownloadWorker {
             release_title: None,
         };
 
+        // #871: el gate de entrega ya rechazó este mismo ítem para esta pista en
+        // otra fila: no se baja el fichero completo otra vez para el mismo
+        // veredicto. El fallo es terminal y remite a la fila anterior.
+        if let (Some(service), Some(item_id)) = (s_name.as_deref(), s_track_id.as_deref()) {
+            if delivery_already_rejected_for_item(&self.db, queue_id, track_id, service, item_id)
+                .await
+            {
+                let err_msg = "DeliveryVerificationFailed: this item was already rejected by the delivery verification on an earlier queue row for the same track; not downloaded again".to_string();
+                tracing::warn!(queue_id, "{}", err_msg);
+                self.mark_permanent_failure_with_route(
+                    queue_id,
+                    "failed",
+                    &err_msg,
+                    &dispatched_route,
+                )
+                .await;
+                self.emit_progress(DownloadProgressEvent {
+                    queue_id,
+                    track_id,
+                    title: effective_title.clone(),
+                    artist: effective_artist.clone(),
+                    status: "failed".to_string(),
+                    progress_percent: 0.0,
+                    message: Some(err_msg),
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    percent: None,
+                    instant_kbps: 0.0,
+                    average_kbps: 0.0,
+                    phase: "failed".to_string(),
+                    terminal: true,
+                    phase_timings: None,
+                });
+                return;
+            }
+        }
+
         let output_dir = self.resolve_download_output_dir().await;
         let operation_id = format!("op-{}", uuid::Uuid::new_v4());
 
@@ -3409,26 +3501,37 @@ impl DownloadWorker {
                     &download_result.file_path,
                 ));
                 let require_cover = require_cover_art(embed_artwork, is_mp3, cover_expected);
-                // #860: entrega del lanzamiento original elegido por el refinamiento:
-                // álbum, pista e ISRC se comprueban contra ese ítem.
-                let expected_delivery = match &refined_original {
-                    Some((_, original_id))
-                        if download_result
-                            .effective_service_track_id
-                            .as_deref()
-                            .is_none_or(|delivered| delivered == original_id.as_str()) =>
-                    {
-                        crate::download::verification::expected_for_original_release(
-                            &expected_delivery,
-                            &crate::download::verification::ChosenOriginal {
-                                title: download_result.title.clone(),
-                                album: download_result.album.clone(),
-                                track_number: Some(i64::from(download_result.track_number)),
-                                isrc: download_result.item_isrc.clone(),
-                            },
-                        )
-                    }
-                    _ => expected_delivery,
+                // #860/#871: la fila del catálogo es de una compilación o de un
+                // «Various Artists» y la entrega vino del álbum original del
+                // artista, por el refinamiento, por la resolución viva por ISRC o
+                // por la fuente bloqueada: álbum, pista e ISRC se comprueban
+                // contra el ítem entregado, y la identidad de la grabación (ISRC
+                // o título y duración) sigue siendo gate.
+                let catalog_is_compilation = refined_original.is_some()
+                    || crate::download::source_refinement::library_album_is_compilation(
+                        &self.db, track_id,
+                    )
+                    .await;
+                let expected_delivery = if should_apply_catalog_exception(
+                    catalog_is_compilation,
+                    download_result.item_release_kind,
+                ) {
+                    crate::download::verification::expected_for_compilation_catalog(
+                        &expected_delivery,
+                        &crate::download::verification::ChosenOriginal {
+                            title: download_result.title.clone(),
+                            album: download_result.album.clone(),
+                            track_number: Some(i64::from(download_result.track_number)),
+                            isrc: download_result.item_isrc.clone(),
+                            artist: Some(download_result.artist.clone()),
+                            duration_secs: download_result
+                                .physical_audio
+                                .as_ref()
+                                .and_then(|physical| physical.duration_secs),
+                        },
+                    )
+                } else {
+                    expected_delivery
                 };
                 let delivery_gate = self
                     .verify_then_complete(
@@ -3504,6 +3607,35 @@ impl DownloadWorker {
                         j.fail(message, false).await;
                     }
                     return;
+                }
+
+                // #872: entregado el lanzamiento original de una pista de compilación,
+                // la pista de la biblioteca pasa al álbum original del artista y deja
+                // de contar bajo «Various Artists».
+                if let Some((_, original_id)) = &refined_original {
+                    if download_result
+                        .effective_service_track_id
+                        .as_deref()
+                        .is_none_or(|delivered| delivered == original_id.as_str())
+                    {
+                        if let Err(e) =
+                            crate::download::source_refinement::reassociate_to_original_album(
+                                &self.db,
+                                track_id,
+                                &download_result.album,
+                                Some(download_result.track_number),
+                                Some(download_result.disc_number),
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                queue_id,
+                                track_id,
+                                error = %e,
+                                "[872] Could not re-associate the track to the original album"
+                            );
+                        }
+                    }
                 }
 
                 // La ganancia de álbum necesita la pista ya en el ledger.
@@ -4345,6 +4477,31 @@ impl DownloadWorkerState {
 }
 
 #[cfg(test)]
+mod catalog_delivery_exception_tests {
+    use super::should_apply_catalog_exception;
+    use crate::download::resolver::ReleaseKind;
+
+    /// #881: una compilación entregada distinta de la del catálogo no activa la
+    /// excepción; el gate conserva el álbum del catálogo y no la da por buena.
+    #[test]
+    fn a_different_compilation_does_not_apply_the_original_release_exception() {
+        assert!(!should_apply_catalog_exception(
+            true,
+            ReleaseKind::Compilation
+        ));
+    }
+
+    /// La excepción del lanzamiento del artista sigue aplicando cuando el ítem
+    /// entregado es álbum/EP/single, no una compilación.
+    #[test]
+    fn an_artist_release_keeps_the_original_release_exception() {
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Album));
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Ep));
+        assert!(should_apply_catalog_exception(true, ReleaseKind::Single));
+    }
+}
+
+#[cfg(test)]
 mod expected_account_state_tests {
     use super::*;
 
@@ -5167,5 +5324,87 @@ mod network_exhausted_retry_tests {
         assert_eq!(row.0, "failed");
         assert!(row.1.is_none(), "sin presupuesto no hay más reintentos");
         assert_eq!(row.2.as_deref(), Some("network_exhausted"));
+    }
+}
+
+#[cfg(test)]
+mod repeat_delivery_rejection_tests {
+    use super::delivery_already_rejected_for_item;
+
+    async fn pool_with_rows(rows: &[(i64, &str, &str, &str, &str)]) -> sqlx::SqlitePool {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, track_id INTEGER, status TEXT, error_message TEXT, effective_service TEXT, effective_service_track_id TEXT, started_at TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (id, status, error, service, item) in rows {
+            sqlx::query(
+                "INSERT INTO download_queue (id, track_id, status, error_message, effective_service, effective_service_track_id, started_at) \
+                 VALUES (?, 1, ?, ?, ?, ?, datetime('now', '-1 hour'))",
+            )
+            .bind(*id)
+            .bind(*status)
+            .bind(*error)
+            .bind(*service)
+            .bind(*item)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool
+    }
+
+    const REJECTION: &str = "DeliveryVerificationFailed: isrc mismatch";
+
+    /// #871: el mismo ítem ya rechazado por el gate en otra fila no se baja otra vez.
+    #[tokio::test]
+    async fn an_item_rejected_by_the_gate_is_not_downloaded_again() {
+        let pool = pool_with_rows(&[(1, "failed", REJECTION, "qobuz", "item-a")]).await;
+        assert!(delivery_already_rejected_for_item(&pool, 2, 1, "Qobuz", "item-a").await);
+    }
+
+    /// #871: otro ítem, otra pista, la propia fila, una fila que ya no está
+    /// `failed` o un fallo que no es del gate no bloquean la descarga.
+    #[tokio::test]
+    async fn only_the_same_item_rejected_by_the_gate_blocks_the_download() {
+        let pool = pool_with_rows(&[
+            (1, "failed", REJECTION, "qobuz", "item-a"),
+            (3, "queued", REJECTION, "qobuz", "item-c"),
+            (4, "failed", "NetworkExhausted: stream", "qobuz", "item-d"),
+            (
+                5,
+                "failed",
+                "DeliveryVerificationFailed: this item was not downloaded again",
+                "qobuz",
+                "item-e",
+            ),
+        ])
+        .await;
+        for (queue_id, track_id, service, item, case) in [
+            (2, 1, "qobuz", "item-b", "otro ítem"),
+            (2, 9, "qobuz", "item-a", "otra pista"),
+            (1, 1, "qobuz", "item-a", "la propia fila"),
+            (2, 1, "tidal", "item-a", "otro proveedor"),
+            (2, 1, "qobuz", "item-c", "la fila ya está en cola"),
+            (2, 1, "qobuz", "item-d", "fallo de red"),
+            (2, 1, "qobuz", "item-e", "fila que solo remite a otra"),
+        ] {
+            assert!(
+                !delivery_already_rejected_for_item(&pool, queue_id, track_id, service, item).await,
+                "{case}"
+            );
+        }
+    }
+
+    /// #871: un rechazo de hace más de un día ya no cuenta (el catálogo o las
+    /// reglas pudieron cambiar).
+    #[tokio::test]
+    async fn an_old_rejection_does_not_block_the_download() {
+        let pool = pool_with_rows(&[(1, "failed", REJECTION, "qobuz", "item-a")]).await;
+        sqlx::query("UPDATE download_queue SET started_at = datetime('now', '-3 days')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!delivery_already_rejected_for_item(&pool, 2, 1, "qobuz", "item-a").await);
     }
 }

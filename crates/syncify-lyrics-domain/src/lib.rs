@@ -197,6 +197,40 @@ impl LyricsResolution {
         detect_language_heuristic(text)
     }
 
+    /// #875: idioma de la letra solo cuando hay evidencia. A diferencia de
+    /// [`Self::language`], no cae en inglés por defecto ante un texto que no se
+    /// reconoce, y quita las marcas de tiempo del LRC antes de mirar el texto.
+    /// `None` = no se conoce; el llamador no debe inventar un valor.
+    pub fn language_if_known(&self) -> Option<String> {
+        if self.is_instrumental {
+            return None;
+        }
+        let plain = self
+            .plain_text
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string);
+        let text = plain.or_else(|| {
+            self.synced_content
+                .as_deref()
+                .map(strip_lrc_timestamps)
+                .filter(|t| !t.trim().is_empty())
+        })?;
+        // #875: los proveedores anteponen créditos («Written by：…», etiquetas CJK)
+        // a la letra. Se quitan solo para mirar el idioma: el payload y sus copias
+        // derivadas conservan el texto original. El título localizado de la cabecera
+        // lo neutraliza la proporción de escritura de `detect_language_confident`,
+        // no una regla de línea (un título y un verso se parecen demasiado).
+        let mut options = HeaderCleanOptions::aggressive();
+        options.credit_labels.extend(
+            ["written by", "lyrics by", "composed by", "produced by"]
+                .iter()
+                .map(|label| label.to_string()),
+        );
+        let cleaned = strip_lyrics_header_with(&text, &options);
+        detect_language_confident(&cleaned)
+    }
+
     /// Generate unified tag contract for Vorbis tags (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCIFY_LYRICS_SOURCE`) and sidecar `.lrc`
     pub fn to_tag_contract(&self) -> LyricsTagContract {
         if self.status != ResolutionStatus::Resolved || self.is_instrumental {
@@ -641,6 +675,175 @@ pub fn calculate_confidence_score(
 
     let score: f32 = (base_score * line_factor) - dur_penalty;
     score.clamp(0.0f32, 1.0f32)
+}
+
+/// Palabras funcionales del inglés que bastan para afirmar que un texto lo es.
+const ENGLISH_EVIDENCE_WORDS: &[&str] = &[
+    "the", "and", "you", "i", "to", "me", "my", "your", "it", "in", "is", "of", "that", "we",
+    "for", "on", "with", "this", "all", "be", "are", "was", "not", "just", "can", "like", "love",
+    "oh", "baby", "don't", "i'm", "it's", "got", "when", "they", "she", "he", "but", "so",
+];
+
+/// Cuántas palabras de [`ENGLISH_EVIDENCE_WORDS`] hacen falta para dar «en».
+const ENGLISH_EVIDENCE_MIN_HITS: usize = 3;
+
+/// Palabras funcionales o vocabulario frecuente del español que no comparten los
+/// idiomas vecinos. Un solo acento no entra aquí: `ó` es español, polaco y portugués.
+const SPANISH_EVIDENCE_WORDS: &[&str] = &[
+    "quiero",
+    "corazón",
+    "lágrimas",
+    "lagrimas",
+    "escapan",
+    "despacito",
+    "cuando",
+    "porque",
+    "contigo",
+    "mirada",
+    "beso",
+    "alma",
+    "cielo",
+    "fuego",
+    "locura",
+    "bailar",
+    "respirar",
+    "cuello",
+    "noche",
+    "siempre",
+    "amor",
+    "vida",
+];
+
+/// Alemán: artículos, pronombres y vocabulario que no aparece en inglés.
+const GERMAN_EVIDENCE_WORDS: &[&str] = &[
+    "und", "nicht", "ich", "wir", "mich", "dich", "nichts", "gefragt", "liebe", "habe", "haben",
+    "bist", "mein", "dein", "herz", "welt", "zeit", "leben", "nacht",
+];
+
+/// Francés: palabras funcionales y vocabulario estable.
+const FRENCH_EVIDENCE_WORDS: &[&str] = &[
+    "les", "des", "pour", "dans", "avec", "rien", "regrette", "amour", "tout", "mais", "nous",
+    "vous", "elle", "quand", "toujours", "jamais", "cœur", "nuit", "vie", "monde",
+];
+
+/// Polaco: palabras funcionales que no coinciden con los otros idiomas de la lista.
+const POLISH_EVIDENCE_WORDS: &[&str] = &[
+    "jest", "się", "jak", "dla", "tego", "mnie", "ciebie", "przez", "tylko", "moja", "twoja",
+    "serce", "noc", "życie", "zawsze", "nigdy",
+];
+
+/// Proporción de letras que cumplen `predicate` sobre el total de letras.
+fn script_share(text: &str, predicate: impl Fn(char) -> bool) -> f32 {
+    let mut total = 0usize;
+    let mut hits = 0usize;
+    for character in text.chars().filter(|character| character.is_alphabetic()) {
+        total += 1;
+        if predicate(character) {
+            hits += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        hits as f32 / total as f32
+    }
+}
+
+/// Como [`detect_language_heuristic`], pero sin su inglés por defecto y sin
+/// dejarse engañar por una cabecera localizada: una canción real usa su
+/// escritura en casi todas las letras, un título o un nombre de artista en otra
+/// escritura ocupa una línea. `None` = no se sabe.
+///
+/// #875: la versión anterior devolvía `zh` por un solo ideograma y `pl` por una
+/// `ó` compartida con el español; 61 pistas inglesas con cabecera china y 8
+/// españolas con `ó` habrían quedado mal etiquetadas.
+pub fn detect_language_confident(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if script_share(trimmed, |c| matches!(c, '\u{3040}'..='\u{30FF}')) >= 0.05 {
+        return Some("ja".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{AC00}'..='\u{D7AF}')) >= 0.20 {
+        return Some("ko".to_string());
+    }
+    if script_share(
+        trimmed,
+        |c| matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'),
+    ) >= 0.20
+    {
+        return Some("zh".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{0400}'..='\u{04FF}')) >= 0.20 {
+        // Ucraniano y búlgaro comparten alfabeto; solo sus letras propias deciden.
+        if trimmed
+            .chars()
+            .any(|c| matches!(c, 'і' | 'ї' | 'є' | 'ґ' | 'І' | 'Ї' | 'Є' | 'Ґ'))
+        {
+            return Some("uk".to_string());
+        }
+        return Some("ru".to_string());
+    }
+    if script_share(trimmed, |c| matches!(c, '\u{0370}'..='\u{03FF}')) >= 0.20 {
+        return Some("el".to_string());
+    }
+
+    // Letras que el idioma no comparte con sus vecinos: no hay ambigüedad.
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            'ł' | 'Ł'
+                | 'ą'
+                | 'Ą'
+                | 'ę'
+                | 'Ę'
+                | 'ś'
+                | 'Ś'
+                | 'ź'
+                | 'Ź'
+                | 'ż'
+                | 'Ż'
+                | 'ć'
+                | 'Ć'
+                | 'ń'
+                | 'Ń'
+        )
+    }) {
+        return Some("pl".to_string());
+    }
+    if trimmed.chars().any(|c| matches!(c, 'ñ' | 'Ñ' | '¿' | '¡')) {
+        return Some("es".to_string());
+    }
+    if trimmed.chars().any(|c| matches!(c, 'ß' | 'ẞ')) {
+        return Some("de".to_string());
+    }
+
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphabetic() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let hits = |list: &[&str]| words.iter().filter(|word| list.contains(word)).count();
+    let mut scores = [
+        ("en", hits(ENGLISH_EVIDENCE_WORDS)),
+        ("es", hits(SPANISH_EVIDENCE_WORDS)),
+        ("de", hits(GERMAN_EVIDENCE_WORDS)),
+        ("fr", hits(FRENCH_EVIDENCE_WORDS)),
+        ("pl", hits(POLISH_EVIDENCE_WORDS)),
+    ];
+    scores.sort_by_key(|score| std::cmp::Reverse(score.1));
+    let (language, best) = scores[0];
+    let second = scores[1].1;
+    // El inglés exige tres aciertos: muchas de sus palabras aparecen en letras
+    // de otros idiomas. El resto necesita dos y ganar sin empate.
+    let minimum = if language == "en" {
+        ENGLISH_EVIDENCE_MIN_HITS
+    } else {
+        2
+    };
+    (best >= minimum && best > second).then(|| language.to_string())
 }
 
 /// Heuristic language detection (detects CJK, Polish, Spanish, German, French, English default)
@@ -1637,6 +1840,92 @@ mod mutation_regressions {
     }
 
     // ---- detección de idioma ----
+
+    #[test]
+    fn language_if_known_does_not_default_to_english() {
+        let resolution = |plain: Option<&str>, synced: Option<&str>| {
+            let mut res = LyricsResolution::new_not_found("test", "strategy");
+            res.plain_text = plain.map(str::to_string);
+            res.synced_content = synced.map(str::to_string);
+            res
+        };
+        // Texto sin marcadores reconocibles: la heurística diría «en», aquí no se sabe.
+        assert_eq!(
+            resolution(Some("lorem ipsum dolor sit amet"), None).language_if_known(),
+            None
+        );
+        assert_eq!(
+            resolution(Some("Parole di una canzone qualsiasi"), None).language_if_known(),
+            None
+        );
+        assert_eq!(resolution(None, None).language_if_known(), None);
+        assert_eq!(resolution(Some("   "), None).language_if_known(), None);
+        // Con evidencia se rellena.
+        assert_eq!(
+            resolution(Some("I love you and you love me"), None).language_if_known(),
+            Some("en".to_string())
+        );
+        assert_eq!(
+            resolution(Some("Quiero respirar tu cuello despacito"), None).language_if_known(),
+            Some("es".to_string())
+        );
+        assert_eq!(
+            resolution(Some("こんにちは世界"), None).language_if_known(),
+            Some("ja".to_string())
+        );
+    }
+
+    #[test]
+    fn language_if_known_reads_synced_lyrics_without_timestamps() {
+        let mut res = LyricsResolution::new_not_found("test", "strategy");
+        res.synced_content = Some(
+            "[00:01.00]I love you\n[00:03.50]and you love me\n[00:06.00]<00:06.00>oh baby"
+                .to_string(),
+        );
+        assert_eq!(res.language_if_known(), Some("en".to_string()));
+        // Solo marcas de tiempo: nada que detectar.
+        res.synced_content = Some("[00:01.00]\n[00:03.50]".to_string());
+        assert_eq!(res.language_if_known(), None);
+        // Una pista instrumental no tiene idioma.
+        res.synced_content = Some("[00:01.00]I love you and you love me".to_string());
+        res.is_instrumental = true;
+        assert_eq!(res.language_if_known(), None);
+    }
+
+    #[test]
+    fn language_if_known_is_not_fooled_by_a_localized_header() {
+        let resolution = |plain: &str| {
+            let mut res = LyricsResolution::new_not_found("test", "strategy");
+            res.plain_text = Some(plain.to_string());
+            res
+        };
+        // #875: un título localizado chino en la cabecera no vuelve china una
+        // canción inglesa (61 pistas reales de la biblioteca).
+        assert_eq!(
+            resolution(
+                "If I were a swan - The Band (天鹅)\nIf I were a swan, I would be gone\n\
+                 and you would be here with me"
+            )
+            .language_if_known(),
+            Some("en".to_string())
+        );
+        // Una `ó` compartida con el polaco no basta para etiquetar español.
+        assert_eq!(resolution("Sólo un momento más").language_if_known(), None);
+        // Español real, sin letras exclusivas, por vocabulario.
+        assert_eq!(
+            resolution("Lágrimas escapan, corazón").language_if_known(),
+            Some("es".to_string())
+        );
+        // El cirílico no caía en ninguna rama y quedaba sin idioma.
+        assert_eq!(
+            resolution("С крыш наших домов, и с неба").language_if_known(),
+            Some("ru".to_string())
+        );
+        assert_eq!(
+            resolution("こんにちは世界、今日はいい天気ですね").language_if_known(),
+            Some("ja".to_string())
+        );
+    }
 
     #[test]
     fn language_detection_by_script_and_markers() {

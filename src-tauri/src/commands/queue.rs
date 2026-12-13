@@ -2239,6 +2239,22 @@ pub(crate) async fn resolve_catalog_source(
     if queries.is_empty() {
         return None;
     }
+    // #872: el álbum de la biblioteca es una compilación: no puede ser «el álbum
+    // del catálogo» que gana a todo. Sin él, el edition gate prefiere el
+    // lanzamiento del artista y deja la compilación como último recurso.
+    let without_compilation_album;
+    let expected = if expected.album.is_some()
+        && crate::download::source_refinement::library_album_is_compilation(db, track_id).await
+    {
+        without_compilation_album = crate::download::identity::IdentityCandidate {
+            album: None,
+            track_number: None,
+            ..expected.clone()
+        };
+        &without_compilation_album
+    } else {
+        expected
+    };
 
     for (service_name, service_id) in catalog_services_by_priority(db).await {
         if only_service.is_some_and(|only| !only.eq_ignore_ascii_case(&service_name)) {
@@ -2307,17 +2323,26 @@ pub(crate) async fn resolve_original_release_source(
     current_item: Option<&str>,
 ) -> Option<CatalogSource> {
     use crate::download::edition_gate::{
-        order_original_releases, original_candidate_kind, original_release_rank, CatalogProof,
+        order_original_releases, original_candidate_kind, original_release_rank,
+        simplified_search_title, CatalogProof,
     };
     let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
     let text_searchable = !expected.title.trim().is_empty()
         && !expected.artist.trim().is_empty()
         && expected.duration_ms > 0;
-    let queries: Vec<CatalogQuery<'_>> = isrc
-        .map(CatalogQuery::Isrc)
-        .into_iter()
-        .chain(text_searchable.then_some(CatalogQuery::Metadata))
-        .collect();
+    // #872: por ISRC, luego por texto con el título completo y después con el
+    // título sin sufijo de remaster ni feat. La segunda consulta solo cambia lo
+    // que se pregunta al catálogo; la copia se juzga contra el título completo.
+    let mut queries: Vec<(CatalogQuery<'_>, Option<String>)> = Vec::new();
+    if let Some(isrc) = isrc {
+        queries.push((CatalogQuery::Isrc(isrc), None));
+    }
+    if text_searchable {
+        queries.push((CatalogQuery::Metadata, None));
+        if let Some(simplified) = simplified_search_title(&expected.title) {
+            queries.push((CatalogQuery::Metadata, Some(simplified)));
+        }
+    }
     let (service_name, service_id) = catalog_services_by_priority(db)
         .await
         .into_iter()
@@ -2328,10 +2353,16 @@ pub(crate) async fn resolve_original_release_source(
         ..expected.clone()
     };
 
-    for query in &queries {
+    for (query, search_title) in &queries {
+        let search_expected = crate::download::identity::IdentityCandidate {
+            title: search_title
+                .clone()
+                .unwrap_or_else(|| expected.title.clone()),
+            ..expected.clone()
+        };
         let hits = match service_name.as_str() {
-            "qobuz" => search_qobuz_catalog(db, *query, &expected).await,
-            _ => search_tidal_catalog(db, *query, &expected, true).await,
+            "qobuz" => search_qobuz_catalog(db, *query, &search_expected).await,
+            _ => search_tidal_catalog(db, *query, &search_expected, true).await,
         };
         let hits = match hits {
             Ok(hits) => hits,
