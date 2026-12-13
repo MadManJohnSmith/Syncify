@@ -534,8 +534,8 @@ mod tests {
         dfla.extend_from_slice(&[0x00, 0x00, 34]);
         dfla.extend_from_slice(&si);
 
-        let info = read_init(&init_with_dfla(&dfla))
-            .expect("STREAMINFO after a multibyte PADDING block");
+        let info =
+            read_init(&init_with_dfla(&dfla)).expect("STREAMINFO after a multibyte PADDING block");
         assert_eq!(info.sample_rate, 48_000);
         assert_eq!(info.total_samples, 1000);
     }

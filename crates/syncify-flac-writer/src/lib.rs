@@ -4204,7 +4204,10 @@ mod tests {
             cover_payload_extension(b"RIFF\0\0\0\0WEBPrest"),
             Some("webp")
         );
-        assert_eq!(cover_payload_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(
+            cover_payload_extension(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("jpg")
+        );
         assert_eq!(
             cover_payload_extension(b"\x89PNG\r\n\x1a\nxxxx"),
             Some("png")

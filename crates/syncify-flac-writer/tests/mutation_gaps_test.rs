@@ -135,7 +135,13 @@ fn push_picture(path: &Path, pic: metaflac::block::Picture) {
     tag.write_to_path(path).expect("write picture");
 }
 
-fn picture(picture_type: PictureType, mime: &str, width: u32, height: u32, data: Vec<u8>) -> metaflac::block::Picture {
+fn picture(
+    picture_type: PictureType,
+    mime: &str,
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+) -> metaflac::block::Picture {
     let mut pic = metaflac::block::Picture::new();
     pic.picture_type = picture_type;
     pic.mime_type = mime.to_string();
@@ -285,12 +291,35 @@ fn zero_and_blank_values_write_nothing() {
     let tag = Tag::read_from_path(&path).unwrap();
     let comments = tag.vorbis_comments().expect("vorbis comments");
     for key in [
-        "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "BPM",
-        "EXPLICIT", "GENRE", "STYLE", "ALBUMSTYLE", "TRACKSTYLE", "MOOD", "TAGS",
-        "DISCSUBTITLE", "ISRC", "YEAR", "RELEASEDATE", "INITIALKEY", "KEY", "WORK",
-        "COMMENT", "LYRICS", "UNSYNCEDLYRICS", "MUSICBRAINZ_TRACKID",
-        "MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_ALBUMARTISTID",
-        "ACOUSTID_ID", "ACOUSTID_FINGERPRINT",
+        "TRACKNUMBER",
+        "TRACKTOTAL",
+        "DISCNUMBER",
+        "DISCTOTAL",
+        "TOTALDISCS",
+        "BPM",
+        "EXPLICIT",
+        "GENRE",
+        "STYLE",
+        "ALBUMSTYLE",
+        "TRACKSTYLE",
+        "MOOD",
+        "TAGS",
+        "DISCSUBTITLE",
+        "ISRC",
+        "YEAR",
+        "RELEASEDATE",
+        "INITIALKEY",
+        "KEY",
+        "WORK",
+        "COMMENT",
+        "LYRICS",
+        "UNSYNCEDLYRICS",
+        "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ_ARTISTID",
+        "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_ALBUMARTISTID",
+        "ACOUSTID_ID",
+        "ACOUSTID_FINGERPRINT",
     ] {
         assert!(comments.get(key).is_none(), "{key} must stay absent");
     }
@@ -391,12 +420,24 @@ fn verification_reports_mismatches_instead_of_passing() {
 
 #[test]
 fn dimensions_walk_webp_chunks_with_padding() {
-    assert_eq!(extract_image_dimensions(&webp_with_odd_junk_then_vp8x(500, 400)), (500, 400));
-    assert_eq!(extract_image_dimensions(&webp_vp8_lossy(320, 240)), (320, 240));
+    assert_eq!(
+        extract_image_dimensions(&webp_with_odd_junk_then_vp8x(500, 400)),
+        (500, 400)
+    );
+    assert_eq!(
+        extract_image_dimensions(&webp_vp8_lossy(320, 240)),
+        (320, 240)
+    );
     assert_eq!(extract_image_dimensions(&webp_vp8l(400, 300)), (400, 300));
     // Truncated / unrecognized payloads fall back to (0, 0).
-    assert_eq!(extract_image_dimensions(b"RIFF\x20\x00\x00\x00WEBP"), (0, 0));
-    assert_eq!(extract_image_dimensions(&webp_vp8_lossy(320, 240)[..20]), (0, 0));
+    assert_eq!(
+        extract_image_dimensions(b"RIFF\x20\x00\x00\x00WEBP"),
+        (0, 0)
+    );
+    assert_eq!(
+        extract_image_dimensions(&webp_vp8_lossy(320, 240)[..20]),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -465,19 +506,35 @@ fn sanitizer_reports_preserved_healed_and_dropped_blocks() {
     let dropped = new_flac(dir.path(), "dropped.flac");
     push_picture(
         &dropped,
-        picture(PictureType::CoverFront, "image/png", 0, 0, b"not an image".to_vec()),
+        picture(
+            PictureType::CoverFront,
+            "image/png",
+            0,
+            0,
+            b"not an image".to_vec(),
+        ),
     );
     let report = sanitize_flac_pictures(&dropped).unwrap();
     assert!(report.modified);
     assert!(report.dropped_cover_art());
     assert_eq!(report.dropped_unrepairable_blocks.len(), 1);
-    assert!(Tag::read_from_path(&dropped).unwrap().pictures().next().is_none());
+    assert!(Tag::read_from_path(&dropped)
+        .unwrap()
+        .pictures()
+        .next()
+        .is_none());
 
     // 4. Same payload, but the recovery route supplies a replacement.
     let recovered = new_flac(dir.path(), "recovered.flac");
     push_picture(
         &recovered,
-        picture(PictureType::CoverFront, "image/png", 0, 0, b"not an image".to_vec()),
+        picture(
+            PictureType::CoverFront,
+            "image/png",
+            0,
+            0,
+            b"not an image".to_vec(),
+        ),
     );
     let mut route = |_bytes: &[u8], original: &metaflac::block::Picture| {
         Ok(picture(
@@ -488,8 +545,7 @@ fn sanitizer_reports_preserved_healed_and_dropped_blocks() {
             png(16, 16),
         ))
     };
-    let report =
-        sanitize_flac_pictures_with_recovery(&recovered, Some(&mut route)).unwrap();
+    let report = sanitize_flac_pictures_with_recovery(&recovered, Some(&mut route)).unwrap();
     assert!(report.modified);
     assert_eq!(report.recovered_blocks, 1);
     assert!(!report.dropped_cover_art());
