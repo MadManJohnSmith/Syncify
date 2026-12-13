@@ -313,6 +313,30 @@ mod tests {
     }
 
     #[test]
+    fn improvement_never_replaces_a_tie() {
+        let mut selection = SequentialSelection::new("word");
+        assert_eq!(
+            selection.offer(SourceOutcome::Candidate {
+                level: SyncLevel::Line,
+                value: "first",
+            }),
+            SelectionOutcome::Continue
+        );
+        assert_eq!(
+            selection.offer(SourceOutcome::Candidate {
+                level: SyncLevel::Line,
+                value: "second",
+            }),
+            SelectionOutcome::Continue
+        );
+        assert_eq!(
+            selection.finish(),
+            Some("first"),
+            "a tie keeps the earlier source (priority order)"
+        );
+    }
+
+    #[test]
     fn native_candidate_wins_only_with_a_finer_level() {
         assert!(native_candidate_wins(
             SyncLevel::Word,

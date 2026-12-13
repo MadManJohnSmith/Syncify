@@ -771,4 +771,98 @@ mod tests {
         assert_eq!(boundary, "[00:05.00] <00:05.00>First <00:06.00>line");
         assert_eq!(strip_lrc_timestamps(&boundary), "First line");
     }
+
+    #[test]
+    fn rule_ids_are_stable() {
+        assert_eq!(
+            HeaderLineReason::LrcIdTag("ti".into()).rule_id(),
+            "lrc_id_tag"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditBoilerplate("x".into()).rule_id(),
+            "credit_boilerplate"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditLabel("x".into()).rule_id(),
+            "credit_label"
+        );
+        assert_eq!(
+            HeaderLineReason::HeaderSeparator.rule_id(),
+            "header_separator"
+        );
+        assert_eq!(HeaderLineReason::LeadingTitle.rule_id(), "leading_title");
+    }
+
+    #[test]
+    fn removes_credit_label_followed_by_any_separator() {
+        // `:`/`：` are the common separators; `=`/`＝` appear in some payloads.
+        for separator in [':', '：', '=', '＝'] {
+            let input = format!("lyricist{separator} Someone\nVerse");
+            assert_eq!(
+                strip_lyrics_header(&input),
+                "Verse",
+                "separator {separator:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn aggressive_title_rule_respects_the_length_guard() {
+        let at_limit = "A".repeat(120);
+        let input = format!("{at_limit}\n\nVerse");
+        assert_eq!(
+            strip_lyrics_header_with(&input, &HeaderCleanOptions::aggressive()),
+            "Verse",
+            "a 120-char title is still a candidate"
+        );
+
+        let over_limit = "A".repeat(121);
+        let input = format!("{over_limit}\n\nVerse");
+        assert_eq!(
+            strip_lyrics_header_with(&input, &HeaderCleanOptions::aggressive()),
+            format!("{over_limit}\n\nVerse"),
+            "a 121-char line is too long to be a title"
+        );
+    }
+
+    #[test]
+    fn aggressive_title_rule_respects_the_word_count_guard() {
+        let twelve = (1..=12)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let input = format!("{twelve}\n\nVerse");
+        assert_eq!(
+            strip_lyrics_header_with(&input, &HeaderCleanOptions::aggressive()),
+            "Verse",
+            "12 words is still a candidate"
+        );
+
+        let thirteen = (1..=13)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let input = format!("{thirteen}\n\nVerse");
+        assert_eq!(
+            strip_lyrics_header_with(&input, &HeaderCleanOptions::aggressive()),
+            format!("{thirteen}\n\nVerse"),
+            "13 words reads like a verse"
+        );
+    }
+
+    #[test]
+    fn ambiguity_reporting_respects_the_disabled_id_tag_rule() {
+        let mut opts = opts_default();
+        opts.remove_lrc_id_tags = false;
+
+        let report = clean_lyrics_header("[ti:Song]\nVerse", &opts);
+        assert!(report.removed.is_empty());
+        assert_eq!(report.ambiguous.len(), 1);
+        assert_eq!(report.ambiguous[0].rule_id, "id_tag_rule_disabled");
+        assert_eq!(report.ambiguous[0].text, "[ti:Song]");
+
+        // A non-tag line is not reported as an ambiguous id tag.
+        let report = clean_lyrics_header("Plain verse", &opts);
+        assert!(report.ambiguous.is_empty());
+    }
 }

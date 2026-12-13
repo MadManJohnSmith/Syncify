@@ -948,6 +948,497 @@ mod tests {
             Some("zh".to_string())
         );
     }
+
+    #[test]
+    fn language_detection_disambiguates_scripts() {
+        // Hiragana and katakana both mean Japanese; a single script char must be
+        // enough, because each CJK range check is OR-ed with the others.
+        assert_eq!(detect_language_heuristic("あ"), Some("ja".to_string()));
+        assert_eq!(detect_language_heuristic("ア"), Some("ja".to_string()));
+        assert_eq!(detect_language_heuristic("안녕"), Some("ko".to_string()));
+        // One marker on either side of the OR is enough (diacritic, no keyword).
+        assert_eq!(detect_language_heuristic("Łódź"), Some("pl".to_string()));
+        assert_eq!(detect_language_heuristic("   "), None);
+    }
+
+    #[test]
+    fn resolution_constructors_expose_their_full_contract() {
+        let resolved = LyricsResolution::new_resolved(
+            "Provider",
+            "strategy",
+            LyricsSyncType::LineSynced,
+            Some("[00:01.00]Hi".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "provenance",
+        );
+        assert_eq!(resolved.status, ResolutionStatus::Resolved);
+        assert_eq!(resolved.provider, "Provider");
+        assert_eq!(resolved.strategy, "strategy");
+        assert_eq!(resolved.format, "LineSynced");
+        assert_eq!(resolved.sync_type, LyricsSyncType::LineSynced);
+        assert_eq!(resolved.provenance, "provenance");
+        assert!(!resolved.fallback_applied);
+        assert_eq!(resolved.error, None);
+        assert_eq!(resolved.synced_content.as_deref(), Some("[00:01.00]Hi"));
+        assert_eq!(resolved.plain_text, None);
+        assert!(resolved.lines.is_empty());
+        assert!(!resolved.is_instrumental);
+
+        let not_found = LyricsResolution::new_not_found("Provider", "strategy");
+        assert_eq!(not_found.status, ResolutionStatus::NotFound);
+        assert_eq!(not_found.format, "NONE");
+        assert_eq!(not_found.sync_type, LyricsSyncType::None);
+        assert_eq!(not_found.provenance, "none");
+        assert_eq!(not_found.error, None);
+        assert_eq!(not_found.synced_content, None);
+        assert_eq!(not_found.plain_text, None);
+        assert!(not_found.lines.is_empty());
+        assert!(!not_found.fallback_applied);
+        assert!(!not_found.is_instrumental);
+
+        let unavailable = LyricsResolution::new_source_unavailable("Provider", "strategy", "down");
+        assert_eq!(unavailable.status, ResolutionStatus::SourceUnavailable);
+        assert_eq!(unavailable.format, "NONE");
+        assert_eq!(unavailable.sync_type, LyricsSyncType::None);
+        assert_eq!(unavailable.provenance, "unavailable");
+        assert_eq!(unavailable.error.as_deref(), Some("down"));
+
+        let requires_auth = LyricsResolution::new_requires_auth("Provider", "strategy", "token");
+        assert_eq!(requires_auth.status, ResolutionStatus::RequiresAuth);
+        assert_eq!(requires_auth.format, "NONE");
+        assert_eq!(requires_auth.sync_type, LyricsSyncType::None);
+        assert_eq!(requires_auth.provenance, "requires_auth");
+        assert_eq!(requires_auth.error.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn rejection_reason_is_the_error_and_only_the_error() {
+        let resolved = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("words".to_string()),
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(resolved.rejection_reason(), None);
+        assert_eq!(
+            LyricsResolution::new_not_found("P", "s").rejection_reason(),
+            None
+        );
+        assert_eq!(
+            LyricsResolution::new_source_unavailable("P", "s", "down").rejection_reason(),
+            Some("down")
+        );
+        assert_eq!(
+            LyricsResolution::new_requires_auth("P", "s", "token").rejection_reason(),
+            Some("token")
+        );
+    }
+
+    #[test]
+    fn language_prefers_plain_text_then_synced_content() {
+        let plain = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("Despacito quiero".to_string()),
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(plain.language(), Some("es".to_string()));
+
+        let synced = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("Non, je ne regrette rien".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(synced.language(), Some("fr".to_string()));
+
+        let both = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("Despacito quiero".to_string()),
+            Some("Hello world".to_string()),
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(
+            both.language(),
+            Some("en".to_string()),
+            "plain text wins over synced content"
+        );
+
+        assert_eq!(LyricsResolution::new_not_found("P", "s").language(), None);
+    }
+
+    #[test]
+    fn tag_contract_is_empty_when_unresolved_or_instrumental() {
+        let assert_empty = |contract: &LyricsTagContract| {
+            assert_eq!(contract.lyrics, None);
+            assert_eq!(contract.unsynced_lyrics, None);
+            assert_eq!(contract.source, None);
+            assert_eq!(contract.sidecar_lrc, None);
+            assert!(contract.vorbis_tags.is_empty());
+        };
+
+        for resolution in [
+            LyricsResolution::new_not_found("P", "s"),
+            LyricsResolution::new_source_unavailable("P", "s", "down"),
+            LyricsResolution::new_requires_auth("P", "s", "token"),
+        ] {
+            assert_empty(&resolution.to_tag_contract());
+        }
+
+        // Instrumental is resolved but never carries lyrics tags.
+        let instrumental = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Instrumental,
+            Some("[00:01.00]".to_string()),
+            Some("la la".to_string()),
+            Vec::new(),
+            true,
+            "p",
+        );
+        assert_empty(&instrumental.to_tag_contract());
+    }
+
+    #[test]
+    fn tag_contract_derives_lrc_from_lines_only_for_synced_types() {
+        let line = LyricsLineDomain {
+            start_time_ms: 10000,
+            words: "I wish you could swim".to_string(),
+            end_time_ms: None,
+        };
+
+        let line_synced = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            None,
+            None,
+            vec![line.clone()],
+            false,
+            "p",
+        );
+        let tags = line_synced.to_tag_contract();
+        assert_eq!(
+            tags.lyrics.as_deref(),
+            Some("[00:10.00]I wish you could swim\n")
+        );
+        assert_eq!(tags.sidecar_lrc, tags.lyrics);
+        assert_eq!(
+            tags.unsynced_lyrics.as_deref(),
+            Some("I wish you could swim")
+        );
+        assert_eq!(
+            line_synced.generate_sidecar_lrc().as_deref(),
+            Some("[00:10.00]I wish you could swim\n")
+        );
+
+        let plain = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            None,
+            vec![line],
+            false,
+            "p",
+        );
+        let tags = plain.to_tag_contract();
+        assert_eq!(tags.lyrics, None);
+        assert_eq!(tags.sidecar_lrc, None);
+        assert_eq!(plain.generate_sidecar_lrc(), None);
+    }
+
+    #[test]
+    fn tag_contract_treats_blank_payloads_as_absent() {
+        let blank_synced = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("   ".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "p",
+        );
+        let tags = blank_synced.to_tag_contract();
+        assert_eq!(tags.lyrics, None);
+        assert_eq!(tags.sidecar_lrc, None);
+        assert_eq!(tags.unsynced_lyrics, None);
+
+        let blank_plain = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("  \n ".to_string()),
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(blank_plain.to_tag_contract().unsynced_lyrics, None);
+
+        // A synced payload made only of timestamps has no unsynced text.
+        let only_timestamps = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("[00:10.00]\n[00:20.00]".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "p",
+        );
+        let tags = only_timestamps.to_tag_contract();
+        assert_eq!(tags.lyrics.as_deref(), Some("[00:10.00]\n[00:20.00]"));
+        assert_eq!(tags.unsynced_lyrics, None);
+
+        // Plain text that is only a header cleans down to nothing.
+        let only_header = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("[ti:Song]".to_string()),
+            Vec::new(),
+            false,
+            "p",
+        );
+        assert_eq!(only_header.to_tag_contract().unsynced_lyrics, None);
+    }
+
+    #[test]
+    fn tag_contract_omits_empty_or_none_provider_source() {
+        let source = |provider: &str| {
+            LyricsResolution::new_resolved(
+                provider,
+                "s",
+                LyricsSyncType::Plain,
+                None,
+                Some("words".to_string()),
+                Vec::new(),
+                false,
+                "p",
+            )
+            .to_tag_contract()
+            .source
+        };
+        assert_eq!(source("Qobuz"), Some("Qobuz".to_string()));
+        assert_eq!(source(""), None);
+        assert_eq!(source("None"), None);
+    }
+
+    #[test]
+    fn detect_sync_type_needs_both_delimiters() {
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00]line"), None, false),
+            LyricsSyncType::LineSynced
+        );
+        // Only one bracket of the pair: not line synced.
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00 line"), Some("plain"), false),
+            LyricsSyncType::Plain
+        );
+        // Only '<' without '>': not word synced.
+        assert_eq!(
+            detect_sync_type(Some("<00:01.00 word"), Some("plain"), false),
+            LyricsSyncType::Plain
+        );
+        // Instrumental wins over any payload.
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00]x"), Some("plain"), true),
+            LyricsSyncType::Instrumental
+        );
+        // Whitespace-only plain text is nothing.
+        assert_eq!(
+            detect_sync_type(None, Some("   "), false),
+            LyricsSyncType::None
+        );
+    }
+
+    #[test]
+    fn parse_lrc_line_converts_minutes_and_seconds_to_ms() {
+        let line = parse_lrc_line("[02:05.50]Hello world").expect("valid LRC line");
+        assert_eq!(line.start_time_ms, 125500);
+        assert_eq!(line.words, "Hello world");
+        assert_eq!(line.end_time_ms, None);
+
+        // Word timestamps inside the text are stripped from the words.
+        let karaoke = parse_lrc_line("[00:10.00] <00:10.00>I <00:10.50>wish").expect("word LRC");
+        assert_eq!(karaoke.start_time_ms, 10000);
+        assert_eq!(karaoke.words, "I wish");
+
+        assert_eq!(parse_lrc_line("no timestamp"), None);
+        assert_eq!(parse_lrc_line("[bad]text"), None);
+        assert_eq!(parse_lrc_line("[00:10.00"), None);
+    }
+
+    #[test]
+    fn parse_time_str_to_ms_supports_two_and_three_part_times() {
+        assert_eq!(parse_time_str_to_ms("02:05.50"), Some(125500));
+        assert_eq!(parse_time_str_to_ms("01:02:03.50"), Some(123500));
+        assert_eq!(parse_time_str_to_ms("nope"), None);
+        assert_eq!(parse_time_str_to_ms("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn parse_ttml_parses_p_only_input_and_keeps_non_ttml_input() {
+        assert_eq!(parse_ttml_to_elrc("plain lyrics"), "plain lyrics");
+
+        let elrc =
+            parse_ttml_to_elrc("<p begin=\"00:01.00\"><span begin=\"00:01.00\">Hi</span></p>");
+        assert_eq!(elrc, "[00:01.00]<00:01.00>Hi\n");
+    }
+
+    #[test]
+    fn parse_ultrastar_uses_bpm_and_beat_clock_for_fractional_minutes() {
+        // #BPM:120 → one beat = (60 / (120 * 4)) * 1000 = 125 ms.
+        // Beat 482 = 60250 ms = 1 min 0.25 s, beat 490 = 61250 ms = 1 min 1.25 s.
+        let input = "#BPM:120\n: 482 20 0 Hello\n: 490 20 0 world\n- 500 0 0\n";
+        let (lines, elrc) = parse_ultrastar_to_elrc(input);
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].start_time_ms, 60250);
+        assert_eq!(lines[0].words, "Helloworld");
+        assert_eq!(lines[0].end_time_ms, None);
+        assert_eq!(elrc, "[01:00.25] <01:00.25>Hello <01:01.25>world\n");
+    }
+
+    #[test]
+    fn parse_ultrastar_only_ends_a_line_on_dash_or_e_marker() {
+        // A plain text line is neither a syllable nor a terminator: it must not
+        // flush the open line. Only `-`/`E` markers end it.
+        let input = "#BPM:120\n: 0 20 0 A\ngarbage line\n: 8 20 0 B\n- 16 0 0\n";
+        let (lines, elrc) = parse_ultrastar_to_elrc(input);
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].start_time_ms, 0);
+        assert_eq!(lines[0].words, "AB");
+        assert_eq!(elrc, "[00:00.00] <00:00.00>A <00:01.00>B\n");
+    }
+
+    #[test]
+    fn ascii_case_insensitive_search_handles_equal_and_longer_needles() {
+        assert_eq!(find_ascii_case_insensitive("abc", "ABC"), Some(0));
+        assert_eq!(find_ascii_case_insensitive("xxabcd", "aBc"), Some(2));
+        assert_eq!(find_ascii_case_insensitive("abc", "abcd"), None);
+        assert_eq!(find_ascii_case_insensitive("abc", ""), Some(0));
+    }
+
+    #[test]
+    fn simplify_track_name_trims_every_edge_punctuation() {
+        assert_eq!(simplify_track_name("?!_.:Song:._!?"), "Song");
+    }
+
+    #[test]
+    fn preserve_word_timestamps_is_an_exact_identity() {
+        let elrc = "[00:10.00] <00:10.00>I <00:10.50>wish";
+        assert_eq!(preserve_word_timestamps_exact(elrc), elrc);
+    }
+
+    #[test]
+    fn timestamp_validation_edge_cases() {
+        let line = |start: i64, end: Option<i64>| LyricsLineDomain {
+            start_time_ms: start,
+            words: String::new(),
+            end_time_ms: end,
+        };
+
+        // A line at zero is valid: the running previous time starts below zero.
+        assert!(validate_lyrics_timestamps(&[line(0, None)]));
+        // -1 ms is negative and invalid even though it is monotonic.
+        assert!(!validate_lyrics_timestamps(&[line(-1, None)]));
+        // Equal consecutive timestamps are allowed: non-decreasing, not strict.
+        assert!(validate_lyrics_timestamps(&[
+            line(1000, None),
+            line(1000, None)
+        ]));
+        // end == start is allowed; only end < start is invalid.
+        assert!(validate_lyrics_timestamps(&[line(1000, Some(1000))]));
+        assert!(!validate_lyrics_timestamps(&[line(1000, Some(999))]));
+        assert!(!validate_lyrics_timestamps(&[]));
+    }
+
+    #[test]
+    fn confidence_score_combines_sync_type_line_count_and_duration() {
+        let near = |actual: f32, expected: f32| {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        };
+        let ok = ResolutionStatus::Resolved;
+
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::KaraokeWordSynced, 10, None),
+            0.98,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 10, None),
+            0.88,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::Plain, 10, None),
+            0.70,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::Instrumental, 10, None),
+            0.95,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::None, 10, None),
+            0.0,
+        );
+
+        // Any unresolved status collapses to zero.
+        near(
+            calculate_confidence_score(
+                &ResolutionStatus::NotFound,
+                &LyricsSyncType::KaraokeWordSynced,
+                10,
+                None,
+            ),
+            0.0,
+        );
+
+        // Fewer lines lower the score; none lowers it further.
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 1, None),
+            0.88 * 0.85,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 0, None),
+            0.88 * 0.70,
+        );
+
+        // Duration mismatch costs 5 % within 3 s and 20 % beyond.
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 10, Some(0.5)),
+            0.88,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 10, Some(2.0)),
+            0.88 - 0.05,
+        );
+        near(
+            calculate_confidence_score(&ok, &LyricsSyncType::LineSynced, 10, Some(5.0)),
+            0.88 - 0.20,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
