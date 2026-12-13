@@ -24,14 +24,14 @@
             :aria-label="sidebarOverlay ? (sidebarOpenOnMobile ? 'Close menu' : 'Open menu') : (sidebarCollapsed ? 'Expand menu' : 'Collapse menu')"
             :aria-expanded="sidebarOverlay ? sidebarOpenOnMobile : !sidebarCollapsed"
             aria-controls="app-nav-drawer"
-            class="p-2 -ml-1 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-white"
+            class="p-2 -ml-1 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-ink dark:hover:text-white"
           >
             <span class="material-symbols-outlined">menu</span>
           </button>
           <div class="w-8 h-8 bg-gradient-to-br from-primary to-purple-600 rounded-lg flex items-center justify-center shadow-lg shadow-primary/20">
             <span class="material-symbols-outlined text-white text-xl">all_inclusive</span>
           </div>
-          <span class="text-lg font-bold tracking-tight text-white">Syncify</span>
+          <span class="text-lg font-bold tracking-tight text-ink dark:text-white">Syncify</span>
         </div>
 
         <div class="flex items-center gap-3">
@@ -39,7 +39,7 @@
           <button
             @click="openSearchModal"
             data-tour="search"
-            class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-dark/50 border border-border-dark/50 hover:bg-surface-dark transition-colors cursor-pointer text-text-secondary hover:text-white"
+            class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-dark/50 border border-border-dark/50 hover:bg-surface-dark transition-colors cursor-pointer text-text-secondary hover:text-ink dark:hover:text-white"
           >
             <span class="material-symbols-outlined text-lg">search</span>
             <span class="text-xs hidden md:inline">Search...</span>
@@ -51,7 +51,7 @@
           <div class="relative notification-container">
             <button
               @click="showNotifications = !showNotifications"
-              class="notification-button notification-bell-btn relative p-2 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-white"
+              class="notification-button notification-bell-btn relative p-2 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-ink dark:hover:text-white"
               title="Notifications"
             >
               <span class="material-symbols-outlined">notifications</span>
@@ -205,8 +205,8 @@
       >
         <router-link
           to="/dashboard"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Dashboard' : undefined"
         >
@@ -217,8 +217,8 @@
         <router-link
           to="/library"
           data-tour="library"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Library' : undefined"
         >
@@ -230,8 +230,8 @@
         <router-link
           to="/reviews"
           data-testid="nav-sidebar-reviews"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Reviews' : undefined"
         >
@@ -243,8 +243,8 @@
         <router-link
           to="/favorites"
           data-testid="nav-sidebar-favorites"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Favorites' : undefined"
         >
@@ -254,8 +254,8 @@
 
         <router-link
           to="/playlists"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Playlists' : undefined"
         >
@@ -266,8 +266,8 @@
         <router-link
           to="/downloads"
           data-tour="downloads"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Downloads' : undefined"
         >
@@ -277,8 +277,8 @@
 
         <router-link
           to="/migration"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Migrate' : undefined"
         >
@@ -289,8 +289,8 @@
         <router-link
           to="/accounts"
           data-tour="accounts"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Accounts' : undefined"
         >
@@ -300,8 +300,8 @@
 
         <router-link
           to="/metadata"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Metadata' : undefined"
         >
@@ -311,8 +311,8 @@
 
         <router-link
           to="/lyrics"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Lyrics' : undefined"
         >
@@ -322,8 +322,8 @@
 
         <router-link
           to="/logs"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Logs' : undefined"
         >
@@ -345,8 +345,8 @@
           to="/settings"
           data-testid="nav-sidebar-settings"
           data-tour="settings"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group"
-          active-class="bg-elevated !text-white"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
+          active-class="bg-elevated !text-ink dark:!text-white"
           :class="sidebarCollapsed ? 'justify-center w-10' : ''"
           :title="sidebarCollapsed ? 'Settings' : undefined"
         >

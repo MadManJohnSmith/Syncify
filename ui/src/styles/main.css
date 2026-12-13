@@ -13,8 +13,9 @@
    Themes: tinta (default) · camaleon · consola · riso · servicios
    ========================================================================== */
 
-/* dark: follows the app theme (the 3 dark ones), not the operating system */
-@custom-variant dark (&:where([data-theme="camaleon"] *, [data-theme="tinta"] *, [data-theme="consola"] *, [data-theme="riso"] *, [data-theme="spotify"] *, [data-theme="apple_music"] *, [data-theme="tidal"] *, [data-theme="qobuz"] *, [data-theme="deezer"] *, [data-theme="soundcloud"] *));
+/* dark: follows the app theme (the dark ones), not the operating system.
+   Riso is light and must stay out (#893): dark:text-white on its paper is 1.12:1. */
+@custom-variant dark (&:where([data-theme="camaleon"] *, [data-theme="tinta"] *, [data-theme="consola"] *, [data-theme="spotify"] *, [data-theme="apple_music"] *, [data-theme="tidal"] *, [data-theme="qobuz"] *, [data-theme="deezer"] *, [data-theme="soundcloud"] *));
 
 /* ---------- Chameleon (default): tints with the playing cover art ---------- */
 :root,
