@@ -4512,6 +4512,24 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
             }
             for album in &albums {
                 arm.albums_seen += 1;
+                // #887: álbum guardado de esta cuenta con el id de Deezer; la
+                // migración por cuenta lee estas filas de `favorites`.
+                let _ = crate::db::write_or_log(
+                    "perform_sync_service_with_emitter_inner",
+                    crate::services::favorite_collections::record_favorite_album(
+                        db,
+                        account_id,
+                        deezer_service_id,
+                        crate::services::favorite_collections::FavoriteAlbum {
+                            provider_album_id: &album.id,
+                            title: &album.title,
+                            artist_name: album.artist_name.as_deref(),
+                            upc: None,
+                            image_url: None,
+                        },
+                    ),
+                )
+                .await;
                 let album_tracks = match client.get_album_tracks_public(&album.id).await {
                     Ok(t) => t,
                     Err(e) => {
@@ -4661,6 +4679,18 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                             account_id,
                             artist_db_id,
                             Some(artist_provider_id.as_str()),
+                        ),
+                    )
+                    .await;
+                    // #887: artista seguido de esta cuenta, para la migración.
+                    let _ = crate::db::write_or_log(
+                        "perform_sync_service_with_emitter_inner",
+                        crate::services::favorite_collections::record_favorite_artist(
+                            db,
+                            account_id,
+                            deezer_service_id,
+                            artist_provider_id,
+                            artist_name,
                         ),
                     )
                     .await;
@@ -5162,6 +5192,25 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                         let album = &saved.album;
                         arm.favorite_albums_total += 1;
                         arm.albums_seen += 1;
+                        let favorite_artist = album.favorite_artist_name();
+                        // #887: álbum guardado de esta cuenta con el id de Spotify; la
+                        // migración por cuenta lee estas filas de `favorites`.
+                        let _ = crate::db::write_or_log(
+                            "perform_sync_service_with_emitter_inner",
+                            crate::services::favorite_collections::record_favorite_album(
+                                db,
+                                account_id,
+                                spotify_service_id,
+                                crate::services::favorite_collections::FavoriteAlbum {
+                                    provider_album_id: &album.id,
+                                    title: &album.name,
+                                    artist_name: Some(favorite_artist.as_str()),
+                                    upc: album.external_ids.as_ref().and_then(|e| e.upc.as_deref()),
+                                    image_url: album.images.first().map(|img| img.url.as_str()),
+                                },
+                            ),
+                        )
+                        .await;
                         emit(SyncProgressEvent::running(
                             &service_normalized,
                             Some(account_id),
@@ -5804,6 +5853,18 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 ),
                             )
                             .await;
+                            // #887: artista seguido de esta cuenta, para la migración.
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::favorite_collections::record_favorite_artist(
+                                    db,
+                                    account_id,
+                                    spotify_service_id,
+                                    &art.id,
+                                    &art.name,
+                                ),
+                            )
+                            .await;
                         }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
@@ -6190,6 +6251,24 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         ));
 
                         let album_tidal_id_str = album.tidal_id.to_string();
+                        // #887: álbum guardado de esta cuenta con el id de Tidal; la
+                        // migración por cuenta lee estas filas de `favorites`.
+                        let _ = crate::db::write_or_log(
+                            "perform_sync_service_with_emitter_inner",
+                            crate::services::favorite_collections::record_favorite_album(
+                                db,
+                                account_id,
+                                tidal_service_id,
+                                crate::services::favorite_collections::FavoriteAlbum {
+                                    provider_album_id: &album_tidal_id_str,
+                                    title: &album.title,
+                                    artist_name: album.artist.as_ref().map(|a| a.name.as_str()),
+                                    upc: album.upc.as_deref(),
+                                    image_url: album.cover_url().as_deref(),
+                                },
+                            ),
+                        )
+                        .await;
 
                         // 1. Ensure artist and album exist in local DB and is marked favorite
                         let artist_id = if let Some(ref artist) = album.artist {
@@ -6944,6 +7023,18 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 ),
                             )
                             .await;
+                            // #887: artista seguido de esta cuenta, para la migración.
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::favorite_collections::record_favorite_artist(
+                                    db,
+                                    account_id,
+                                    tidal_service_id,
+                                    &tidal_id_str,
+                                    &art.name,
+                                ),
+                            )
+                            .await;
                         }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
@@ -7406,6 +7497,34 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         break;
                     }
                     arm.album_expansion_metrics.albums_received += items_len as u64;
+                    // #887: álbum guardado de esta cuenta con el id de Qobuz, antes
+                    // de expandirlo, para no perderlo si falla el detalle. La
+                    // migración por cuenta lee estas filas de `favorites`.
+                    for album_meta in &page.albums.items {
+                        let meta_cover = album_meta
+                            .image
+                            .as_ref()
+                            .and_then(|img| img.large.clone().or_else(|| img.small.clone()));
+                        let _ = crate::db::write_or_log(
+                            "perform_sync_service_with_emitter_inner",
+                            crate::services::favorite_collections::record_favorite_album(
+                                db,
+                                account_id,
+                                qobuz_service_id,
+                                crate::services::favorite_collections::FavoriteAlbum {
+                                    provider_album_id: &album_meta.id,
+                                    title: album_meta.title.as_deref().unwrap_or_default(),
+                                    artist_name: album_meta
+                                        .artist
+                                        .as_ref()
+                                        .and_then(|a| a.name.as_deref()),
+                                    upc: album_meta.upc.as_deref(),
+                                    image_url: meta_cover.as_deref(),
+                                },
+                            ),
+                        )
+                        .await;
+                    }
                     let client_ref = &client;
                     let mut expand_stream = futures_util::stream::iter(
                         page.albums.items.into_iter().map(|album_meta| async move {
@@ -7485,6 +7604,29 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                             .image
                             .as_ref()
                             .and_then(|img| img.large.clone().or_else(|| img.small.clone()));
+                        // #887: con el detalle completo, completa en `favorites` lo que
+                        // la página no traía (UPC, portada, título).
+                        if was_expansion_request {
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::favorite_collections::record_favorite_album(
+                                    db,
+                                    account_id,
+                                    qobuz_service_id,
+                                    crate::services::favorite_collections::FavoriteAlbum {
+                                        provider_album_id: &alb_id,
+                                        title: full_album.title.as_deref().unwrap_or_default(),
+                                        artist_name: full_album
+                                            .artist
+                                            .as_ref()
+                                            .and_then(|a| a.name.as_deref()),
+                                        upc: full_album.upc.as_deref(),
+                                        image_url: album_cover.as_deref(),
+                                    },
+                                ),
+                            )
+                            .await;
+                        }
                         let (release_date_val, release_year_val) = match full_album.released_at {
                             Some(ts) => {
                                 let date_str = chrono::DateTime::from_timestamp(ts, 0)
@@ -8352,7 +8494,8 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         if let Some(ref name) = art.name {
                             let t_pers = std::time::Instant::now();
                             if let Ok(aid) = client.get_or_create_artist(db, name).await {
-                                let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), qobuz_id = COALESCE(qobuz_id, ?) WHERE id = ?")
+                                    .bind(art.id.as_ref().map(|id| id.to_string()))
                                     .bind(aid)
                                     .execute(db)).await;
                                 // L00 (#97): pertenencia de la colección
@@ -8365,6 +8508,22 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                         account_id,
                                         aid,
                                         art.id.as_ref().map(|id| id.to_string()).as_deref(),
+                                    ),
+                                )
+                                .await;
+                                // #887: artista seguido de esta cuenta, para la migración.
+                                let _ = crate::db::write_or_log(
+                                    "perform_sync_service_with_emitter_inner",
+                                    crate::services::favorite_collections::record_favorite_artist(
+                                        db,
+                                        account_id,
+                                        qobuz_service_id,
+                                        art.id
+                                            .as_ref()
+                                            .map(|id| id.to_string())
+                                            .as_deref()
+                                            .unwrap_or_default(),
+                                        name,
                                     ),
                                 )
                                 .await;

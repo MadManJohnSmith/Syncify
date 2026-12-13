@@ -342,6 +342,26 @@ fn uses_explicit_track_ids(req: &DownloadJobRequest) -> bool {
     }
 }
 
+/// Condición (un `EXISTS` por proveedor) que une un favorito de álbum o artista
+/// con su fila local por el id del proveedor de esa cuenta (#887). Deezer y
+/// Apple Music no tienen columna propia en `albums`/`artists`, así que sus
+/// filas no casan con nada aquí.
+fn provider_favorite_sql(item_type: &str, alias: &str) -> String {
+    // Un EXISTS por proveedor con igualdad directa sobre `service_item_id`, para
+    // que SQLite use idx_favorites_service_item en vez de recorrer `favorites`.
+    let parts = ["spotify", "tidal", "qobuz"]
+        .iter()
+        .map(|svc| {
+            format!(
+                "EXISTS (SELECT 1 FROM favorites f WHERE f.service_item_id = {alias}.{svc}_id \
+                 AND +f.item_type = '{item_type}' \
+                 AND +f.service_id = (SELECT id FROM services WHERE name = '{svc}'))"
+            )
+        })
+        .collect::<Vec<_>>();
+    format!("({})", parts.join(" OR "))
+}
+
 fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
     validate_kind(&req.kind)?;
     let source = source_service_filter(req);
@@ -362,6 +382,12 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                 .to_lowercase();
             let want_albums = matches!(item_type.as_str(), "all" | "album" | "albums");
             let want_artists = matches!(item_type.as_str(), "all" | "artist" | "artists");
+            // `favorites.service_item_id` guarda el id del proveedor, no el id
+            // local (#887): se cruza con la columna de ese servicio. Comparar con
+            // `CAST(a.id AS TEXT)` colaba pistas ajenas cuando un id numérico de
+            // Tidal o Qobuz coincidía con un id local.
+            let album_fav = provider_favorite_sql("album", "a");
+            let artist_fav = provider_favorite_sql("artist", "ar");
 
             let mut parts = vec![format!(
                 "SELECT DISTINCT t.id AS track_id FROM tracks t \
@@ -374,23 +400,21 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN albums a ON a.id = t.album_id \
-                     LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
-                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
+                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR {album_fav}){source_clause}"
                 ));
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN track_album_links l ON l.track_id = t.id \
                      JOIN albums a ON a.id = l.album_id \
-                     LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
-                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
+                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR {album_fav}){source_clause}"
                 ));
             }
             if want_artists {
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN track_artists ta ON ta.track_id = t.id \
-                     LEFT JOIN favorites f ON f.item_type = 'artist' AND f.service_item_id = CAST(ta.artist_id AS TEXT) \
-                     WHERE f.id IS NOT NULL{source_clause}"
+                     JOIN artists ar ON ar.id = ta.artist_id \
+                     WHERE {artist_fav}{source_clause}"
                 ));
             }
             format!("SELECT track_id FROM ({})", parts.join(" UNION "))
