@@ -1681,4 +1681,162 @@ mod tests {
         assert_eq!(normalize_audio_quality("  standard \t"), "lossy");
         assert_eq!(normalize_audio_quality("unknown_fallback"), "lossy");
     }
+
+    #[test]
+    fn test_normalize_audio_quality_covers_every_alias_group() {
+        let cases = [
+            ("HiRes", "hires"),
+            ("hi_res", "hires"),
+            (" HI-RES ", "hires"),
+            ("hi_res_lossless", "hires"),
+            ("hires_lossless", "hires"),
+            ("high_resolution", "hires"),
+            ("max", "hires"),
+            ("24-192", "hires"),
+            ("24-96", "hires"),
+            ("lossless", "lossless"),
+            ("FLAC", "lossless"),
+            ("cd", "lossless"),
+            ("16-44", "lossless"),
+            ("alac", "lossless"),
+            ("wav", "lossless"),
+            ("aiff", "lossless"),
+            ("ape", "lossless"),
+            ("lossy", "lossy"),
+            ("standard", "lossy"),
+            ("high", "lossy"),
+            ("low", "lossy"),
+            ("normal", "lossy"),
+            ("320", "lossy"),
+            ("256", "lossy"),
+            ("128", "lossy"),
+            ("96", "lossy"),
+            ("mp3", "lossy"),
+            ("aac", "lossy"),
+            ("ogg", "lossy"),
+            ("opus", "lossy"),
+            ("vorbis", "lossy"),
+            ("m4a", "lossy"),
+            ("wma", "lossy"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(normalize_audio_quality(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_hires_requested_tokens_and_numeric_ids() {
+        for requested in [
+            "hires",
+            "HI_RES",
+            "hi-res",
+            "max",
+            "24-192",
+            "24-96",
+            "24/96",
+            "24/192",
+            "hires_lossless",
+            "hireslossless",
+            "hires lossless",
+            "hi-res lossless",
+            "some hires text",
+            "hi_res_x",
+            "7",
+            "8",
+            "27",
+            "320",
+            "  HIRES  ",
+        ] {
+            assert!(
+                QualityPolicy::is_hires_requested(requested),
+                "{requested:?}"
+            );
+        }
+        for requested in ["lossless", "flac", "6", "5", "0", "-1", "mp3", "", "hi res"] {
+            assert!(
+                !QualityPolicy::is_hires_requested(requested),
+                "{requested:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_quality_inferior_rank_matrix() {
+        // (requested, candidate quality, candidate format, bit depth, expected)
+        let cases: &[(Option<&str>, Option<&str>, Option<&str>, Option<i64>, bool)] = &[
+            // Defaults: lossless requested, lossy candidate.
+            (None, None, None, None, true),
+            // Requested Hi-Res.
+            (Some("hires"), Some("lossless"), None, None, true),
+            (Some("hires"), Some("hires"), None, None, false),
+            (Some("hires"), Some("lossy"), Some("FLAC"), Some(24), true),
+            (
+                Some("hires"),
+                Some("lossless"),
+                Some("FLAC"),
+                Some(24),
+                false,
+            ),
+            (Some("hires"), None, Some("OGG"), Some(24), true),
+            (Some("hires"), None, Some("m4a"), None, true),
+            (Some("24-96"), Some("high"), None, None, true),
+            // Requested lossless.
+            (Some("lossless"), Some("hires"), None, None, false),
+            (Some("lossless"), None, Some("MP3"), None, true),
+            (
+                Some("lossless"),
+                Some("lossless"),
+                Some("FLAC"),
+                None,
+                false,
+            ),
+            (Some("lossless"), Some("flac"), None, None, false),
+            (Some("lossless"), Some("lossless"), None, Some(16), false),
+            (Some("lossless"), None, None, Some(15), true),
+            (Some("lossless"), Some("lossless"), None, Some(24), false),
+            (Some("lossless"), Some("high"), None, Some(24), true),
+            (Some("lossless"), Some("320"), None, None, true),
+            (Some("lossless"), None, Some("opus"), None, true),
+            (Some("lossless"), Some("cd"), None, None, false),
+            (
+                Some("lossless"),
+                Some("lossless"),
+                Some("alac"),
+                None,
+                false,
+            ),
+            (Some("lossless"), Some("lossless"), Some("wav"), None, false),
+            (
+                Some("lossless"),
+                Some("lossless"),
+                Some("aiff"),
+                None,
+                false,
+            ),
+            (Some("lossless"), Some("normal"), None, None, true),
+            (Some("16-44"), Some("cd"), None, None, false),
+            // Requested lossy: nothing is inferior to the lowest rank.
+            (Some("mp3"), None, None, None, false),
+            (Some("high"), Some("low"), None, None, false),
+            (Some("320"), None, Some("AAC"), None, false),
+            (Some("lossy"), Some("lossy"), None, None, false),
+            // Unknown requested quality ranks lowest.
+            (Some("weird"), None, None, None, false),
+            (Some("weird"), Some("lossless"), None, None, false),
+        ];
+        for (requested, candidate_quality, candidate_format, bit_depth, expected) in
+            cases.iter().copied()
+        {
+            assert_eq!(
+                QualityPolicy::is_quality_inferior(
+                    requested,
+                    candidate_quality,
+                    candidate_format,
+                    bit_depth
+                ),
+                expected,
+                "requested={requested:?} quality={candidate_quality:?} format={candidate_format:?} bd={bit_depth:?}"
+            );
+        }
+    }
 }

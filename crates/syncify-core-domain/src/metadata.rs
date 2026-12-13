@@ -2772,4 +2772,109 @@ mod tests {
             assert_eq!(sanitize_artist_name(input), expected, "{input:?}");
         }
     }
+
+    #[test]
+    fn test_find_ascii_case_insensitive_offsets_and_bounds() {
+        assert_eq!(find_ascii_case_insensitive("Hello World", ""), Some(0));
+        assert_eq!(find_ascii_case_insensitive("Hello World", "world"), Some(6));
+        assert_eq!(find_ascii_case_insensitive("Hello World", "HELLO"), Some(0));
+        assert_eq!(find_ascii_case_insensitive("Hello World", "o w"), Some(4));
+        assert_eq!(find_ascii_case_insensitive("Hello", "hello world"), None);
+        assert_eq!(find_ascii_case_insensitive("abc", "d"), None);
+        assert_eq!(find_ascii_case_insensitive("", "a"), None);
+        // Byte offset in the ORIGINAL string, always a char boundary.
+        let haystack = "aβc";
+        let pos = find_ascii_case_insensitive(haystack, "c").unwrap();
+        assert_eq!(pos, 3);
+        assert_eq!(&haystack[pos..], "c");
+    }
+
+    fn album() -> TidalAlbum {
+        TidalAlbum {
+            id: None,
+            title: "Album".to_string(),
+            release_date: None,
+            cover: None,
+            artist: None,
+            artists: None,
+            number_of_tracks: None,
+            number_of_volumes: None,
+            copyright: None,
+            upc: None,
+            album_type: None,
+            tracks: None,
+        }
+    }
+
+    fn tidal_artist(name: &str) -> TidalArtist {
+        TidalArtist {
+            id: None,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_tidal_album_is_compilation_from_type_artist_or_artist_list() {
+        assert!(!album().is_compilation());
+
+        // Album type wins, case-insensitively.
+        let mut by_type = album();
+        by_type.album_type = Some("Compilation".to_string());
+        assert!(by_type.is_compilation());
+        by_type.album_type = Some("Album".to_string());
+        assert!(!by_type.is_compilation());
+
+        // A Various Artists album artist.
+        let mut by_artist = album();
+        by_artist.artist = Some(tidal_artist("Various Artists"));
+        assert!(by_artist.is_compilation());
+        by_artist.artist = Some(tidal_artist("Regular Artist"));
+        assert!(!by_artist.is_compilation());
+
+        // Multiple credited artists, or a VA variant among them.
+        let mut by_list = album();
+        by_list.artists = Some(vec![tidal_artist("A")]);
+        assert!(!by_list.is_compilation());
+        by_list.artists = Some(vec![tidal_artist("A"), tidal_artist("B")]);
+        assert!(by_list.is_compilation());
+        by_list.artists = Some(vec![tidal_artist("V.A.")]);
+        assert!(by_list.is_compilation());
+    }
+
+    #[test]
+    fn test_decode_html_entities_named_numeric_and_passthrough() {
+        assert_eq!(decode_html_entities("no entities"), "no entities");
+        assert_eq!(decode_html_entities("a &amp; b"), "a & b");
+        assert_eq!(decode_html_entities("&AMP;"), "&");
+        assert_eq!(decode_html_entities("&quot;&apos;&lt;&gt;"), "\"'<>");
+        assert_eq!(decode_html_entities("&nbsp;"), " ");
+        assert_eq!(decode_html_entities("&ndash;&mdash;&hellip;"), "–—…");
+        assert_eq!(decode_html_entities("&lsquo;&rsquo;&ldquo;&rdquo;"), "‘’“”");
+        assert_eq!(decode_html_entities("&copy;&reg;&trade;"), "©®™");
+        assert_eq!(
+            decode_html_entities(
+                "&aacute;&eacute;&iacute;&oacute;&uacute;&ntilde;&uuml;&ouml;&auml;&ccedil;"
+            ),
+            "áéíóúñüöäç"
+        );
+
+        // Numeric entities, decimal and hex (both x and X).
+        assert_eq!(decode_html_entities("&#65;"), "A");
+        assert_eq!(decode_html_entities("&#x41;"), "A");
+        assert_eq!(decode_html_entities("&#X42;"), "B");
+        assert_eq!(decode_html_entities("&#1114112;"), "&#1114112;");
+        assert_eq!(decode_html_entities("&#xZZ;"), "&#xZZ;");
+
+        // Unknown / unterminated entities are preserved verbatim.
+        assert_eq!(decode_html_entities("&unknown;"), "&unknown;");
+        assert_eq!(decode_html_entities("&amp no semi"), "&amp no semi");
+        assert_eq!(decode_html_entities("&a&amp;b"), "&a&b");
+        assert_eq!(decode_html_entities("&amp &amp;"), "&amp &");
+        assert_eq!(decode_html_entities("&; "), "&; ");
+        // A space or a following '&' stops the entity scan.
+        assert_eq!(
+            decode_html_entities("&abcdefghijklmnop;"),
+            "&abcdefghijklmnop;"
+        );
+    }
 }
