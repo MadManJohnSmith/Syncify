@@ -1677,8 +1677,6 @@ mod tests {
 
     #[test]
     fn test_merge_candidate_same_value_updates_only_on_strictly_higher_priority_or_confidence() {
-        let now = "now";
-
         // Equal priority, higher confidence -> source/confidence/date update.
         let mut higher_conf = FieldResolution::default();
         higher_conf.merge_candidate(Some("X".to_string()), "musicbrainz", 0.5, "t1");
@@ -1780,11 +1778,15 @@ mod tests {
         assert_eq!(md.completeness(), EnrichmentCompleteness::Partial);
 
         // Any identifier also makes it Partial on its own.
-        let mut ids_only = EnrichedMetadata::default();
-        ids_only.isrc = resolved("USRC12345678", "manual", 1.0, "t");
+        let ids_only = EnrichedMetadata {
+            isrc: resolved("USRC12345678", "manual", 1.0, "t"),
+            ..Default::default()
+        };
         assert_eq!(ids_only.completeness(), EnrichmentCompleteness::Partial);
-        let mut mb_only = EnrichedMetadata::default();
-        mb_only.musicbrainz_release_id = resolved("id", "mb", 1.0, "t");
+        let mb_only = EnrichedMetadata {
+            musicbrainz_release_id: resolved("id", "mb", 1.0, "t"),
+            ..Default::default()
+        };
         assert_eq!(mb_only.completeness(), EnrichmentCompleteness::Partial);
 
         // Core + extended but no id stays Partial...

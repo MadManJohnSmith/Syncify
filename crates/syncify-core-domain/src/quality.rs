@@ -1763,7 +1763,14 @@ mod tests {
     #[test]
     fn test_is_quality_inferior_rank_matrix() {
         // (requested, candidate quality, candidate format, bit depth, expected)
-        let cases: &[(Option<&str>, Option<&str>, Option<&str>, Option<i64>, bool)] = &[
+        type Case<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<i64>,
+            bool,
+        );
+        let cases: &[Case] = &[
             // Defaults: lossless requested, lossy candidate.
             (None, None, None, None, true),
             // Requested Hi-Res.
