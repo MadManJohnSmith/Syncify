@@ -580,6 +580,45 @@ mod tests {
         ));
     }
 
+    /// Encryption is signalled by the `enca` entry type *or* by a `sinf` box
+    /// anywhere in the init; either one alone must reject the manifest.
+    #[test]
+    fn read_init_treats_enca_or_sinf_as_encrypted() {
+        // `enca` entry without any `sinf` box.
+        assert!(matches!(
+            read_init(&init_with(b"enca", true)),
+            Err(Fmp4FlacError::Encrypted(_))
+        ));
+        // A FLAC entry that still carries a `sinf` box is encrypted too.
+        let mut with_sinf = init_with(b"fLaC", true);
+        with_sinf.extend_from_slice(&boxed(b"sinf", &[0u8; 4]).unwrap());
+        assert!(matches!(
+            read_init(&with_sinf),
+            Err(Fmp4FlacError::Encrypted(_))
+        ));
+        // Neither marker: a plain FLAC init parses.
+        assert!(read_init(&init_with(b"fLaC", true)).is_ok());
+    }
+
+    /// An `stsd` box shorter than its 8-byte version/entry-count prefix is
+    /// rejected, not sliced out of bounds.
+    #[test]
+    fn read_init_rejects_a_truncated_stsd() {
+        let stsd = boxed(b"stsd", &[]).unwrap();
+        let stbl = boxed(b"stbl", &stsd).unwrap();
+        let minf = boxed(b"minf", &stbl).unwrap();
+        let mdia = boxed(b"mdia", &minf).unwrap();
+        let trak = boxed(b"trak", &mdia).unwrap();
+        let moov = boxed(b"moov", &trak).unwrap();
+        let mut init = boxed(b"ftyp", b"isom\0\0\0\0isom").unwrap();
+        init.extend_from_slice(&moov);
+
+        assert!(matches!(
+            read_init(&init),
+            Err(Fmp4FlacError::MissingStreamInfo)
+        ));
+    }
+
     #[test]
     fn read_flac_header_accepts_what_write_flac_header_writes() {
         let info = read_init(&init_with(b"fLaC", true)).unwrap();
