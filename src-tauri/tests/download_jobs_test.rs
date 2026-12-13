@@ -729,3 +729,62 @@ async fn retrying_a_job_clears_the_failure_class() {
             .expect("queue row");
     assert_eq!(class, None);
 }
+
+// ── #887: favoritos de álbum y artista por id del proveedor ──────────────────
+
+/// `favorites.service_item_id` guarda el id del proveedor. Un id de Tidal o
+/// Qobuz que coincide con un id local no debe colar las pistas de otra fila,
+/// y el favorito debe traer las de la fila que sí tiene ese id.
+#[tokio::test]
+async fn favorite_albums_and_artists_match_by_provider_id_not_local_id() {
+    let pool = migrated_pool().await;
+    let tidal = service_id(&pool, "tidal").await;
+    let qobuz = service_id(&pool, "qobuz").await;
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name) VALUES (?, 'fixture') RETURNING id",
+    )
+    .bind(tidal)
+    .fetch_one(&pool)
+    .await
+    .expect("account fixture");
+    insert_tracks(&pool, 4).await;
+    sqlx::query(
+        "INSERT INTO albums (id, title, tidal_id) VALUES (1, 'Favorito', '2'), (2, 'Ajeno', NULL); \
+         INSERT INTO artists (id, name, qobuz_id) VALUES (1, 'Favorita', '2'), (2, 'Ajena', NULL); \
+         UPDATE tracks SET album_id = id WHERE id IN (1, 2); \
+         INSERT INTO track_artists (track_id, artist_id, role) VALUES (3, 1, 'main'), (4, 2, 'main');",
+    )
+    .execute(&pool)
+    .await
+    .expect("catalog fixture");
+    for (service, item_type) in [(tidal, "album"), (qobuz, "artist")] {
+        sqlx::query(
+            "INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title) \
+             VALUES (?, ?, ?, '2', 'fixture')",
+        )
+        .bind(account)
+        .bind(service)
+        .bind(item_type)
+        .execute(&pool)
+        .await
+        .expect("favorites fixture");
+    }
+
+    let mut albums = favorites_request();
+    albums.filter.item_type = Some("albums".into());
+    let (_, album_ids) = enqueue_job(&pool, &albums).await;
+    assert_eq!(
+        album_ids,
+        vec![1],
+        "solo la pista del álbum con tidal_id '2'"
+    );
+
+    let mut artists = favorites_request();
+    artists.filter.item_type = Some("artists".into());
+    let (_, artist_ids) = enqueue_job(&pool, &artists).await;
+    assert_eq!(
+        artist_ids,
+        vec![3],
+        "solo la pista de la artista con qobuz_id '2'"
+    );
+}
