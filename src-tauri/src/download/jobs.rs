@@ -342,16 +342,24 @@ fn uses_explicit_track_ids(req: &DownloadJobRequest) -> bool {
     }
 }
 
-/// `EXISTS` que une un favorito de álbum o artista con su fila local por el id
-/// del proveedor de esa cuenta (#887). Deezer y Apple Music no tienen columna
-/// propia en `albums`/`artists`, así que sus filas no casan con nada aquí.
+/// Condición (un `EXISTS` por proveedor) que une un favorito de álbum o artista
+/// con su fila local por el id del proveedor de esa cuenta (#887). Deezer y
+/// Apple Music no tienen columna propia en `albums`/`artists`, así que sus
+/// filas no casan con nada aquí.
 fn provider_favorite_sql(item_type: &str, alias: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM favorites f JOIN services s ON s.id = f.service_id \
-         WHERE f.item_type = '{item_type}' AND f.service_item_id = CASE s.name \
-         WHEN 'spotify' THEN {alias}.spotify_id WHEN 'tidal' THEN {alias}.tidal_id \
-         WHEN 'qobuz' THEN {alias}.qobuz_id END)"
-    )
+    // Un EXISTS por proveedor con igualdad directa sobre `service_item_id`, para
+    // que SQLite use idx_favorites_service_item en vez de recorrer `favorites`.
+    let parts = ["spotify", "tidal", "qobuz"]
+        .iter()
+        .map(|svc| {
+            format!(
+                "EXISTS (SELECT 1 FROM favorites f WHERE f.service_item_id = {alias}.{svc}_id \
+                 AND +f.item_type = '{item_type}' \
+                 AND +f.service_id = (SELECT id FROM services WHERE name = '{svc}'))"
+            )
+        })
+        .collect::<Vec<_>>();
+    format!("({})", parts.join(" OR "))
 }
 
 fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
