@@ -388,7 +388,7 @@
 
     <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
     <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3 shrink-0 mr-1">Download state</span>
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 mr-1">Download state</span>
       <button
         v-for="filter in stateFilterPills"
         :key="filter.id"
@@ -506,7 +506,7 @@
 
     <!-- Active Filters Bar -->
     <div v-if="hasRemovableFilters || searchQuery" class="active-filters px-(--lp-margin) pt-2 flex items-center gap-2 shrink-0 flex-wrap">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3">Active filters</span>
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Active filters</span>
       <div class="flex items-center gap-2 flex-wrap">
         <span 
           v-for="filterId in activeFilters.filter(f => f !== 'all')" 
