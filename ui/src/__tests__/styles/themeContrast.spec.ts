@@ -3,7 +3,7 @@
 // this fails (fix the theme, not the test).
 //   · normal text: ≥ 4.5:1 · large text and controls: ≥ 3:1
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { contrastRatio } from '@/utils/colorContrast'
 import { THEMES } from '@/composables/useTheme'
@@ -91,7 +91,14 @@ describe('dark: variant follows the theme brightness (#893)', () => {
   })
 
   it('the shell never paints unconditional white text on hover or active items', () => {
-    const app = readFileSync(resolve(__dirname, '../../App.vue'), 'utf8')
+    // The frame lives in App.vue and its pieces under components/shell/.
+    const shellDir = resolve(__dirname, '../../components/shell')
+    const app = [
+      resolve(__dirname, '../../App.vue'),
+      resolve(__dirname, '../../components/StatusBar.vue'),
+      resolve(__dirname, '../../components/player/NowPlayingNavButton.vue'),
+      ...readdirSync(shellDir).filter((f) => f.endsWith('.vue')).map((f) => resolve(shellDir, f)),
+    ].map((file) => readFileSync(file, 'utf8')).join('\n')
     const classValues = [...app.matchAll(/(?:^|\s)(?:class|active-class)="([^"]*)"/g)].map((m) => m[1])
     const activeValues = [...app.matchAll(/(?:^|\s)active-class="([^"]*)"/g)].map((m) => m[1])
     const offenders = [

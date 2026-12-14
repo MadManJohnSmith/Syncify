@@ -2,7 +2,7 @@
   <button
     type="button"
     data-testid="nav-fullscreen-player"
-    class="w-full flex items-center gap-3 px-3 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-white transition-colors group text-left"
+    class="w-full flex items-center gap-2.5 px-2 rounded-lg text-ink-2 hover:bg-elevated hover:text-ink transition-colors group text-left"
     :class="[track ? 'py-1.5' : 'py-2.5', collapsed ? 'justify-center w-10 !px-0' : '']"
     :title="label"
     :aria-label="label"
@@ -13,8 +13,8 @@
         :src="track.coverUrl"
         :item-id="track.id"
         :alt="track.album ?? track.title"
-        size-class="w-8 h-8 text-sm"
-        rounded="rounded"
+        size-class="w-9 h-9 text-sm"
+        rounded="rounded-lg"
         data-testid="nav-now-playing-cover"
       />
       <span
@@ -22,13 +22,13 @@
         class="min-w-0 flex-1 flex flex-col leading-tight"
         data-testid="nav-now-playing-info"
       >
-        <span class="text-sm font-medium truncate text-white" data-testid="nav-now-playing-title">{{ track.title }}</span>
-        <span class="text-xs truncate" data-testid="nav-now-playing-artist">{{ track.artist }}</span>
+        <span class="text-[12px] font-semibold truncate text-ink" data-testid="nav-now-playing-title">{{ track.title }}</span>
+        <span class="text-[11px] truncate text-ink-2" data-testid="nav-now-playing-artist">{{ track.artist }}</span>
       </span>
     </template>
     <template v-else>
-      <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0">album</span>
-      <span v-if="!collapsed" class="text-sm font-medium">Now Playing</span>
+      <span class="material-symbols-outlined text-[20px] group-hover:text-accent transition-colors shrink-0">album</span>
+      <span v-if="!collapsed" class="text-[13px] font-medium">Now Playing</span>
     </template>
   </button>
 </template>
