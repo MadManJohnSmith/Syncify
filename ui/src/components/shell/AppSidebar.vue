@@ -24,7 +24,7 @@
     >
       <span
         v-if="!collapsed"
-        class="px-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3"
+        class="px-2 text-[10px] font-semibold uppercase tracking-wider text-ink-2"
       >Navigation</span>
       <button
         v-if="!overlay"
@@ -59,7 +59,7 @@
         >
           <p
             v-if="group.label && !collapsed"
-            class="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3"
+            class="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-2"
           >{{ group.label }}</p>
           <div class="space-y-0.5 min-w-0" :class="collapsed ? 'flex flex-col items-center' : ''">
             <router-link

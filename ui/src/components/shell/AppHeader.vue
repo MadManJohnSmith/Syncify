@@ -64,7 +64,7 @@
         data-testid="header-breadcrumb"
       >
         <template v-for="(crumb, index) in crumbs" :key="`${index}-${crumb.label}`">
-          <span v-if="index > 0" class="material-symbols-outlined text-[14px] text-ink-3 shrink-0" aria-hidden="true">chevron_right</span>
+          <span v-if="index > 0" class="material-symbols-outlined text-[14px] text-ink-2 shrink-0" aria-hidden="true">chevron_right</span>
           <span
             v-if="index === crumbs.length - 1"
             aria-current="page"
@@ -94,8 +94,8 @@
         @click="emit('open-search')"
       >
         <span class="material-symbols-outlined text-[20px]">search</span>
-        <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-3 truncate">Search tracks, artists, albums…</span>
-        <kbd class="hidden md:inline px-1.5 py-0.5 rounded bg-base border border-line text-[11px] text-ink-3">⌘F</kbd>
+        <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-2 truncate">Search tracks, artists, albums…</span>
+        <kbd class="hidden md:inline px-1.5 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">⌘F</kbd>
       </button>
 
       <div class="relative">
@@ -183,7 +183,7 @@
                   <div class="flex-1 min-w-0">
                     <p class="text-xs text-ink font-medium truncate">{{ notification.title }}</p>
                     <p v-if="notification.description" class="text-[11px] text-ink-2 mt-0.5 line-clamp-2">{{ notification.description }}</p>
-                    <p class="text-[10px] text-ink-3 mt-0.5">{{ notification.timestamp }}</p>
+                    <p class="text-[10px] text-ink-2 mt-0.5">{{ notification.timestamp }}</p>
                   </div>
                   <div v-if="!notification.read" class="w-1.5 h-1.5 bg-accent rounded-full shrink-0 mt-1.5"></div>
                 </div>

@@ -19,7 +19,7 @@
         class="flex items-center justify-between gap-2 px-1 pt-1.5"
         data-testid="sidebar-player-controls"
       >
-        <span class="text-[10px] font-medium text-ink-3 tabular-nums" data-testid="sidebar-player-time">
+        <span class="text-[10px] font-medium text-ink-2 tabular-nums" data-testid="sidebar-player-time">
           {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
         </span>
         <div class="flex items-center gap-0.5">
