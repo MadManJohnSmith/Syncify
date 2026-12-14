@@ -17,14 +17,15 @@
     ref="statusBarEl"
     :class="[
       'status-bar fixed bottom-0 left-0 right-0 h-auto min-h-12 bg-shell border-t border-line',
-      'flex items-center gap-x-3 gap-y-1 flex-wrap px-3 py-1 text-xs',
+      'flex items-center gap-x-2 gap-y-1 flex-wrap px-3 md:px-6 py-1.5 text-xs',
       overlayActive ? 'z-0' : (showSyncPopover || showNetworkPopover || showStoragePopover) ? 'z-[160]' : 'z-[50]'
     ]"
   >
     <!-- Left Section: Background Processes (BP-02/BP-04).
          It does not announce active downloads: those are checked in DownloadsView. -->
     <button
-      class="status-section sync-status flex items-center gap-2 px-3 py-1 rounded hover:bg-elevated cursor-pointer transition-colors shrink-0"
+      class="status-section sync-status inline-flex items-center gap-2 h-7 px-2.5 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
+      :aria-expanded="showSyncPopover"
       @click="toggleSyncPopover"
       :title="syncTooltip"
       aria-label="Background Processes"
@@ -62,7 +63,7 @@
          `download` (foreground in DownloadsView) and `scan` / `import`
          started synchronously from the UI (AccountsView.vue:1359-1396). -->
     <Transition name="slide-up">
-      <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', current ? 'bottom-26' : 'bottom-10']">
+      <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Background Processes</span>
           <button @click="showSyncPopover = false" class="p-1 hover:bg-elevated rounded">
@@ -134,7 +135,8 @@ Open Accounts to Sync
          task at once") with the name of the active task used to live here.
          It is removed. The global bar is the 2 px one in the header (App.vue)
          and the per-process detail lives in "Background Processes", above. -->
-    <div class="flex items-center justify-center gap-6">
+    <span class="h-3.5 w-px bg-line hidden sm:block shrink-0" aria-hidden="true"></span>
+    <div class="flex items-center">
       <!-- UI-CORR-2 (10-oct-2026): the "Online" button is on the left, but
            its popover used to center on the bar (`left-1/2 -translate-x-1/2`),
            so it flew up to 300px away from the text the user had
@@ -149,7 +151,7 @@ Open Accounts to Sync
            inherits that level instead of creating a new one. -->
       <div class="relative">
         <div
-          class="status-section network-status flex items-center gap-2 px-3 py-1 rounded hover:bg-elevated cursor-pointer transition-colors"
+          class="status-section network-status inline-flex items-center gap-2 h-7 px-2.5 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
@@ -159,7 +161,7 @@ Open Accounts to Sync
           :aria-expanded="showNetworkPopover"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']"></span>
-          <span :class="isOnline ? 'text-ink-2' : 'text-error'">{{ isOnline ? 'Online' : 'Offline' }}</span>
+          <span :class="isOnline ? 'text-ink-2' : 'text-error'" data-testid="status-bar-network-label">{{ networkLabel }}</span>
         </div>
 
         <!-- Network Popover: anchored to the Online button (see comment above). -->
@@ -206,11 +208,27 @@ Open Accounts to Sync
       class="status-center-player flex-1 flex items-center justify-center gap-2.5 min-w-0 mx-2 text-xs"
       data-testid="status-bar-player"
     >
+      <!-- Desde lg el reproductor vive en el dock de la barra lateral; aquí
+           queda la calidad de lo que suena (Stitch «Estructura Base»), el
+           volumen y el botón de pantalla completa. En ventanas estrechas, sin
+           barra lateral, siguen aquí la carátula, el título y los controles. -->
+      <button
+        v-if="qualityBadge"
+        type="button"
+        @click="openFullscreen"
+        class="hidden lg:inline-flex items-center gap-2 h-7 px-3.5 rounded-full bg-surface border border-line text-[11px] font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
+        :title="`Playback quality · ${qualityBadge.service} · ${qualityBadge.label}`"
+        data-testid="status-bar-quality"
+      >
+        <span class="font-semibold text-ink">{{ qualityBadge.service }}</span>
+        <span class="h-3 w-px bg-line shrink-0" aria-hidden="true"></span>
+        <span>{{ qualityBadge.label }}</span>
+      </button>
       <!-- PL-09: Cover with hover affordance and click to expand -->
       <button
         @click="openFullscreen"
         data-testid="status-bar-track-cover"
-        class="group relative w-6 h-6 rounded overflow-hidden shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-accent"
+        class="group relative w-6 h-6 rounded overflow-hidden shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         aria-label="Expand player (Fullscreen)"
       >
@@ -233,7 +251,7 @@ Open Accounts to Sync
       <!-- Title and artist (clickable to expand) -->
       <button
         @click="openFullscreen"
-        class="flex items-center gap-1.5 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors focus:outline-none"
+        class="flex items-center gap-1.5 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors focus:outline-none lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >
@@ -243,7 +261,7 @@ Open Accounts to Sync
       </button>
 
       <!-- Mini transport: prev, play/pause, next -->
-      <div class="flex items-center gap-0.5 shrink-0">
+      <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <button
           @click="previous"
           class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
@@ -288,7 +306,7 @@ Open Accounts to Sync
       <!-- Elapsed / total time -->
       <span
         v-if="durationSec > 0"
-        class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline"
+        class="font-mono text-[10px] text-ink-3 shrink-0 tabular-nums hidden sm:inline lg:hidden"
         data-testid="status-bar-time"
       >
         {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
@@ -330,10 +348,35 @@ Open Accounts to Sync
          (App.vue), where there is plenty of room for text + icon. The button and
          `goToSettings()` are removed instead of being left orphaned. -->
 
+    <!-- Logs y Settings salen de la barra lateral y viven aquí (Stitch
+         «Estructura Base»). Son enlaces reales dentro de un <nav>: los
+         escenarios e2e navegan con `nav a[href]`. -->
+    <nav class="flex items-center gap-2 shrink-0" aria-label="Utilities" data-testid="status-bar-utilities">
+      <a
+        v-for="item in UTILITY_ITEMS"
+        :key="item.to"
+        :href="item.to"
+        :data-testid="item.testid"
+        :data-tour="item.tour"
+        :aria-current="isUtilityActive(item) ? 'page' : undefined"
+        :class="[
+          'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full border text-[11px] font-semibold tracking-wide whitespace-nowrap transition-colors',
+          isUtilityActive(item)
+            ? 'bg-accent-soft border-line-strong text-ink'
+            : 'bg-surface border-line text-ink-2 hover:border-line-strong hover:text-ink',
+        ]"
+        @click.prevent="goTo(item.to)"
+      >
+        <span class="material-symbols-outlined text-[14px] md:hidden" aria-hidden="true">{{ item.icon }}</span>
+        <span class="hidden md:inline">{{ item.label }}</span>
+        <span class="md:hidden sr-only">{{ item.label }}</span>
+      </a>
+    </nav>
+
     <!-- Storage keeps the bottom-right corner and its popover anchored to
          right-3. -->
     <div
-      class="status-section storage-info flex items-center gap-3 px-3 py-1 rounded hover:bg-elevated cursor-pointer transition-colors"
+      class="status-section storage-info hidden sm:inline-flex items-center gap-2.5 h-7 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
       @click="toggleStoragePopover"
       title="Storage usage"
     >
@@ -351,7 +394,7 @@ Open Accounts to Sync
     
     <!-- Storage Popover -->
     <Transition name="slide-up">
-      <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', current ? 'bottom-26' : 'bottom-10']">
+      <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Storage Details</span>
           <button @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
@@ -393,8 +436,40 @@ Open Accounts to Sync
         </div>
       </div>
     </Transition>
-    
 
+    <!-- Ventana estrecha (< md): barra inferior con Dashboard, Library,
+         Playlists, Downloads y More (decisión de diseño). Va dentro de la barra
+         de estado para que `--status-bar-h` mida las dos juntas. -->
+    <nav
+      class="md:hidden basis-full grid grid-cols-5 gap-1 pt-1 border-t border-line"
+      aria-label="Sections"
+      data-testid="mobile-tab-bar"
+    >
+      <a
+        v-for="tab in MOBILE_TABS"
+        :key="tab.to"
+        :href="tab.to"
+        :aria-current="isTabActive(tab) ? 'page' : undefined"
+        :class="[
+          'flex flex-col items-center gap-0.5 py-1 rounded-lg text-[10px] font-medium transition-colors',
+          isTabActive(tab) ? 'text-ink bg-accent-soft' : 'text-ink-2 hover:text-ink',
+        ]"
+        @click.prevent="goTo(tab.to)"
+      >
+        <span class="material-symbols-outlined text-[20px]" :class="isTabActive(tab) ? 'material-symbols-filled' : ''">{{ tab.icon }}</span>
+        <span>{{ tab.label }}</span>
+      </a>
+      <button
+        type="button"
+        class="flex flex-col items-center gap-0.5 py-1 rounded-lg text-[10px] font-medium text-ink-2 hover:text-ink transition-colors"
+        aria-controls="app-nav-drawer"
+        data-testid="mobile-tab-more"
+        @click="emit('open-nav')"
+      >
+        <span class="material-symbols-outlined text-[20px]">menu</span>
+        <span>More</span>
+      </button>
+    </nav>
   </div>
 
   <!-- PL-04, PL-05, PL-09, PL-10: Large player / fullscreen -->
@@ -421,6 +496,7 @@ import { saveSetting } from '../api/settings'
 import { open } from '@tauri-apps/plugin-dialog'
 import TrackCover from './TrackCover.vue'
 import FullscreenPlayer from './player/FullscreenPlayer.vue'
+import { MOBILE_TABS, OPEN_BACKGROUND_PROCESSES_EVENT, UTILITY_ITEMS, isItemActive, type NavItem } from './shell/navigation'
 import {
   deriveSyncErrorMessage,
   estimateRemainingMs,
@@ -433,6 +509,7 @@ import {
 
 // The footer must not cover shell-level modals when one is open.
 withDefaults(defineProps<{ overlayActive?: boolean }>(), { overlayActive: false })
+const emit = defineEmits<{ (e: 'open-nav'): void }>()
 
 // State
 const showSyncPopover = ref(false)
@@ -498,6 +575,22 @@ function networkPopoverStyle(): Record<string, string> {
 const { activeTasks, allTasks } = useGlobalTasks()
 const eventBus = useEventBus()
 const router = useRouter()
+
+// Ruta actual sin `useRoute`: los specs de la barra simulan solo `useRouter`.
+const currentPath = computed(() => router?.currentRoute?.value?.path ?? '')
+const isUtilityActive = (item: NavItem) => isItemActive(item, currentPath.value)
+const isTabActive = (item: NavItem) => isItemActive(item, currentPath.value)
+function goTo(path: string) {
+  void router?.push(path)
+}
+
+// Calidad de lo que suena (insignia central de Stitch); sin stream (archivo
+// local o nada sonando) no hay insignia.
+const qualityBadge = computed(() => {
+  const quality = player.streamQuality?.value
+  if (!quality?.qualityLabel) return null
+  return { service: quality.serviceName || 'Stream', label: quality.qualityLabel }
+})
 const toast = useToast()
 
 const player = usePlayer()
@@ -686,6 +779,15 @@ const isOnline = ref(true)
 const downloadSpeedKBps = ref<number | null>(null)
 const downloadSpeed = computed(() => formatDownloadSpeed(downloadSpeedKBps.value))
 const services = ref<Array<{ name: string; online: boolean; lastSynced: string | null }>>([])
+
+// Píldora de proveedores (Stitch): cuántos servicios conectados responden.
+// Sin cuentas se queda en Online/Offline, como antes.
+const networkLabel = computed(() => {
+  if (services.value.length === 0) return isOnline.value ? 'Online' : 'Offline'
+  const online = services.value.filter((service) => service.online).length
+  if (online === 0) return 'Offline'
+  return `${online} ${online === 1 ? 'provider' : 'providers'}`
+})
 
 // Last sync time from the real `last_synced` of the connected accounts
 // (refreshed with the service statuses).
@@ -892,6 +994,11 @@ async function changeLocation() {
 // `localStorage`.
 
 // Close popovers on outside click
+// La barra de progreso global de la cabecera abre este mismo panel (Stitch).
+function openBackgroundProcesses() {
+  if (!showSyncPopover.value) toggleSyncPopover()
+}
+
 function handleOutsideClick(e: MouseEvent) {
   const target = e.target as HTMLElement
   if (!target.closest('.status-popover') && !target.closest('.status-section')) {
@@ -920,6 +1027,7 @@ onMounted(async () => {
   }
 
   document.addEventListener('click', handleOutsideClick)
+  window.addEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.addEventListener('online', checkOnline)
   window.addEventListener('offline', checkOnline)
 
@@ -976,6 +1084,7 @@ onUnmounted(() => {
   statusBarHeightObserver?.disconnect()
   statusBarHeightObserver = null
   document.removeEventListener('click', handleOutsideClick)
+  window.removeEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.removeEventListener('online', checkOnline)
   window.removeEventListener('offline', checkOnline)
   unregisterPlaybackShortcuts?.()

@@ -12,353 +12,59 @@
     />
   </Transition>
 
-  <!-- Main App -->
-  <div class="bg-background-light dark:bg-background-dark text-white font-display overflow-hidden h-screen w-full flex flex-col">
-      <!-- Header -->
-      <header class="h-16 w-full bg-shell border-b border-border-dark flex items-center justify-between px-4 md:px-6 shrink-0 z-30 relative select-none" data-tauri-drag-region>
-        <div class="flex items-center gap-2 md:gap-3">
-          <!-- PL-01: hamburger, the only access to the sidebar menu -->
-          <button
-            @click="toggleSidebarCollapsed"
-            data-testid="nav-drawer-toggle"
-            :aria-label="sidebarOverlay ? (sidebarOpenOnMobile ? 'Close menu' : 'Open menu') : (sidebarCollapsed ? 'Expand menu' : 'Collapse menu')"
-            :aria-expanded="sidebarOverlay ? sidebarOpenOnMobile : !sidebarCollapsed"
-            aria-controls="app-nav-drawer"
-            class="p-2 -ml-1 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-ink dark:hover:text-white"
-          >
-            <span class="material-symbols-outlined">menu</span>
-          </button>
-          <div class="w-8 h-8 bg-gradient-to-br from-primary to-purple-600 rounded-lg flex items-center justify-center shadow-lg shadow-primary/20">
-            <span class="material-symbols-outlined text-white text-xl">all_inclusive</span>
-          </div>
-          <span class="text-lg font-bold tracking-tight text-ink dark:text-white">Syncify</span>
-        </div>
+  <!-- Main App: marco Tinta (Stitch «Estructura Base de Aplicación»).
+       Cabecera de ancho completo, barra de progreso global de 4px debajo,
+       barra lateral agrupada a la izquierda y barra de estado fija abajo. -->
+  <div class="bg-base text-ink font-display overflow-hidden h-screen w-full flex flex-col">
+    <AppHeader
+      :overlay="sidebarOverlay"
+      :nav-open="sidebarOpenOnMobile"
+      @toggle-nav="toggleSidebarCollapsed"
+      @open-search="openSearchModal"
+    />
 
-        <div class="flex items-center gap-3">
-          <!-- Search Button: opens the search modal (Ctrl+F / Ctrl+K) -->
-          <button
-            @click="openSearchModal"
-            data-tour="search"
-            class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-dark/50 border border-border-dark/50 hover:bg-surface-dark transition-colors cursor-pointer text-text-secondary hover:text-ink dark:hover:text-white"
-          >
-            <span class="material-symbols-outlined text-lg">search</span>
-            <span class="text-xs hidden md:inline">Search...</span>
-            <kbd class="hidden md:inline px-1.5 py-0.5 bg-surface-dark rounded text-xs text-gray-500">⌘F</kbd>
-          </button>
-
-
-          <!-- Single Notifications Bell -->
-          <div class="relative notification-container">
-            <button
-              @click="showNotifications = !showNotifications"
-              class="notification-button notification-bell-btn relative p-2 rounded-lg hover:bg-surface-dark transition-colors text-text-secondary hover:text-ink dark:hover:text-white"
-              title="Notifications"
-            >
-              <span class="material-symbols-outlined">notifications</span>
-              <span v-if="unreadCount > 0" class="notification-badge absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] bg-red-500 rounded-full text-[10px] font-bold flex items-center justify-center text-white px-1">
-                {{ unreadCount > 99 ? '99+' : unreadCount }}
-              </span>
-            </button>
-
-            <!-- Notifications History Dropdown Panel -->
-            <Transition name="dropdown">
-              <div
-                v-if="showNotifications"
-                class="notification-dropdown absolute top-full right-0 mt-2 w-96 bg-white dark:bg-surface-dark rounded-xl shadow-2xl border border-gray-200 dark:border-border-dark overflow-hidden z-50"
-              >
-                <!-- Header -->
-                <div class="px-4 py-3 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-                  <h4 class="font-semibold text-gray-900 dark:text-white text-sm">Notifications</h4>
-                  <div class="flex gap-1">
-                    <button
-                      :class="[
-                        'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
-                        historyFilter === 'all' ? 'bg-primary/10 text-primary' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-surface-highlight'
-                      ]"
-                      @click="historyFilter = 'all'"
-                    >
-                      All
-                    </button>
-                    <button
-                      :class="[
-                        'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
-                        historyFilter === 'unread' ? 'bg-primary/10 text-primary' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-surface-highlight'
-                      ]"
-                      @click="historyFilter = 'unread'"
-                    >
-                      Unread
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Notifications List -->
-                <div class="max-h-80 overflow-y-auto custom-scrollbar">
-                  <div v-if="filteredNotifications.length === 0" class="p-6 text-center">
-                    <span class="material-symbols-outlined text-3xl text-gray-300 dark:text-gray-600 mb-1 block">notifications_off</span>
-                    <p class="text-xs text-gray-500">No notifications</p>
-                  </div>
-
-                  <div
-                    v-for="notification in filteredNotifications"
-                    :key="notification.id"
-                    :class="[
-                      'px-4 py-2.5 border-b border-gray-100 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors cursor-pointer',
-                      !notification.read && 'bg-primary/5'
-                    ]"
-                    @click="notification.actionLabel ? runHistoryAction(notification.id) : markAsRead(notification.id)"
-                  >
-                    <div class="flex items-start gap-3">
-                      <div :class="[
-                        'w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5',
-                        notification.type === 'success' ? 'bg-success/20 text-success' :
-                        notification.type === 'error' ? 'bg-error/20 text-error' :
-                        notification.type === 'warning' ? 'bg-amber-500/20 text-amber-500' :
-                        'bg-blue-500/20 text-blue-500'
-                      ]">
-                        <span class="material-symbols-outlined text-[16px]">
-                          {{ notification.type === 'success' ? 'check_circle' :
-                             notification.type === 'error' ? 'error' :
-                             notification.type === 'warning' ? 'warning' : 'info' }}
-                        </span>
-                      </div>
-                      <div class="flex-1 min-w-0">
-                        <p class="text-xs text-gray-900 dark:text-white font-medium truncate">{{ notification.title }}</p>
-                        <p v-if="notification.description" class="text-[11px] text-gray-500 mt-0.5 line-clamp-2">{{ notification.description }}</p>
-                        <p class="text-[10px] text-gray-400 mt-0.5">{{ notification.timestamp }}</p>
-                      </div>
-                      <div v-if="!notification.read" class="w-1.5 h-1.5 bg-primary rounded-full shrink-0 mt-1.5"></div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Footer -->
-                <div class="px-4 py-2.5 border-t border-gray-200 dark:border-border-dark flex items-center justify-between text-xs">
-                  <button @click="clearAllHistory" class="text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">
-                    Clear All
-                  </button>
-                  <button @click="markAllAsRead" class="text-primary hover:underline">
-                    Mark all as read
-                  </button>
-                </div>
-              </div>
-            </Transition>
-          </div>
-        </div>
-
-        <!-- Global progress bar (G-03): it is `absolute` inside the
-             header, and the header is the only full-width box, so
-             `left-0 right-0` == full window width. The detail of what
-             is being done is NO LONGER here (G-04/BP-01: the pill with
-             the dominant task name is gone); it lives in "Background Processes", in
-             the bottom bar (StatusBar.vue). -->
-        <div class="absolute bottom-0 left-0 right-0 h-[2px] bg-surface-dark">
-          <div
-            v-if="gpHasActive && gpIndeterminate"
-            class="h-full bg-primary shadow-[0_0_8px_rgba(60,131,246,0.6)] rounded-r-full animate-loading-bar"
-            data-testid="global-progress-indeterminate"
-          ></div>
-          <div
-            v-else-if="gpHasActive"
-            class="h-full bg-primary shadow-[0_0_8px_rgba(60,131,246,0.6)] rounded-r-full"
-            :style="{ width: gpProgress + '%' }"
-            data-testid="global-progress-bar"
-          ></div>
-        </div>
-      </header>
+    <!-- Global progress bar (G-03, BP-02, BP-05): only user-started background
+         processes paint it. Full width, 4px, right under the header. A click
+         opens "Background Processes" in the status bar, where the detail of
+         each process lives (G-04/BP-01). -->
+    <button
+      type="button"
+      class="status-section relative h-1 w-full shrink-0 bg-shell overflow-hidden cursor-pointer z-30"
+      data-testid="global-progress"
+      :aria-label="gpLabel"
+      :title="gpLabel"
+      @click="openBackgroundProcesses"
+    >
+      <span
+        v-if="gpHasActive && gpIndeterminate"
+        class="absolute inset-y-0 left-0 bg-accent rounded-r-full animate-loading-bar"
+        role="progressbar"
+        aria-label="Background processes"
+        data-testid="global-progress-indeterminate"
+      ></span>
+      <span
+        v-else-if="gpHasActive"
+        class="absolute inset-y-0 left-0 bg-accent rounded-r-full transition-[width] duration-300"
+        role="progressbar"
+        aria-label="Background processes"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="gpProgress"
+        :style="{ width: gpProgress + '%' }"
+        data-testid="global-progress-bar"
+      ></span>
+    </button>
 
     <div class="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-    <!-- Classic desktop sidebar (PL-01, user decision Oct 9, 2026).
-         Flex sibling of <main>, below the full-width header (G-03). It is NO LONGER a
-         modal drawer: there is no backdrop dimming the app while navigating. On narrow
-         screens it behaves as an overlay, but at `lg:` it stays fixed and always visible.
-         Collapses to icons only (w-16) keeping the preference in localStorage.
-         The only access to collapse/expand is the header hamburger
-         (user request Oct 12, 2026): the top strip with the collapse
-         button was removed, so navigation starts at the top and the
-         sidebar no longer reserves those 64px.
-         Its height comes from the flex container's stretch (`.flex-1.min-h-0`), NOT from
-         `h-full`: `#app` is taller than the window because `<main>` reserves at the bottom
-         `--status-bar-h` for the StatusBar, and with `h-full` the sidebar
-         extended below it, covering its last button ("Now Playing"). -->
-    <aside
+    <AppSidebar
       v-if="sidebarVisible"
-      id="app-nav-drawer"
-      data-testid="nav-drawer"
-      aria-label="Main navigation"
-      :class="[
-        'bg-shell border-r border-border-dark flex flex-col shrink-0 min-h-0',
-        'fixed lg:static top-16 bottom-0 left-0 z-[180] lg:z-auto',
-        sidebarCollapsed ? 'w-16' : 'w-64 max-w-[85vw]',
-        sidebarOverlay && 'shadow-2xl'
-      ]"
-    >
-      <!-- The sidebar's last button ("Now Playing") ended up below the
-           StatusBar: `<main>` already reserves its height with `--status-bar-h`, but the
-           sidebar reached the bottom edge of the window and the fixed bar
-           overlapped it. The same padding on the scroller lifts it out from
-           below, also when the sidebar is an overlay on narrow screens. -->
-      <nav
-        class="flex-1 overflow-y-auto overflow-x-hidden p-2 space-y-1 flex flex-col"
-        :class="sidebarCollapsed ? 'items-center' : undefined"
-        style="padding-bottom: calc(var(--status-bar-h, 48px) + 8px)"
-        aria-label="Views"
-      >
-        <router-link
-          to="/dashboard"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Dashboard' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/dashboard' }">dashboard</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Dashboard</span>
-        </router-link>
-
-        <router-link
-          to="/library"
-          data-tour="library"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Library' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/library' }">library_music</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Library</span>
-        </router-link>
-
-        <!-- T08b (#383): cola de identidades ambiguas del sync. -->
-        <router-link
-          to="/reviews"
-          data-testid="nav-sidebar-reviews"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Reviews' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/reviews' }">fact_check</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Reviews</span>
-        </router-link>
-
-        <!-- P16 (#147): Favoritos como hub propio, pegado a Library. -->
-        <router-link
-          to="/favorites"
-          data-testid="nav-sidebar-favorites"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Favorites' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/favorites' }">favorite</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Favorites</span>
-        </router-link>
-
-        <router-link
-          to="/playlists"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Playlists' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/playlists' }">queue_music</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Playlists</span>
-        </router-link>
-
-        <router-link
-          to="/downloads"
-          data-tour="downloads"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Downloads' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/downloads' }">download</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Downloads</span>
-        </router-link>
-
-        <router-link
-          to="/migration"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Migrate' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/migration' }">sync_alt</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Migrate</span>
-        </router-link>
-
-        <router-link
-          to="/accounts"
-          data-tour="accounts"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Accounts' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/accounts' }">manage_accounts</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Accounts</span>
-        </router-link>
-
-        <router-link
-          to="/metadata"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Metadata' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/metadata' }">edit_note</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Metadata</span>
-        </router-link>
-
-        <router-link
-          to="/lyrics"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Lyrics' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/lyrics' }">lyrics</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Lyrics</span>
-        </router-link>
-
-        <router-link
-          to="/logs"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Logs' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/logs' }">terminal</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Logs</span>
-        </router-link>
-
-        <div class="mt-auto"></div>
-        <div class="my-2 border-t border-border-dark opacity-50" :class="sidebarCollapsed ? 'w-10' : 'w-full'"></div>
-
-        <!-- UI-CORR-4 (Oct 10, 2026): Settings was in the bottom bar
-             (StatusBar), where it competed with Background Processes, Online and
-             Storage: as soon as the mini player appeared, the button
-             shrank to an icon only. It moves back to the sidebar, with text when
-             expanded (easy to find, readable) and with `title` when
-             collapsed (icon + accessible tooltip, same as the rest of the
-             links). It sits right above "Now Playing", on the left. -->
-        <router-link
-          to="/settings"
-          data-testid="nav-sidebar-settings"
-          data-tour="settings"
-          class="flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-secondary hover:bg-surface-dark hover:text-ink dark:hover:text-white transition-colors group"
-          active-class="bg-elevated !text-ink dark:!text-white"
-          :class="sidebarCollapsed ? 'justify-center w-10' : ''"
-          :title="sidebarCollapsed ? 'Settings' : undefined"
-        >
-          <span class="material-symbols-outlined group-hover:text-primary transition-colors shrink-0" :class="{ 'fill-1 text-primary': routePath === '/settings' }">settings</span>
-          <span v-if="!sidebarCollapsed" class="text-sm font-medium whitespace-nowrap">Settings</span>
-        </router-link>
-
-        <!-- #799: carátula, título y artista de lo que suena (solo la carátula
-             con la barra colapsada). -->
-        <NowPlayingNavButton :track="current" :collapsed="sidebarCollapsed" @open="openFullscreenPlayer" />
-      </nav>
-    </aside>
+      :collapsed="sidebarCollapsed"
+      :overlay="sidebarOverlay"
+      :route-path="routePath"
+      :track="current"
+      @toggle="toggleSidebarCollapsed"
+      @open-player="openFullscreenPlayer"
+    />
     <main class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
 
       <!-- Page Content. SCROLL CONTRACT (wave 3, virtualization):
@@ -410,7 +116,7 @@
       </div>
 
       <!-- Status Bar -->
-      <StatusBar v-if="!isPrototypeRoute" :overlay-active="showOnboarding" />
+      <StatusBar v-if="!isPrototypeRoute" :overlay-active="showOnboarding" @open-nav="openMobileNav" />
     </main>
     </div>
     <!-- Global Components -->
@@ -434,7 +140,9 @@ import { useRoute, useRouter } from 'vue-router'
 // Global Components
 import SplashScreen from './components/SplashScreen.vue'
 import StatusBar from './components/StatusBar.vue'
-import NowPlayingNavButton from './components/player/NowPlayingNavButton.vue'
+import AppHeader from './components/shell/AppHeader.vue'
+import AppSidebar from './components/shell/AppSidebar.vue'
+import { OPEN_BACKGROUND_PROCESSES_EVENT } from './components/shell/navigation'
 import ToastNotifications from './components/ToastNotifications.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import KeyboardShortcuts from './components/KeyboardShortcuts.vue'
@@ -463,7 +171,6 @@ const route = useRoute()
 const routePath = computed(() => route?.path ?? '')
 const router = useRouter()
 const toast = useToast()
-const { unreadCount, history: notificationHistory, markAsRead, markAllAsRead, clearAllHistory, runHistoryAction } = toast
 const { startListening: startNotificationListening, stopListening: stopNotificationListening } = useNotificationListener()
 const { initLogListeners } = useLogs()
 const { current } = usePlayer()
@@ -525,6 +232,16 @@ const gpProgress = computed(() => {
   }
   return weightSum ? Math.round(weighted / weightSum) : 0
 })
+const gpLabel = computed(() => {
+  const count = backgroundTasks.value.length
+  if (count === 0) return 'Background processes: none running'
+  const what = `${count} background ${count === 1 ? 'process' : 'processes'}`
+  return gpIndeterminate.value ? `${what} running` : `${what} · ${gpProgress.value}%`
+})
+
+function openBackgroundProcesses() {
+  window.dispatchEvent(new CustomEvent(OPEN_BACKGROUND_PROCESSES_EVENT))
+}
 
 // Global state
 // PROTOTIPO desechable: la ruta /__prototype/* se renderiza sin arrancar el
@@ -537,9 +254,7 @@ const splashStatusText = ref('Initializing...')
 const splashProgress = ref(15)
 const showCommandPalette = ref(false)
 const showSearchModal = ref(false)
-const showNotifications = ref(false)
 const showOnboarding = ref(false)
-const historyFilter = ref<'all' | 'unread'>('all')
 
 // --- Sidebar (PL-01) ------------------------------------------------
 // During onboarding the sidebar must exist: the tour looks for its targets with
@@ -612,31 +327,19 @@ const sidebarVisible = computed(() => {
  * point; if the wave 7 component does not appear, the link is inert
  * but breaks nothing.
  */
+/** «More» de la barra inferior estrecha: abre el menú completo superpuesto. */
+function openMobileNav() {
+  if (sidebarOverlay.value) sidebarOpenOnMobile.value = true
+}
+
 function openFullscreenPlayer() {
   if (sidebarOverlay.value) sidebarOpenOnMobile.value = false
   window.dispatchEvent(new CustomEvent('syncify:open-fullscreen-player'))
 }
 
-const filteredNotifications = computed(() => {
-  if (historyFilter.value === 'unread') {
-    return notificationHistory.value.filter(n => !n.read)
-  }
-  return notificationHistory.value
-})
-
-// Close on outside click: bell notifications and the header
-// task dropdown. The global bar only covers background
-// processes; the dropdown lists ALL active tasks with their progress.
 function onNotificationNavigate(e: Event) {
   const destination = (e as CustomEvent<{ route?: string }>).detail?.route
   if (destination) void router.push(destination)
-}
-
-function handleOutsideClick(e: MouseEvent) {
-  const target = e.target as HTMLElement
-  if (!target.closest('.notification-dropdown') && !target.closest('.notification-button')) {
-    showNotifications.value = false
-  }
 }
 
 // Global keydown listener (e.g. Ctrl+K)
@@ -805,9 +508,6 @@ onMounted(async () => {
     console.warn('Failed to listen for tray-open-settings:', err)
   }
 
-  // Add outside click handler
-  document.addEventListener('click', handleOutsideClick)
-
   // Listen for Ctrl+K
   document.addEventListener('keydown', handleKeydown)
 
@@ -823,7 +523,6 @@ onUnmounted(() => {
   stopNotificationListening()
   window.removeEventListener('resize', handleViewportResize)
   window.removeEventListener(NAVIGATE_EVENT, onNotificationNavigate)
-  document.removeEventListener('click', handleOutsideClick)
   document.removeEventListener('keydown', handleKeydown)
 })
 

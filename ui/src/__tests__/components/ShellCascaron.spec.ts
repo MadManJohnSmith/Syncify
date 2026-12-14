@@ -64,13 +64,13 @@ describe('Ola 1 — cascarón', () => {
     await flushPromises()
 
     const collapsed = wrapper.find('[data-testid="nav-drawer"]')
-    expect(collapsed.classes()).toContain('w-16')
+    expect(collapsed.classes()).toContain('w-[72px]')
     // Solo iconos: las etiquetas desaparecen, la navegacion sigue ahi.
     expect(collapsed.text()).not.toContain('Library')
     expect(collapsed.find('[title="Library"]').exists()).toBe(true)
     expect(localStorage.getItem('syncify.sidebarCollapsed.v1')).toBe('true')
 
-    // El toggle del header vuelve a expandir.
+    // El botón de la cabecera del lateral vuelve a expandir.
     const toggle = wrapper.find('[data-testid="nav-drawer-toggle"]')
     expect(toggle.attributes('aria-expanded')).toBe('false')
 
@@ -80,7 +80,7 @@ describe('Ola 1 — cascarón', () => {
     await flushPromises()
     const restored = remounted.find('[data-testid="nav-drawer"]')
     expect(restored.exists()).toBe(true)
-    expect(restored.classes()).toContain('w-16')
+    expect(restored.classes()).toContain('w-[72px]')
     expect(restored.text()).not.toContain('Library')
 
     const restoredToggle = remounted.find('[data-testid="nav-drawer-toggle"]')
@@ -112,6 +112,29 @@ describe('Ola 1 — cascarón', () => {
     expect(wrapper.find('[data-testid="global-progress-bar"]').attributes('style')).toContain('width: 25%')
     expect(wrapper.find('header').text()).not.toContain('MusicBrainz')
     expect(wrapper.find('[data-testid="global-progress-summary"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('groups the sidebar like the Tinta frame and keeps Logs and Settings out of it', async () => {
+    const wrapper = mountApp()
+    await flushPromises()
+    const sidebar = wrapper.find('[data-testid="nav-drawer"]')
+    expect(sidebar.find('[data-testid="nav-group-collection"]').text()).toContain('Collection')
+    expect(sidebar.find('[data-testid="nav-group-transfer"]').text()).toContain('Sync & Transfer')
+    expect(sidebar.find('[data-testid="nav-group-enrichment"]').text()).toContain('Enrichment')
+    expect(sidebar.find('[to="/settings"]').exists()).toBe(false)
+    expect(sidebar.find('[to="/logs"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens the background processes from the progress bar', async () => {
+    const wrapper = mountApp()
+    await flushPromises()
+    const heard = vi.fn()
+    window.addEventListener('syncify:open-background-processes', heard)
+    await wrapper.find('[data-testid="global-progress"]').trigger('click')
+    window.removeEventListener('syncify:open-background-processes', heard)
+    expect(heard).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

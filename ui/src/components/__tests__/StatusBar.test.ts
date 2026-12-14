@@ -152,3 +152,38 @@ describe('StatusBar (FE-7 fake telemetry removal)', () => {
     expect(text).not.toContain('Just now')
   })
 })
+
+describe('StatusBar (Tinta frame footer)', () => {
+  it('counts the connected providers that respond', async () => {
+    mockedGetServiceStatuses.mockResolvedValue([
+      { name: 'Qobuz', connected: true, last_synced: null },
+      { name: 'Tidal', connected: true, last_synced: null },
+      { name: 'Spotify', connected: false, last_synced: null },
+    ] as never)
+    const wrapper = await mountStatusBar()
+    expect(wrapper.find('[data-testid="status-bar-network-label"]').text()).toBe('2 providers')
+  })
+
+  it('links Logs and Settings from the footer as real anchors', async () => {
+    const wrapper = await mountStatusBar()
+    const utilities = wrapper.find('nav[data-testid="status-bar-utilities"]')
+    expect(utilities.find('a[href="/logs"]').exists()).toBe(true)
+    expect(utilities.find('a[href="/settings"]').exists()).toBe(true)
+  })
+
+  it('opens the full menu from More in the narrow-window tab bar', async () => {
+    const wrapper = await mountStatusBar()
+    const tabs = wrapper.find('[data-testid="mobile-tab-bar"]')
+    expect(tabs.findAll('a').map((a) => a.attributes('href'))).toEqual(['/dashboard', '/library', '/playlists', '/downloads'])
+    await tabs.find('[data-testid="mobile-tab-more"]').trigger('click')
+    expect(wrapper.emitted('open-nav')).toHaveLength(1)
+  })
+
+  it('opens Background Processes when the global progress bar asks for it', async () => {
+    const wrapper = await mountStatusBar()
+    window.dispatchEvent(new CustomEvent('syncify:open-background-processes'))
+    await nextTick()
+    expect(wrapper.find('.sync-status').attributes('aria-expanded')).toBe('true')
+    wrapper.unmount()
+  })
+})
