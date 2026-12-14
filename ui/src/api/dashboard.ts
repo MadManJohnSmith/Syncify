@@ -226,6 +226,98 @@ export async function runBatchHealthCheck(): Promise<BatchHealthReport> {
     return asRecord(raw) ?? {};
 }
 
+/** Una pista con escuchas locales (Rust: `commands/listening.rs`). */
+export interface ListeningTrack {
+    track_id: number;
+    title: string;
+    artist_name: string | null;
+    album_id: number | null;
+    album_title: string | null;
+    cover_art_url: string | null;
+    play_count: number;
+    /** UTC `YYYY-MM-DD HH:MM:SS` de SQLite, o null si nunca se escuchó. */
+    last_played: string | null;
+}
+
+/** Un artista con la suma de escuchas locales de sus pistas como primario. */
+export interface ListeningArtist {
+    artist_id: number;
+    name: string;
+    image_url: string | null;
+    play_count: number;
+    track_count: number;
+}
+
+/**
+ * Resumen de escucha local: solo cuenta reproducciones de ficheros
+ * descargados (`record_local_play`), nunca el streaming de los servicios.
+ */
+export interface ListeningOverview {
+    total_plays: number;
+    top_tracks: ListeningTrack[];
+    top_artists: ListeningArtist[];
+    recently_played: ListeningTrack[];
+    rediscover: ListeningTrack[];
+}
+
+function nullableText(value: unknown): string | null {
+    return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function normalizeListeningTrack(raw: unknown): ListeningTrack | null {
+    const rec = asRecord(raw);
+    if (!rec) return null;
+    const trackId = pickNumber(rec, ['track_id', 'trackId']);
+    if (trackId <= 0) return null;
+    const albumId = pickNumber(rec, ['album_id', 'albumId']);
+    return {
+        track_id: trackId,
+        title: asString(rec.title),
+        artist_name: nullableText(rec.artist_name ?? rec.artistName),
+        album_id: albumId > 0 ? albumId : null,
+        album_title: nullableText(rec.album_title ?? rec.albumTitle),
+        cover_art_url: nullableText(rec.cover_art_url ?? rec.coverArtUrl),
+        play_count: pickNumber(rec, ['play_count', 'playCount']),
+        last_played: nullableText(rec.last_played ?? rec.lastPlayed),
+    };
+}
+
+function listeningTracks(raw: unknown): ListeningTrack[] {
+    return asArray<unknown>(raw)
+        .map(normalizeListeningTrack)
+        .filter((t): t is ListeningTrack => t !== null);
+}
+
+/**
+ * Pistas y artistas más escuchados, escuchado hace poco y «redescubrir»
+ * (escuchadas hace más de 30 días), leídos de `tracks.play_count`.
+ * @param limit - Elementos por lista (el backend lo acota a 1..50)
+ */
+export async function getListeningOverview(limit: number = 10): Promise<ListeningOverview> {
+    const rec = asRecord(await invokeCommand<unknown>('get_listening_overview', { limit }));
+    return {
+        total_plays: pickNumber(rec, ['total_plays', 'totalPlays']),
+        top_tracks: listeningTracks(rec?.top_tracks ?? rec?.topTracks),
+        top_artists: asArray<unknown>(rec?.top_artists ?? rec?.topArtists)
+            .map((a) => {
+                const r = asRecord(a);
+                if (!r) return null;
+                const artistId = pickNumber(r, ['artist_id', 'artistId']);
+                if (artistId <= 0) return null;
+                return {
+                    artist_id: artistId,
+                    name: asString(r.name),
+                    image_url: nullableText(r.image_url ?? r.imageUrl),
+                    play_count: pickNumber(r, ['play_count', 'playCount']),
+                    track_count: pickNumber(r, ['track_count', 'trackCount']),
+                };
+            })
+            .filter((a): a is ListeningArtist => a !== null),
+        recently_played: listeningTracks(rec?.recently_played ?? rec?.recentlyPlayed),
+        rediscover: listeningTracks(rec?.rediscover),
+    };
+}
+
 // Export as namespace
 export const dashboardApi = {
     getServiceHealth,
@@ -236,5 +328,6 @@ export const dashboardApi = {
     getHealthChecks,
     autoResolveDuplicates,
     runBatchHealthCheck,
+    getListeningOverview,
 };
 

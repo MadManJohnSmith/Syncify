@@ -1,6 +1,8 @@
 /**
- * R12: the dashboard fits one screen (no page scroll) and R6: the free space
- * it shows comes from the real backend figure.
+ * R6: the free space the dashboard shows comes from the real backend figure,
+ * and a failed load shows the error instead of the cards. (R12, one screen
+ * without page scroll, was retired by the Tinta redesign: the view now
+ * scrolls inside its own container.)
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'

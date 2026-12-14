@@ -6,8 +6,8 @@
 // invocaciones IPC: la lectura unificada (`get_dashboard_snapshot`) debe
 // correr UNA vez, y los comandos que el snapshot cubre (`create_library_snapshot`,
 // `get_library_stats`, `get_metadata_stats`, `get_lyrics_stats`) NO se invocan
-// como llamadas separadas. `get_top_artists` sigue siendo suya (el snapshot no
-// lo cubre). Si la vista se remontara, la segunda visita repetiría todo.
+// como llamadas separadas. `get_listening_overview` (escucha local del rediseño
+// Tinta) sigue siendo suya (el snapshot no la cubre). Si la vista se remontara, la segunda visita repetiría todo.
 //
 // También se comprueba el límite de retención por el lado del comportamiento:
 // LibraryView (incluida) conserva su instancia al volver (no repite
@@ -93,7 +93,7 @@ describe('KeepAlive acotado — volver no remonta (FE-PERF-01)', () => {
     expect(countCalls('get_library_stats')).toBe(0)
     expect(countCalls('get_metadata_stats')).toBe(0)
     expect(countCalls('get_lyrics_stats')).toBe(0)
-    expect(countCalls('get_top_artists')).toBe(1)
+    expect(countCalls('get_listening_overview')).toBe(1)
 
     await navigate(router, '/library')
     await navigate(router, '/downloads')
@@ -105,7 +105,7 @@ describe('KeepAlive acotado — volver no remonta (FE-PERF-01)', () => {
     expect(countCalls('get_dashboard_snapshot')).toBe(1)
     expect(countCalls('create_library_snapshot')).toBe(0)
     expect(countCalls('get_library_stats')).toBe(0)
-    expect(countCalls('get_top_artists')).toBe(1)
+    expect(countCalls('get_listening_overview')).toBe(1)
     wrapper.unmount()
   })
 

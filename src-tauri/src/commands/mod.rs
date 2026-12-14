@@ -69,6 +69,11 @@ pub use library_artists::*;
 pub mod library_actions;
 pub use library_actions::*;
 
+/// Resumen de escucha local del Dashboard (más escuchado, reciente,
+/// redescubrir), leído de `tracks.play_count`/`last_played`.
+pub mod listening;
+pub use listening::*;
+
 pub mod logging;
 pub use logging::*;
 

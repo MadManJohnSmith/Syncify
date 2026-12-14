@@ -137,7 +137,9 @@ describe('LibraryView playlists (#108)', () => {
 
         expect(queries[queries.length - 1].inPlaylists).toBe(true)
         expect(router.currentRoute.value.query.pl).toBe('1')
-        expect(pill!.text()).toContain('×')
+        // Tinta: el pill marca su estado con aria-pressed; se quita en la barra
+        // de filtros activos o pulsándolo otra vez.
+        expect(pill!.attributes('aria-pressed')).toBe('true')
     })
 
     it('añadir a playlist desde la biblioteca usa el runner idempotente de L05', async () => {
