@@ -1,299 +1,291 @@
 <template>
-  <div class="library-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    
-    <!-- Page Header with Download & Queue Status Strip (L-12) -->
-    <div class="library-header px-8 pt-6 pb-2 shrink-0 flex items-center justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Library</h1>
-          <span class="text-lg text-text-secondary font-medium">{{ totalTracks.toLocaleString() }} Tracks</span>
-        </div>
-        <p class="text-text-secondary mt-1">Your unified music collection from all services</p>
-      </div>
+  <div class="library-page tinta-library h-full flex flex-col bg-base overflow-hidden">
 
-      <!-- Status Pills, Concurrency & Queue Details (Replicated from DownloadsView.vue) -->
-      <div class="flex items-center gap-2 flex-wrap">
-        <!-- Active Pill -->
-        <div
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300"
-          title="Active downloads"
-        >
-          <span class="material-symbols-outlined text-[15px] text-primary animate-spin-slow">sync</span>
-          <span>Active:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.active ?? queueStats?.downloading ?? 0 }}</strong>
-        </div>
-
-        <!-- Queued Pill -->
-        <div
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300"
-          title="Queued tracks"
-        >
-          <span class="material-symbols-outlined text-[15px] text-amber-500">schedule</span>
-          <span>Queued:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.queued ?? 0 }}</strong>
-        </div>
-
-        <!-- Completed Pill -->
-        <button
-          @click="toggleFilter('downloaded')"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight cursor-pointer"
-          title="Completed downloads (click to filter)"
-        >
-          <span class="material-symbols-outlined text-[15px] text-success">check_circle</span>
-          <span>Completed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.completed ?? 0 }}</strong>
-        </button>
-
-        <!-- Failed Pill -->
-        <div
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300"
-          title="Failed downloads"
-        >
-          <span class="material-symbols-outlined text-[15px] text-error">cancel</span>
-          <span>Failed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.failed ?? 0 }}</strong>
-        </div>
-
-        <!-- Selected Pill -->
-        <div
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300"
-          title="Selected tracks"
-        >
-          <span class="material-symbols-outlined text-[15px] text-primary">checklist</span>
-          <span>Selected:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ selectedCount }}</strong>
-        </div>
-
-        <div class="h-5 w-px bg-gray-200 dark:bg-border-dark mx-1 hidden sm:block"></div>
-
-        <!-- Concurrency Selector -->
-        <div class="flex items-center gap-1 bg-white dark:bg-surface-dark px-2.5 py-1 rounded-lg border border-gray-200 dark:border-border-dark shadow-xs" title="Concurrent download threads">
-          <span class="material-symbols-outlined text-[16px] text-primary mr-1">bolt</span>
-          <span class="text-[11px] font-bold text-text-secondary mr-1">{{ currentConcurrency }} Threads</span>
-          <button
-            v-for="t in [1, 2, 3, 4, 5, 6, 8, 10]"
-            :key="t"
-            @click="setConcurrency(t)"
-            :title="`Set ${t} concurrent download thread${t > 1 ? 's' : ''}`"
-            :class="[
-              'w-5 h-5 rounded text-[10px] font-bold transition-all flex items-center justify-center cursor-pointer',
-              currentConcurrency === t
-                ? 'bg-primary text-on-accent shadow-xs'
-                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight'
-            ]"
-          >
-            {{ t }}
-          </button>
-        </div>
-
-        <!-- Queue Details Toggle -->
-        <button
-          @click="showQueueDetails = !showQueueDetails"
-          :class="['p-1.5 rounded-lg border transition-all cursor-pointer', showQueueDetails ? 'bg-primary/15 border-primary text-primary' : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-500 hover:text-gray-700 dark:hover:text-gray-300']"
-          title="Toggle queue reconciliation and telemetry details"
-        >
-          <span class="material-symbols-outlined text-[18px]">tune</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-         cambio conserva los filtros compatibles (`libraryTabQuery`) y
-         descarta solo los que no aplican; el contenido de álbumes,
-         artistas y duplicados llega con L07/L08/L10. -->
-    <LibraryTabs current="tracks" />
-
-    <!-- L03 (#100): chips de estado de la biblioteca. El chip Descargadas
-         aplica y retira su filtro; su contador viene de `query_library_counts`
-         (#619: llamada aparte, después de la primera página). L07 (#104)
-         activa el chip Álbumes:
-         muestra los álbumes distintos con al menos una pista viva y navega a
-         su pestaña. L08 (#105) activa Artistas y L09 (#457/#466) activa
-         Cuarentena (contador + selector de modo); Duplicados sigue con su
-         motivo (#73). -->
-    <div
-      class="library-chips px-8 py-2 flex items-center gap-2 flex-wrap shrink-0"
-      data-testid="library-chips"
-      :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
+    <!-- Tinta: cabecera en banda (icono, título, total, resumen y
+         subnavegación de la biblioteca). Los chips Álbumes y Artistas viven
+         en el resumen: cuentan y navegan como antes (L07/L08). -->
+    <div class="px-(--lp-margin) pt-(--lp-gap) shrink-0 flex flex-col gap-(--lp-gap)">
+    <section
+      class="library-header rounded-[12px] bg-surface border border-line px-4 py-3 md:px-5 md:py-4 flex flex-wrap items-center justify-between gap-4"
+      aria-labelledby="library-title"
     >
-      <template v-for="chip in headerChips" :key="chip.id">
-        <button
-          :disabled="chip.disabled"
-          :title="chip.reason"
-          :aria-pressed="chip.disabled ? undefined : chip.active"
-          :data-testid="`library-chip-${chip.id}`"
-          @click="toggleHeaderChip(chip)"
-          :class="[
-            'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all',
-            chip.disabled
-              ? 'opacity-40 cursor-not-allowed border border-gray-200 dark:border-border-dark text-text-secondary bg-white dark:bg-surface-dark'
-              : chip.active
-              ? 'bg-primary/15 border border-primary/40 text-primary shadow-xs cursor-pointer'
-              : 'bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-text-secondary hover:text-ink hover:border-gray-300 dark:hover:border-gray-600 cursor-pointer'
-          ]"
-        >
-          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ chip.icon }}</span>
-          <span>{{ chip.label }}</span>
-          <strong
-            class="font-bold transition-opacity"
-            :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
-            data-testid="library-chip-count"
-          >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-        </button>
-
-        <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
-             modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
-        <label
-          v-if="chip.id === 'quarantine'"
-          class="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary"
-          title="How quarantine affects the library list and counters"
-        >
-          <span class="sr-only">Quarantine mode</span>
-          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">tune</span>
-          <select
-            v-model="quarantineMode"
-            class="rounded-full border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2 py-1 text-[11px] font-semibold text-text-secondary cursor-pointer"
-            data-testid="library-quarantine-mode"
-          >
-            <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
-          </select>
-        </label>
-      </template>
-    </div>
-
-    <!-- Collapsible Queue Details Panel (Reconciliation Strip) -->
-    <div v-show="showQueueDetails" class="px-8 mb-3 space-y-2 transition-all shrink-0">
-      <div class="reconciliation-strip px-4 py-2 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs flex items-center justify-between gap-3 text-xs flex-wrap">
-        <div class="flex items-center gap-1.5 font-semibold text-text-secondary shrink-0">
-          <span class="material-symbols-outlined text-[16px] text-primary">analytics</span>
-          <span class="uppercase tracking-wider text-[10px]">Queue Reconciliation:</span>
+      <div class="flex items-center gap-4 min-w-0">
+        <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent shrink-0" aria-hidden="true">
+          <span class="material-symbols-outlined text-[20px]">library_music</span>
         </div>
-        <div class="flex items-center gap-3 flex-wrap text-text-secondary text-[11px]">
-          <span title="Total tracks requested by user / selection">Selected: <strong class="text-gray-900 dark:text-white">{{ queueStats?.submitted ?? selectedCount }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Initial eligible tracks in queue">Eligible: <strong class="text-indigo-400">{{ (queueStats?.submitted ?? selectedCount) - (queueStats?.skipped ?? 0) - (queueStats?.deduplicated ?? 0) }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-amber-500">{{ (queueStats?.skipped ?? 0) + (queueStats?.deduplicated ?? 0) }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Tracks currently in queued state">Pending: <strong class="text-amber-500">{{ queueStats?.queued ?? 0 }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Tracks currently downloading concurrently">Active: <strong class="text-primary">{{ queueStats?.active ?? queueStats?.downloading ?? 0 }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Finished downloads in queue">Completed: <strong class="text-success">{{ queueStats?.completed ?? 0 }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Failed downloads in queue">Failed: <strong class="text-error">{{ queueStats?.failed ?? 0 }}</strong></span>
-          <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-          <span title="Cancelled downloads in queue">Cancelled: <strong class="text-orange-400">{{ queueStats?.cancelled ?? 0 }}</strong></span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Filter Pills Row -->
-    <div class="filter-pills px-8 py-3 flex gap-2 shrink-0 overflow-x-auto custom-scrollbar">
-      <button 
-        v-for="filter in filterPills" 
-        :key="filter.id"
-        :disabled="filter.disabled"
-        :title="filter.reason"
-        @click="toggleFilter(filter.id)"
-        :class="[
-          'filter-pill px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all',
-          filter.disabled
-            ? 'opacity-40 cursor-not-allowed border border-gray-200 dark:border-border-dark text-text-secondary bg-white dark:bg-surface-dark'
-            : activeFilters.includes(filter.id)
-            ? 'bg-primary/15 border border-primary/40 text-primary font-bold shadow-xs cursor-pointer'
-            : 'bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-text-secondary hover:text-ink hover:border-gray-300 dark:hover:border-gray-600 cursor-pointer'
-        ]"
-      >
-        <span v-if="activeFilters.includes(filter.id)" class="w-1.5 h-1.5 rounded-full bg-primary"></span>
-        {{ filter.label }}
-        <span 
-          v-if="activeFilters.includes(filter.id) && filter.id !== 'all'" 
-          @click.stop="removeFilter(filter.id)"
-          class="ml-1 hover:text-error cursor-pointer"
-        >×</span>
-      </button>
-    </div>
-
-    <!-- Main Toolbar -->
-    <div class="library-toolbar px-8 pb-3 flex items-center gap-4 shrink-0 flex-wrap">
-      
-      <!-- LEFT: Search -->
-      <div class="relative flex-1 max-w-md min-w-[220px]">
-        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 material-symbols-outlined text-[20px]">search</span>
-        <input 
-          v-model="searchQuery"
-          type="text" 
-          placeholder="Filter by title, artist, album, genre..." 
-          class="w-full pl-10 pr-10 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all hover:border-gray-300 dark:hover:border-gray-600"
-        >
-        <button 
-          v-if="searchQuery" 
-          @click="searchQuery = ''" 
-          class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-        >
-          <span class="material-symbols-outlined text-[18px]">close</span>
-        </button>
-      </div>
-      
-      <!-- MIDDLE: View Toggle + Group By -->
-      <div class="flex items-center gap-3">
-        <!-- View Toggle -->
-        <div class="view-toggle flex items-center bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg p-1">
-          <button 
-            @click="viewMode = 'list'"
-            :class="['p-1.5 rounded-md transition-all', viewMode === 'list' ? 'bg-primary text-on-accent shadow-sm' : 'text-gray-400 hover:text-ink']"
-            title="List View"
-          >
-            <span class="material-symbols-outlined text-[20px]">view_list</span>
-          </button>
-          <button 
-            @click="viewMode = 'grid'"
-            :class="['p-1.5 rounded-md transition-all', viewMode === 'grid' ? 'bg-primary text-on-accent shadow-sm' : 'text-gray-400 hover:text-ink']"
-            title="Grid View"
-          >
-            <span class="material-symbols-outlined text-[20px]">grid_view</span>
-          </button>
-        </div>
-        
-        <!-- Group By Dropdown -->
-        <div class="relative">
-          <button 
-            @click="showGroupDropdown = !showGroupDropdown"
-            class="flex items-center gap-2 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
-          >
-            <span class="material-symbols-outlined text-[18px]">stacks</span>
-            <span>{{ groupBy === 'none' ? 'Group' : 'By ' + (groupBy.charAt(0).toUpperCase() + groupBy.slice(1)) }}</span>
-            <span class="material-symbols-outlined text-[16px] text-gray-400">expand_more</span>
-          </button>
-          <div v-if="showGroupDropdown" class="absolute top-full left-0 mt-1 w-40 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-1">
-            <button 
-              v-for="option in ['None', 'Artist', 'Album', 'Genre', 'Quality']" 
-              :key="option"
-              @click="groupBy = option.toLowerCase() as typeof groupBy; showGroupDropdown = false"
-              :class="['w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors', groupBy === option.toLowerCase() ? 'text-primary font-medium' : 'text-gray-700 dark:text-gray-300']"
+        <div class="min-w-0">
+          <p class="text-[10px] font-semibold uppercase tracking-[0.14em] text-accent">Library</p>
+          <div class="flex items-baseline gap-3 flex-wrap">
+            <h1 id="library-title" class="library-title font-bold tracking-tight text-ink">Tracks</h1>
+            <span
+              class="px-2.5 py-0.5 rounded-full bg-surface-2 border border-line text-[11px] font-semibold text-accent tabular-nums"
+              data-testid="library-total"
+            >{{ totalTracks.toLocaleString() }} Tracks</span>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs text-ink-2">
+            <span>Your unified music collection from all services</span>
+            <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
+                 su pestaña conservando texto y orden. -->
+            <button
+              v-for="chip in summaryChips"
+              :key="chip.id"
+              type="button"
+              :disabled="chip.disabled"
+              :title="chip.reason"
+              :data-testid="`library-chip-${chip.id}`"
+              @click="toggleHeaderChip(chip)"
+              class="h-6 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-surface-2 text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {{ option }}
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+              <strong
+                class="font-semibold text-ink tabular-nums transition-opacity"
+                :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
+                data-testid="library-chip-count"
+              >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+              <span>{{ chip.label }}</span>
             </button>
           </div>
         </div>
       </div>
-      
-      <!-- RIGHT: Actions + Sort + Bulk Actions -->
-      <div class="flex items-center gap-2.5 ml-auto">
+      <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
+           cambio conserva los filtros compatibles (`libraryTabQuery`) y
+           descarta solo los que no aplican. -->
+      <LibraryTabs current="tracks" variant="band" />
+    </section>
+
+    <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
+         horizontal en pantallas estrechas en lugar de partirse en filas. -->
+    <section
+      class="library-toolbar rounded-[12px] bg-surface border border-line px-3 py-2 flex items-center gap-2.5 overflow-x-auto custom-scrollbar"
+      aria-label="Search and filters"
+    >
+      <!-- Búsqueda -->
+      <div class="relative flex-1 min-w-[200px] max-w-sm">
+        <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 material-symbols-outlined text-[16px] pointer-events-none" aria-hidden="true">search</span>
+        <input
+          v-model="searchQuery"
+          type="text"
+          aria-label="Filter tracks"
+          placeholder="Filter by title, artist, album, genre..."
+          class="w-full h-8 pl-8 pr-8 bg-surface-2 border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all"
+        >
+        <button
+          v-if="searchQuery"
+          type="button"
+          aria-label="Clear search"
+          @click="searchQuery = ''"
+          class="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-[4px] text-ink-3 hover:text-ink cursor-pointer"
+        >
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+        </button>
+      </div>
+
+      <!-- Filtros rápidos (Tinta). «Multi-Source» no es dimensión del
+           contrato (L01): se omite en lugar de mostrarse deshabilitado. -->
+      <div class="filter-pills flex items-center gap-1 shrink-0" role="group" aria-label="Quick filters">
+        <button
+          v-for="filter in primaryFilterPills"
+          :key="filter.id"
+          type="button"
+          :aria-pressed="activeFilters.includes(filter.id)"
+          :title="filter.reason"
+          @click="toggleFilter(filter.id)"
+          :class="[
+            'filter-pill h-8 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors cursor-pointer border',
+            activeFilters.includes(filter.id)
+              ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
+              : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium'
+          ]"
+        >{{ filter.label }}</button>
+      </div>
+
+      <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
+
+      <!-- L03 (#100) / L09 (#457/#466): chips de estado con contador del
+           servidor (#619: llamada aparte; «—» mientras no llega). -->
+      <div
+        class="library-chips flex items-center gap-1 shrink-0"
+        data-testid="library-chips"
+        :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
+      >
+        <template v-for="chip in toolbarChips" :key="chip.id">
+          <button
+            type="button"
+            :disabled="chip.disabled"
+            :title="chip.reason"
+            :aria-pressed="chip.disabled ? undefined : chip.active"
+            :data-testid="`library-chip-${chip.id}`"
+            @click="toggleHeaderChip(chip)"
+            :class="[
+              'h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors border',
+              chip.disabled
+                ? 'opacity-40 cursor-not-allowed border-line text-ink-3'
+                : chip.active
+                ? 'bg-accent-soft border-accent/40 text-accent font-semibold cursor-pointer'
+                : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium cursor-pointer'
+            ]"
+          >
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <span>{{ chip.label }}</span>
+            <strong
+              class="font-semibold tabular-nums transition-opacity"
+              :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
+              data-testid="library-chip-count"
+            >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+          </button>
+
+          <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
+               modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
+          <label
+            v-if="chip.id === 'quarantine'"
+            class="flex items-center shrink-0"
+            title="How quarantine affects the library list and counters"
+          >
+            <span class="sr-only">Quarantine mode</span>
+            <select
+              v-model="quarantineMode"
+              class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2 pr-6 text-xs font-medium text-ink-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+              data-testid="library-quarantine-mode"
+            >
+              <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+            </select>
+          </label>
+        </template>
+      </div>
+
+      <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
+
+      <!-- Agrupar, vista, orden -->
+      <div class="flex items-center gap-2 shrink-0">
+        <label class="flex items-center">
+          <span class="sr-only">Group tracks</span>
+          <select
+            v-model="groupBy"
+            data-testid="library-group-by"
+            class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2.5 pr-7 text-xs font-medium text-ink cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+          >
+            <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+
+        <div class="view-toggle inline-flex items-center gap-0.5 p-0.5 rounded-[8px] bg-surface-2 border border-line" role="group" aria-label="Layout">
+          <button
+            type="button"
+            @click="viewMode = 'list'"
+            :aria-pressed="viewMode === 'list'"
+            aria-label="List View"
+            :class="['w-8 h-7 rounded-[4px] flex items-center justify-center transition-colors cursor-pointer', viewMode === 'list' ? 'bg-accent-soft text-accent' : 'text-ink-3 hover:text-ink']"
+            title="List View"
+          >
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">view_list</span>
+          </button>
+          <button
+            type="button"
+            @click="viewMode = 'grid'"
+            :aria-pressed="viewMode === 'grid'"
+            aria-label="Grid View"
+            :class="['w-8 h-7 rounded-[4px] flex items-center justify-center transition-colors cursor-pointer', viewMode === 'grid' ? 'bg-accent-soft text-accent' : 'text-ink-3 hover:text-ink']"
+            title="Grid View"
+          >
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">grid_view</span>
+          </button>
+        </div>
+
+        <!-- Orden -->
+        <div ref="sortMenuRef" class="sort-dropdown relative">
+          <button
+            type="button"
+            @click="toggleSortMenu"
+            :aria-expanded="showSortDropdown"
+            aria-haspopup="listbox"
+            :aria-label="`Sort by ${sortLabel}, ${sortDirection === 'desc' ? 'descending' : 'ascending'}`"
+            class="h-8 flex items-center gap-1.5 px-2.5 bg-surface-2 border border-line rounded-[8px] text-xs font-medium text-ink hover:border-line-strong transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">sort</span>
+            <span>{{ sortLabel }}</span>
+            <span :class="['material-symbols-outlined text-[14px] text-ink-3 transition-transform', sortDirection === 'desc' ? '' : 'rotate-180']" aria-hidden="true">arrow_downward</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
+
+      <!-- Cola: resumen compacto; el detalle (estado, hilos, conciliación)
+           se abre debajo de la barra. -->
+      <button
+        type="button"
+        @click="showQueueDetails = !showQueueDetails"
+        :aria-expanded="showQueueDetails"
+        aria-controls="library-queue-panel"
+        data-testid="library-queue-toggle"
+        :class="[
+          'h-8 shrink-0 flex items-center gap-1.5 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+          showQueueDetails ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-surface-2 border-line text-ink-2 hover:text-ink'
+        ]"
+        title="Toggle queue reconciliation and telemetry details"
+      >
+        <span
+          :class="['material-symbols-outlined text-[16px]', queueActiveCount > 0 ? 'text-accent animate-spin-slow' : 'text-ink-3']"
+          aria-hidden="true"
+        >{{ queueActiveCount > 0 ? 'sync' : 'download' }}</span>
+        <span>Queue</span>
+        <span class="tabular-nums text-ink">{{ queueActiveCount }}</span>
+        <span class="text-ink-3" aria-hidden="true">·</span>
+        <span class="tabular-nums text-ink-2">{{ queueStats?.queued ?? 0 }} queued</span>
+      </button>
+
+      <!-- Progreso del enriquecimiento visible aunque el menú esté cerrado. -->
+      <span
+        v-if="isEnriching"
+        class="h-8 shrink-0 flex items-center gap-1.5 px-2.5 rounded-[8px] bg-accent-soft text-accent text-xs font-medium tabular-nums"
+        role="status"
+        data-testid="library-enrich-progress"
+      >
+        <span class="material-symbols-outlined text-[14px] animate-spin" aria-hidden="true">progress_activity</span>
+        <template v-if="enrichProgress">Enriching {{ enrichProgress.current }}/{{ enrichProgress.total }}</template>
+        <template v-else>Enriching…</template>
+      </span>
+
+      <!-- Más acciones: las acciones secundarias que antes ocupaban la barra. -->
+      <div ref="moreMenuRef" class="relative shrink-0 ml-auto" @keydown.esc="showMoreMenu = false">
+        <button
+          type="button"
+          @click="showMoreMenu = !showMoreMenu"
+          :aria-expanded="showMoreMenu"
+          aria-controls="library-more-menu"
+          aria-label="More actions"
+          data-testid="library-more"
+          :class="[
+            'w-8 h-8 flex items-center justify-center rounded-[8px] border transition-colors cursor-pointer',
+            showMoreMenu ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-surface-2 border-line text-ink-2 hover:text-ink'
+          ]"
+          title="More actions"
+        >
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_horiz</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Menú «Más» fuera de la barra desplazable para que no lo recorte. -->
+    <div ref="menuAnchorRef" class="relative z-30 h-0">
+      <div
+        v-show="showMoreMenu"
+        id="library-more-menu"
+        ref="moreMenuPanelRef"
+        class="absolute right-0 top-1 w-72 rounded-[12px] bg-surface border border-line shadow-xl p-1.5 flex flex-col gap-0.5"
+        @keydown.esc="showMoreMenu = false"
+      >
         <!-- Enrich Metadata Button -->
-        <button 
-          @click="enrichMetadata"
+        <button
+          type="button"
+          @click="enrichMetadata(); showMoreMenu = false"
           :disabled="isEnriching"
-          :class="['flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all', 
-            isEnriching 
-              ? 'bg-primary/10 text-primary border border-primary/30' 
-              : 'bg-primary/10 text-primary hover:bg-primary/20 border border-primary/30']"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-surface-2 disabled:opacity-60 disabled:cursor-default cursor-pointer"
           title="Enrich metadata using MusicBrainz"
         >
-          <span :class="['material-symbols-outlined text-[16px]', isEnriching && 'animate-spin']">{{ isEnriching ? 'progress_activity' : 'auto_fix_high' }}</span>
+          <span :class="['material-symbols-outlined text-[18px] text-accent', isEnriching && 'animate-spin']" aria-hidden="true">{{ isEnriching ? 'progress_activity' : 'auto_fix_high' }}</span>
           <span v-if="!isEnriching">Enrich Metadata</span>
-          <span v-else-if="enrichProgress" class="text-xs">
+          <span v-else-if="enrichProgress" class="tabular-nums">
             {{ enrichProgress.current }}/{{ enrichProgress.total }}
           </span>
           <span v-else>Starting...</span>
@@ -301,12 +293,25 @@
 
         <!-- MB Dump Catalog Button (#264 punto 1): importación local del mbdump -->
         <button
-          @click="toggleMbDumpPanel"
-          :class="['flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all border', mbDumpPanelOpen ? 'bg-primary/20 text-primary border-primary/40' : 'bg-primary/10 text-primary hover:bg-primary/20 border-primary/30']"
+          type="button"
+          @click="toggleMbDumpPanel(); showMoreMenu = false"
+          :aria-pressed="mbDumpPanelOpen"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-surface-2 cursor-pointer"
           title="Import a local MusicBrainz mbdump catalog"
         >
-          <span class="material-symbols-outlined text-[16px]">storage</span>
+          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">storage</span>
           <span>MB Catalog</span>
+        </button>
+
+        <!-- Download Favorites Button -->
+        <button
+          type="button"
+          @click="showDownloadFavoritesModal = true; showMoreMenu = false"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-surface-2 cursor-pointer"
+          title="Batch download favorite tracks, albums, and artists"
+        >
+          <span class="material-symbols-outlined text-[18px] text-heart material-symbols-filled" aria-hidden="true">favorite</span>
+          <span>Download Favorites</span>
         </button>
 
         <!-- MF-BULK-15: no complete account/playlist inventory or safe preview API is exposed yet. -->
@@ -315,111 +320,211 @@
           disabled
           aria-label="Download complete library including playlists unavailable"
           title="Unavailable: requires a complete paginated per-account playlist inventory, dry-run preview, confirmation and resumable idempotent batches"
-          class="px-3 py-2 rounded-lg text-xs font-semibold border border-gray-300 opacity-60 cursor-not-allowed"
-        >Download complete library (unavailable)</button>
-
-        <!-- Download Favorites Button -->
-        <button 
-          @click="showDownloadFavoritesModal = true"
-          class="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 border border-red-500/30 transition-all shadow-xs"
-          title="Batch download favorite tracks, albums, and artists"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink-3 opacity-60 cursor-not-allowed"
         >
-          <span class="material-symbols-outlined text-[16px]">favorite</span>
-          <span>Download Favorites</span>
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_download</span>
+          <span>Download complete library (unavailable)</span>
         </button>
 
+        <div class="my-1 h-px bg-line" aria-hidden="true"></div>
+
         <!-- Reset Columns Button -->
-        <button 
-          @click="resetColumnsOrder"
-          class="p-2 text-gray-400 hover:text-ink hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-all"
+        <button
+          type="button"
+          @click="resetColumnsOrder(); showMoreMenu = false"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-surface-2 cursor-pointer"
           title="Reset Columns Order"
         >
-          <span class="material-symbols-outlined text-[18px]">view_column</span>
+          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">view_column</span>
+          <span>Reset columns</span>
         </button>
 
         <!-- Keyboard Shortcuts Help -->
-        <button 
-          @click="showShortcutsModal = true"
-          class="p-2 text-gray-400 hover:text-ink hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-all"
+        <button
+          type="button"
+          @click="showShortcutsModal = true; showMoreMenu = false"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-surface-2 cursor-pointer"
           title="Keyboard Shortcuts"
         >
-          <span class="material-symbols-outlined text-[18px]">keyboard</span>
+          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">keyboard</span>
+          <span>Keyboard shortcuts</span>
         </button>
+      </div>
 
-        <!-- Sort Dropdown -->
-        <div class="sort-dropdown relative">
-          <button 
-            @click="showSortDropdown = !showSortDropdown"
-            class="flex items-center gap-2 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
-          >
-            <span class="material-symbols-outlined text-[16px]">sort</span>
-            <span>{{ sortLabel }}</span>
-            <span :class="['material-symbols-outlined text-[16px] text-gray-400 transition-transform', sortDirection === 'desc' ? '' : 'rotate-180']">arrow_downward</span>
-          </button>
-          <div v-if="showSortDropdown" class="absolute top-full right-0 mt-1 w-48 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-1">
-            <button 
-              v-for="option in sortOptions" 
-              :key="option.value"
-              @click="sortBy = option.value; showSortDropdown = false"
-              :class="['w-full px-3 py-2 text-left text-xs hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center justify-between', sortBy === option.value ? 'text-primary font-medium' : 'text-gray-700 dark:text-gray-300']"
-            >
-              {{ option.label }}
-              <span v-if="sortBy === option.value" class="material-symbols-outlined text-[14px]">check</span>
-            </button>
-          </div>
-        </div>
+      <!-- Opciones de orden -->
+      <div
+        v-if="showSortDropdown"
+        ref="sortPanelRef"
+        :style="{ left: `${sortPanelLeft}px` }"
+        class="absolute top-1 w-52 rounded-[12px] bg-surface border border-line shadow-xl p-1.5 flex flex-col gap-0.5"
+        role="group"
+        aria-label="Sort tracks"
+        data-testid="library-sort-menu"
+      >
+        <button
+          v-for="option in sortOptions"
+          :key="option.value"
+          type="button"
+          :aria-pressed="sortBy === option.value"
+          @click="sortBy = option.value; showSortDropdown = false"
+          :class="['w-full px-2.5 py-2 rounded-[8px] text-left text-xs hover:bg-surface-2 transition-colors flex items-center justify-between cursor-pointer', sortBy === option.value ? 'text-accent font-semibold' : 'text-ink']"
+        >
+          {{ option.label }}
+          <span v-if="sortBy === option.value" class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span>
+        </button>
+        <div class="my-1 h-px bg-line" aria-hidden="true"></div>
+        <button
+          type="button"
+          data-testid="library-sort-direction"
+          @click="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'"
+          class="w-full px-2.5 py-2 rounded-[8px] text-left text-xs text-ink hover:bg-surface-2 transition-colors flex items-center gap-2 cursor-pointer"
+        >
+          <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">{{ sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward' }}</span>
+          {{ sortDirection === 'asc' ? 'Ascending' : 'Descending' }}
+          <span class="ml-auto text-ink-3">Reverse</span>
+        </button>
       </div>
     </div>
 
+    <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
+    <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3 shrink-0 mr-1">Download state</span>
+      <button
+        v-for="filter in stateFilterPills"
+        :key="filter.id"
+        type="button"
+        :aria-pressed="activeFilters.includes(filter.id)"
+        @click="toggleFilter(filter.id)"
+        :class="[
+          'filter-pill h-7 px-2.5 rounded-full text-[11px] whitespace-nowrap transition-colors cursor-pointer border',
+          activeFilters.includes(filter.id)
+            ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
+            : 'bg-surface border-line text-ink-2 hover:text-ink font-medium'
+        ]"
+      >{{ filter.label }}</button>
+    </div>
+
+    <!-- Collapsible Queue Details Panel (estado, hilos y conciliación) -->
+    <div
+      v-show="showQueueDetails"
+      id="library-queue-panel"
+      class="rounded-[12px] bg-surface border border-line px-3 py-2.5 flex flex-col gap-2.5"
+    >
+      <div class="flex items-center gap-2 flex-wrap text-xs">
+        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-surface-2 border border-line text-ink-2" title="Active downloads">
+          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">sync</span>
+          Active: <strong class="text-ink tabular-nums">{{ queueActiveCount }}</strong>
+        </span>
+        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-surface-2 border border-line text-ink-2" title="Queued tracks">
+          <span class="material-symbols-outlined text-[14px] text-warn" aria-hidden="true">schedule</span>
+          Queued: <strong class="text-ink tabular-nums">{{ queueStats?.queued ?? 0 }}</strong>
+        </span>
+        <button
+          type="button"
+          @click="toggleFilter('downloaded')"
+          class="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-surface-2 border border-line text-ink-2 hover:text-ink cursor-pointer"
+          title="Completed downloads (click to filter)"
+        >
+          <span class="material-symbols-outlined text-[14px] text-ok" aria-hidden="true">check_circle</span>
+          Completed: <strong class="text-ink tabular-nums">{{ queueStats?.completed ?? 0 }}</strong>
+        </button>
+        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-surface-2 border border-line text-ink-2" title="Failed downloads">
+          <span class="material-symbols-outlined text-[14px] text-error" aria-hidden="true">cancel</span>
+          Failed: <strong class="text-ink tabular-nums">{{ queueStats?.failed ?? 0 }}</strong>
+        </span>
+        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-surface-2 border border-line text-ink-2" title="Selected tracks">
+          <span class="material-symbols-outlined text-[14px] text-ink-3" aria-hidden="true">checklist</span>
+          Selected: <strong class="text-ink tabular-nums">{{ selectedCount }}</strong>
+        </span>
+
+        <!-- Concurrency Selector -->
+        <div class="flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-surface-2 border border-line ml-auto" title="Concurrent download threads">
+          <span class="material-symbols-outlined text-[14px] text-accent mr-0.5" aria-hidden="true">bolt</span>
+          <span class="text-[11px] font-semibold text-ink-2 mr-1">{{ currentConcurrency }} Threads</span>
+          <button
+            v-for="t in [1, 2, 3, 4, 5, 6, 8, 10]"
+            :key="t"
+            type="button"
+            @click="setConcurrency(t)"
+            :aria-pressed="currentConcurrency === t"
+            :title="`Set ${t} concurrent download thread${t > 1 ? 's' : ''}`"
+            :class="[
+              'w-6 h-6 rounded-[4px] text-[10px] font-bold transition-colors flex items-center justify-center cursor-pointer',
+              currentConcurrency === t ? 'bg-accent text-on-accent' : 'text-ink-2 hover:bg-surface'
+            ]"
+          >
+            {{ t }}
+          </button>
+        </div>
+      </div>
+
+      <div class="reconciliation-strip flex items-center gap-3 flex-wrap text-[11px] text-ink-2 border-t border-line pt-2">
+        <span class="flex items-center gap-1.5 font-semibold text-ink-3 uppercase tracking-wider text-[10px]">
+          <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">analytics</span>
+          Queue Reconciliation:
+        </span>
+        <span title="Total tracks requested by user / selection">Selected: <strong class="text-ink">{{ queueStats?.submitted ?? selectedCount }}</strong></span>
+        <span title="Initial eligible tracks in queue">Eligible: <strong class="text-ink">{{ (queueStats?.submitted ?? selectedCount) - (queueStats?.skipped ?? 0) - (queueStats?.deduplicated ?? 0) }}</strong></span>
+        <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-warn">{{ (queueStats?.skipped ?? 0) + (queueStats?.deduplicated ?? 0) }}</strong></span>
+        <span title="Tracks currently in queued state">Pending: <strong class="text-warn">{{ queueStats?.queued ?? 0 }}</strong></span>
+        <span title="Tracks currently downloading concurrently">Active: <strong class="text-accent">{{ queueActiveCount }}</strong></span>
+        <span title="Finished downloads in queue">Completed: <strong class="text-ok">{{ queueStats?.completed ?? 0 }}</strong></span>
+        <span title="Failed downloads in queue">Failed: <strong class="text-error">{{ queueStats?.failed ?? 0 }}</strong></span>
+        <span title="Cancelled downloads in queue">Cancelled: <strong class="text-ink">{{ queueStats?.cancelled ?? 0 }}</strong></span>
+      </div>
+    </div>
+    </div>
+
     <!-- MB dump catalog import (#264 punto 1): panel mínimo colapsable -->
-    <div v-if="mbDumpPanelOpen" class="px-8 pb-3">
-      <div class="p-4 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl space-y-3">
-        <div class="flex items-center gap-2">
+    <div v-if="mbDumpPanelOpen" class="px-(--lp-margin) pt-(--lp-gap)">
+      <div class="p-3 bg-surface border border-line rounded-[12px] space-y-2.5">
+        <div class="flex items-center gap-2 flex-wrap">
           <input
             v-model="mbDumpPath"
             type="text"
+            aria-label="Path to the MusicBrainz mbdump"
             placeholder="Path to the MusicBrainz mbdump (tar with recording/isrc/artist/artist_credit_name)"
-            class="flex-1 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary transition-all"
+            class="flex-1 min-w-[220px] h-8 px-3 bg-surface-2 border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent transition-all"
             :disabled="mbDumpImporting"
           >
           <button
             @click="startMbDumpImport"
             :disabled="mbDumpImporting || !mbDumpPath.trim()"
-            class="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-primary/10 text-primary hover:bg-primary/20 border border-primary/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            class="h-8 flex items-center gap-1.5 px-3 rounded-[8px] text-xs font-semibold bg-accent text-on-accent hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span :class="['material-symbols-outlined text-[16px]', mbDumpImporting && 'animate-spin']">{{ mbDumpImporting ? 'progress_activity' : 'upload_file' }}</span>
+            <span :class="['material-symbols-outlined text-[16px]', mbDumpImporting && 'animate-spin']" aria-hidden="true">{{ mbDumpImporting ? 'progress_activity' : 'upload_file' }}</span>
             <span>{{ mbDumpImporting ? 'Importing…' : 'Import catalog' }}</span>
           </button>
         </div>
-        <p v-if="mbDumpProgressLine" class="text-xs text-text-secondary">{{ mbDumpProgressLine }}</p>
-        <p v-if="mbDumpMessage" :class="['text-xs', mbDumpError ? 'text-error' : 'text-primary']">{{ mbDumpMessage }}</p>
-        <p v-if="!mbDumpMessage && mbDumpState" class="select-text text-xs text-text-secondary">
+        <p v-if="mbDumpProgressLine" class="text-xs text-ink-2" role="status">{{ mbDumpProgressLine }}</p>
+        <p v-if="mbDumpMessage" :class="['text-xs', mbDumpError ? 'text-error' : 'text-ok']">{{ mbDumpMessage }}</p>
+        <p v-if="!mbDumpMessage && mbDumpState" class="select-text text-xs text-ink-2">
           Last import: {{ mbDumpState.status }} · {{ mbDumpState.recording_rows }} recordings · {{ mbDumpState.artist_credit_name_rows }} artist credits · {{ mbDumpState.isrc_rows }} isrcs<template v-if="mbDumpState.error"> · {{ mbDumpState.error }}</template>
         </p>
       </div>
     </div>
 
     <!-- Active Filters Bar -->
-    <div v-if="hasRemovableFilters || searchQuery" class="active-filters px-8 pb-2 flex items-center gap-2 shrink-0 flex-wrap">
-      <span class="text-xs text-text-secondary">Active filters:</span>
+    <div v-if="hasRemovableFilters || searchQuery" class="active-filters px-(--lp-margin) pt-2 flex items-center gap-2 shrink-0 flex-wrap">
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3">Active filters</span>
       <div class="flex items-center gap-2 flex-wrap">
         <span 
           v-for="filterId in activeFilters.filter(f => f !== 'all')" 
           :key="filterId"
-          class="px-2 py-0.5 rounded-md bg-primary/10 text-primary text-xs font-medium flex items-center gap-1"
+          class="h-6 pl-2 pr-0.5 rounded-full bg-accent-soft text-accent text-xs font-medium flex items-center gap-0.5"
         >
           {{ getFilterLabel(filterId) }}
-          <button @click="removeFilter(filterId)" class="hover:text-error cursor-pointer">×</button>
+          <button type="button" @click="removeFilter(filterId)" :aria-label="`Remove filter ${getFilterLabel(filterId)}`" class="w-5 h-5 flex items-center justify-center rounded-full hover:bg-accent/20 cursor-pointer"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">close</span></button>
         </span>
         <span 
           v-if="searchQuery"
-          class="px-2 py-0.5 rounded-md bg-primary/10 text-primary text-xs font-medium flex items-center gap-1"
+          class="h-6 pl-2 pr-0.5 rounded-full bg-accent-soft text-accent text-xs font-medium flex items-center gap-0.5"
         >
           Search: "{{ searchQuery }}"
-          <button @click="searchQuery = ''" class="hover:text-error cursor-pointer">×</button>
+          <button type="button" @click="searchQuery = ''" aria-label="Clear search" class="w-5 h-5 flex items-center justify-center rounded-full hover:bg-accent/20 cursor-pointer"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">close</span></button>
         </span>
       </div>
-      <button @click="clearAllFilters" class="ml-auto text-xs text-text-secondary hover:text-primary transition-colors cursor-pointer">
+      <button type="button" @click="clearAllFilters" class="ml-auto text-xs font-medium text-ink-2 hover:text-accent transition-colors cursor-pointer">
         Clear all filters
       </button>
     </div>
@@ -910,64 +1015,77 @@
     </Teleport>
 
     <!-- Content Area -->
-    <div class="flex-1 overflow-hidden px-8 pb-8 flex flex-col">
+    <div class="flex-1 overflow-hidden px-(--lp-margin) pt-(--lp-gap) pb-(--lp-margin) flex flex-col">
       
-<!-- ERROR STATE: a load failure is not an empty library -->
-      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16" data-testid="library-load-error">
-        <span class="material-symbols-outlined text-[80px] text-error mb-6">error</span>
-        <h3 class="text-2xl font-bold text-ink mb-2">Could not load your library</h3>
-        <p class="text-text-secondary mb-2 max-w-md">Your tracks are still there — the app could not read them just now.</p>
-        <p class="select-text text-xs text-text-secondary mb-8 max-w-md break-words">{{ loadError }}</p>
+      <!-- ERROR STATE: a load failure is not an empty library -->
+      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" data-testid="library-load-error" role="alert">
+        <div class="w-11 h-11 rounded-[12px] bg-error/10 border border-error/30 flex items-center justify-center text-error mb-4" aria-hidden="true">
+          <span class="material-symbols-outlined text-[28px]">error</span>
+        </div>
+        <h3 class="text-lg font-semibold text-ink mb-1">Could not load your library</h3>
+        <p class="text-sm text-ink-2 mb-1 max-w-md">Your tracks are still there — the app could not read them just now.</p>
+        <p class="select-text text-xs text-ink-3 mb-6 max-w-md break-words">{{ loadError }}</p>
         <button
+          type="button"
           @click="loadLibrary()"
-          class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2"
+          class="h-9 px-4 bg-accent hover:bg-accent-hover text-on-accent rounded-[8px] text-sm font-semibold transition-colors cursor-pointer flex items-center gap-2"
         >
-          <span class="material-symbols-outlined text-[18px]">refresh</span>
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
           Try Again
         </button>
       </div>
 
       <!-- EMPTY STATE: Syncing in Progress -->
-      <div v-else-if="tracks.length === 0 && !isLoading && hasSyncingTask" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16">
-        <span class="material-symbols-outlined text-[80px] text-primary mb-6 animate-spin">sync</span>
-        <h3 class="text-2xl font-bold text-ink mb-2">Syncing your music collection...</h3>
-        <p class="text-text-secondary mb-8 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
+      <div v-else-if="tracks.length === 0 && !isLoading && hasSyncingTask" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" role="status">
+        <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent mb-4" aria-hidden="true">
+          <span class="material-symbols-outlined text-[28px] animate-spin">sync</span>
+        </div>
+        <h3 class="text-lg font-semibold text-ink mb-1">Syncing your music collection...</h3>
+        <p class="text-sm text-ink-2 mb-6 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
         <button
+          type="button"
           @click="loadLibrary()"
-          class="px-5 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-xl font-medium transition-all flex items-center gap-2 cursor-pointer"
+          class="h-9 px-4 bg-surface-2 hover:border-line-strong text-ink border border-line rounded-[8px] text-sm font-medium transition-colors flex items-center gap-2 cursor-pointer"
         >
-          <span class="material-symbols-outlined text-[18px]">refresh</span>
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
           Refresh Library
         </button>
       </div>
 
-      <!-- EMPTY STATE: No Tracks -->
-      <div v-else-if="tracks.length === 0 && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16">
-        <span class="material-symbols-outlined text-[80px] text-gray-400 dark:text-gray-600 mb-6">library_music</span>
-        <h3 class="text-2xl font-bold text-ink mb-2">Your library is empty</h3>
-        <p class="text-text-secondary mb-8 max-w-md">Import music from streaming services or scan local files to get started</p>
-        <div class="flex gap-4">
-          <button 
+      <!-- EMPTY STATE: No Tracks (nada filtrado: la biblioteca está vacía) -->
+      <div v-else-if="tracks.length === 0 && !isLoading && !hasActiveQuery" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface">
+        <div class="w-11 h-11 rounded-[12px] bg-surface-2 border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
+          <span class="material-symbols-outlined text-[28px]">library_music</span>
+        </div>
+        <h3 class="text-lg font-semibold text-ink mb-1">Your library is empty</h3>
+        <p class="text-sm text-ink-2 mb-6 max-w-md">Import music from streaming services or scan local files to get started</p>
+        <div class="flex gap-2 flex-wrap justify-center">
+          <button
+            type="button"
             @click="router.push('/accounts')"
-            class="px-6 py-3 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium shadow-lg shadow-primary/20 transition-all cursor-pointer"
-          >
-            Connect Services
-          </button>
-          <button 
-            @click="router.push('/accounts')"
-            class="px-6 py-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-xl font-medium transition-all cursor-pointer"
+            class="h-9 px-4 bg-surface-2 border border-line hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer"
           >
             Scan Local Files
+          </button>
+          <button
+            type="button"
+            @click="router.push('/accounts')"
+            class="h-9 px-4 bg-accent hover:bg-accent-hover text-on-accent rounded-[8px] text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Connect Services
           </button>
         </div>
       </div>
 
-      <!-- EMPTY STATE: No Filter Results -->
-      <div v-else-if="tracks.length === 0 && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16">
-        <span class="material-symbols-outlined text-[60px] text-gray-400 dark:text-gray-600 mb-6">filter_list_off</span>
-        <h3 class="text-xl font-bold text-ink mb-2">No tracks match your filters</h3>
-        <p class="text-text-secondary mb-6">Try adjusting your search or filters</p>
-        <button @click="clearAllFilters" class="px-5 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-xl font-medium transition-all cursor-pointer">
+      <!-- EMPTY STATE: No Filter Results (antes inalcanzable: repetía la
+           condición de la biblioteca vacía) -->
+      <div v-else-if="tracks.length === 0 && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" data-testid="library-no-results">
+        <div class="w-11 h-11 rounded-[12px] bg-surface-2 border border-line flex items-center justify-center text-ink-3 mb-4" aria-hidden="true">
+          <span class="material-symbols-outlined text-[28px]">filter_list_off</span>
+        </div>
+        <h3 class="text-lg font-semibold text-ink mb-1">No tracks match your filters</h3>
+        <p class="text-sm text-ink-2 mb-6">Try adjusting your search or filters</p>
+        <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-surface-2 border border-line hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
           Clear All Filters
         </button>
       </div>
@@ -975,7 +1093,7 @@
       <!-- LIST VIEW (Customizable Columns with Drag & Drop) -->
       <template v-else-if="viewMode === 'list' && groupBy === 'none'">
         <!-- Header Row -->
-        <div class="track-list flex items-center gap-2 px-3 py-3 border-b border-gray-200 dark:border-border-dark text-[11px] font-bold text-text-secondary uppercase tracking-wider shrink-0 bg-shell/50 rounded-t-xl backdrop-blur-sm sticky top-0 z-10 select-none">
+        <div class="track-list flex items-center gap-2 px-3 h-10 border border-line text-[10px] font-semibold text-ink-3 uppercase tracking-[0.1em] shrink-0 bg-surface-2 rounded-t-[12px] sticky top-0 z-10 select-none">
           <!-- Selection Checkbox: «todo el filtro», no solo la página cargada -->
           <div class="w-10 text-center shrink-0">
             <input
@@ -983,7 +1101,8 @@
               :checked="allMatchingSelected"
               :title="selectAllMatching ? 'Clear the selection' : 'Select all tracks matching the current filter'"
               @change="toggleSelectAll"
-              class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600"
+              aria-label="Select all tracks matching the current filter"
+              class="rounded-[4px] text-accent focus:ring-accent bg-surface border-line-strong cursor-pointer"
             >
           </div>
 
@@ -1000,23 +1119,41 @@
                 col.widthClass,
                 col.hideBreakpoint || '',
                 col.align === 'center' ? 'justify-center text-center' : col.align === 'right' ? 'justify-end text-right' : 'justify-start text-left',
-                dragOverCol === colIdx ? 'border-b-2 border-primary text-primary font-extrabold' : '',
+                dragOverCol === colIdx ? 'border-b-2 border-accent text-accent' : '',
                 draggedCol === colIdx ? 'opacity-40' : ''
               ]"
               :title="`Drag to reorder column: ${col.label}`"
             >
-              <span class="truncate">{{ col.label }}</span>
+              <!-- Tinta: las columnas con orden en el servidor ordenan al pulsar
+                   (otra pulsación invierte el sentido). -->
+              <button
+                v-if="COLUMN_SORT_KEYS[col.id]"
+                type="button"
+                class="inline-flex items-center gap-0.5 min-w-0 uppercase tracking-[0.1em] hover:text-ink cursor-pointer"
+                :class="sortBy === COLUMN_SORT_KEYS[col.id] ? 'text-ink' : ''"
+                :aria-label="columnSortLabel(col)"
+                :data-testid="`library-sort-${col.id}`"
+                @click="sortByColumn(col.id)"
+              >
+                <span class="truncate">{{ col.label }}</span>
+                <span
+                  v-if="sortBy === COLUMN_SORT_KEYS[col.id]"
+                  class="material-symbols-outlined text-[14px] text-accent"
+                  aria-hidden="true"
+                >{{ sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward' }}</span>
+              </button>
+              <span v-else class="truncate">{{ col.label }}</span>
             </div>
           </template>
 
           <!-- Actions Header spacer -->
-          <div class="w-24 shrink-0"></div>
+          <div class="w-32 shrink-0 text-right pr-1">Actions</div>
         </div>
 
         <!-- Scrollable List (Virtual Scroller for 23,000+ Items - PR-02) -->
         <div
           ref="listContainerRef"
-          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-x border-b border-gray-200 dark:border-border-dark rounded-b-xl bg-white dark:bg-surface-dark relative"
+          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-x border-b border-line rounded-b-[12px] bg-surface relative"
           style="contain: strict;"
           @scroll="handleScroll"
         >
@@ -1033,9 +1170,9 @@
                 @contextmenu.prevent="openContextMenu($event, track)"
                 :style="{ height: ROW_HEIGHT + 'px' }"
                 :class="[
-                  'track-row flex items-center gap-2 px-3 py-2 border-b border-gray-100 dark:border-border-dark/50 last:border-0 transition-all group cursor-pointer box-border',
-                  track.isPlaying ? 'border-l-4 border-l-primary' : '',
-                  isTrackSelected(track.id) ? '' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/30',
+                  'track-row flex items-center gap-2 px-3 py-2 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
+                  track.isPlaying ? 'border-l-4 border-l-accent' : '',
+                  isTrackSelected(track.id) ? '' : 'hover:bg-surface-2',
                   trackRowBackground({
                     selected: isTrackSelected(track.id),
                     odd: (virtualStartIndex + index) % 2 === 1,
@@ -1046,7 +1183,7 @@
               >
                 <!-- Checkbox Cell -->
                 <div class="track-cell w-10 flex justify-center shrink-0">
-                  <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="handleCheckboxClick(track.id, $event)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600">
+                  <input type="checkbox" :checked="isTrackSelected(track.id)" @click.stop="handleCheckboxClick(track.id, $event)" :aria-label="`Select ${track.title}`" class="rounded-[4px] text-accent focus:ring-accent bg-surface border-line-strong cursor-pointer">
                 </div>
 
                 <!-- Dynamic Cells based on Columns Order -->
@@ -1056,8 +1193,8 @@
                        requires the audio-backend sprint (investigation verdict in
                        S194): no native audio crate, asset protocol disabled,
                        no provider stream commands exist yet. -->
-                  <div v-if="col.id === 'index'" :class="['track-cell w-10 text-center shrink-0 text-xs text-text-secondary', col.hideBreakpoint || '']">
-                    <span v-if="track.isPlaying" class="material-symbols-filled text-[20px] text-primary animate-pulse">equalizer</span>
+                  <div v-if="col.id === 'index'" :class="['track-cell w-10 text-center shrink-0 text-xs text-ink-3 tabular-nums', col.hideBreakpoint || '']">
+                    <span v-if="track.isPlaying" class="material-symbols-filled text-[18px] text-accent animate-pulse">equalizer</span>
                     <span v-else>{{ virtualStartIndex + index + 1 }}</span>
                   </div>
 
@@ -1067,27 +1204,27 @@
                   :src="track.coverUrl"
                   :item-id="track.id"
                   :alt="track.album || track.title"
-                  size-class="h-10 w-10 rounded-md"
+                  size-class="h-9 w-9 rounded-[8px] border border-line"
                 />
                 <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
-                  <span class="font-medium text-ink truncate text-sm">{{ track.title }}</span>
+                  <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
                   <!-- #491: la fila virtual mide ROW_HEIGHT (dos líneas); «Known origins»
                        vive en la línea del artista para no desbordar sobre la vecina. -->
-                  <div class="flex items-center gap-1.5 text-xs text-text-secondary min-w-0">
+                  <div class="flex items-center gap-1.5 text-xs text-ink-2 min-w-0">
                     <span class="truncate">{{ track.artist }} · {{ track.album }}</span>
                     <button
                       type="button"
-                      class="shrink-0 inline-flex items-center text-primary/80 hover:text-primary"
+                      class="shrink-0 inline-flex items-center text-ink-3 hover:text-accent"
                       :aria-label="`Show known origins for ${track.title}`"
                       title="Known origins"
                       @click.stop="provenanceTrack = track"
                     ><span class="material-symbols-outlined text-[14px] leading-none">account_tree</span></button>
-                    <span v-if="track.bpm" class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
+                    <span v-if="track.bpm" class="px-1.5 py-0.5 text-[9px] font-semibold rounded-[4px] bg-surface-2 text-ink-2 border border-line shrink-0 tabular-nums" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
                     <!-- L09 (#457/#466): badge bajo `only`/`include`; en el
                          defecto `exclude` la cuarentena no se lista. -->
                     <span
                       v-if="quarantineMode !== 'exclude' && track.quarantined"
-                      class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-warning/10 text-warning border border-warning/30 shrink-0"
+                      class="px-1.5 py-0.5 text-[9px] font-semibold rounded-[4px] bg-warn/10 text-warn border border-warn/30 shrink-0"
                       data-testid="track-quarantine-badge"
                       :title="[quarantineReasonLabel(track.quarantineReason), track.quarantineLastSeenAt ? `Last seen ${track.quarantineLastSeenAt}` : null].filter(Boolean).join(' · ')"
                     >Quarantined</span>
@@ -1095,7 +1232,7 @@
                          vivas; los nombres y cuentas viven en el panel. -->
                     <span
                       v-if="track.playlistCount > 0"
-                      class="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] leading-none font-bold rounded bg-primary/10 text-primary border border-primary/20 shrink-0"
+                      class="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] leading-none font-semibold rounded-[4px] bg-surface-2 text-ink-2 border border-line shrink-0"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
@@ -1105,24 +1242,31 @@
               </div>
 
               <!-- Time -->
-              <div v-else-if="col.id === 'time'" :class="['track-cell w-14 text-right shrink-0 text-xs text-text-secondary font-mono', col.hideBreakpoint || '']">
+              <div v-else-if="col.id === 'time'" :class="['track-cell w-14 text-right shrink-0 text-xs text-ink-2 tabular-nums', col.hideBreakpoint || '']">
                 {{ track.duration }}
               </div>
 
               <!-- Services -->
               <div v-else-if="col.id === 'services'" :class="['track-cell service-icons w-28 shrink-0 flex justify-center items-center gap-1', col.hideBreakpoint || '']" :title="track.availabilitySummary ? 'Availability: ' + track.availabilitySummary : (track.availableServices && track.availableServices.length > 0 ? 'Verified available on: ' + track.availableServices.join(', ') : 'Unverified / Unchecked')">
                 <template v-if="track.availableServices && track.availableServices.length > 0">
-                  <span v-for="service in track.availableServices.slice(0, 3)" :key="service" :class="['w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold border border-green-500/50', getServiceStyle(service)]">{{ getServiceIcon(service) }}</span>
-                  <span v-if="track.availableServices.length > 3" class="text-[10px] text-text-secondary font-medium">+{{ track.availableServices.length - 3 }}</span>
+                  <!-- Tinta: insignias neutras; el nombre del servicio va en aria-label. -->
+                  <span
+                    v-for="service in track.availableServices.slice(0, 3)"
+                    :key="service"
+                    role="img"
+                    :aria-label="formatServiceName(service)"
+                    class="service-badge min-w-5 h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold bg-surface-2 border border-line text-ink-2"
+                  >{{ getServiceIcon(service) }}</span>
+                  <span v-if="track.availableServices.length > 3" class="text-[10px] text-ink-3 font-medium">+{{ track.availableServices.length - 3 }}</span>
                 </template>
                 <template v-else>
-                  <span class="text-[10px] text-gray-400 italic px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight">Unchecked</span>
+                  <span class="text-[10px] text-ink-3 px-1.5 py-0.5 rounded-[4px] bg-surface-2">Unchecked</span>
                 </template>
               </div>
 
               <!-- Meta -->
               <div v-else-if="col.id === 'meta'" :class="['track-cell w-14 text-center shrink-0 flex items-center justify-center', col.hideBreakpoint || '']">
-                <div :class="['w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold', getMetadataScoreStyle(track.metadataScore)]">{{ track.metadataScore }}</div>
+                <div :class="['min-w-8 h-5 px-1.5 rounded-full flex items-center justify-center text-[10px] font-semibold tabular-nums border bg-surface-2', getMetadataScoreStyle(track.metadataScore)]" :aria-label="`Metadata score ${track.metadataScore}`">{{ track.metadataScore }}</div>
               </div>
 
               <!-- Lyrics -->
@@ -1141,33 +1285,35 @@
                 <template v-if="track.downloadStatus === 'downloaded'">
                   <span 
                     v-if="track.downloadedFrom" 
-                    :class="['w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold border shadow-xs', getServiceStyle(track.downloadedFrom)]"
+                    role="img"
+                    :aria-label="`Downloaded from ${formatServiceName(track.downloadedFrom)}`"
+                    class="min-w-5 h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold border border-ok/50 bg-surface-2 text-ok"
                     :title="getEffectiveDownloadTooltip(track.downloadedFrom)"
                   >
                     {{ getServiceIcon(track.downloadedFrom) }}
                   </span>
                   <span 
                     v-else 
-                    class="material-symbols-outlined text-[18px] text-success" 
+                    class="material-symbols-outlined text-[18px] text-ok" 
                     title="Downloaded"
                   >
                     check_circle
                   </span>
                 </template>
                 <template v-else-if="track.downloadStatus === 'downloading'">
-                  <span class="material-symbols-outlined text-[18px] text-primary animate-spin" :title="downloadStatusLabel('downloading')">progress_activity</span>
+                  <span class="material-symbols-outlined text-[18px] text-info animate-spin" :title="downloadStatusLabel('downloading')">progress_activity</span>
                 </template>
                 <template v-else-if="track.downloadStatus === 'queued'">
-                  <span class="material-symbols-outlined text-[18px] text-amber-500" :title="downloadStatusLabel('queued')">schedule</span>
+                  <span class="material-symbols-outlined text-[18px] text-warn" :title="downloadStatusLabel('queued')">schedule</span>
                 </template>
                 <template v-else-if="track.downloadStatus === 'failed'">
                   <span class="material-symbols-outlined text-[18px] text-error" :title="downloadStatusLabel('failed')">error</span>
                 </template>
                 <template v-else-if="track.downloadStatus === 'stale'">
-                  <span class="material-symbols-outlined text-[18px] text-warning" title="File stale or missing">warning</span>
+                  <span class="material-symbols-outlined text-[18px] text-warn" title="File stale or missing">warning</span>
                 </template>
                 <template v-else>
-                  <span class="text-xs text-gray-400 font-mono" :title="downloadStatusLabel('not_downloaded')">—</span>
+                  <span class="text-xs text-ink-3" :title="downloadStatusLabel('not_downloaded')">—</span>
                 </template>
               </div>
 
@@ -1182,42 +1328,40 @@
                 >
                   {{ effectiveQuality(track) }}
                 </span>
-                <span v-else class="text-xs text-gray-400 font-mono" title="Not downloaded">—</span>
+                <span v-else class="text-xs text-ink-3" title="Not downloaded">—</span>
               </div>
             </template>
 
             <!-- Actions Cell -->
             <!-- S194: fixed row actions (always visible, dimmed when idle) —
                  the hover-only floating buttons rendered unreliably. -->
-            <div class="track-cell track-actions w-24 shrink-0 flex justify-end items-center gap-1">
-              <button @click.stop="openTrackDetail(track.id)" class="p-1 text-gray-400 opacity-60 hover:text-primary hover:opacity-100 transition-all" title="Track detail" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]">right_panel_open</span></button>
+            <div class="track-cell track-actions w-32 shrink-0 flex justify-end items-center gap-0.5">
+              <button @click.stop="openTrackDetail(track.id)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-surface-2 transition-colors" title="Track detail" :aria-label="`Track detail for ${track.title}`" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">right_panel_open</span></button>
               <button
                 @click.stop="handleToggleFavorite(track)"
+                :aria-pressed="!!track.isFavorite"
+                :aria-label="track.isFavorite ? `Remove ${track.title} from local favorites` : `Add ${track.title} to local favorites`"
                 :class="[
-                  'p-1 transition-all rounded hover:bg-gray-100 dark:hover:bg-surface-highlight',
-                  track.isFavorite
-                    ? 'text-red-500 hover:text-red-600'
-                    : 'text-gray-400 opacity-60 hover:text-red-400 hover:opacity-100'
+                  'w-8 h-8 flex items-center justify-center rounded-[8px] transition-colors hover:bg-surface-2',
+                  track.isFavorite ? 'text-heart' : 'text-ink-3 hover:text-heart'
                 ]"
                 :title="track.isFavorite ? 'Remove from local favorites' : 'Add to local favorites'"
               >
-                <span :class="['material-symbols-outlined text-[18px]', track.isFavorite ? 'material-symbols-filled text-red-500' : '']">
-                  {{ track.isFavorite ? 'favorite' : 'favorite_border' }}
-                </span>
+                <span :class="['text-[18px]', track.isFavorite ? 'material-symbols-filled' : 'material-symbols-outlined']" aria-hidden="true">favorite</span>
               </button>
-              <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="p-1 text-gray-400 opacity-60 hover:text-primary hover:opacity-100 transition-all" title="Download"><span class="material-symbols-outlined text-[18px]">download</span></button>
-              <button @click.stop="openContextMenu($event, track)" class="p-1 text-gray-400 opacity-60 hover:text-ink hover:opacity-100 transition-all" title="More options"><span class="material-symbols-outlined text-[18px]">more_vert</span></button>
+              <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-surface-2 transition-colors" title="Download" :aria-label="`Download ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span></button>
+              <button @click.stop="openContextMenu($event, track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-ink hover:bg-surface-2 transition-colors" title="More options" :aria-label="`More options for ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span></button>
             </div>
           </div>
           
               <!-- Loading More Indicator -->
-              <div v-if="isLoadingMore" class="py-4 flex items-center justify-center gap-2 text-text-secondary">
+              <div v-if="isLoadingMore" class="py-4 flex items-center justify-center gap-2 text-ink-2">
                 <span class="material-symbols-outlined text-[20px] animate-spin">progress_activity</span>
                 <span class="text-sm">Loading more tracks...</span>
               </div>
 
               <!-- End of List Indicator -->
-              <div v-else-if="!hasMore && tracks.length > 0 && virtualEndIndex >= tracks.length" class="py-4 text-center text-sm text-text-secondary">
+              <div v-else-if="!hasMore && tracks.length > 0 && virtualEndIndex >= tracks.length" class="py-4 text-center text-xs text-ink-3">
                 Showing all {{ totalTracks.toLocaleString() }} tracks
               </div>
             </div>
@@ -1231,7 +1375,7 @@
       <template v-else-if="viewMode === 'grid' && groupBy === 'none'">
         <div
           ref="gridContainerRef"
-          class="library-grid flex-1 min-h-0 overflow-y-auto custom-scrollbar border-x border-b border-gray-200 dark:border-border-dark rounded-b-xl bg-white dark:bg-surface-dark relative"
+          class="library-grid flex-1 min-h-0 overflow-y-auto custom-scrollbar border border-line rounded-[12px] bg-surface p-3 relative"
           style="contain: strict;"
           data-testid="library-grid"
           @scroll="handleGridScroll"
@@ -1249,13 +1393,13 @@
                   :key="album.key"
                   @click="handleAlbumClick(album.albumId || album.id)"
                   :class="[
-                    'grid-tile group bg-white dark:bg-surface-dark rounded-xl overflow-hidden shadow-md hover:shadow-xl transition-all duration-300 cursor-pointer hover:-translate-y-1 shrink-0',
-                    album.isSelected ? 'ring-3 ring-primary' : ''
+                    'grid-tile group bg-surface-2 border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
+                    album.isSelected ? 'ring-2 ring-accent' : ''
                   ]"
                   :style="{ width: gridTileSize + 'px', height: (gridTileSize + GRID_INFO_PX) + 'px' }"
                 >
                   <!-- Image Area -->
-                  <div class="tile-image relative overflow-hidden bg-gray-200 dark:bg-gray-800" :style="{ height: gridTileSize + 'px' }">
+                  <div class="tile-image relative overflow-hidden bg-surface" :style="{ height: gridTileSize + 'px' }">
                     <img v-if="album.coverUrl" :src="album.coverUrl" :alt="album.title" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
                     <div v-else :class="['absolute inset-0 w-full h-full', album.artGradient]"></div>
 
@@ -1266,24 +1410,24 @@
 
                     <!-- Top-left: Download status -->
                     <div class="absolute top-2 left-2 z-10">
-                      <span v-if="album.downloadStatus === 'downloaded'" class="w-6 h-6 rounded-full bg-success/90 text-white flex items-center justify-center shadow-lg">
-                        <span class="material-symbols-outlined text-[14px]">check</span>
+                      <span v-if="album.downloadStatus === 'downloaded'" class="w-6 h-6 rounded-full bg-ok text-on-accent flex items-center justify-center" role="img" aria-label="Downloaded">
+                        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span>
                       </span>
-                      <span v-else class="w-6 h-6 rounded-full bg-black/50 text-white flex items-center justify-center">
-                        <span class="material-symbols-outlined text-[14px]">cloud</span>
+                      <span v-else class="w-6 h-6 rounded-full bg-black/50 text-white flex items-center justify-center" role="img" aria-label="Not downloaded">
+                        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">cloud</span>
                       </span>
                     </div>
 
                     <!-- Top-right: Quality badge -->
                     <div class="absolute top-2 right-2">
-                      <span :class="['px-1.5 py-0.5 rounded text-[9px] font-bold shadow-lg', getQualityBadgeStyle(album.quality)]">
+                      <span :class="['px-1.5 py-0.5 rounded-[4px] text-[9px] font-semibold', getQualityBadgeStyle(album.quality)]">
                         {{ album.quality }}
                       </span>
                     </div>
 
                     <!-- Hover Overlay -->
                     <div class="tile-overlay absolute inset-0 bg-black/0 group-hover:bg-black/50 transition-all duration-300 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100">
-                      <button @click.stop="handleAlbumPlay(album)" class="w-14 h-14 rounded-full bg-primary text-on-accent flex items-center justify-center shadow-xl transform scale-75 group-hover:scale-100 transition-transform duration-300" title="Play album">
+                      <button @click.stop="handleAlbumPlay(album)" class="w-12 h-12 rounded-full bg-accent text-on-accent flex items-center justify-center shadow-xl transform scale-75 group-hover:scale-100 transition-transform duration-300" title="Play album" :aria-label="`Play ${album.title}`">
                         <span class="material-symbols-outlined text-[28px]">play_arrow</span>
                       </button>
                       <span class="absolute bottom-3 text-white text-xs font-medium">{{ album.trackCount }} track{{ album.trackCount !== 1 ? 's' : '' }}</span>
@@ -1293,14 +1437,14 @@
                   <!-- Info Area: altura fija para que la ventana virtual sea exacta -->
                   <div class="tile-info p-3 space-y-1 overflow-hidden" :style="{ height: GRID_INFO_PX + 'px' }">
                     <h4 class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</h4>
-                    <p class="text-xs text-text-secondary truncate">{{ album.artist }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ album.artist }}</p>
                     <div class="flex items-center justify-between pt-1">
                       <div class="flex items-center gap-1">
-                        <span v-for="service in album.services.slice(0, 3)" :key="service" :class="['w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold', getServiceStyle(service)]">
+                        <span v-for="service in album.services.slice(0, 3)" :key="service" role="img" :aria-label="formatServiceName(service)" class="min-w-4 h-4 px-0.5 rounded-full flex items-center justify-center text-[8px] font-semibold bg-surface border border-line text-ink-2">
                           {{ getServiceIcon(service) }}
                         </span>
                       </div>
-                      <span :class="['w-2.5 h-2.5 rounded-full', album.metadataScore >= 90 ? 'bg-success' : album.metadataScore >= 70 ? 'bg-warning' : 'bg-error']"></span>
+                      <span role="img" :aria-label="`Metadata score ${album.metadataScore}`" :class="['w-2.5 h-2.5 rounded-full', album.metadataScore >= 90 ? 'bg-ok' : album.metadataScore >= 70 ? 'bg-warn' : 'bg-error']"></span>
                     </div>
                   </div>
                 </div>
@@ -1318,7 +1462,7 @@
       <template v-else-if="groupBy !== 'none'">
         <div
           ref="groupContainerRef"
-          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-x border-b border-gray-200 dark:border-border-dark rounded-b-xl bg-white dark:bg-surface-dark relative"
+          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border border-line rounded-[12px] bg-surface relative"
           style="contain: strict;"
           data-testid="library-groups"
           @scroll="handleGroupScroll"
@@ -1330,43 +1474,48 @@
                 <div
                   v-if="row.rowType === 'header' && row.header"
                   @click="toggleGroupExpand(row.groupKey)"
-                  class="group-header h-full flex items-center gap-4 px-4 border-b border-gray-700 dark:border-border-dark cursor-pointer hover:bg-elevated transition-colors"
+                  class="group-header h-full flex items-center gap-4 px-4 border-b border-line bg-surface-2/60 cursor-pointer hover:bg-surface-2 transition-colors"
+                  role="button"
+                  tabindex="0"
+                  :aria-expanded="expandedGroups.includes(row.groupKey)"
+                  @keydown.enter.prevent="toggleGroupExpand(row.groupKey)"
+                  @keydown.space.prevent="toggleGroupExpand(row.groupKey)"
                 >
                   <template v-if="row.groupKind === 'artist'">
-                    <div class="w-12 h-12 rounded-full bg-gradient-to-br from-primary to-purple-500 flex items-center justify-center text-white font-bold text-lg shrink-0">
+                    <div class="w-11 h-11 rounded-full bg-accent-soft border border-accent/30 flex items-center justify-center text-accent font-bold text-lg shrink-0" aria-hidden="true">
                       {{ row.header.label.charAt(0) }}
                     </div>
                   </template>
                   <template v-else-if="row.groupKind === 'album' && row.header.album">
-                    <div :class="['w-12 h-12 rounded-lg shrink-0 overflow-hidden', !row.header.album.coverUrl && row.header.album.artGradient]">
+                    <div :class="['w-11 h-11 rounded-[8px] border border-line shrink-0 overflow-hidden', !row.header.album.coverUrl && row.header.album.artGradient]">
                       <img v-if="row.header.album.coverUrl" :src="row.header.album.coverUrl" :alt="row.header.label" class="w-full h-full object-cover" loading="lazy" />
                     </div>
                   </template>
                   <template v-else-if="row.groupKind === 'genre'">
-                    <div class="w-12 h-12 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white font-bold shrink-0">
-                      <span class="material-symbols-outlined text-[22px]">category</span>
+                    <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent shrink-0" aria-hidden="true">
+                      <span class="material-symbols-outlined text-[20px]">category</span>
                     </div>
                   </template>
                   <template v-else>
-                    <div :class="['w-12 h-12 rounded-full flex items-center justify-center text-white font-bold text-[10px] shrink-0', getQualityStyle(row.header.label)]">
+                    <div :class="['w-11 h-11 rounded-[12px] border flex items-center justify-center font-semibold text-[10px] text-center leading-tight shrink-0', getQualityStyle(row.header.label)]">
                       {{ row.header.label }}
                     </div>
                   </template>
 
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2">
-                      <h3 class="text-base font-bold text-ink truncate">{{ row.header.label }}</h3>
+                      <h3 class="text-sm font-semibold text-ink truncate">{{ row.header.label }}</h3>
                       <button
                         v-if="row.groupKind === 'album' && row.header.album?.albumId"
                         @click.stop="handleAlbumClick(row.header.album?.albumId)"
-                        class="px-2 py-0.5 rounded bg-primary/20 hover:bg-primary/30 text-primary text-xs font-medium flex items-center gap-1 transition-colors"
+                        class="h-6 px-2 rounded-[4px] bg-accent-soft hover:bg-accent/20 text-accent text-xs font-medium flex items-center gap-1 transition-colors"
                         title="View Album Details"
                       >
                         <span>View Album</span>
                         <span class="material-symbols-outlined text-[14px]">arrow_forward</span>
                       </button>
                     </div>
-                    <p class="text-xs text-text-secondary truncate">
+                    <p class="text-xs text-ink-2 truncate">
                       <template v-if="row.groupKind === 'album' && row.header.album">
                         {{ row.header.album.artist }} · {{ row.header.album.trackCount }} track{{ row.header.album.trackCount !== 1 ? 's' : '' }}
                       </template>
@@ -1374,18 +1523,18 @@
                     </p>
                   </div>
                   <span v-if="row.groupKind === 'album' && row.header.album" :class="['px-2 py-1 rounded text-xs font-bold', getQualityBadgeStyle(row.header.album.quality)]">{{ row.header.album.quality }}</span>
-                  <span :class="['material-symbols-outlined text-gray-400 transition-transform', expandedGroups.includes(row.groupKey) ? 'rotate-180' : '']">expand_more</span>
+                  <span :class="['material-symbols-outlined text-[20px] text-ink-3 transition-transform', expandedGroups.includes(row.groupKey) ? 'rotate-180' : '']" aria-hidden="true">expand_more</span>
                 </div>
 
                 <!-- Track row inside an expanded group -->
                 <div
                   v-else-if="row.track"
                   :data-track-id="row.track.id"
-                  :class="['group-track h-full flex items-center gap-3 px-4 border-b border-gray-100 dark:border-border-dark/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 cursor-pointer group', highlightedTrackId === row.track.id ? 'bg-primary/10' : '']"
+                  :class="['group-track h-full flex items-center gap-3 px-4 border-b border-line/60 hover:bg-surface-2 cursor-pointer group', highlightedTrackId === row.track.id ? 'bg-accent-soft' : '']"
                   @click="handleTrackClick(row.track)"
                   @contextmenu.prevent="openContextMenu($event, row.track)"
                 >
-                  <span class="w-6 text-center text-xs text-gray-400 group-hover:text-primary font-medium">{{ (row.trackIndex ?? 0) + 1 }}</span>
+                  <span class="w-6 text-center text-xs text-ink-3 group-hover:text-accent tabular-nums">{{ (row.trackIndex ?? 0) + 1 }}</span>
                   <TrackCover
                     v-if="row.groupKind !== 'album'"
                     :src="row.track.coverUrl"
@@ -1396,7 +1545,7 @@
                   />
                   <div class="flex-1 min-w-0">
                     <p class="text-sm font-medium text-ink truncate">{{ row.track.title }}</p>
-                    <p class="text-xs text-text-secondary truncate">{{ row.track.artist }} · {{ row.track.album }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ row.track.artist }} · {{ row.track.album }}</p>
                   </div>
                   <span
                     class="shrink-0"
@@ -1404,13 +1553,13 @@
                     :data-download-status="row.track.downloadStatus"
                     :title="downloadStatusLabel(row.track.downloadStatus)"
                   >
-                    <span v-if="row.track.downloadStatus === 'downloaded'" class="material-symbols-outlined text-[16px] text-success">check_circle</span>
-                    <span v-else-if="row.track.downloadStatus === 'downloading'" class="material-symbols-outlined text-[16px] text-primary animate-spin">progress_activity</span>
-                    <span v-else-if="row.track.downloadStatus === 'queued'" class="material-symbols-outlined text-[16px] text-amber-500">schedule</span>
+                    <span v-if="row.track.downloadStatus === 'downloaded'" class="material-symbols-outlined text-[16px] text-ok">check_circle</span>
+                    <span v-else-if="row.track.downloadStatus === 'downloading'" class="material-symbols-outlined text-[16px] text-info animate-spin">progress_activity</span>
+                    <span v-else-if="row.track.downloadStatus === 'queued'" class="material-symbols-outlined text-[16px] text-warn">schedule</span>
                     <span v-else-if="row.track.downloadStatus === 'failed'" class="material-symbols-outlined text-[16px] text-error">error</span>
-                    <span v-else class="text-xs text-gray-400 font-mono">—</span>
+                    <span v-else class="text-xs text-ink-3">—</span>
                   </span>
-                  <span class="text-xs text-text-secondary font-mono">{{ row.track.duration }}</span>
+                  <span class="text-xs text-ink-2 tabular-nums">{{ row.track.duration }}</span>
                 </div>
               </div>
             </div>
@@ -1797,9 +1946,53 @@ const viewMode = ref<'list' | 'grid'>('list')
 // El tipo 'year' murió sin uso (sin dropdown, computed ni template): fuera.
 const groupBy = ref<'none' | 'artist' | 'album' | 'genre' | 'quality'>('none')
 
+const groupOptions: Array<{ value: typeof groupBy.value; label: string }> = [
+  { value: 'none', label: 'No grouping' },
+  { value: 'artist', label: 'By Artist' },
+  { value: 'album', label: 'By Album' },
+  { value: 'genre', label: 'By Genre' },
+  { value: 'quality', label: 'By Quality' },
+]
+
 // Dropdowns
-const showGroupDropdown = ref(false)
 const showSortDropdown = ref(false)
+// Tinta: menú «Más» con las acciones secundarias de la barra.
+const showMoreMenu = ref(false)
+const moreMenuRef = ref<HTMLElement | null>(null)
+const moreMenuPanelRef = ref<HTMLElement | null>(null)
+const sortMenuRef = ref<HTMLElement | null>(null)
+const sortPanelRef = ref<HTMLElement | null>(null)
+const menuAnchorRef = ref<HTMLElement | null>(null)
+const sortPanelLeft = ref(0)
+
+// El menú de orden se dibuja fuera de la barra (que se desplaza en
+// horizontal); se alinea con su botón al abrirse.
+function toggleSortMenu() {
+  if (!showSortDropdown.value) {
+    const button = sortMenuRef.value?.getBoundingClientRect()
+    const anchor = menuAnchorRef.value?.getBoundingClientRect()
+    if (button && anchor) {
+      const panelWidth = 208
+      sortPanelLeft.value = Math.max(0, Math.min(button.left - anchor.left, anchor.width - panelWidth))
+    }
+  }
+  showSortDropdown.value = !showSortDropdown.value
+}
+
+function closeMenusOnOutsideClick(event: MouseEvent) {
+  const target = event.target as Node | null
+  if (!target) return
+  if (showMoreMenu.value
+    && !moreMenuRef.value?.contains(target)
+    && !moreMenuPanelRef.value?.contains(target)) {
+    showMoreMenu.value = false
+  }
+  if (showSortDropdown.value
+    && !sortMenuRef.value?.contains(target)
+    && !sortPanelRef.value?.contains(target)) {
+    showSortDropdown.value = false
+  }
+}
 
 // Keyboard shortcuts modal
 const showShortcutsModal = ref(false)
@@ -1824,7 +2017,7 @@ const contextMenu = ref<{
 // (la cabecera con badges de servicio llega con L03) y «Duplicates» espera la
 // identidad ISRC/huella de L10 (#73).
 const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason?: string }> = [
-  { id: 'all', label: 'All Items' },
+  { id: 'all', label: 'All' },
   // L14 (#109): los cinco estados del badge, cada uno filtrable. «Not
   // Downloaded» es la ausencia de descarga y de cola, no un cajón que mezcle
   // los otros cuatro estados.
@@ -1837,13 +2030,21 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   // #108: pertenencia viva a una playlist (aparición de #77, fila legacy o
   // pertenencia L00). La píldora escribe `inPlaylists=true` en el contrato.
   { id: 'inPlaylist', label: 'In Playlist' },
-  { id: 'flac', label: 'Hi-Res (FLAC)' },
-  { id: 'mp3', label: 'Lossy (MP3)' },
+  { id: 'flac', label: 'Hi-Res' },
+  { id: 'mp3', label: 'Lossy' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
   // 107b (#447): las pistas que comparten ISRC canónico o huella con otra.
   // La vista agrupada vive en /library/duplicates y lee la misma vista SQL.
   { id: 'duplicates', label: 'Duplicates' },
 ]
+
+// Tinta: la línea de filtros muestra los rápidos; los estados de descarga van
+// en una fila compacta debajo. «Downloaded» y «Duplicates» ya son chips con
+// contador y «Multi-Source» no tiene dimensión en el contrato: no se repiten.
+const PRIMARY_FILTER_IDS = ['all', 'favorites', 'flac', 'mp3', 'inPlaylist']
+const STATE_FILTER_IDS = ['queued', 'downloading', 'failed', 'notDownloaded']
+const primaryFilterPills = PRIMARY_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
+const stateFilterPills = STATE_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
 
 const activeFilters = ref(['all'])
 
@@ -1869,6 +2070,8 @@ const hasRemovableFilters = computed(() => activeFilters.value.some(f => f !== '
 // (24-bit+)', 'CD Quality', 'Lossy') and is matched against the
 // quality_bucket the backend computes per track.
 const qualityFilter = ref('')
+// Hay algo que restringe la lista: sin resultados no es «biblioteca vacía».
+const hasActiveQuery = computed(() => hasRemovableFilters.value || searchQuery.value.trim() !== '' || quarantineMode.value !== 'exclude')
 
 const sortOptions = [
   { value: 'title', label: 'Title' },
@@ -1879,6 +2082,33 @@ const sortOptions = [
   { value: 'metadataScore', label: 'Metadata Score' },
   { value: 'duration', label: 'Duration' },
 ]
+
+// Tinta: columnas de la lista que ordenan en el servidor al pulsar su cabecera.
+const COLUMN_SORT_KEYS: Partial<Record<string, string>> = {
+  title: 'title',
+  time: 'duration',
+  meta: 'metadataScore',
+  quality: 'quality',
+}
+
+function sortByColumn(columnId: string) {
+  const key = COLUMN_SORT_KEYS[columnId]
+  if (!key) return
+  if (sortBy.value === key) {
+    sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortBy.value = key
+    sortDirection.value = key === 'title' ? 'asc' : 'desc'
+  }
+}
+
+function columnSortLabel(col: { id: string; label: string }): string {
+  const key = COLUMN_SORT_KEYS[col.id]
+  if (key && sortBy.value === key) {
+    return `${col.label}, sorted ${sortDirection.value === 'asc' ? 'ascending' : 'descending'}. Click to reverse`
+  }
+  return `Sort by ${col.label}`
+}
 
 const sortLabel = computed(() => {
   return sortOptions.find(o => o.value === sortBy.value)?.label || 'Date Added'
@@ -2482,6 +2712,11 @@ const headerChips = computed<HeaderChip[]>(() => [
   },
 ]);
 
+// Tinta: Álbumes y Artistas navegan (resumen de la cabecera); el resto son
+// filtros y viven en la línea de filtros.
+const summaryChips = computed(() => headerChips.value.filter(c => c.id === 'albums' || c.id === 'artists'))
+const toolbarChips = computed(() => headerChips.value.filter(c => c.id !== 'albums' && c.id !== 'artists'))
+
 function toggleHeaderChip(chip: HeaderChip) {
   if (chip.disabled) return;
   if (chip.id === 'albums' || chip.id === 'artists') {
@@ -2681,6 +2916,7 @@ const END_OF_LIST_FOOTER_PX = 48
 // vista ya no se duplica: vive en el kernel useVirtualWindow (ADR-0025).
 // ==============================================
 const queueStats = ref<QueueStats>({ total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 })
+const queueActiveCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? 0)
 const workerStatus = ref<WorkerStatus>({ running: true, paused: false, active_downloads: 0, max_concurrent: 3 })
 const showQueueDetails = ref(false)
 
@@ -3572,9 +3808,9 @@ function getEffectiveDownloadTooltip(service: string | null | undefined): string
 }
 
 function getMetadataScoreStyle(score: number): string {
-  if (score >= 80) return 'bg-success/20 text-success';
-  if (score >= 60) return 'bg-warning/20 text-warning';
-  return 'bg-error/20 text-error';
+  if (score >= 80) return 'text-ok border-ok/40';
+  if (score >= 60) return 'text-warn border-warn/40';
+  return 'text-error border-error/40';
 }
 
 function getLyricsTypeIcon(type: string | null): { icon: string; class: string; title: string } {
@@ -4391,6 +4627,7 @@ async function startMbDumpImport() {
 
 onMounted(async () => {
   document.addEventListener('click', closeContextMenu)
+  document.addEventListener('click', closeMenusOnOutsideClick)
   window.addEventListener('keydown', handleKeydown)
   // #602/#603: si el webview pierde y recupera foco/visibilidad con el
   // contenedor en scrollTop 0, la ventana virtual quedaría fuera del viewport.
@@ -4539,6 +4776,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   document.removeEventListener('click', closeContextMenu)
+  document.removeEventListener('click', closeMenusOnOutsideClick)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('focus', restoreVirtualScrollOnVisible)
   document.removeEventListener('visibilitychange', restoreVirtualScrollOnVisible)
@@ -4559,6 +4797,18 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Tinta: márgenes fluidos de la vista de pistas (12px en teléfono, hasta 32px
+   en escritorio ancho) y título fluido como en el Dashboard. */
+.tinta-library {
+  --lp-margin: clamp(12px, 1.8vw, 32px);
+  --lp-gap: clamp(10px, 1vw, 16px);
+}
+
+.library-title {
+  font-size: clamp(22px, 1.65vw, 28px);
+  line-height: 1.15;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 6px;
   height: 6px;
