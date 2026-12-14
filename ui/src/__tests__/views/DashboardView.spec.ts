@@ -1,7 +1,8 @@
 /**
- * Unit tests for DashboardView.vue (TASK-128)
- * Verifies zero fictitious mocks, honest empty states with CTAs,
- * real library growth derivations, and recent activity population.
+ * Unit tests for DashboardView.vue (TASK-128, Tinta redesign)
+ * Verifies zero fictitious mocks: every figure comes from a backend read,
+ * each panel has an honest empty state and its own error, and every card
+ * routes to the screen that resolves it.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -15,6 +16,48 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mockPush }),
   useRoute: () => ({ query: {}, params: {} }),
 }))
+
+/**
+ * El reproductor es un singleton con efectos (audio, MPRIS, persistencia): se
+ * sustituye por refs controlados y espías, manteniendo `projectMetadata` real.
+ */
+const playerMock = vi.hoisted(() => ({
+  play: vi.fn(),
+  toggle: vi.fn(),
+  state: null as null | {
+    current: { value: unknown },
+    isPlaying: { value: boolean },
+    positionSec: { value: number },
+    durationSec: { value: number },
+    history: { value: unknown[] },
+  },
+}))
+
+vi.mock('@/composables/usePlayer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/composables/usePlayer')>()
+  const { ref } = await import('vue')
+  const state = {
+    current: ref<unknown>(null),
+    isPlaying: ref(false),
+    positionSec: ref(0),
+    durationSec: ref(0),
+    history: ref<unknown[]>([]),
+  }
+  playerMock.state = state
+  return { ...actual, usePlayer: () => ({ ...state, play: playerMock.play, toggle: playerMock.toggle }) }
+})
+
+function resetPlayer() {
+  playerMock.play.mockReset()
+  playerMock.toggle.mockReset()
+  const state = playerMock.state
+  if (!state) return
+  state.current.value = null
+  state.isPlaying.value = false
+  state.positionSec.value = 0
+  state.durationSec.value = 0
+  state.history.value = []
+}
 
 /**
  * FE-PERF-04 (#51): el Dashboard lee sus agregados equivalentes en UNA
@@ -58,121 +101,364 @@ function unifiedSnapshot(
   }
 }
 
-describe('DashboardView.vue (TASK-128 UI Completion)', () => {
+/** Respuestas base: una biblioteca recién instalada, sin datos. */
+type Handler = (command: string, args: unknown) => unknown
+
+function baseHandler(overrides: Record<string, unknown> = {}): Handler {
+  const defaults: Record<string, unknown> = {
+    get_dashboard_snapshot: unifiedSnapshot(),
+    get_queue_stats: { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 },
+    get_service_statuses: [],
+    get_storage_stats: { used_bytes: 0, total_bytes: 0, available_bytes: 0, path: '', breakdown: [] },
+    get_duplicate_stats: 0,
+    list_track_identity_reviews: [],
+    list_metadata_reviews: [],
+    get_listening_overview: { total_plays: 0, top_tracks: [], top_artists: [], recently_played: [], rediscover: [] },
+    get_accounts: [],
+    get_services: [],
+    query_library_counts: { total: 0, byService: [], byAccount: [] },
+    query_library_albums: { albums: [], total: 0, hasMore: false },
+    query_library_artists: { artists: [], total: 0, hasMore: false },
+  }
+  return (command) => {
+    if (command in overrides) {
+      const value = overrides[command]
+      if (value instanceof Error) throw value
+      return value
+    }
+    return command in defaults ? defaults[command] : null
+  }
+}
+
+function buttonWithText(wrapper: ReturnType<typeof mount>, label: string) {
+  return wrapper.findAll('button').find(b => b.text().trim() === label)
+}
+
+function testText(wrapper: ReturnType<typeof mount>, testId: string) {
+  return wrapper.get(`[data-testid="${testId}"]`).text().trim()
+}
+
+function listTexts(wrapper: ReturnType<typeof mount>, selector: string) {
+  return wrapper.findAll(selector).map(el => el.text().trim())
+}
+
+/** Textos de los `span` hoja con contenido: la fila tal como se lee. */
+function rowParts(row: ReturnType<ReturnType<typeof mount>['get']>) {
+  return row.findAll('span')
+    .filter(span => span.findAll('span').length === 0 && span.text().trim() !== '')
+    .map(span => span.text().trim())
+}
+
+function listeningTrack(id: number, title: string, plays: number, lastPlayed: string | null = null) {
+  return {
+    track_id: id, title, artist_name: `Artist ${id}`, album_id: id * 10,
+    album_title: `Album ${id}`, cover_art_url: null, play_count: plays, last_played: lastPlayed,
+  }
+}
+
+describe('DashboardView.vue — empty library', () => {
   beforeEach(() => {
     resetMocks()
     mockPush.mockReset()
-
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') return unifiedSnapshot()
-      if (command === 'get_queue_stats') {
-        return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-      }
-      if (command === 'get_service_statuses') return []
-      if (command === 'get_storage_stats') {
-        return { used_bytes: 0, available_bytes: 107374182400 }
-      }
-      if (command === 'get_top_artists') return []
-      if (command === 'get_top_genres') return []
-      if (command === 'get_audio_quality_distribution') return []
-      if (command === 'get_duplicate_stats') return 0
-      if (command === 'get_queue') return []
-      if (command === 'check_ffmpeg') return { success: true }
-      if (command === 'check_fingerprint') return { success: true }
-      return null
-    })
+    resetPlayer()
+    mockInvoke(baseHandler())
   })
 
-  it('renders honest empty states with CTAs when library and queue are brand new', async () => {
+  it('shows zeros and an honest empty state with a way forward in each panel', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    // Library growth honest empty state
-    expect(wrapper.text()).toContain('No library growth data')
-    expect(wrapper.text()).toContain('Track trends and history will appear here once tracks are imported.')
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('0')
+    expect(testText(wrapper, 'kpi-reviews-value')).toBe('0')
+    expect(testText(wrapper, 'kpi-queue-value')).toBe('0')
+    expect(testText(wrapper, 'kpi-providers-value')).toBe('0 / 0')
+    expect(testText(wrapper, 'kpi-providers-foot')).toBe('Never synced')
+    // Sin nada que revisar no se ofrecen las acciones de revisión.
+    expect(wrapper.find('[data-testid="review-conflicts"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="auto-resolve"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="continue-item"]')).toHaveLength(0)
 
-    // Recent activity honest empty state
-    expect(wrapper.text()).toContain('No recent activity')
-    expect(wrapper.text()).toContain('Activity from downloads and queue tasks will appear here.')
-
-    // Validate CTAs are present and clickable
-    const libraryCta = wrapper.findAll('button').find(b => b.text().includes('Go to Library'))
+    const libraryCta = buttonWithText(wrapper, 'Go to Library')
     expect(libraryCta).toBeDefined()
     await libraryCta!.trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/library')
+    expect(mockPush).toHaveBeenLastCalledWith('/library')
 
-    const queueCta = wrapper.findAll('button').find(b => b.text().includes('Go to Queue'))
-    expect(queueCta).toBeDefined()
-    await queueCta!.trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/queue')
+    const accountsCta = buttonWithText(wrapper, 'Go to Accounts')
+    expect(accountsCta).toBeDefined()
+    await accountsCta!.trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
-  it('derives growth stats from real library stats when historical snapshots are empty', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') {
-        return unifiedSnapshot({ stats: { total_tracks: 100, total_downloads: 60 } })
-      }
-      return null
-    })
-
+  it('routes the primary action to Accounts, where each account is synced', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('No library growth data')
-    expect(wrapper.text()).toContain('Current')
-    expect(wrapper.text()).toContain('Total tracks')
-    expect(wrapper.text()).toContain('Downloaded')
+    await wrapper.get('[data-testid="sync-accounts"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/accounts')
+  })
+})
+
+describe('DashboardView.vue — KPIs from real aggregates', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+    resetPlayer()
   })
 
-  it('populates recent activity from real queue downloads', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') {
-        return [
-          {
-            id: 101,
-            track_id: 1,
-            title: 'Stairway to Heaven',
-            artist: 'Led Zeppelin',
-            status: 'complete',
-            priority: 1,
-            progress_percent: 100,
-            created_at: new Date(Date.now() - 3600000).toISOString(),
-            completed_at: new Date(Date.now() - 1800000).toISOString(),
-          },
-          {
-            id: 102,
-            track_id: 2,
-            title: 'Bohemian Rhapsody',
-            artist: 'Queen',
-            status: 'downloading',
-            priority: 1,
-            progress_percent: 50,
-            created_at: new Date(Date.now() - 60000).toISOString(),
-            started_at: new Date(Date.now() - 30000).toISOString(),
-          },
-          {
-            id: 103,
-            track_id: 3,
-            title: 'Hotel California',
-            artist: 'Eagles',
-            status: 'failed',
-            priority: 1,
-            progress_percent: 10,
-            created_at: new Date(Date.now() - 120000).toISOString(),
-            error_message: 'Stream unavailable',
-          },
-        ]
-      }
-      return null
+  function populated(extra: Record<string, unknown> = {}) {
+    return baseHandler({
+      get_dashboard_snapshot: unifiedSnapshot({
+        stats: { total_tracks: 100, total_downloads: 60, total_albums: 12 },
+        // El delta sale del snapshot más antiguo con pistas, no del orden del array.
+        snapshots: [
+          { id: 2, snapshot_date: '2026-12-10', total_tracks: 95 },
+          { id: 1, snapshot_date: '2026-11-20', total_tracks: 80 },
+          { id: 0, snapshot_date: '2026-11-19', total_tracks: 0 },
+        ],
+        metadata: { total_tracks: 100, with_musicbrainz_id: 45 },
+      }),
+      get_queue_stats: { total: 10, queued: 3, downloading: 2, completed: 4, failed: 1, paused: 0 },
+      get_duplicate_stats: 2,
+      list_track_identity_reviews: [{ id: 1, service_id: 1, service_name: 'qobuz', service_track_id: 'q1', reason: 'ambiguous' }],
+      list_metadata_reviews: [{ id: 1, track_id: 5 }, { id: 2, track_id: 6 }, { id: 3, track_id: 7 }],
+      get_service_statuses: [
+        { name: 'qobuz', connected: true, credentials_invalid: false, last_synced: null },
+        { name: 'spotify', connected: true, credentials_invalid: true, last_synced: null },
+      ],
+      ...extra,
     })
+  }
 
+  it('fills each card from the snapshot, the queue, the reviews and the providers', async () => {
+    mockInvoke(populated())
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('No recent activity')
-    expect(wrapper.text()).toContain('Downloaded: Stairway to Heaven • Led Zeppelin')
-    expect(wrapper.text()).toContain('Downloading: Bohemian Rhapsody • Queen')
-    expect(wrapper.text()).toContain('Failed: Hotel California • Eagles')
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(testText(wrapper, 'kpi-tracks-delta')).toBe('+20')
+    expect(testText(wrapper, 'kpi-tracks-foot')).toBe('60 downloaded · 60%')
+    expect(testText(wrapper, 'kpi-identified-value')).toBe('45')
+    expect(testText(wrapper, 'kpi-identified-percent')).toBe('45%')
+    expect(testText(wrapper, 'kpi-reviews-value')).toBe('6')
+    expect(testText(wrapper, 'kpi-reviews-breakdown')).toBe('2 dupes · 1 identity · 3 tags')
+    expect(testText(wrapper, 'kpi-queue-value')).toBe('5')
+    expect(testText(wrapper, 'kpi-queue-failed')).toBe('1 failed')
+    // Una cuenta con credenciales caducadas no cuenta como conectada.
+    expect(testText(wrapper, 'kpi-providers-value')).toBe('1 / 2')
+    expect(wrapper.find('[data-testid="review-conflicts"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="auto-resolve"]').exists()).toBe(true)
+  })
+
+  it('sends each card to the screen that resolves it', async () => {
+    mockInvoke(populated())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="kpi-reviews"]').trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/reviews')
+    await wrapper.get('[data-testid="kpi-queue"]').trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
+  })
+
+  it('sends reviews to duplicates when only duplicates are pending', async () => {
+    mockInvoke(populated({ list_track_identity_reviews: [], list_metadata_reviews: [] }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(testText(wrapper, 'kpi-reviews-value')).toBe('2')
+    await wrapper.get('[data-testid="review-conflicts"]').trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/library/duplicates')
+  })
+
+  it('keeps the page when a review list fails, counting it as zero', async () => {
+    mockInvoke(populated({ list_metadata_reviews: new Error('db locked') }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(testText(wrapper, 'kpi-reviews-value')).toBe('3')
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+  })
+
+  it('shows no delta without history', async () => {
+    mockInvoke(populated({
+      get_dashboard_snapshot: unifiedSnapshot({ stats: { total_tracks: 100, total_downloads: 60 } }),
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(wrapper.find('[data-testid="kpi-tracks-delta"]').exists()).toBe(false)
+  })
+})
+
+describe('DashboardView.vue — listening', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+    resetPlayer()
+  })
+
+  it('lists local plays in the order the backend ranks them and plays on click', async () => {
+    mockInvoke(baseHandler({
+      get_listening_overview: {
+        total_plays: 20,
+        top_tracks: [listeningTrack(2, 'Second', 9), listeningTrack(1, 'First', 4)],
+        top_artists: [{ artist_id: 7, name: 'Ana', image_url: null, play_count: 13, track_count: 2 }],
+        recently_played: [],
+        rediscover: [],
+      },
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="listening-tab-tracks"]').trigger('click')
+    const rows = wrapper.findAll('[data-testid="top-track"]')
+    expect(rows.map(r => r.find('p').text())).toEqual(['Second', 'First'])
+    expect(rows[0].findAll('p')[1].text()).toBe('Artist 2 · 9 plays')
+
+    await rows[0].trigger('click')
+    expect(playerMock.play).toHaveBeenCalledWith({
+      id: 2, title: 'Second', artist: 'Artist 2', album: 'Album 2', coverUrl: null,
+    })
+
+    await wrapper.get('[data-testid="listening-tab-artists"]').trigger('click')
+    const artist = wrapper.get('[data-testid="top-artist"]')
+    expect(artist.findAll('p').map(p => p.text())).toEqual(['Ana', '13 plays · 2 tracks'])
+    await artist.trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/artist/7')
+  })
+
+  it('moves between tabs with the arrow keys', async () => {
+    mockInvoke(baseHandler())
+    const wrapper = mount(DashboardView, { attachTo: document.body })
+    await flushPromises()
+
+    const tablist = wrapper.get('[role="tablist"]')
+    await tablist.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.get('[data-testid="listening-tab-tracks"]').attributes('aria-selected')).toBe('true')
+    await tablist.trigger('keydown', { key: 'ArrowLeft' })
+    await tablist.trigger('keydown', { key: 'ArrowLeft' })
+    expect(wrapper.get('[data-testid="listening-tab-artists"]').attributes('aria-selected')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('shows a retry in the panel when the listening read fails, without failing the page', async () => {
+    let calls = 0
+    const handler = baseHandler()
+    mockInvoke((command, args) => {
+      if (command === 'get_listening_overview') {
+        calls += 1
+        throw new Error('no such table')
+      }
+      return handler(command, args)
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('.stat-card')).toHaveLength(6)
+    await wrapper.get('[data-testid="listening-tab-tracks"]').trigger('click')
+    const alert = wrapper.get('[data-testid="top-tracks"] [role="alert"]')
+    expect(alert.find('p').text()).toBe('Could not load listening stats: no such table')
+
+    const before = calls
+    await alert.get('button').trigger('click')
+    await flushPromises()
+    expect(calls).toBe(before + 1)
+  })
+
+  it('puts the playing track first, then history newest first, resolving restored entries', async () => {
+    mockInvoke(baseHandler({
+      get_track_metadata: { track_id: 3, title: 'Restored', artist_name: 'Cleo', album_name: null, cover_art_url: null },
+    }))
+    playerMock.state!.current.value = { id: 1, title: 'Now', artist: 'Ana' }
+    playerMock.state!.durationSec.value = 200
+    playerMock.state!.positionSec.value = 50
+    playerMock.state!.history.value = [
+      { entryId: 'a', trackId: 2, track: { id: 2, title: 'Older', artist: 'Beto' } },
+      { entryId: 'b', trackId: 3 },
+      { entryId: 'c', trackId: 1, track: { id: 1, title: 'Now', artist: 'Ana' } },
+      { entryId: 'd', trackId: 0 },
+    ]
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const items = wrapper.findAll('[data-testid="continue-item"]')
+    expect(items.map(i => i.find('p').text())).toEqual(['Now', 'Restored', 'Older'])
+    expect(items[0].findAll('p')[1].text()).toBe('Ana · 2:30 left')
+
+    await items[0].trigger('click')
+    expect(playerMock.toggle).toHaveBeenCalledOnce()
+    await items[2].trigger('click')
+    expect(playerMock.play).toHaveBeenCalledWith({ id: 2, title: 'Older', artist: 'Beto' })
+  })
+})
+
+describe('DashboardView.vue — discovery', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+    resetPlayer()
+  })
+
+  it('shows the newest albums and a random set that links to its pages', async () => {
+    const queries: Array<{ command: string, sort: string, offset: number, limit: number | null }> = []
+    const handler = baseHandler()
+    mockInvoke((command, args) => {
+      const query = (args as { query?: { sort: string, offset: number, limit: number | null } })?.query
+      if (command === 'query_library_albums' && query) {
+        queries.push({ command, ...query })
+        if (query.sort === 'dateAdded') {
+          return { albums: [{ albumId: 9, title: 'Newest', artistName: 'Ana' }], total: 1 }
+        }
+        return { albums: [{ albumId: 4, title: 'Random', artistName: null }], total: 1 }
+      }
+      if (command === 'query_library_artists' && query) {
+        return { artists: [{ artistId: 5, name: 'Beto', albumCount: 2 }], total: 1 }
+      }
+      return handler(command, args)
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const recentQuery = queries.find(q => q.sort === 'dateAdded')
+    expect(recentQuery).toMatchObject({ offset: 0, limit: 3 })
+    const recent = wrapper.get('[data-testid="recent-album"]')
+    await recent.trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/album/9')
+
+    expect(wrapper.get('[data-testid="random-album"]').findAll('p').map(p => p.text())).toEqual(['Random', 'Unknown artist'])
+    await wrapper.get('[data-testid="random-artist"]').trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/artist/5')
+    // Con todo ya a la vista no hay nada que barajar.
+    expect(wrapper.get('[aria-label="Shuffle albums"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('reads a random page inside the catalog when there is more to shuffle', async () => {
+    const offsets: number[] = []
+    const handler = baseHandler()
+    mockInvoke((command, args) => {
+      const query = (args as { query?: { sort: string, offset: number } })?.query
+      if (command === 'query_library_albums' && query && query.sort === 'title') {
+        offsets.push(query.offset)
+        return { albums: [1, 2, 3, 4].map(n => ({ albumId: n + query.offset, title: `A${n}` })), total: 50 }
+      }
+      return handler(command, args)
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const shuffle = wrapper.get('[aria-label="Shuffle albums"]')
+    expect(shuffle.attributes('disabled')).toBeUndefined()
+    await shuffle.trigger('click')
+    await flushPromises()
+    // Primera lectura para el total, luego páginas al azar dentro de [0, 46].
+    expect(offsets[0]).toBe(0)
+    expect(offsets.length).toBe(3)
+    for (const offset of offsets) {
+      expect(offset).toBeGreaterThanOrEqual(0)
+      expect(offset).toBeLessThanOrEqual(46)
+    }
   })
 })
 
@@ -245,182 +531,92 @@ describe('DashboardView.vue — export report (#568)', () => {
 })
 
 /**
- * WF-DASH-01 — tarjeta "Sources" del dashboard.
- *
- * Contrato verificado contra el backend:
- *  - `get_service_statuses` (src-tauri/src/commands/service.rs:1219-1251) devuelve
- *    `library_count` = `COUNT(*) FROM library_entries le WHERE le.account_id = a.id`
- *    de LA cuenta activa de ese servicio. `library_entries` tiene
- *    UNIQUE(account_id, track_id) (migrations/0002_normalize_schema.sql:144), así
- *    que la misma pista en dos cuentas cuenta 1 en cada una.
- *  - `total_tracks` del dashboard viene de la VIEW `library_stats`
- *    (migrations/0085_alignment_audit.sql:212-218) = `COUNT(*) FROM tracks`,
- *    pistas únicas.
- *  Por tanto una pista presente en dos servicios suma cobertura en ambas barras:
- *  miden cobertura de biblioteca, NO reparto exclusivo, y no suman 100 %.
+ * Panel de proveedores: una fila por servicio, sus cuentas debajo. Los
+ * recuentos salen de `query_library_counts` (pertenencias por cuenta y por
+ * servicio), así que una pista en dos cuentas cuenta en ambas, igual que en
+ * la cabecera de Biblioteca.
  */
-describe('DashboardView.vue — Sources coverage card (WF-DASH-01)', () => {
+describe('DashboardView.vue — providers', () => {
   beforeEach(() => {
     resetMocks()
     mockPush.mockReset()
-
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') return unifiedSnapshot()
-      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
-      if (command === 'get_top_artists') return []
-      if (command === 'get_top_genres') return []
-      if (command === 'get_audio_quality_distribution') return []
-      if (command === 'get_duplicate_stats') return 0
-      if (command === 'get_queue') return []
-      return null
-    })
+    resetPlayer()
   })
 
-  function serviceStatus(entries: { name: string, library_count: number, connected?: boolean }[]) {
-    return entries.map(e => ({
-      name: e.name,
-      connected: e.connected ?? true,
-      account_email: `${e.name}@example.test`,
-      library_count: e.library_count,
-      favorites_count: 0,
-      playlists_count: 0,
-      last_synced: null,
-      credentials_invalid: false,
-    }))
-  }
-
-  function renderSources(withTracks = 0) {
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') return unifiedSnapshot({ stats: { total_tracks: withTracks } })
-      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-      if (command === 'get_service_statuses') {
-        return serviceStatus([
-          { name: 'qobuz', library_count: 30 },
-          { name: 'spotify', library_count: 30 },
-          { name: 'deezer', library_count: 40 },
-        ])
-      }
-      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
-      if (command === 'get_top_artists') return []
-      if (command === 'get_top_genres') return []
-      if (command === 'get_audio_quality_distribution') return []
-      if (command === 'get_duplicate_stats') return 0
-      if (command === 'get_queue') return []
-      return null
+  function providersHandler(extra: Record<string, unknown> = {}) {
+    return baseHandler({
+      get_accounts: [
+        { id: 1, service_id: 1, service_name: 'qobuz', display_name: 'Main', email: null, is_active: true, last_synced: null },
+        { id: 2, service_id: 1, service_name: 'QOBUZ ', display_name: 'Old', email: null, is_active: false, last_synced: null },
+        { id: 3, service_id: 2, service_name: 'spotify', display_name: 'Me', email: null, is_active: true, last_synced: null, credentials_invalid: true },
+        { id: 4, service_id: 2, service_name: 'spotify', display_name: 'Gone', email: null, is_active: false, last_synced: null, state: 'archived' },
+      ],
+      get_services: [
+        { id: 1, name: 'qobuz', supports_download: true, max_quality: null },
+        { id: 2, name: 'spotify', supports_download: false, max_quality: null },
+        { id: 3, name: 'tidal', supports_download: true, max_quality: null },
+        { id: 4, name: 'musicbrainz', supports_download: false, max_quality: null },
+      ],
+      query_library_counts: {
+        total: 140,
+        byService: [{ serviceId: 1, serviceName: 'qobuz', count: 120 }, { serviceId: 2, serviceName: 'spotify', count: 40 }],
+        byAccount: [{ accountId: 1, displayName: 'Main', serviceName: 'qobuz', count: 120 }, { accountId: 3, displayName: 'Me', serviceName: 'spotify', count: 40 }],
+      },
+      ...extra,
     })
   }
 
-  function sourceRows(wrapper: ReturnType<typeof mount>) {
-    return wrapper.find('.service-distribution').findAll('.space-y-2 > div')
-  }
-
-  it.each([
-    {
-      name: 'solape entre servicios: cada servicio cuenta la pista, sin normalizar a un reparto',
-      // 60 pistas únicas reales, pero 30 + 30 + 40 = 100 entradas contadas.
-      tracks: 60,
-      // Ninguna barra se recorta para que el total quepa en 100 %.
-      expected: ['50%', '50%', '67%'], // 30/60, 30/60 solapada con Qobuz, 40/60
-    },
-    {
-      name: 'biblioteca vacía: no divide por cero y pinta barras al 0%',
-      tracks: 0,
-      expected: ['0%', '0%', '0%'],
-    },
-  ])('service distribution percentages: $name', async ({ tracks, expected }) => {
-    renderSources(tracks)
+  it('groups accounts by service, lists streaming services without accounts and leaves metadata sources out', async () => {
+    mockInvoke(providersHandler())
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    const rows = sourceRows(wrapper)
-    expect(rows.length).toBe(3)
-    rows.forEach((row, index) => {
-      expect(row.text()).toContain(expected[index])
-    })
+    expect(listTexts(wrapper, '[data-testid="provider-name"]')).toEqual(['Qobuz', 'Spotify', 'Tidal'])
+    expect(listTexts(wrapper, '[data-testid="provider-count"]')).toEqual(['120', '40', '0'])
+    const groups = wrapper.findAll('[data-testid="provider-group"]')
+    expect(groups.map(g => g.get('[role="img"]').attributes('aria-label'))).toEqual(['Connected', 'Needs attention', 'Not connected'])
+
+    // El primero con cuentas abre solo; la archivada no aparece.
+    const qobuzAccounts = groups[0].findAll('[data-testid="provider-account"]')
+    expect(qobuzAccounts.map(rowParts)).toEqual([['Main', '120'], ['Old', '· Disabled', '0']])
+    expect(groups[1].findAll('[data-testid="provider-account"]')).toHaveLength(1)
   })
 
-  it('assigns the color by normalized service name, not by array position', async () => {
-    renderSources(100)
+  it('expands a service on click and offers to connect one with no accounts', async () => {
+    mockInvoke(providersHandler())
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    const rows = sourceRows(wrapper)
-    const barOf = (row: typeof rows[number]) => row.find('.h-full').classes()
+    const tidal = wrapper.findAll('[data-testid="provider-group"]')[2]
+    const toggle = tidal.get('button[aria-expanded]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const spotifyAccount = wrapper.findAll('[data-testid="provider-group"]')[1].get('[data-testid="provider-account"]')
+    expect(rowParts(spotifyAccount)).toEqual(['Me', '· Needs sign-in', '40'])
 
-    // Orden del backend: Qobuz, Spotify, Deezer.
-    expect(rows[0].text()).toContain('Qobuz')
-    expect(barOf(rows[0])).toContain('bg-blue-600')
-    expect(rows[1].text()).toContain('Spotify')
-    expect(barOf(rows[1])).toContain('bg-green-500')
-    expect(rows[2].text()).toContain('Deezer')
-    expect(barOf(rows[2])).toContain('bg-purple-500')
-
-    // Mismo fixture con el orden invertido: cada servicio conserva su color.
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') return unifiedSnapshot({ stats: { total_tracks: 100 } })
-      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-      if (command === 'get_service_statuses') {
-        return serviceStatus([
-          { name: ' DEEZER ', library_count: 40 },
-          { name: 'spotify', library_count: 30 },
-          { name: 'QOBUZ', library_count: 30 },
-        ])
-      }
-      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
-      if (command === 'get_top_artists') return []
-      if (command === 'get_top_genres') return []
-      if (command === 'get_audio_quality_distribution') return []
-      if (command === 'get_duplicate_stats') return 0
-      if (command === 'get_queue') return []
-      return null
-    })
-
-    const reordered = mount(DashboardView)
-    await flushPromises()
-
-    const reorderedRows = sourceRows(reordered)
-    expect(reorderedRows[0].text()).toContain('Deezer')
-    expect(barOf(reorderedRows[0])).toContain('bg-purple-500')
-    expect(reorderedRows[1].text()).toContain('Spotify')
-    expect(barOf(reorderedRows[1])).toContain('bg-green-500')
-    expect(reorderedRows[2].text()).toContain('Qobuz')
-    expect(barOf(reorderedRows[2])).toContain('bg-blue-600')
+    const connect = buttonWithText(tidal as unknown as ReturnType<typeof mount>, 'Connect')
+    expect(connect).toBeDefined()
+    await connect!.trigger('click')
+    expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
-  it('reports one row per service when a service has several accounts (active account only)', async () => {
-    // El backend ya acota a LA cuenta activa (service.rs:1232-1250, LEFT JOIN con
-    // is_active = 1 ORDER BY id DESC LIMIT 1), así que dos cuentas del mismo
-    // servicio llegan como UNA fila y no deben multiplicarse en la tarjeta.
-    mockInvoke((command) => {
-      if (command === 'get_dashboard_snapshot') return unifiedSnapshot({ stats: { total_tracks: 200 } })
-      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-      if (command === 'get_service_statuses') {
-        // Qobuz: cuenta activa con 200 entradas (todas las pistas), cuenta
-        // antigua con 0 — solo debe contarse la activa y sin duplicar filas.
-        return serviceStatus([
-          { name: 'qobuz', library_count: 200 },
-          { name: 'spotify', library_count: 50 },
-        ])
-      }
-      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
-      if (command === 'get_top_artists') return []
-      if (command === 'get_top_genres') return []
-      if (command === 'get_audio_quality_distribution') return []
-      if (command === 'get_duplicate_stats') return 0
-      if (command === 'get_queue') return []
-      return null
-    })
-
+  it('shows dashes, not zeros, when the per-account counts cannot be read', async () => {
+    mockInvoke(providersHandler({ query_library_counts: new Error('busy') }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    const rows = sourceRows(wrapper)
-    // Una fila por servicio, no una por cuenta.
-    expect(rows.length).toBe(2)
-    expect(rows[0].text()).toContain('Qobuz')
-    expect(rows[0].text()).toContain('100%') // 200/200: cobertura total
-    expect(rows[1].text()).toContain('Spotify')
-    expect(rows[1].text()).toContain('25%')  // 50/200
+    expect(listTexts(wrapper, '[data-testid="provider-count"]')).toEqual(['—', '—', '—'])
+  })
+
+  it('shows a retry when the accounts cannot be read', async () => {
+    mockInvoke(providersHandler({ get_accounts: new Error('locked') }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const alert = wrapper.get('[data-testid="providers-panel"] [role="alert"]')
+    expect(alert.find('p').text()).toBe('Could not load providers: locked')
+    expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
   })
 })
+
