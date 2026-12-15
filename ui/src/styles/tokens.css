@@ -27,10 +27,13 @@
   --density-nav-pad-y: 8px;
   --density-nav-pad-x: 12px;
 
-  /* Type sizes that change with density (the rest are fixed, see @theme). */
-  --type-headline: clamp(22px, 1.65vw, 28px);
-  --type-title-lg: clamp(16px, 1.1vw, 19px);
-  --type-title-md: clamp(13px, 0.9vw, 15px);
+  /* Type sizes that change with density (the rest are fixed, see @theme).
+     Preferred values put a 1440px window exactly on the design sizes
+     (24, 18, 14 and 14px). */
+  --type-headline: clamp(22px, 1.667vw, 28px);
+  --type-title-lg: clamp(16px, 1.25vw, 19px);
+  --type-title-md: clamp(13px, 0.972vw, 15px);
+  --type-label-sm: clamp(10px, 0.65vw, 11px);
 
   /* Content and shell geometry (density never changes these). */
   --content-max: 1440px;
@@ -39,6 +42,7 @@
   --shell-status-h: 48px;
   --sidebar-w: 256px;
   --sidebar-rail-w: 72px;
+  --popover-w: 296px;
 
   /* Minimum interactive target: 32px, 44px on touch. */
   --target-min: 32px;
@@ -53,13 +57,21 @@
   --icon-weight-default: 300;
   --icon-weight-active: 400;
 
-  /* Motion. */
+  /* Motion: every transition uses one of these. Standard easing for all but
+     accent shifts, which use `ease`. */
   --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --motion-press: 80ms;
-  --motion-fast: 150ms;
-  --motion-density: 200ms;
-  --motion-standard: 220ms;
-  --motion-accent: 600ms;
+  --motion-ease-accent: ease;
+  --motion-press: 80ms;      /* tactile press */
+  --motion-fast: 150ms;      /* hover, view veil, tooltips, image fade-in */
+  --motion-drawer: 180ms;    /* lyrics drawer */
+  --motion-density: 200ms;   /* density change */
+  --motion-standard: 220ms;  /* sidebar, popovers, chrome fade */
+  --motion-stage: 240ms;     /* focus stage */
+  --motion-fade: 300ms;      /* progress bar opacity */
+  --motion-panel: 320ms;     /* focus lyrics panel */
+  --motion-progress: 500ms;  /* progress widths */
+  --motion-accent: 600ms;    /* accent color shifts */
+  --press-scale: 0.98;
 
   /* Focus: dual ring, inner ring in the theme's canvas, outer accent at 72%. */
   --focus-ring: 0 0 0 2px var(--bg-base), 0 0 0 4px color-mix(in srgb, var(--accent) 72%, transparent);
@@ -84,6 +96,37 @@
   --type-headline: clamp(19px, 1.3vw, 21px);
   --type-title-lg: clamp(14px, 0.95vw, 15px);
   --type-title-md: clamp(12px, 0.8vw, 13px);
+  --type-label-sm: 10px;
+}
+
+/* Reduce motion: System follows prefers-reduced-motion unless the app sets
+   data-reduce-motion="off" on the root; "on" forces it. Movement becomes
+   instant; fades and accent changes cap at a 150ms crossfade; no press scale. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) {
+    --motion-press: 0ms;
+    --motion-drawer: 0ms;
+    --motion-density: 0ms;
+    --motion-standard: 150ms;
+    --motion-stage: 150ms;
+    --motion-fade: 150ms;
+    --motion-panel: 150ms;
+    --motion-progress: 0ms;
+    --motion-accent: 150ms;
+    --press-scale: 1;
+  }
+}
+:root[data-reduce-motion="on"] {
+  --motion-press: 0ms;
+  --motion-drawer: 0ms;
+  --motion-density: 0ms;
+  --motion-standard: 150ms;
+  --motion-stage: 150ms;
+  --motion-fade: 150ms;
+  --motion-panel: 150ms;
+  --motion-progress: 0ms;
+  --motion-accent: 150ms;
+  --press-scale: 1;
 }
 
 /* Tailwind bridge: radius scale and type roles become utilities
@@ -102,7 +145,7 @@
 
   /* Fixed type roles. body-sm stays at 12px: it carries clickable labels,
      which never go under 12px. label-* is for metadata only. */
-  --text-body-md: clamp(13px, 0.85vw, 14px);
+  --text-body-md: clamp(13px, 0.972vw, 14px);
   --text-body-md--line-height: 20px;
   --text-body-sm: 12px;
   --text-body-sm--line-height: 16px;
@@ -110,10 +153,6 @@
   --text-label-md--line-height: 16px;
   --text-label-md--letter-spacing: 0.04em;
   --text-label-md--font-weight: 500;
-  --text-label-sm: 10px;
-  --text-label-sm--line-height: 14px;
-  --text-label-sm--letter-spacing: 0.05em;
-  --text-label-sm--font-weight: 500;
 }
 
 /* Density-aware type roles: inline so the utility reads the variable where it
@@ -129,6 +168,11 @@
   --text-title-md: var(--type-title-md);
   --text-title-md--line-height: 1.4;
   --text-title-md--font-weight: 600;
+  /* label-sm: metadata only; holds at 10px in Compact. */
+  --text-label-sm: var(--type-label-sm);
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.05em;
+  --text-label-sm--font-weight: 500;
 }
 
 @utility fluid-margin {

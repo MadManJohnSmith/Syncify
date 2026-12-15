@@ -85,6 +85,45 @@ describe('design tokens: scales', () => {
     expect(rootTokens.get('--icon-weight-default')).toBe('300')
   })
 
+  it('fluid type lands on the design sizes in a 1440px window (24 · 18 · 14 · 14)', () => {
+    const at1440 = (value: string): number => {
+      const m = value.match(/^clamp\(\s*([\d.]+)px\s*,\s*([\d.]+)vw\s*,\s*([\d.]+)px\s*\)$/)
+      if (!m) throw new Error(`not a vw clamp: ${value}`)
+      return Math.min(Math.max((Number(m[2]) * 1440) / 100, Number(m[1])), Number(m[3]))
+    }
+    const sizes = [
+      rootTokens.get('--type-headline')!,
+      rootTokens.get('--type-title-lg')!,
+      rootTokens.get('--type-title-md')!,
+      themeTokens.get('--text-body-md')!,
+    ].map((v) => Math.round(at1440(v)))
+    expect(sizes).toEqual([24, 18, 14, 14])
+  })
+
+  it('label-sm holds at 10px in Compact', () => {
+    expect(compactTokens.get('--type-label-sm')).toBe('10px')
+  })
+
+  it('motion has the full token list', () => {
+    const motion = ['press', 'fast', 'drawer', 'density', 'standard', 'stage', 'fade', 'panel', 'progress', 'accent'].map(
+      (k) => rootTokens.get(`--motion-${k}`),
+    )
+    expect(motion).toEqual(['80ms', '150ms', '180ms', '200ms', '220ms', '240ms', '300ms', '320ms', '500ms', '600ms'])
+  })
+
+  it('reduce motion makes movement instant and caps fades at 150ms', () => {
+    const reduced = decls(block(TOKENS, /:root\[data-reduce-motion="on"\]/))
+    for (const [name, value] of reduced) {
+      if (name.startsWith('--motion-')) expect(['0ms', '150ms'], name).toContain(value)
+    }
+    expect(reduced.get('--press-scale')).toBe('1')
+    expect(TOKENS).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root:not\(\[data-reduce-motion="off"\]\)/)
+  })
+
+  it('status bar popovers are 296px wide', () => {
+    expect(rootTokens.get('--popover-w')).toBe('296px')
+  })
+
   it('main.css loads the tokens', () => {
     expect(MAIN).toMatch(/@import\s+['"]\.\/tokens\.css['"]/)
   })
