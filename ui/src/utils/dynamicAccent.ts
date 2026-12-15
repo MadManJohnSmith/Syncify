@@ -41,7 +41,7 @@ const solid = (bg: string, s1: string, s2: string): ThemePalette["surfaces"] => 
 
 /** Mirror of the tokens in styles/main.css; `dynamicAccent.spec.ts` checks they match. */
 export const THEME_PALETTES: Record<string, ThemePalette> = {
-  tinta: { surfaces: solid("#0a0a0b", "#141417", "#1c1c21"), onAccent: "#0a0a0b", progIsAccent: true },
+  tinta: { surfaces: solid("#111113", "#1d1d21", "#26262b"), onAccent: "#111318", progIsAccent: true },
   camaleon: {
     surfaces: (h) => [`oklch(0.16 0.022 ${h})`, `oklch(0.205 0.032 ${h})`, `oklch(0.265 0.05 ${h})`],
     onAccent: "#0a0a0b",

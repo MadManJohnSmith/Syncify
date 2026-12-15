@@ -78,4 +78,19 @@ export default [
       'syncify/no-sleep-in-tests': 'warn',
     },
   },
+  {
+    // Escala del sistema de diseno Syncify Default (tokens en
+    // src/styles/tokens.css): colores por token, espaciado 4/8/12/16/20/24/32,
+    // radios 4/8/12, texto clicable >= 12px, objetivos >= 32px y sin texto
+    // atenuado con opacidad. Rige en las pantallas ya rediseñadas en Tinta; cada
+    // pantalla que se rediseña se suma a esta lista.
+    files: [
+      'src/components/shell/**/*.vue',
+      'src/components/StatusBar.vue',
+      'src/components/LibraryTabs.vue',
+      'src/views/DashboardView.vue',
+    ],
+    plugins: { syncify: syncifyLocal },
+    rules: { 'syncify/design-scale': 'error' },
+  },
 ]

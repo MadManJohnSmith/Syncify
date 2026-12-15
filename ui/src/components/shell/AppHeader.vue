@@ -23,7 +23,7 @@
         <span class="material-symbols-outlined">menu</span>
       </button>
 
-      <router-link to="/dashboard" class="flex items-center gap-2.5 shrink-0" aria-label="Syncify, go to Dashboard">
+      <router-link to="/dashboard" class="flex items-center gap-2 shrink-0" aria-label="Syncify, go to Dashboard">
         <span class="w-7 h-7 rounded-lg bg-accent text-on-accent flex items-center justify-center">
           <span class="material-symbols-outlined text-[20px]">graphic_eq</span>
         </span>
@@ -36,7 +36,7 @@
         <button
           type="button"
           data-testid="header-nav-back"
-          class="w-7 h-7 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
+          class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoBack"
           aria-label="Back"
           title="Back"
@@ -47,7 +47,7 @@
         <button
           type="button"
           data-testid="header-nav-forward"
-          class="w-7 h-7 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
+          class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoForward"
           aria-label="Forward"
           title="Forward"
@@ -81,21 +81,21 @@
       </nav>
     </div>
 
-    <div class="flex items-center gap-2.5 shrink-0">
+    <div class="flex items-center gap-2 shrink-0">
       <!-- Búsqueda global: abre el buscador (biblioteca y proveedores), igual
            que Ctrl/⌘+F. Tiene forma de campo para que se lea como búsqueda. -->
       <button
         type="button"
         data-tour="search"
         data-testid="header-search"
-        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-2.5 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
+        class="flex items-center gap-2 h-9 md:w-64 lg:w-80 xl:w-96 px-3 md:pl-3 md:pr-2 rounded-lg bg-surface border border-line hover:border-line-strong text-ink-2 hover:text-ink transition-colors"
         aria-label="Search"
         aria-keyshortcuts="Control+F Meta+F"
         @click="emit('open-search')"
       >
         <span class="material-symbols-outlined text-[20px]">search</span>
         <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-2 truncate">Search tracks, artists, albums…</span>
-        <kbd class="hidden md:inline px-1.5 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">⌘F</kbd>
+        <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">⌘F</kbd>
       </button>
 
       <div class="relative">
@@ -127,7 +127,7 @@
                 <button
                   type="button"
                   :class="[
-                    'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                    'px-3 py-1 rounded-lg text-xs font-medium transition-colors',
                     historyFilter === 'all' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-elevated',
                   ]"
                   :aria-pressed="historyFilter === 'all'"
@@ -138,7 +138,7 @@
                 <button
                   type="button"
                   :class="[
-                    'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                    'px-3 py-1 rounded-lg text-xs font-medium transition-colors',
                     historyFilter === 'unread' ? 'bg-accent-soft text-ink' : 'text-ink-2 hover:bg-elevated',
                   ]"
                   :aria-pressed="historyFilter === 'unread'"
@@ -159,7 +159,7 @@
                 v-for="notification in filteredNotifications"
                 :key="notification.id"
                 :class="[
-                  'px-4 py-2.5 border-b border-line hover:bg-elevated transition-colors cursor-pointer',
+                  'px-4 py-3 border-b border-line hover:bg-elevated transition-colors cursor-pointer',
                   !notification.read && 'bg-accent-soft',
                 ]"
                 @click="notification.actionLabel ? runHistoryAction(notification.id) : markAsRead(notification.id)"
@@ -185,12 +185,12 @@
                     <p v-if="notification.description" class="text-[11px] text-ink-2 mt-0.5 line-clamp-2">{{ notification.description }}</p>
                     <p class="text-[10px] text-ink-2 mt-0.5">{{ notification.timestamp }}</p>
                   </div>
-                  <div v-if="!notification.read" class="w-1.5 h-1.5 bg-accent rounded-full shrink-0 mt-1.5"></div>
+                  <div v-if="!notification.read" class="w-1.5 h-1.5 bg-accent rounded-full shrink-0 mt-2"></div>
                 </div>
               </div>
             </div>
 
-            <div class="px-4 py-2.5 border-t border-line flex items-center justify-between text-xs">
+            <div class="px-4 py-3 border-t border-line flex items-center justify-between text-xs">
               <button type="button" class="text-ink-2 hover:text-ink" @click="clearAllHistory">
                 Clear All
               </button>

@@ -1,6 +1,7 @@
-// Reglas propias de los specs de la UI (#259). Plugin local: sin dependencias
-// nuevas y sin publicar nada. Se aplican solo a `src/__tests__/**` desde
-// eslint.config.js.
+// Reglas propias de la UI (#259). Plugin local: sin dependencias nuevas y sin
+// publicar nada. Las de specs se aplican a `src/__tests__/**`; `design-scale`
+// (design-scale.js) a las pantallas rediseñadas, desde eslint.config.js.
+import designScale from './design-scale.js'
 
 const QUARANTINE = /quarantine:\s*#\d+/i
 const SUITE_CALLEES = new Set(['it', 'test', 'describe', 'suite'])
@@ -81,5 +82,9 @@ const noSleepInTests = {
 
 export default {
   meta: { name: 'syncify-local' },
-  rules: { 'quarantine-only': quarantineOnly, 'no-sleep-in-tests': noSleepInTests },
+  rules: {
+    'quarantine-only': quarantineOnly,
+    'no-sleep-in-tests': noSleepInTests,
+    'design-scale': designScale,
+  },
 }

@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+import { Linter } from 'eslint'
+import vueParser from 'vue-eslint-parser'
+// @ts-expect-error plugin local en JS plano, sin declaraciones de tipos
+import syncifyLocal from '../../../eslint-local/index.js'
+
+// Contrato de syncify/design-scale: si deja de detectar, las pantallas
+// rediseñadas pueden salirse de la escala de Tinta sin que el lint lo note.
+function lint(template: string): string[] {
+  const linter = new Linter({ configType: 'flat' })
+  const messages = linter.verify(`<template>${template}</template>`, [
+    {
+      files: ['**/*.vue'],
+      languageOptions: { parser: vueParser },
+      plugins: { syncify: syncifyLocal },
+      rules: { 'syncify/design-scale': 'error' },
+    },
+  ], 'Case.vue')
+  return messages.map((m) => m.message)
+}
+
+describe('syncify/design-scale', () => {
+  it('acepta clases dentro de la escala', () => {
+    expect(lint('<button class="h-8 px-3 gap-2 rounded-md text-xs text-ink-2 bg-surface">Ir</button>')).toEqual([])
+    expect(lint('<div class="p-4 rounded-lg"><span class="text-label-sm text-ink-3">12:04</span></div>')).toEqual([])
+  })
+
+  it('rechaza colores sueltos', () => {
+    expect(lint('<div class="bg-[#123456]"></div>')).toHaveLength(1)
+    expect(lint('<div class="text-[rgb(1,2,3)]"></div>')).toHaveLength(1)
+  })
+
+  it('rechaza espaciado fuera de los pasos de 4px', () => {
+    expect(lint('<div class="gap-2.5"></div>')).toHaveLength(1)
+    expect(lint('<div class="px-[10px]"></div>')).toHaveLength(1)
+  })
+
+  it('rechaza radios fuera de 4, 8 y 12px', () => {
+    expect(lint('<div class="rounded-[11px]"></div>')).toHaveLength(1)
+    expect(lint('<div class="rounded-full rounded-[8px]"></div>')).toEqual([])
+  })
+
+  it('rechaza texto clicable de menos de 12px', () => {
+    expect(lint('<button class="text-[11px]">Más</button>')).toHaveLength(1)
+    expect(lint('<a class="text-label-md">Ver</a>')).toHaveLength(1)
+  })
+
+  it('rechaza áreas clicables de menos de 32px', () => {
+    expect(lint('<button class="w-6 h-6">x</button>')).toHaveLength(1)
+    expect(lint('<button class="h-7 target-min">x</button>')).toEqual([])
+    expect(lint('<div @click="go" class="size-5"></div>')).toHaveLength(1)
+  })
+
+  it('rechaza texto atenuado con opacidad', () => {
+    expect(lint('<p class="text-ink/60">hola</p>')).toHaveLength(1)
+    expect(lint('<p class="opacity-50">hola</p>')).toHaveLength(1)
+    expect(lint('<button class="opacity-100 disabled:opacity-40">ok</button>')).toEqual([])
+  })
+
+  it('lee :class con cadenas y objetos', () => {
+    expect(lint(`<button :class="['h-6', { 'text-[10px]': on }]">x</button>`)).toHaveLength(2)
+  })
+})

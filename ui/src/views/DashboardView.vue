@@ -3,7 +3,7 @@
     <div class="mx-auto w-full max-w-[1440px] px-(--tp-margin) py-(--tp-gutter) flex flex-col gap-(--tp-gutter)">
       <!-- Page header -->
       <header class="flex flex-wrap items-center justify-between gap-3 pb-(--tp-card) border-b border-line">
-        <div class="flex items-center gap-3.5 min-w-0">
+        <div class="flex items-center gap-4 min-w-0">
           <div class="w-11 h-11 shrink-0 rounded-[12px] bg-surface border border-line flex items-center justify-center text-accent" aria-hidden="true">
             <span class="material-symbols-outlined text-[20px]">dashboard</span>
           </div>
@@ -91,7 +91,7 @@
               <span class="tp-label">Tracks</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">library_music</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-tracks-value">{{ stats.totalTracks.toLocaleString() }}</p>
               <span
                 v-if="trackDelta !== null && trackDelta !== 0"
@@ -110,7 +110,7 @@
               <span class="tp-label">Identified</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">verified</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-identified-value">{{ identifiedCount.toLocaleString() }}</p>
               <span class="text-xs font-medium tabular-nums text-accent truncate" data-testid="kpi-identified-percent">{{ identifiedPercent }}%</span>
             </div>
@@ -132,7 +132,7 @@
                 aria-hidden="true"
               >{{ pendingReviews.total > 0 ? 'warning' : 'task_alt' }}</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-reviews-value">{{ pendingReviews.total.toLocaleString() }}</p>
               <span v-if="pendingReviews.total > 0" class="text-xs font-medium text-warn truncate">Action</span>
             </div>
@@ -145,7 +145,7 @@
               <span class="tp-label">Storage</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">hard_drive</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value">{{ stats.storageUsed }}</p>
               <span v-if="diskUsedPercent !== null" class="text-xs tabular-nums text-ink-2 truncate">{{ diskUsedPercent }}%</span>
             </div>
@@ -175,7 +175,7 @@
                 aria-hidden="true"
               >sync</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-providers-value">{{ providerHealth.connected }} / {{ providerHealth.total }}</p>
               <span v-if="providerHealth.invalid > 0" class="text-xs font-medium text-warn truncate">{{ providerHealth.invalid }} need sign-in</span>
             </div>
@@ -193,7 +193,7 @@
               <span class="tp-label">Download queue</span>
               <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">cloud_download</span>
             </div>
-            <div class="flex items-baseline justify-between gap-1.5 min-w-0">
+            <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-queue-value">{{ queueActive.toLocaleString() }}</p>
               <span v-if="(queueStats?.failed ?? 0) > 0" class="text-xs font-medium text-error truncate" data-testid="kpi-queue-failed">{{ queueStats?.failed }} failed</span>
             </div>
@@ -230,7 +230,7 @@
                     :aria-selected="activeTab === tab.id"
                     :aria-controls="`listening-panel-${tab.id}`"
                     :tabindex="activeTab === tab.id ? 0 : -1"
-                    class="px-2.5 h-8 rounded-[8px] text-xs whitespace-nowrap transition-colors border"
+                    class="px-3 h-8 rounded-[8px] text-xs whitespace-nowrap transition-colors border"
                     :class="activeTab === tab.id
                       ? 'bg-accent-soft border-accent text-ink font-semibold'
                       : 'border-transparent text-ink-2 hover:text-ink hover:bg-elevated'"
@@ -272,7 +272,7 @@
                       <span v-else class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">music_note</span>
                     </div>
                     <div class="min-w-0 flex-1 text-left">
-                      <div class="flex items-center justify-between gap-1.5">
+                      <div class="flex items-center justify-between gap-2">
                         <p class="text-sm font-medium text-ink truncate">{{ item.track.title }}</p>
                         <span class="material-symbols-outlined text-[16px] text-accent" aria-hidden="true">{{ item.isCurrent && isPlaying ? 'pause' : 'play_arrow' }}</span>
                       </div>
@@ -460,7 +460,7 @@
                         class="flex items-center justify-between gap-2 text-xs"
                         data-testid="provider-account"
                       >
-                        <span class="flex items-center gap-1.5 min-w-0">
+                        <span class="flex items-center gap-2 min-w-0">
                           <span
                             class="w-1.5 h-1.5 rounded-full shrink-0"
                             :class="account.status === 'ok' ? 'bg-ok' : account.status === 'warn' ? 'bg-warn' : 'bg-ink-3'"
@@ -509,7 +509,7 @@
                   <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                     <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
-                  <p class="mt-1.5 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
                   <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
                 </button>
               </div>
@@ -533,7 +533,7 @@
                   <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                     <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
-                  <p class="mt-1.5 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
                   <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
                 </button>
               </div>
@@ -557,7 +557,7 @@
                   <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                     <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
-                  <p class="mt-1.5 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
                   <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
                 </button>
               </div>
@@ -593,7 +593,7 @@
                     <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                     <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
                   </div>
-                  <p class="mt-1.5 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
+                  <p class="mt-2 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
                   <p class="text-xs text-ink-2 truncate text-center">{{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}</p>
                 </button>
               </div>
@@ -626,7 +626,7 @@
                   <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
                     <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
-                  <p class="mt-1.5 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
                   <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
                 </button>
               </div>

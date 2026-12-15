@@ -10,13 +10,13 @@
     data-testid="sidebar-player-dock"
   >
     <div
-      class="rounded-[11px] bg-surface"
+      class="rounded-lg bg-surface"
       :class="track && !collapsed ? 'p-2' : 'p-1'"
     >
       <NowPlayingNavButton :track="track" :collapsed="collapsed" @open="emit('open')" />
       <div
         v-if="track && !collapsed"
-        class="flex items-center justify-between gap-2 px-1 pt-1.5"
+        class="flex items-center justify-between gap-2 px-1 pt-2"
         data-testid="sidebar-player-controls"
       >
         <span class="text-[10px] font-medium text-ink-2 tabular-nums" data-testid="sidebar-player-time">
@@ -25,7 +25,7 @@
         <div class="flex items-center gap-0.5">
           <button
             type="button"
-            class="w-6 h-6 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
+            class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
             title="Previous track"
             aria-label="Previous track"
             data-testid="sidebar-player-prev"
@@ -35,7 +35,7 @@
           </button>
           <button
             type="button"
-            class="w-7 h-7 rounded-full flex items-center justify-center bg-accent-soft text-ink hover:bg-elevated transition-colors"
+            class="w-8 h-8 rounded-full flex items-center justify-center bg-accent-soft text-ink hover:bg-elevated transition-colors"
             :title="statusView.label"
             :aria-label="statusView.label"
             :data-status="playbackStatus"
@@ -55,7 +55,7 @@
           </button>
           <button
             type="button"
-            class="w-6 h-6 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
+            class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
             title="Next track"
             aria-label="Next track"
             data-testid="sidebar-player-next"

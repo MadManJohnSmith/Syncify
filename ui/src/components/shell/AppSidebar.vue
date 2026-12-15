@@ -19,7 +19,7 @@
     ]"
   >
     <div
-      class="flex items-center shrink-0 pt-3 pb-1 px-3.5"
+      class="flex items-center shrink-0 pt-3 pb-1 px-3"
       :class="collapsed ? 'justify-center' : 'justify-between'"
     >
       <span
@@ -34,7 +34,7 @@
         :aria-expanded="!collapsed"
         :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
         :title="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
-        class="w-7 h-7 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
+        class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle')"
       >
         <span class="material-symbols-outlined text-[20px]">{{ collapsed ? 'left_panel_open' : 'left_panel_close' }}</span>
@@ -44,7 +44,7 @@
     <!-- El pie reserva la altura medida de la barra de estado (UI-CORR-1):
          sin ella, el dock del reproductor quedaba debajo de la barra fija. -->
     <div
-      class="flex-1 min-h-0 flex flex-col px-3.5"
+      class="flex-1 min-h-0 flex flex-col px-3"
       style="padding-bottom: calc(var(--status-bar-h, 48px) + 12px)"
     >
       <nav
@@ -59,7 +59,7 @@
         >
           <p
             v-if="group.label && !collapsed"
-            class="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-2"
+            class="px-3 pb-2 text-[10px] font-semibold uppercase tracking-wider text-ink-2"
           >{{ group.label }}</p>
           <div class="space-y-0.5 min-w-0" :class="collapsed ? 'flex flex-col items-center' : ''">
             <router-link

@@ -50,7 +50,7 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       :data-testid="`library-tab-${tab.id}`"
       :aria-current="isCurrent(tab) ? 'page' : undefined"
       :class="[
-        'h-8 px-3 rounded-[8px] text-sm flex items-center gap-1.5 whitespace-nowrap transition-colors border',
+        'h-8 px-3 rounded-[8px] text-sm flex items-center gap-2 whitespace-nowrap transition-colors border',
         isCurrent(tab)
           ? 'bg-surface border-accent/40 text-ink font-semibold'
           : 'border-transparent text-ink-2 hover:text-ink font-medium'
