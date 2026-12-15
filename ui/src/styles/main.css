@@ -5,6 +5,10 @@
    offline and on networks that block Google Fonts. */
 @import './fonts.css';
 
+/* Design-system scales: type, spacing and density, radius, icons, targets,
+   motion, focus. Theme colors stay below. */
+@import './tokens.css';
+
 /* ==========================================================================
    Syncify — runtime theme system
    A layer of semantic tokens + 4 base skins and 6 service palettes. Changing data-theme on <html>
@@ -27,6 +31,11 @@
   --bg-shell: oklch(0.145 calc(0.02 * var(--tint-k)) var(--tint-h));
   --surface-1: oklch(0.205 calc(0.032 * var(--tint-k)) var(--tint-h));
   --surface-2: oklch(0.265 calc(0.05 * var(--tint-k)) var(--tint-h));
+  /* Extra steps of the design system; on <html> (= :root) these are also the
+     fallback for every theme that doesn't set its own. */
+  --surface-lowest: var(--bg-shell);
+  --surface-highest: var(--surface-2);
+  --border-hover: var(--border-strong);
   --border: oklch(0.33 calc(0.045 * var(--tint-k)) var(--tint-h) / 55%);
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
   --text-1: oklch(0.95 0.012 var(--tint-h));
@@ -50,33 +59,38 @@
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.5);
 }
 
-/* ---------- Tinta: monochrome, color comes from the art ---------- */
+/* ---------- Tinta (Syncify Default): graphite ink, cool slate accent ----------
+   Values come from the design system (tinta-DESIGN.md). Mirror in
+   utils/dynamicAccent.ts. */
 [data-theme="tinta"] {
   color-scheme: dark;
-  --bg-base: #0a0a0b;
-  --bg-shell: #0a0a0b;
-  --surface-1: #141417;
-  --surface-2: #1c1c21;
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-1: #f4f4f5;
-  --text-2: #8e8e96;
-  --text-3: #56565f;
-  --accent: #f4f4f5;
-  --accent-hover: #ffffff;
-  --accent-soft: rgba(255, 255, 255, 0.1);
-  --on-accent: #0a0a0b;
-  --ok: #34d399;
-  --warn: #e8b23c;
-  --error: #f87171;
+  --bg-base: #111113;
+  --bg-shell: #17171a;
+  --surface-lowest: #0c0c0e;
+  --surface-1: #1d1d21;
+  --surface-2: #26262b;
+  --surface-highest: #303036;
+  --border: #2c2c33;
+  --border-hover: #6e6e78;
+  --border-strong: #7d7d87;
+  --text-1: #f2f2f5;
+  --text-2: #9b9ba4;
+  --text-3: #6e6e78;
+  --accent: #9cb0cc;
+  --accent-hover: #b3c3da;
+  --accent-soft: rgba(156, 176, 204, 0.14);
+  --on-accent: #111318;
+  --ok: #10b981;
+  --warn: #f0c674;
+  --error: #ffb4ab;
   --info: #38bdf8;
-  --heart: #f43f5e;
+  --heart: #f2f2f5;
   --aura: linear-gradient(90deg, #f43f5e, #8b5cf6 55%, #0ea5e9);
-  --glow: 0 -20px 50px rgba(244, 63, 142, 0.07);
-  --prog: #f4f4f5;
+  --glow: 0 -20px 50px rgba(156, 176, 204, 0.07);
+  --prog: #9cb0cc;
   --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.4);
-  --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55);
+  --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
 }
 
 /* ---------- Consola: amber over neutral charcoal ---------- */
@@ -188,6 +202,9 @@
   --color-shell: var(--bg-shell);
   --color-surface: var(--surface-1);
   --color-elevated: var(--surface-2);
+  --color-lowest: var(--surface-lowest);
+  --color-highest: var(--surface-highest);
+  --color-line-hover: var(--border-hover);
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
   --color-ink: var(--text-1);
@@ -224,11 +241,6 @@
 @theme {
   --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "ui-monospace", "SFMono-Regular", "Menlo", "Monaco", "Consolas", "Liberation Mono", "Courier New", "monospace";
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.25rem;
-  --radius-2xl: 1.25rem;
   --shadow-glow: 0 0 20px color-mix(in srgb, var(--accent) 22%, transparent);
   --animate-shimmer: shimmer 2s infinite linear;
 

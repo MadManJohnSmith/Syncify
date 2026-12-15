@@ -1,0 +1,138 @@
+// Keeps the code's design tokens (styles/tokens.css and the Tinta block of
+// styles/main.css) on the scales of the design system (Syncify Default · Tinta).
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { themeVars } from '../helpers/themeTokens'
+import { THEME_PALETTES } from '@/utils/dynamicAccent'
+
+const SRC = resolve(__dirname, '../..')
+const TOKENS = readFileSync(join(SRC, 'styles/tokens.css'), 'utf8')
+const MAIN = readFileSync(join(SRC, 'styles/main.css'), 'utf8')
+
+const SPACING_STEPS = [4, 8, 12, 16, 20, 24, 32]
+const RADIUS_STEPS = [4, 8, 12]
+
+function block(css: string, selector: RegExp): string {
+  const m = css.match(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`))
+  if (!m) throw new Error(`no block for ${selector}`)
+  return m[1]
+}
+
+function decls(body: string): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim())
+  return out
+}
+
+const rootTokens = decls(block(TOKENS, /:root/))
+const compactTokens = decls(block(TOKENS, /\.density-compact,\s*\[data-density="compact"\]/))
+const themeTokens = decls(block(TOKENS, /@theme/))
+
+/** px values a clamp()/length uses at its ends (the vw middle is free). */
+function ends(value: string): number[] {
+  const clamp = value.match(/^clamp\(\s*([\d.]+)px\s*,[^,]+,\s*([\d.]+)px\s*\)$/)
+  if (clamp) return [Number(clamp[1]), Number(clamp[2])]
+  const px = value.match(/^([\d.]+)px$/)
+  if (px) return [Number(px[1])]
+  throw new Error(`unexpected value ${value}`)
+}
+
+describe('design tokens: scales', () => {
+  it('spacing tokens are the 4px steps', () => {
+    for (const [name, value] of rootTokens) {
+      if (name.startsWith('--space-')) expect(SPACING_STEPS, name).toContain(ends(value)[0])
+    }
+  })
+
+  it('density clamps start and end on spacing steps, in both densities', () => {
+    const spacing = ['--density-margin', '--density-gutter', '--density-panel-pad', '--density-card-pad', '--density-nav-pad-y', '--density-nav-pad-x']
+    for (const tokens of [rootTokens, compactTokens]) {
+      for (const name of spacing) {
+        const value = tokens.get(name)
+        expect(value, name).toBeDefined()
+        for (const end of ends(value!)) expect(SPACING_STEPS, `${name}: ${value}`).toContain(end)
+      }
+    }
+  })
+
+  it('rows never get shorter than the minimum target', () => {
+    const min = ends(rootTokens.get('--target-min')!)[0]
+    for (const tokens of [rootTokens, compactTokens]) {
+      expect(Math.min(...ends(tokens.get('--density-row-height')!))).toBeGreaterThanOrEqual(min)
+    }
+    expect(min).toBe(32)
+    expect(ends(rootTokens.get('--target-touch')!)[0]).toBe(44)
+  })
+
+  it('every radius token lands on 4, 8 or 12px', () => {
+    const radii = [...themeTokens].filter(([name]) => name.startsWith('--radius'))
+    expect(radii.length).toBeGreaterThan(5)
+    for (const [name, value] of radii) expect(RADIUS_STEPS, name).toContain(ends(value)[0])
+  })
+
+  it('main.css no longer overrides the radius scale', () => {
+    expect(MAIN).not.toMatch(/--radius[\w-]*\s*:/)
+  })
+
+  it('body-sm, which carries clickable labels, is a fixed 12px', () => {
+    expect(themeTokens.get('--text-body-sm')).toBe('12px')
+  })
+
+  it('icon sizes follow the guide (14 · 16 · 18 · 20 · 28)', () => {
+    const sizes = ['xs', 'sm', 'md', 'lg', 'xl'].map((k) => ends(rootTokens.get(`--icon-size-${k}`)!)[0])
+    expect(sizes).toEqual([14, 16, 18, 20, 28])
+    expect(rootTokens.get('--icon-weight-default')).toBe('300')
+  })
+
+  it('main.css loads the tokens', () => {
+    expect(MAIN).toMatch(/@import\s+['"]\.\/tokens\.css['"]/)
+  })
+})
+
+describe('design tokens: Tinta colors match the design system', () => {
+  const tinta = themeVars('tinta')
+  const expected: Record<string, string> = {
+    '--bg-base': '#111113',
+    '--bg-shell': '#17171a',
+    '--surface-lowest': '#0c0c0e',
+    '--surface-1': '#1d1d21',
+    '--surface-2': '#26262b',
+    '--surface-highest': '#303036',
+    '--border': '#2c2c33',
+    '--border-hover': '#6e6e78',
+    '--text-1': '#f2f2f5',
+    '--text-2': '#9b9ba4',
+    '--text-3': '#6e6e78',
+    '--accent': '#9cb0cc',
+    '--ok': '#10b981',
+    '--error': '#ffb4ab',
+  }
+  for (const [token, value] of Object.entries(expected)) {
+    it(`${token} = ${value}`, () => expect(tinta.get(token)?.toLowerCase()).toBe(value))
+  }
+
+  it('the dynamic-accent mirror uses the same surfaces and ink', () => {
+    expect(THEME_PALETTES.tinta.surfaces(0)).toEqual([tinta.get('--bg-base'), tinta.get('--surface-1'), tinta.get('--surface-2')])
+    expect(THEME_PALETTES.tinta.onAccent).toBe(tinta.get('--on-accent'))
+  })
+})
+
+// The redesigned screens take every color from the tokens. The list grows with
+// each redesigned screen (same list as the design-scale rule in eslint.config.js).
+const REDESIGNED = ['components/shell', 'components/StatusBar.vue', 'components/LibraryTabs.vue', 'views/DashboardView.vue']
+
+function vueFiles(path: string): string[] {
+  const full = join(SRC, path)
+  if (statSync(full).isFile()) return [full]
+  return readdirSync(full).flatMap((f) => vueFiles(join(path, f))).filter((f) => f.endsWith('.vue'))
+}
+
+describe('redesigned screens', () => {
+  it('have no hex or rgb colors in their templates', () => {
+    for (const file of REDESIGNED.flatMap(vueFiles)) {
+      const template = (readFileSync(file, 'utf8').match(/<template>([\s\S]*)<\/template>/)?.[1] ?? '').replace(/<!--[\s\S]*?-->/g, '')
+      expect(template.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g), file).toBeNull()
+    }
+  })
+})

@@ -17,14 +17,14 @@
     ref="statusBarEl"
     :class="[
       'status-bar fixed bottom-0 left-0 right-0 h-auto min-h-12 bg-shell border-t border-line',
-      'flex items-center gap-x-2 gap-y-1 flex-wrap px-3 md:px-6 py-1.5 text-xs',
+      'flex items-center gap-x-2 gap-y-1 flex-wrap px-3 md:px-6 py-2 text-xs',
       overlayActive ? 'z-0' : (showSyncPopover || showNetworkPopover || showStoragePopover) ? 'z-[160]' : 'z-[50]'
     ]"
   >
     <!-- Left Section: Background Processes (BP-02/BP-04).
          It does not announce active downloads: those are checked in DownloadsView. -->
     <button
-      class="status-section sync-status inline-flex items-center gap-2 h-7 px-2.5 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
+      class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors shrink-0"
       :aria-expanded="showSyncPopover"
       @click="toggleSyncPopover"
       :title="syncTooltip"
@@ -36,7 +36,7 @@
           <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
           <template v-else>{{ syncService }}...</template>
         </span>
-        <span v-if="backgroundHasDeterminateProgress" class="text-info/80">{{ syncProgress }}%</span>
+        <span v-if="backgroundHasDeterminateProgress" class="text-info">{{ syncProgress }}%</span>
       </template>
 
       <template v-else-if="syncState === 'idle'">
@@ -95,14 +95,14 @@
             </div>
           </div>
           <div v-if="syncETA" class="text-xs text-ink-3">ETA: ~{{ syncETA }}</div>
-          <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-1.5 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+          <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
             Manage Sync in Downloads
           </button>
         </div>
 
         <div v-else-if="syncState === 'error'" class="text-sm">
           <p class="text-error mb-2">{{ syncErrorMessage }}</p>
-          <button @click="retrySync" class="w-full py-1.5 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+          <button @click="retrySync" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
             Retry Sync
           </button>
         </div>
@@ -112,7 +112,7 @@
             <span class="material-symbols-outlined">pause_circle</span>
             Background process paused
           </p>
-          <button @click="goToDownloads" class="w-full py-1.5 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+          <button @click="goToDownloads" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
             Manage in Downloads
           </button>
         </div>
@@ -122,7 +122,7 @@
         <div v-else class="text-sm text-ink-2">
           <p>No background processes running.</p>
           <p class="text-xs text-ink-3 mt-1">Last synced: {{ lastSyncTime }}</p>
-          <button @click="syncAll" class="w-full mt-3 py-1.5 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+          <button @click="syncAll" class="w-full mt-3 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
 Open Accounts to Sync
           </button>
         </div>
@@ -151,7 +151,7 @@ Open Accounts to Sync
            inherits that level instead of creating a new one. -->
       <div class="relative">
         <div
-          class="status-section network-status inline-flex items-center gap-2 h-7 px-2.5 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
+          class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line hover:bg-surface cursor-pointer transition-colors"
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
@@ -182,7 +182,7 @@ Open Accounts to Sync
 
               <div class="border-t border-line pt-3 mt-3">
                 <p class="text-ink-2 mb-2">Services</p>
-                <div class="space-y-1.5">
+                <div class="space-y-2">
                   <div v-for="service in services" :key="service.name" class="flex items-center justify-between">
                     <span class="text-ink-2">{{ service.name }}</span>
                     <span v-if="service.online" class="text-ok flex items-center gap-1">
@@ -205,7 +205,7 @@ Open Accounts to Sync
     <!-- PL-08: Status bar center — Current track and mini player -->
     <div
       v-if="current"
-      class="status-center-player flex-1 flex items-center justify-center gap-2.5 min-w-0 mx-2 text-xs"
+      class="status-center-player flex-1 flex items-center justify-center gap-2 min-w-0 mx-2 text-xs"
       data-testid="status-bar-player"
     >
       <!-- Desde lg el reproductor vive en el dock de la barra lateral; aquí
@@ -216,7 +216,7 @@ Open Accounts to Sync
         v-if="qualityBadge"
         type="button"
         @click="openFullscreen"
-        class="hidden lg:inline-flex items-center gap-2 h-7 px-3.5 rounded-full bg-surface border border-line text-[11px] font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
+        class="hidden lg:inline-flex items-center gap-2 h-8 px-3 rounded-full bg-surface border border-line text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink tabular-nums whitespace-nowrap transition-colors shrink-0"
         :title="`Playback quality · ${qualityBadge.service} · ${qualityBadge.label}`"
         data-testid="status-bar-quality"
       >
@@ -228,7 +228,7 @@ Open Accounts to Sync
       <button
         @click="openFullscreen"
         data-testid="status-bar-track-cover"
-        class="group relative w-6 h-6 rounded overflow-hidden shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-accent lg:hidden"
+        class="group relative w-8 h-8 rounded overflow-hidden shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-accent lg:hidden"
         title="Expand player (Fullscreen)"
         aria-label="Expand player (Fullscreen)"
       >
@@ -251,7 +251,7 @@ Open Accounts to Sync
       <!-- Title and artist (clickable to expand) -->
       <button
         @click="openFullscreen"
-        class="flex items-center gap-1.5 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors focus:outline-none lg:hidden"
+        class="flex items-center gap-2 min-w-0 max-w-[200px] sm:max-w-[280px] truncate text-left cursor-pointer hover:text-accent transition-colors focus:outline-none lg:hidden"
         title="Expand player (Fullscreen)"
         data-testid="status-bar-track-info"
       >
@@ -360,7 +360,7 @@ Open Accounts to Sync
         :data-tour="item.tour"
         :aria-current="isUtilityActive(item) ? 'page' : undefined"
         :class="[
-          'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full border text-[11px] font-semibold tracking-wide whitespace-nowrap transition-colors',
+          'inline-flex items-center justify-center gap-2 h-8 px-3 rounded-full border text-xs font-semibold tracking-wide whitespace-nowrap transition-colors',
           isUtilityActive(item)
             ? 'bg-accent-soft border-line-strong text-ink'
             : 'bg-surface border-line text-ink-2 hover:border-line-strong hover:text-ink',
@@ -376,7 +376,7 @@ Open Accounts to Sync
     <!-- Storage keeps the bottom-right corner and its popover anchored to
          right-3. -->
     <div
-      class="status-section storage-info hidden sm:inline-flex items-center gap-2.5 h-7 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
+      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
       @click="toggleStoragePopover"
       title="Storage usage"
     >
@@ -419,7 +419,7 @@ Open Accounts to Sync
             ></div>
           </div>
           
-          <div class="border-t border-line pt-3 space-y-1.5">
+          <div class="border-t border-line pt-3 space-y-2">
             <p class="text-ink-2 mb-2">Breakdown</p>
             <div v-for="format in storageBreakdown" :key="format.name" class="flex items-center justify-between">
               <span class="text-ink-2">{{ format.name }}</span>
@@ -429,7 +429,7 @@ Open Accounts to Sync
           
           <div class="pt-2">
             <p class="text-ink-3 text-xs truncate mb-2">{{ storagePath }}</p>
-            <button @click="changeLocation" class="w-full py-1.5 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            <button @click="changeLocation" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
               Change Location
             </button>
           </div>
@@ -451,7 +451,7 @@ Open Accounts to Sync
         :href="tab.to"
         :aria-current="isTabActive(tab) ? 'page' : undefined"
         :class="[
-          'flex flex-col items-center gap-0.5 py-1 rounded-lg text-[10px] font-medium transition-colors',
+          'flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-medium transition-colors',
           isTabActive(tab) ? 'text-ink bg-accent-soft' : 'text-ink-2 hover:text-ink',
         ]"
         @click.prevent="goTo(tab.to)"
@@ -461,7 +461,7 @@ Open Accounts to Sync
       </a>
       <button
         type="button"
-        class="flex flex-col items-center gap-0.5 py-1 rounded-lg text-[10px] font-medium text-ink-2 hover:text-ink transition-colors"
+        class="flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-medium text-ink-2 hover:text-ink transition-colors"
         aria-controls="app-nav-drawer"
         data-testid="mobile-tab-more"
         @click="emit('open-nav')"

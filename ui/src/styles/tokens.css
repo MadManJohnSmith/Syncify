@@ -1,0 +1,190 @@
+/* ==========================================================================
+   Syncify Default (Tinta) — design tokens
+   One source for the scales of the design system: type, spacing and density,
+   radius, icon sizes, minimum targets, motion, focus ring and shell sizes.
+   Colors per theme live in the [data-theme] blocks of main.css (Tinta's are
+   the design system's own); everything here is theme-independent.
+   The ESLint rule `syncify/design-scale` (eslint-local/design-scale.js) and
+   src/__tests__/styles/designTokens.spec.ts keep screens on these scales.
+   ========================================================================== */
+
+:root {
+  /* Spacing steps: 4, 8, 12, 16, 20, 24, 32px (no 10px or 14px). */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Density · Comfortable (default). Every clamp() starts and ends on a step. */
+  --density-margin: clamp(16px, 1.8vw, 32px);
+  --density-gutter: clamp(16px, 1.35vw, 24px);
+  --density-panel-pad: clamp(16px, 1.35vw, 24px);
+  --density-card-pad: clamp(12px, 1vw, 16px);
+  --density-row-height: clamp(44px, 3vw, 52px);
+  --density-nav-pad-y: 8px;
+  --density-nav-pad-x: 12px;
+
+  /* Type sizes that change with density (the rest are fixed, see @theme). */
+  --type-headline: clamp(22px, 1.65vw, 28px);
+  --type-title-lg: clamp(16px, 1.1vw, 19px);
+  --type-title-md: clamp(13px, 0.9vw, 15px);
+
+  /* Content and shell geometry (density never changes these). */
+  --content-max: 1440px;
+  --shell-header-h: 64px;
+  --shell-progress-h: 4px;
+  --shell-status-h: 48px;
+  --sidebar-w: 256px;
+  --sidebar-rail-w: 72px;
+
+  /* Minimum interactive target: 32px, 44px on touch. */
+  --target-min: 32px;
+  --target-touch: 44px;
+
+  /* Icons: Material Symbols Outlined, 5-step scale. */
+  --icon-size-xs: 14px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 18px;
+  --icon-size-lg: 20px;
+  --icon-size-xl: 28px;
+  --icon-weight-default: 300;
+  --icon-weight-active: 400;
+
+  /* Motion. */
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-press: 80ms;
+  --motion-fast: 150ms;
+  --motion-density: 200ms;
+  --motion-standard: 220ms;
+  --motion-accent: 600ms;
+
+  /* Focus: dual ring, inner ring in the theme's canvas, outer accent at 72%. */
+  --focus-ring: 0 0 0 2px var(--bg-base), 0 0 0 4px color-mix(in srgb, var(--accent) 72%, transparent);
+
+  /* Elevation shadows. */
+  --shadow-elev-1: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-elev-2: 0 8px 20px rgba(0, 0, 0, 0.36);
+  --shadow-elev-3: 0 12px 28px rgba(0, 0, 0, 0.48);
+  --shadow-tooltip: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Density · Compact: set on <body> (or any root) as a class or attribute. */
+.density-compact,
+[data-density="compact"] {
+  --density-margin: clamp(12px, 1vw, 16px);
+  --density-gutter: clamp(8px, 0.8vw, 12px);
+  --density-panel-pad: clamp(12px, 0.9vw, 16px);
+  --density-card-pad: clamp(8px, 0.75vw, 12px);
+  --density-row-height: 36px;
+  --density-nav-pad-y: 4px;
+  --density-nav-pad-x: 12px;
+  --type-headline: clamp(19px, 1.3vw, 21px);
+  --type-title-lg: clamp(14px, 0.95vw, 15px);
+  --type-title-md: clamp(12px, 0.8vw, 13px);
+}
+
+/* Tailwind bridge: radius scale and type roles become utilities
+   (rounded-sm/md/lg, text-headline, text-title-lg, text-body-sm...). */
+@theme {
+  /* Radius: 4 · 8 · 12 · full. Every other name lands on the scale. */
+  --radius-xs: 4px;
+  --radius-sm: 4px;
+  --radius: 8px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 12px;
+  --radius-2xl: 12px;
+  --radius-3xl: 12px;
+  --radius-4xl: 12px;
+
+  /* Fixed type roles. body-sm stays at 12px: it carries clickable labels,
+     which never go under 12px. label-* is for metadata only. */
+  --text-body-md: clamp(13px, 0.85vw, 14px);
+  --text-body-md--line-height: 20px;
+  --text-body-sm: 12px;
+  --text-body-sm--line-height: 16px;
+  --text-label-md: 11px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--letter-spacing: 0.04em;
+  --text-label-md--font-weight: 500;
+  --text-label-sm: 10px;
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.05em;
+  --text-label-sm--font-weight: 500;
+}
+
+/* Density-aware type roles: inline so the utility reads the variable where it
+   is used, and Compact (set on an ancestor) takes effect. */
+@theme inline {
+  --text-headline: var(--type-headline);
+  --text-headline--line-height: 1.2;
+  --text-headline--font-weight: 700;
+  --text-headline--letter-spacing: -0.015em;
+  --text-title-lg: var(--type-title-lg);
+  --text-title-lg--line-height: 1.35;
+  --text-title-lg--font-weight: 600;
+  --text-title-md: var(--type-title-md);
+  --text-title-md--line-height: 1.4;
+  --text-title-md--font-weight: 600;
+}
+
+@utility fluid-margin {
+  padding-inline: var(--density-margin);
+}
+@utility fluid-panel-pad {
+  padding: var(--density-panel-pad);
+}
+@utility fluid-card-pad {
+  padding: var(--density-card-pad);
+}
+@utility fluid-gap {
+  gap: var(--density-gutter);
+}
+@utility row-height {
+  min-height: var(--density-row-height);
+}
+@utility target-min {
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+}
+@utility focus-ring {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+@utility icon-xs {
+  font-size: var(--icon-size-xs);
+}
+@utility icon-sm {
+  font-size: var(--icon-size-sm);
+}
+@utility icon-md {
+  font-size: var(--icon-size-md);
+}
+@utility icon-lg {
+  font-size: var(--icon-size-lg);
+}
+@utility icon-xl {
+  font-size: var(--icon-size-xl);
+}
+
+@layer base {
+  /* Icons: outlined at weight 300 by default; a real on-state uses
+     .icon-active (or the existing .material-symbols-filled). Same layer as,
+     and before, .material-symbols-filled in main.css, so that one still wins. */
+  .material-symbols-outlined {
+    font-variation-settings: 'FILL' 0, 'wght' var(--icon-weight-default), 'GRAD' 0, 'opsz' 24;
+  }
+  .icon-active {
+    font-variation-settings: 'FILL' 1, 'wght' var(--icon-weight-active), 'GRAD' 0, 'opsz' 24;
+  }
+
+  /* Touch: targets grow to 44px. */
+  @media (pointer: coarse) {
+    :root {
+      --target-min: var(--target-touch);
+    }
+  }
+}
