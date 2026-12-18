@@ -1,0 +1,67 @@
+/* ==========================================================================
+   Form fields: one recipe for every modal and settings form, so a field
+   looks the same in Create Playlist, Metadata and Accounts.
+
+   .form-label   12px medium label above a field
+   .form-field   input, select or textarea, full width, 40px (textarea grows)
+   .form-hint    12px secondary line under a field
+   .form-check   checkbox or radio with its label, 32px target
+   .notice-banner  one-line notice at the top of a modal or form
+                   (.is-info, .is-warn, .is-error, .is-ok carry the tone)
+   ========================================================================== */
+@layer components {
+  .form-label {
+    display: block;
+    margin-bottom: var(--space-1);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-1);
+  }
+  .form-field {
+    display: block;
+    width: 100%;
+    min-height: 40px;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface-lowest);
+    color: var(--text-1);
+    font-size: 13px;
+    transition: border-color var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease);
+  }
+  textarea.form-field { resize: vertical; }
+  select.form-field { cursor: pointer; }
+  .form-field::placeholder { color: var(--text-3); }
+  .form-field:hover:not(:disabled) { border-color: var(--border-hover); }
+  .form-field:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+  .form-field:disabled { opacity: 0.6; cursor: not-allowed; }
+  .form-hint { margin-top: var(--space-1); font-size: 12px; line-height: 1.45; color: var(--text-2); }
+  .form-check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--target-min);
+    font-size: 12px;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .form-check input { accent-color: var(--accent); width: 16px; height: 16px; }
+
+  .notice-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2-5);
+    padding: var(--space-2-5) var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in srgb, var(--notice-tone) 30%, transparent);
+    background: color-mix(in srgb, var(--notice-tone) 12%, transparent);
+    color: var(--text-1);
+    font-size: 12px;
+    line-height: 1.5;
+    --notice-tone: var(--info);
+  }
+  .notice-banner > .material-symbols-outlined:first-child { color: var(--notice-tone); }
+  .notice-banner.is-warn { --notice-tone: var(--warn); }
+  .notice-banner.is-error { --notice-tone: var(--error); }
+  .notice-banner.is-ok { --notice-tone: var(--ok); }
+}

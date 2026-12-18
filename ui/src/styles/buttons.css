@@ -11,6 +11,8 @@
    .btn--danger-solid solid red, for the final step of a destructive action
    .btn--ghost        no fill until hover (icon buttons in rows)
    .btn--icon         square, icon only (needs aria-label)
+   .choice-card       full-width option in a modal ("pick one of these"),
+                      title + one line of explanation, accent on hover/selected
    ========================================================================== */
 @layer components {
   .btn {
@@ -55,4 +57,24 @@
 
   .btn--ghost { background: transparent; color: var(--text-2); }
   .btn--ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text-1); }
+
+  .choice-card {
+    display: block;
+    width: 100%;
+    padding: var(--space-4);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: transparent;
+    text-align: left;
+    color: var(--text-1);
+    transition: border-color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease);
+  }
+  .choice-card:hover:not(:disabled),
+  .choice-card[aria-pressed="true"],
+  .choice-card[aria-checked="true"] {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+  .choice-card:disabled { opacity: 0.5; cursor: not-allowed; }
+  .choice-card:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 }

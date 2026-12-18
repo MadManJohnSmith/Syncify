@@ -14,6 +14,10 @@ function focusables(root: HTMLElement): HTMLElement[] {
         .filter((el) => !el.hasAttribute('inert') && el.getAttribute('aria-hidden') !== 'true')
 }
 
+/** Open traps, newest last: only the newest one handles Tab, so a dialog
+ *  opened from inside a modal keeps focus without the modal pulling it back. */
+const openTraps: symbol[] = []
+
 /**
  * Keeps Tab inside `container` while `active` is true, moves focus in when it
  * opens and gives it back to whatever had it before when it closes. Every
@@ -21,9 +25,11 @@ function focusables(root: HTMLElement): HTMLElement[] {
  */
 export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boolean>) {
     let previous: HTMLElement | null = null
+    const id = Symbol('focus-trap')
 
     function onKeydown(event: KeyboardEvent) {
         if (event.key !== 'Tab' || !container.value) return
+        if (openTraps[openTraps.length - 1] !== id) return
         const items = focusables(container.value)
         if (items.length === 0) {
             event.preventDefault()
@@ -44,6 +50,7 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
 
     function start() {
         previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        openTraps.push(id)
         document.addEventListener('keydown', onKeydown, true)
         void nextTick(() => {
             const root = container.value
@@ -55,6 +62,8 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
 
     function stop() {
         document.removeEventListener('keydown', onKeydown, true)
+        const index = openTraps.indexOf(id)
+        if (index !== -1) openTraps.splice(index, 1)
         if (previous && document.contains(previous)) previous.focus()
         previous = null
     }

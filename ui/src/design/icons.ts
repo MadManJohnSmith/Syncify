@@ -147,6 +147,9 @@ export const ICONS = {
     rules: 'rule',
     followLine: 'my_location',
     fast: 'bolt',
+    save: 'save',
+    undo: 'undo',
+    cloudDownload: 'cloud_download',
   },
   system: {
     fingerprint: 'fingerprint',

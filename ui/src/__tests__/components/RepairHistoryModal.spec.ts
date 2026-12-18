@@ -76,7 +76,7 @@ describe('RepairHistoryModal', () => {
       return null;
     });
 
-    const wrapper = mount(RepairHistoryModal, {
+    const wrapper = mount(RepairHistoryModal, { global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },
@@ -88,7 +88,7 @@ describe('RepairHistoryModal', () => {
     expect(wrapper.text()).toContain('Database locked');
 
     // Click retry
-    const retryBtn = wrapper.find('button.bg-red-600');
+    const retryBtn = wrapper.find('[data-testid="repair-history-retry"]');
     expect(retryBtn.exists()).toBe(true);
     await retryBtn.trigger('click');
     await flushPromises();
@@ -105,7 +105,7 @@ describe('RepairHistoryModal', () => {
       return null;
     });
 
-    const wrapper = mount(RepairHistoryModal, {
+    const wrapper = mount(RepairHistoryModal, { global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },

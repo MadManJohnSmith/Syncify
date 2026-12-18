@@ -1,86 +1,51 @@
 <template>
-  <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-    <div class="bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-      
-      <!-- Modal Header -->
-      <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-surface-highlight/30">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-            <span class="material-symbols-outlined text-[24px]">build_circle</span>
-          </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <h2 class="text-lg font-bold text-gray-900 dark:text-white">Tidal Metadata & Path Repair Review</h2>
-              <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                Dry-Run Only
-              </span>
-            </div>
-            <p class="text-xs text-text-secondary">Inspect planned non-mutating fixes for incomplete Tidal downloads and ghost associations.</p>
-          </div>
-        </div>
-
-        <button
-          @click="closeModal"
-          class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
-          title="Close modal"
-        >
-          <span class="material-symbols-outlined text-[20px]">close</span>
-        </button>
+  <BaseModal
+    :open="modelValue"
+    title="Tidal Metadata & Path Repair Review"
+    subtitle="Inspect planned non-mutating fixes for incomplete Tidal downloads and ghost associations. Dry-run only."
+    :icon="ICONS.action.tools"
+    size="xl"
+    @close="closeModal"
+  >
+    <div class="space-y-4">
+      <div class="notice-banner is-warn">
+        <AppIcon :name="ICONS.status.verified" size="md" class="shrink-0" />
+        <span><strong>No files or database records will be changed.</strong> This review operates strictly in read-only dry-run mode.</span>
       </div>
+      <div class="space-y-6">
 
-      <!-- Prominent Dry-Run Safety Warning Banner -->
-      <div class="px-6 py-3 bg-amber-500/10 dark:bg-amber-500/15 border-b border-amber-500/20 flex items-center justify-between shrink-0">
-        <div class="flex items-center gap-2.5 text-amber-800 dark:text-amber-300 text-xs font-medium">
-          <span class="material-symbols-outlined text-[20px] text-amber-600 dark:text-amber-400 shrink-0">shield</span>
-          <span><strong>No files or database records will be changed.</strong> This review operates strictly in read-only dry-run mode.</span>
-        </div>
-        <div class="text-[11px] text-amber-700/80 dark:text-amber-400/80 font-mono">
-          Safe Inspection
-        </div>
-      </div>
-
-      <!-- Modal Body -->
-      <div class="p-6 flex-1 overflow-y-auto custom-scrollbar space-y-6">
-        
         <!-- Loading State -->
         <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
-          <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
-          <p class="text-sm font-medium text-gray-900 dark:text-white">Computing dry-run repair audit...</p>
+          <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
+          <p class="text-sm font-medium text-ink">Computing dry-run repair audit...</p>
           <p class="text-xs text-text-secondary">Scanning downloads and correlating canonical Tidal tracks</p>
         </div>
 
         <!-- Error State -->
-        <div v-else-if="errorMessage" class="p-6 rounded-xl bg-red-500/10 border border-red-500/30 text-center space-y-3">
-          <div class="w-12 h-12 rounded-full bg-red-500/20 text-red-500 flex items-center justify-center mx-auto">
-            <span class="material-symbols-outlined text-[28px]">error</span>
-          </div>
-          <h4 class="text-sm font-bold text-red-600 dark:text-red-400">Failed to compute repair dry-run</h4>
-          <p class="text-xs text-red-700 dark:text-red-300 font-mono break-all max-w-xl mx-auto">{{ errorMessage }}</p>
-          <button
-            @click="fetchDryRun"
-            class="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5"
-          >
-            <span class="material-symbols-outlined text-[16px]">refresh</span>
-            Retry Dry-Run
-          </button>
-        </div>
+        <ErrorMessage
+          v-else-if="errorMessage"
+          variant="block"
+          title="Failed to compute repair dry-run"
+          :message="errorMessage"
+          retry-label="Retry Dry-Run"
+          @retry="fetchDryRun"
+        />
 
         <!-- Empty State (No Repairs Required) -->
-        <div v-else-if="repairItems.length === 0" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
-          <div class="w-12 h-12 rounded-full bg-green-500/10 text-green-500 flex items-center justify-center">
-            <span class="material-symbols-outlined text-[28px]">check_circle</span>
-          </div>
-          <h4 class="text-base font-bold text-gray-900 dark:text-white">No Repairs Needed</h4>
-          <p class="text-xs text-text-secondary max-w-md">All Tidal downloads have complete metadata, valid tags, sidecars, and canonical storage paths.</p>
-        </div>
+        <EmptyState
+          v-else-if="repairItems.length === 0"
+          :icon="ICONS.status.success"
+          title="No Repairs Needed"
+          hint="All Tidal downloads have complete metadata, valid tags, sidecars, and canonical storage paths."
+        />
 
         <!-- Repair Items List -->
         <div v-else class="space-y-4">
-          
+
           <!-- Summary Header -->
-          <div class="flex items-center justify-between p-4 bg-gray-50 dark:bg-surface-highlight rounded-xl border border-gray-200 dark:border-border-dark">
+          <div class="flex items-center justify-between p-4 bg-elevated rounded-xl border border-line">
             <div class="flex items-center gap-3">
-              <span class="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary/10 text-primary">
+              <span class="px-2.5 py-1 text-xs font-bold rounded-lg bg-accent-soft text-accent">
                 {{ repairItems.length }} {{ repairItems.length === 1 ? 'Repair Item' : 'Repair Items' }} Found
               </span>
               <span class="text-xs text-text-secondary">
@@ -99,13 +64,13 @@
           <div
             v-for="item in repairItems"
             :key="item.download_id"
-            class="repair-item-card p-5 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs space-y-4 transition-all hover:border-primary/40"
+            class="repair-item-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-primary/40"
           >
             <!-- Card Header: IDs and Status -->
             <div class="flex items-start justify-between gap-4">
               <div class="space-y-1">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="px-2 py-0.5 text-xs font-bold rounded bg-gray-100 dark:bg-surface-highlight text-gray-800 dark:text-gray-200 font-mono">
+                  <span class="px-2 py-0.5 text-xs font-bold rounded bg-elevated text-ink font-mono">
                     Download ID: #{{ item.download_id }}
                   </span>
                   <span class="px-2 py-0.5 text-xs font-medium rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 font-mono">
@@ -117,7 +82,7 @@
                   </span>
                 </div>
                 <div class="text-xs text-text-secondary flex items-center gap-2">
-                  <span>Provenance: <strong class="text-gray-700 dark:text-gray-300 font-mono">{{ item.provenance }}</strong></span>
+                  <span>Provenance: <strong class="text-ink font-mono">{{ item.provenance }}</strong></span>
                 </div>
               </div>
 
@@ -137,16 +102,16 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 bg-gray-50 dark:bg-surface-highlight/40 rounded-xl text-xs">
               <div class="space-y-1">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-red-500 dark:text-red-400">Current (Partial / Corrupt)</span>
-                <div class="font-medium text-gray-900 dark:text-white space-y-0.5">
-                  <p><span class="text-text-secondary">Title:</span> <span class="line-through text-gray-500">{{ item.old_title }}</span></p>
-                  <p><span class="text-text-secondary">Artist:</span> <span class="line-through text-gray-500">{{ item.old_artist }}</span></p>
-                  <p><span class="text-text-secondary">Album:</span> <span class="line-through text-gray-500">{{ item.old_album }}</span></p>
+                <div class="font-medium text-ink space-y-0.5">
+                  <p><span class="text-text-secondary">Title:</span> <span class="line-through text-ink-2">{{ item.old_title }}</span></p>
+                  <p><span class="text-text-secondary">Artist:</span> <span class="line-through text-ink-2">{{ item.old_artist }}</span></p>
+                  <p><span class="text-text-secondary">Album:</span> <span class="line-through text-ink-2">{{ item.old_album }}</span></p>
                 </div>
               </div>
 
-              <div class="space-y-1 border-t md:border-t-0 md:border-l border-gray-200 dark:border-border-dark pt-2 md:pt-0 md:pl-3">
+              <div class="space-y-1 border-t md:border-t-0 md:border-l border-line pt-2 md:pt-0 md:pl-3">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-500 dark:text-emerald-400">Target (Canonical Enriched)</span>
-                <div class="font-semibold text-gray-900 dark:text-white space-y-0.5">
+                <div class="font-semibold text-ink space-y-0.5">
                   <p><span class="text-text-secondary font-normal">Title:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_title }}</span></p>
                   <p><span class="text-text-secondary font-normal">Artist:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_artist }}</span></p>
                   <p><span class="text-text-secondary font-normal">Album:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_album }}</span></p>
@@ -156,12 +121,12 @@
 
             <!-- Path Transition -->
             <div class="space-y-1.5 text-xs font-mono">
-              <div class="p-2 rounded-lg bg-red-500/5 dark:bg-red-500/10 border border-red-500/20 text-gray-600 dark:text-gray-400 break-all flex items-start gap-2">
-                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-red-500 shrink-0 mt-0.5">Old Path:</span>
+              <div class="p-2 rounded-lg bg-red-500/5 dark:bg-red-500/10 border border-red-500/20 text-ink-2 break-all flex items-start gap-2">
+                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-red-500 shrink-0 mt-1">Old Path:</span>
                 <span>{{ item.old_path }}</span>
               </div>
-              <div class="p-2 rounded-lg bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-gray-800 dark:text-gray-200 font-semibold break-all flex items-start gap-2">
-                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-emerald-500 shrink-0 mt-0.5">New Path:</span>
+              <div class="p-2 rounded-lg bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-ink font-semibold break-all flex items-start gap-2">
+                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-emerald-500 shrink-0 mt-1">New Path:</span>
                 <span>{{ item.new_path }}</span>
               </div>
             </div>
@@ -169,33 +134,33 @@
             <!-- Operations & Verification Details -->
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
               <!-- Runtime Input SHA-256 -->
-              <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-200/60 dark:border-border-dark/60 space-y-1">
+              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
                 <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Runtime Input SHA-256:</span>
-                <p class="font-mono text-gray-800 dark:text-gray-200 truncate" :title="item.old_hash || 'None'">
+                <p class="font-mono text-ink truncate" :title="item.old_hash || 'None'">
                   {{ item.old_hash ? item.old_hash.slice(0, 16) + '...' : 'Not Computed' }}
                 </p>
               </div>
 
               <!-- FLAC Operation -->
-              <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-200/60 dark:border-border-dark/60 space-y-1">
+              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
                 <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Expected Operation:</span>
-                <p class="text-gray-800 dark:text-gray-200 truncate" :title="item.flac_operation">
+                <p class="text-ink truncate" :title="item.flac_operation">
                   {{ item.flac_operation }}
                 </p>
               </div>
 
               <!-- LRC Operation -->
-              <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-200/60 dark:border-border-dark/60 space-y-1">
+              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
                 <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">LRC Operation:</span>
-                <p class="text-gray-800 dark:text-gray-200 truncate" :title="item.lrc_operation">
+                <p class="text-ink truncate" :title="item.lrc_operation">
                   {{ item.lrc_operation }}
                 </p>
               </div>
 
               <!-- Cover Operation -->
-              <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-200/60 dark:border-border-dark/60 space-y-1">
+              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
                 <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Cover Operation:</span>
-                <p class="text-gray-800 dark:text-gray-200 truncate" :title="item.cover_operation">
+                <p class="text-ink truncate" :title="item.cover_operation">
                   {{ item.cover_operation }}
                 </p>
               </div>
@@ -206,7 +171,7 @@
               <div class="flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-purple-500">delete_sweep</span>
                 <span class="text-text-secondary">Ghost Cleanup Action:</span>
-                <span class="font-medium text-gray-900 dark:text-white">{{ item.ghost_cleanup }}</span>
+                <span class="font-medium text-ink">{{ item.ghost_cleanup }}</span>
               </div>
               <span class="text-[11px] text-purple-600 dark:text-purple-400 font-mono font-medium">Atomic SQLite Cleanup</span>
             </div>
@@ -215,9 +180,9 @@
         </div>
 
       </div>
-
-      <!-- Modal Footer (Actions) -->
-      <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-surface-highlight/30">
+    </div>
+    <template #footer>
+      <div class="flex w-full flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-text-secondary">
           <span v-if="repairItems.length > 0">{{ repairItems.length }} planned non-destructive repair{{ repairItems.length > 1 ? 's' : '' }}</span>
         </div>
@@ -227,7 +192,7 @@
           <button
             @click="fetchDryRun"
             :disabled="isLoading"
-            class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-surface-highlight/80 text-gray-800 dark:text-gray-200 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+            class="btn btn--secondary btn--compact"
             title="Recalculate dry-run repair audit"
           >
             <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isLoading }">sync</span>
@@ -238,7 +203,7 @@
           <button
             @click="copyRepairPlan"
             :disabled="isLoading || repairItems.length === 0"
-            class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-surface-highlight/80 text-gray-800 dark:text-gray-200 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+            class="btn btn--secondary btn--compact"
             title="Copy JSON repair plan to clipboard"
           >
             <span class="material-symbols-outlined text-[16px]">
@@ -251,7 +216,7 @@
           <button
             @click="exportRepairPlan"
             :disabled="isLoading || repairItems.length === 0"
-            class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50 shadow-sm shadow-primary/20"
+            class="btn btn--primary btn--compact"
             title="Export JSON plan file"
           >
             <span class="material-symbols-outlined text-[16px]">download</span>
@@ -260,13 +225,18 @@
 
           <!-- Explicitly NO Apply Button Present -->
         </div>
-      </div>
 
-    </div>
-  </div>
+      </div>
+    </template>
+  </BaseModal>
 </template>
 
 <script setup lang="ts">
+import BaseModal from '@/components/ui/BaseModal.vue';
+import ErrorMessage from '@/components/ui/ErrorMessage.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { ICONS } from '@/design/icons';
 import { ref, watch } from 'vue';
 import { getTidalRepairDryRun } from '@/api/metadata';
 import type { DownloadRepairDryRunItem } from '@/api/types';

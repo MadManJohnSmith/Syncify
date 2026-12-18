@@ -1,3 +1,7 @@
+<script lang="ts">
+let openModalCount = 0
+</script>
+
 <script setup lang="ts">
 /**
  * The one modal shell (States & Modals "Modal de formulario").
@@ -7,24 +11,32 @@
  * back to whatever opened it. Sizes follow the 420–640px rule; `xl` is for
  * the side-by-side review modals.
  */
-import { computed, ref, toRef, useId } from 'vue'
+import { computed, onBeforeUnmount, ref, toRef, useId, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { ICONS } from '@/design/icons'
+import { ICONS, type IconName } from '@/design/icons'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+
+// Attributes such as data-testid land on the backdrop, the element the old
+// hand-made modals carried them on.
+defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(
   defineProps<{
     title: string
     subtitle?: string
+    /** Icon tile beside the title (accent); a tile in the `icon` slot replaces it. */
+    icon?: IconName
     size?: 'sm' | 'md' | 'lg' | 'xl'
     /** Esc and the backdrop don't close it; only an explicit button does. */
     persistent?: boolean
     hideClose?: boolean
+    /** Accessible name of the × button, when "Close modal" isn't specific enough. */
+    closeLabel?: string
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
   }>(),
-  { size: 'md', persistent: false, hideClose: false, role: 'dialog', layer: 'modal' },
+  { size: 'md', persistent: false, hideClose: false, closeLabel: 'Close modal', role: 'dialog', layer: 'modal' },
 )
 
 const open = defineModel<boolean>('open', { default: false })
@@ -32,6 +44,18 @@ const emit = defineEmits<{ close: [] }>()
 
 const card = ref<HTMLElement | null>(null)
 useFocusTrap(card, toRef(() => open.value))
+
+// Modals opened from inside another modal stack above it, whatever order the
+// components mounted in; the count resets once every modal is closed.
+const level = ref(0)
+function claimLevel() { level.value = ++openModalCount }
+function releaseLevel() {
+  if (level.value === 0) return
+  level.value = 0
+  openModalCount = Math.max(0, openModalCount - 1)
+}
+watch(open, (on) => (on ? claimLevel() : releaseLevel()), { immediate: true })
+onBeforeUnmount(releaseLevel)
 
 const titleId = useId()
 const subtitleId = useId()
@@ -57,7 +81,13 @@ function onKeydown(event: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="open" class="modal-backdrop" :class="{ 'is-dialog-layer': layer === 'dialog' }" @click.self="onBackdrop" @keydown="onKeydown">
+      <div
+        v-if="open"
+        class="modal-backdrop"
+        :class="{ 'is-dialog-layer': layer === 'dialog' }"
+        v-bind="$attrs"
+        :style="{ '--modal-level': level }"
+        @click.self="onBackdrop" @keydown="onKeydown">
         <div
           ref="card"
           class="modal-card"
@@ -69,12 +99,14 @@ function onKeydown(event: KeyboardEvent) {
           tabindex="-1"
         >
           <header class="modal-header">
-            <slot name="icon" />
+            <slot name="icon">
+              <span v-if="icon" class="modal-tile" aria-hidden="true"><AppIcon :name="icon" size="md" /></span>
+            </slot>
             <div class="modal-heading">
               <h2 :id="titleId" class="modal-title">{{ title }}</h2>
               <p v-if="subtitle" :id="subtitleId" class="modal-subtitle">{{ subtitle }}</p>
             </div>
-            <button v-if="!hideClose" type="button" class="modal-close" aria-label="Close modal" @click="close">
+            <button v-if="!hideClose" type="button" class="modal-close" data-testid="modal-close" :aria-label="closeLabel" @click="close">
               <AppIcon :name="ICONS.nav.close" size="sm" />
             </button>
           </header>
@@ -94,16 +126,14 @@ function onKeydown(event: KeyboardEvent) {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal, 60);
-}
-.modal-backdrop.is-dialog-layer {
-  z-index: var(--z-dialog, 300);
+  z-index: calc(var(--z-modal, 60) + var(--modal-level, 0));
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
   background: rgba(0, 0, 0, 0.55);
 }
+.modal-backdrop.is-dialog-layer { z-index: calc(var(--z-dialog, 300) + var(--modal-level, 0)); }
 .modal-card {
   display: flex;
   flex-direction: column;
@@ -122,6 +152,18 @@ function onKeydown(event: KeyboardEvent) {
 .modal-card.is-xl { max-width: 896px; }
 .modal-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) 0; }
 .modal-heading { flex: 1; min-width: 0; }
+.modal-tile {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
 .modal-title { font-size: 14px; font-weight: 600; line-height: 1.35; }
 .modal-subtitle { margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--text-2); }
 .modal-close {

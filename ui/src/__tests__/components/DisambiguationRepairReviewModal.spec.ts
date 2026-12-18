@@ -87,7 +87,7 @@ describe('DisambiguationRepairReviewModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(false);
 
-    const wrapper = mount(DisambiguationRepairReviewModal, {
+    const wrapper = mount(DisambiguationRepairReviewModal, { global: { stubs: { teleport: true } },
       props: { modelValue: true },
     });
     await flushPromises();
@@ -113,7 +113,7 @@ describe('DisambiguationRepairReviewModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(true);
 
-    const wrapper = mount(DisambiguationRepairReviewModal, {
+    const wrapper = mount(DisambiguationRepairReviewModal, { global: { stubs: { teleport: true } },
       props: { modelValue: true },
     });
     await flushPromises();
@@ -149,7 +149,7 @@ describe('DisambiguationRepairReviewModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(true);
 
-    const wrapper = mount(DisambiguationRepairReviewModal, {
+    const wrapper = mount(DisambiguationRepairReviewModal, { global: { stubs: { teleport: true } },
       props: { modelValue: true },
     });
     await flushPromises();
