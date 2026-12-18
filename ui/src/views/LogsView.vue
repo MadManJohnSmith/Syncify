@@ -52,34 +52,6 @@
           {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
         </button>
 
-        <!-- Search input -->
-        <div class="relative group">
-          <span class="absolute left-3 top-2 text-gray-400 material-symbols-outlined text-[18px]">search</span>
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search logs & events..."
-            class="pl-9 pr-4 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary w-48 focus:w-60 transition-all"
-          >
-        </div>
-
-        <!-- R15: history date range (read back from the rotating files on disk) -->
-        <div class="flex items-center gap-1.5" title="History date range">
-          <input
-            v-model="historyFrom"
-            type="date"
-            aria-label="History from date"
-            class="px-2 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
-          >
-          <span class="text-gray-500 text-xs select-none">→</span>
-          <input
-            v-model="historyTo"
-            type="date"
-            aria-label="History to date"
-            class="px-2 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
-          >
-        </div>
-
         <!-- R15: load history from disk (paginated) -->
         <button
           @click="loadHistoryPage(true)"
@@ -102,47 +74,6 @@
           <span class="material-symbols-outlined text-[16px]">unfold_more</span>
           Load Older
         </button>
-
-        <!-- Filter Level -->
-        <select 
-          v-model="filterLevel" 
-          aria-label="Filter by level"
-          class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
-        >
-          <option value="all">All Levels</option>
-          <option value="info">INFO</option>
-          <option value="warn">WARN</option>
-          <option value="error">ERROR</option>
-          <option value="success" title="SUCCESS entries only live in the in-memory buffer (they are never written to disk), so 'Load History' / 'Export' are not filtered by this level">SUCCESS</option>
-          <option value="debug">DEBUG</option>
-          <option value="trace">TRACE</option>
-        </select>
-
-        <!-- Filter Provider / Module -->
-        <select 
-          v-model="filterProvider" 
-          aria-label="Filter by module"
-          class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
-        >
-          <option value="all">All Modules</option>
-          <option value="spotify">Spotify</option>
-          <option value="qobuz">Qobuz</option>
-          <option value="tidal">Tidal</option>
-          <option value="deezer">Deezer</option>
-          <option value="apple">Apple Music</option>
-          <option value="soundcloud">SoundCloud</option>
-          <option value="musicbrainz">MusicBrainz</option>
-          <option value="lastfm">Last.fm</option>
-          <option value="downloads">Downloads</option>
-          <option value="lyrics">Lyrics</option>
-          <option value="enrichment">Enrichment</option>
-          <option value="worker">Worker</option>
-          <option value="database">Database</option>
-          <option value="filesystem">Filesystem</option>
-          <option value="security">Security</option>
-          <option value="library">Library</option>
-          <option value="system">System</option>
-        </select>
 
         <!-- Auto-scroll Toggle -->
         <button 
@@ -180,6 +111,56 @@
           <span class="material-symbols-outlined text-[18px]">delete</span>
         </button>
       </div>
+    </div>
+
+
+    <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+    <div class="px-6 pt-3 shrink-0">
+      <FilterBar
+        v-model="filterLevel"
+        v-model:query="searchQuery"
+        :options="levelTabs"
+        label="Log level"
+        searchable
+        search-placeholder="Search logs & events..."
+        search-label="Search logs: message, module, provider or level"
+        search-width="16rem"
+      >
+        <template #controls>
+            <!-- Filter Provider / Module -->
+            <select 
+              v-model="filterProvider" 
+              aria-label="Filter by module"
+              data-testid="log-module-filter"
+              class="filter-field"
+            >
+              <option value="all">All Modules</option>
+              <option value="spotify">Spotify</option>
+              <option value="qobuz">Qobuz</option>
+              <option value="tidal">Tidal</option>
+              <option value="deezer">Deezer</option>
+              <option value="apple">Apple Music</option>
+              <option value="soundcloud">SoundCloud</option>
+              <option value="musicbrainz">MusicBrainz</option>
+              <option value="lastfm">Last.fm</option>
+              <option value="downloads">Downloads</option>
+              <option value="lyrics">Lyrics</option>
+              <option value="enrichment">Enrichment</option>
+              <option value="worker">Worker</option>
+              <option value="database">Database</option>
+              <option value="filesystem">Filesystem</option>
+              <option value="security">Security</option>
+              <option value="library">Library</option>
+              <option value="system">System</option>
+            </select>
+          <!-- R15: history date range (read back from the rotating files on disk) -->
+          <div class="flex items-center gap-1.5" title="History date range">
+            <input v-model="historyFrom" type="date" aria-label="History from date" class="filter-field">
+            <span class="text-ink-2 text-xs select-none" aria-hidden="true">→</span>
+            <input v-model="historyTo" type="date" aria-label="History to date" class="filter-field">
+          </div>
+        </template>
+      </FilterBar>
     </div>
 
     <!-- Logs Console Output -->
@@ -276,12 +257,46 @@ import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, typ
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs, type LogEntry } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 
 const toast = useToast()
 const isLoadingLogs = ref(true)
 const searchQuery = ref('')
 const filterLevel = ref<string>('all')
 const filterProvider = ref<string>('all')
+
+// Niveles como píldoras del estándar de filtros; el recuento es del búfer en
+// memoria. SUCCESS solo vive en memoria: Load History / Export no lo filtran.
+const LEVELS: Array<{ value: string; label: string; icon: FilterOption['icon']; title?: string }> = [
+  { value: 'all', label: 'All Levels', icon: ICONS.system.batches },
+  { value: 'error', label: 'Errors', icon: ICONS.status.error },
+  { value: 'warn', label: 'Warnings', icon: ICONS.status.warning },
+  { value: 'info', label: 'Info', icon: ICONS.status.info },
+  {
+    value: 'success',
+    label: 'Success',
+    icon: ICONS.status.success,
+    title: 'SUCCESS entries only live in the in-memory buffer (they are never written to disk), so Load History and Export are not filtered by this level',
+  },
+  { value: 'debug', label: 'Debug', icon: ICONS.status.debug },
+  { value: 'trace', label: 'Trace', icon: ICONS.status.trace },
+]
+const levelTabs = computed<FilterOption[]>(() => {
+  const counts = new Map<string, number>()
+  for (const log of logs.value) {
+    const level = (log.level || '').toLowerCase()
+    counts.set(level, (counts.get(level) ?? 0) + 1)
+  }
+  return LEVELS.map(l => ({
+    value: l.value,
+    label: l.label,
+    icon: l.icon,
+    title: l.title,
+    count: l.value === 'all' ? logs.value.length : counts.get(l.value) ?? 0,
+    testid: `log-level-${l.value}`,
+  }))
+})
 const autoScroll = ref(true)
 const logContainerRef = ref<HTMLElement | null>(null)
 const enrichmentStatus = ref<EnrichmentStatus | null>(null)

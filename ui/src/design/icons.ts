@@ -132,6 +132,8 @@ export const ICONS = {
     scheduled: 'schedule',
     duration: 'timer',
     history: 'history',
+    debug: 'bug_report',
+    trace: 'troubleshoot',
   },
   action: {
     add: 'add',

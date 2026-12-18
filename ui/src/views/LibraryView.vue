@@ -56,33 +56,33 @@
     <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
          horizontal en pantallas estrechas en lugar de partirse en filas. -->
     <section
-      class="library-toolbar rounded-[12px] bg-surface border border-line px-3 py-2 flex items-center gap-2.5 overflow-x-auto custom-scrollbar"
+      class="library-toolbar filter-card !flex-nowrap overflow-x-auto custom-scrollbar"
       aria-label="Search and filters"
     >
       <!-- Búsqueda -->
-      <div class="relative flex-1 min-w-[200px] max-w-sm">
-        <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 material-symbols-outlined text-[16px] pointer-events-none" aria-hidden="true">search</span>
+      <div class="filter-search flex-1 min-w-[200px] max-w-sm">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
           v-model="searchQuery"
           type="text"
           aria-label="Filter tracks"
           placeholder="Filter by title, artist, album, genre..."
-          class="w-full h-8 pl-8 pr-8 bg-surface-2 border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all"
+          class="filter-field"
         >
         <button
           v-if="searchQuery"
           type="button"
           aria-label="Clear search"
           @click="searchQuery = ''"
-          class="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-[4px] text-ink-3 hover:text-ink cursor-pointer"
+          class="filter-search__clear cursor-pointer"
         >
-          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+          <AppIcon :name="ICONS.nav.close" size="xs" />
         </button>
       </div>
 
       <!-- Filtros rápidos (Tinta). «Multi-Source» no es dimensión del
            contrato (L01): se omite en lugar de mostrarse deshabilitado. -->
-      <div class="filter-pills flex items-center gap-1 shrink-0" role="group" aria-label="Quick filters">
+      <div class="filter-pills filter-tray !flex-nowrap shrink-0" role="group" aria-label="Quick filters">
         <button
           v-for="filter in primaryFilterPills"
           :key="filter.id"
@@ -90,12 +90,7 @@
           :aria-pressed="activeFilters.includes(filter.id)"
           :title="filter.reason"
           @click="toggleFilter(filter.id)"
-          :class="[
-            'filter-pill h-8 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors cursor-pointer border',
-            activeFilters.includes(filter.id)
-              ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
-              : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium'
-          ]"
+          class="filter-pill"
         >{{ filter.label }}</button>
       </div>
 
@@ -104,7 +99,7 @@
       <!-- L03 (#100) / L09 (#457/#466): chips de estado con contador del
            servidor (#619: llamada aparte; «—» mientras no llega). -->
       <div
-        class="library-chips flex items-center gap-1 shrink-0"
+        class="library-chips filter-tray !flex-nowrap shrink-0"
         data-testid="library-chips"
         :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
       >
@@ -116,19 +111,12 @@
             :aria-pressed="chip.disabled ? undefined : chip.active"
             :data-testid="`library-chip-${chip.id}`"
             @click="toggleHeaderChip(chip)"
-            :class="[
-              'h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors border',
-              chip.disabled
-                ? 'opacity-40 cursor-not-allowed border-line text-ink-3'
-                : chip.active
-                ? 'bg-accent-soft border-accent/40 text-accent font-semibold cursor-pointer'
-                : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium cursor-pointer'
-            ]"
+            class="library-chip filter-chip"
           >
-            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
             <span>{{ chip.label }}</span>
             <strong
-              class="font-semibold tabular-nums transition-opacity"
+              class="filter-pill__count transition-opacity"
               :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
               data-testid="library-chip-count"
             >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
@@ -144,7 +132,7 @@
             <span class="sr-only">Quarantine mode</span>
             <select
               v-model="quarantineMode"
-              class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2 pr-6 text-xs font-medium text-ink-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+              class="filter-field"
               data-testid="library-quarantine-mode"
             >
               <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
@@ -162,7 +150,7 @@
           <select
             v-model="groupBy"
             data-testid="library-group-by"
-            class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2.5 pr-7 text-xs font-medium text-ink cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+            class="filter-field"
           >
             <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
@@ -387,20 +375,15 @@
     </div>
 
     <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
-    <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 mr-1">Download state</span>
+    <div class="filter-tray self-start max-w-full overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 px-2">Download state</span>
       <button
         v-for="filter in stateFilterPills"
         :key="filter.id"
         type="button"
         :aria-pressed="activeFilters.includes(filter.id)"
         @click="toggleFilter(filter.id)"
-        :class="[
-          'filter-pill h-7 px-2.5 rounded-full text-[11px] whitespace-nowrap transition-colors cursor-pointer border',
-          activeFilters.includes(filter.id)
-            ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
-            : 'bg-surface border-line text-ink-2 hover:text-ink font-medium'
-        ]"
+        class="filter-pill"
       >{{ filter.label }}</button>
     </div>
 
@@ -1776,6 +1759,8 @@
 defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
 import { trackRowBackground } from '@/utils/trackRowState'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'

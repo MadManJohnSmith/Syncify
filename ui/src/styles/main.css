@@ -8,6 +8,7 @@
 /* Design-system scales: type, spacing and density, radius, icons, targets,
    motion, focus. Theme colors stay below. */
 @import './tokens.css';
+@import './filters.css';
 
 /* ==========================================================================
    Syncify — runtime theme system

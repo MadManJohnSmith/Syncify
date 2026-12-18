@@ -51,9 +51,10 @@ describe('LogsView.vue', () => {
     const wrapper = mount(LogsView)
     await flushPromises()
 
-    const levelSelect = wrapper.find('select:has(option[value="success"])')
-    expect(levelSelect.exists()).toBe(true)
-    await levelSelect.setValue('success')
+    // Levels are pills of the app-wide filter card (06 · Downloads standard).
+    const successPill = wrapper.get('[data-testid="log-level-success"]')
+    await successPill.trigger('click')
+    expect(successPill.attributes('aria-selected')).toBe('true')
 
     const loadBtn = wrapper.find('button[title*="Load the log history"]')
     expect(loadBtn.exists()).toBe(true)
@@ -68,7 +69,7 @@ describe('LogsView.vue', () => {
     expect(wrapper.text()).toContain('Download 100% complete')
 
     // Control: a real disk level IS forwarded to the history query.
-    await levelSelect.setValue('error')
+    await wrapper.get('[data-testid="log-level-error"]').trigger('click')
     await loadBtn.trigger('click')
     await flushPromises()
     expect(historyCalls).toHaveLength(2)

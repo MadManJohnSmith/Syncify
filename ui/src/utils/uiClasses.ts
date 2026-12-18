@@ -18,12 +18,10 @@ export const compactPrimaryButton = primaryButton.replace('px-5 py-2.5', 'px-3.5
 export const compactSecondaryButton = secondaryButton.replace('px-5 py-2.5', 'px-3.5 py-2')
 export const compactDangerButton = dangerButton.replace('px-5 py-2.5', 'px-3.5 py-2')
 
-/** Píldora de filtro de Biblioteca (`filter-pill`). */
-export const filterPill =
-  'filter-pill px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer'
-export const filterPillOn = 'bg-primary/15 border border-primary/40 text-primary font-bold shadow-xs'
-export const filterPillOff =
-  'bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-text-secondary hover:text-ink hover:border-gray-300 dark:hover:border-gray-600'
+/** Píldora de filtro: la receta estándar vive en styles/filters.css (06 · Downloads). */
+export const filterPill = 'filter-pill'
+export const filterPillOn = 'is-on'
+export const filterPillOff = ''
 
 /** Campo de búsqueda y selector de Biblioteca. */
 export const searchInput =

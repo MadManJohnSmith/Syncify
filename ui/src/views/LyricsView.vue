@@ -9,27 +9,19 @@
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
-          <!-- Search -->
-          <div class="relative flex-1 min-w-[10rem]">
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
-            <input 
-              v-model="searchQuery"
-              type="text" 
-              placeholder="Search tracks..."
-              class="w-full pl-10 pr-4 py-2 bg-gray-100 dark:bg-surface-highlight border-0 rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-            >
-          </div>
-          
-          <!-- Filter -->
-          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="all">All Tracks</option>
-            <option value="synced">Synced Lyrics</option>
-            <option value="unsynced">Unsynced Lyrics</option>
-            <option value="none">No Lyrics</option>
-            <option value="downloaded">Downloaded Only</option>
-            <option value="invalid-ts">Timestamp Issues</option>
-          </select>
-          
+          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+          <FilterBar
+            v-model="filterType"
+            v-model:query="searchQuery"
+            :options="lyricsFilterTabs"
+            label="Filter tracks"
+            searchable
+            search-placeholder="Search tracks..."
+            search-label="Search tracks: title, artist or album"
+            search-width="100%"
+            class="w-full"
+          />
+
           <!-- Quality Analyzer Button -->
           <button @click="openQualityReport" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Lyrics Quality Report">
             <span class="material-symbols-outlined text-[20px]">analytics</span>
@@ -1289,6 +1281,8 @@
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '../api/library'
@@ -1309,6 +1303,14 @@ import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsS
 
 const searchQuery = ref('')
 const filterType = ref('all')
+const lyricsFilterTabs: FilterOption[] = [
+  { value: 'all', label: 'All', icon: ICONS.system.batches, testid: 'lyrics-filter-all' },
+  { value: 'synced', label: 'Synced', icon: ICONS.status.success, testid: 'lyrics-filter-synced' },
+  { value: 'unsynced', label: 'Unsynced', icon: ICONS.status.scheduled, testid: 'lyrics-filter-unsynced' },
+  { value: 'none', label: 'No lyrics', icon: ICONS.status.warningOutline, testid: 'lyrics-filter-none' },
+  { value: 'downloaded', label: 'Downloaded', icon: ICONS.sync.downloaded, testid: 'lyrics-filter-downloaded' },
+  { value: 'invalid-ts', label: 'Timestamp issues', icon: ICONS.status.duration, testid: 'lyrics-filter-invalid-ts' },
+]
 
 // Selection
 const selectedTrackId = ref<number | null>(null)

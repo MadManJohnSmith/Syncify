@@ -85,11 +85,11 @@
         search-width="16rem"
       >
         <template #controls>
-          <select v-model="jobFilter" data-testid="job-filter" aria-label="Job">
+          <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" class="filter-field">
             <option :value="null">Job: all</option>
             <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
           </select>
-          <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service">
+          <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" class="filter-field">
             <option value="">Service: all</option>
             <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
           </select>

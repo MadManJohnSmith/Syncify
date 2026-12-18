@@ -9,36 +9,29 @@
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
-          <!-- Search -->
-          <div class="relative flex-1 min-w-[10rem]">
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
-            <input
-              v-model="searchQuery"
-              type="text"
-              placeholder="Search tracks..."
-              class="w-full pl-10 pr-4 py-2 bg-gray-100 dark:bg-surface-highlight border-0 rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-            >
-            <span v-if="isRefreshing" class="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-primary text-[16px] animate-spin" title="Refreshing tracks...">sync</span>
-          </div>
-
-          <!-- Filter -->
-          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="all">All Tracks</option>
-            <option value="needs_work">Needs Work</option>
-            <option value="downloaded">Downloaded Only</option>
-            <option value="low-quality">Low Quality (&lt;70%)</option>
-            <option value="missing">Missing Metadata</option>
-            <option value="no-art">No Album Art</option>
-          </select>
-
-          <!-- Sort -->
-          <select v-model="sortBy" aria-label="Sort tracks by" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="title">Title</option>
-            <option value="artist">Artist</option>
-            <option value="album">Album</option>
-            <option value="score">Metadata Score</option>
-            <option value="date">Date Added</option>
-          </select>
+          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+          <FilterBar
+            v-model="filterType"
+            v-model:query="searchQuery"
+            :options="metadataFilterTabs"
+            label="Filter tracks"
+            searchable
+            search-placeholder="Search tracks..."
+            search-label="Search tracks: title, artist or album"
+            search-width="100%"
+            class="w-full"
+          >
+            <template #controls>
+              <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
+                <option value="title">Title</option>
+                <option value="artist">Artist</option>
+                <option value="album">Album</option>
+                <option value="score">Metadata Score</option>
+                <option value="date">Date Added</option>
+              </select>
+              <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
+            </template>
+          </FilterBar>
 
           <!-- Quality Analyzer Button -->
           <button @click="showQualityReport = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Analyze Quality">
@@ -1475,6 +1468,8 @@
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
 import { useRoute } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -1626,6 +1621,14 @@ const backgroundEnrichment = ref<BackgroundEnrichmentStatus | null>(null)
 // Search and Filter
 const searchQuery = ref('')
 const filterType = ref('all')
+const metadataFilterTabs: FilterOption[] = [
+  { value: 'all', label: 'All', icon: ICONS.system.batches, testid: 'metadata-filter-all' },
+  { value: 'needs_work', label: 'Needs work', icon: ICONS.action.tools, testid: 'metadata-filter-needs-work' },
+  { value: 'downloaded', label: 'Downloaded', icon: ICONS.sync.downloaded, testid: 'metadata-filter-downloaded' },
+  { value: 'low-quality', label: 'Low quality (<70%)', icon: ICONS.system.quality, testid: 'metadata-filter-low-quality' },
+  { value: 'missing', label: 'Missing metadata', icon: ICONS.status.warningOutline, testid: 'metadata-filter-missing' },
+  { value: 'no-art', label: 'No art', icon: ICONS.status.blocked, testid: 'metadata-filter-no-art' },
+]
 const sortBy = ref('score')
 
 // Selection: los ids viven en el composable (ADR-0025, decisión 3); la vista
