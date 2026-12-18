@@ -1,97 +1,104 @@
 <template>
-  <div class="toast-system pointer-events-none fixed top-4 right-4 z-[100] flex flex-col gap-3">
-    <!-- Toast Container -->
+  <!-- Toasts: flat cards bottom-right, above the status bar, at most 3 on
+       screen (States & Modals). Errors stay until closed and offer
+       "Copy full message"; text is selectable and long text expands. Hover or
+       keyboard focus pauses the timer; a click on the body never closes. -->
+  <section
+    class="toast-system pointer-events-none"
+    aria-label="Notifications"
+    aria-live="polite"
+  >
     <TransitionGroup name="toast">
-      <div 
-        v-for="toast in visibleToasts" 
+      <div
+        v-for="toast in visibleToasts"
         :key="toast.id"
-        :class="[
-          'toast pointer-events-auto w-80 rounded-lg shadow-xl overflow-hidden',
-          `toast-${toast.type}`
-        ]"
+        :class="['toast pointer-events-auto', `toast-${toast.type}`]"
+        :role="toast.type === 'error' ? 'alert' : 'status'"
         @mouseenter="pauseToast(toast.id)"
         @mouseleave="resumeToast(toast.id)"
-        @click="handleToastClick(toast, $event)"
+        @focusin="pauseToast(toast.id)"
+        @focusout="onFocusOut(toast.id, $event)"
       >
-        <div class="flex items-start gap-3 p-3">
-          <!-- Icon -->
-          <div class="toast-icon shrink-0 mt-0.5">
-            <span v-if="toast.type === 'success'" class="material-symbols-outlined text-white">check_circle</span>
-            <span v-else-if="toast.type === 'error'" class="material-symbols-outlined text-white">error</span>
-            <span v-else-if="toast.type === 'warning'" class="material-symbols-outlined text-white">warning</span>
-            <span v-else-if="toast.type === 'info'" class="material-symbols-outlined text-white">info</span>
-            <span v-else-if="toast.type === 'progress'" class="material-symbols-outlined text-on-accent animate-spin">sync</span>
-          </div>
-          
-          <!-- Message -->
-          <div class="toast-message flex-1 min-w-0">
-            <p class="select-text text-sm font-semibold" :class="toast.type === 'progress' ? 'text-on-accent' : 'text-white'">{{ toast.title }}</p>
-            <p v-if="toast.description" class="text-xs mt-0.5" :class="toast.type === 'progress' ? 'text-on-accent/70' : 'text-white/70'">{{ toast.description }}</p>
+        <div class="toast-body">
+          <span
+            class="toast-icon material-symbols-outlined"
+            :class="{ 'animate-spin': toast.type === 'progress' }"
+            aria-hidden="true"
+          >{{ iconFor(toast.type) }}</span>
+
+          <div class="toast-message">
+            <p class="toast-title select-text">{{ toast.title }}</p>
+            <p
+              v-if="toast.description"
+              class="toast-description select-text"
+              :class="{ 'is-clamped': isLong(toast) && !expanded.has(toast.id) }"
+            >{{ toast.description }}</p>
 
             <!-- Aggregated counter (NT-02): one popup stands for many events. -->
-            <p v-if="toast.batchCount && toast.batchCount > 1" class="text-[10px] mt-0.5" :class="toast.type === 'progress' ? 'text-on-accent/60' : 'text-white/60'">
+            <p v-if="toast.batchCount && toast.batchCount > 1" class="toast-meta">
               {{ toast.batchCount }} events merged · history keeps each one
             </p>
-            
-            <!-- Progress Bar (for progress type) -->
-            <div v-if="toast.type === 'progress' && toast.progress !== undefined" class="mt-2">
-              <div class="h-1.5 bg-on-accent/20 rounded-full overflow-hidden">
-                <div 
-                  class="h-full bg-on-accent rounded-full transition-all duration-300"
-                  :style="{ width: toast.progress + '%' }"
-                ></div>
+
+            <div v-if="toast.type === 'progress' && toast.progress !== undefined" class="toast-progress">
+              <div class="toast-progress-track">
+                <div class="toast-progress-fill" :style="{ width: toast.progress + '%' }"></div>
               </div>
-              <div class="flex justify-between mt-1">
-                <span class="text-[10px] text-on-accent/60">{{ toast.progress }}%</span>
-                <span v-if="toast.timeRemaining" class="text-[10px] text-on-accent/60">{{ toast.timeRemaining }}</span>
+              <div class="toast-progress-labels">
+                <span>{{ toast.progress }}%</span>
+                <span v-if="toast.timeRemaining">{{ toast.timeRemaining }}</span>
               </div>
             </div>
           </div>
-          
-          <!-- Close Button -->
+
           <button
-            @click.stop="dismissToast(toast.id)"
-            class="shrink-0 p-1 rounded transition-colors"
-            :class="toast.type === 'progress' ? 'hover:bg-on-accent/10' : 'hover:bg-white/20'"
+            type="button"
+            class="toast-close"
+            aria-label="Close notification"
+            @click="dismissToast(toast.id)"
           >
-            <span
-              class="material-symbols-outlined text-[18px]"
-              :class="toast.type === 'progress' ? 'text-on-accent/70' : 'text-white/70'"
-            >close</span>
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
           </button>
         </div>
-        
-        <!-- Action Buttons -->
-        <div v-if="toast.actions && toast.actions.length > 0" class="toast-actions px-3 pb-3 flex gap-2">
-          <button 
-            v-for="action in toast.actions" 
+
+        <div v-if="hasFooter(toast)" class="toast-actions">
+          <button
+            v-if="isLong(toast)"
+            type="button"
+            class="toast-link"
+            :aria-expanded="expanded.has(toast.id)"
+            @click="toggleExpanded(toast.id)"
+          >
+            {{ expanded.has(toast.id) ? 'Show less' : 'Show details' }}
+          </button>
+          <button
+            v-if="toast.type === 'error'"
+            type="button"
+            class="toast-link"
+            @click="copyToast(toast)"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">{{ copiedId === toast.id ? 'check' : 'content_copy' }}</span>
+            {{ copiedId === toast.id ? 'Copied' : 'Copy full message' }}
+          </button>
+          <span class="toast-actions-spacer"></span>
+          <button
+            v-for="action in toast.actions"
             :key="action.label"
-            @click.stop="handleAction(toast, action)"
-            :class="[
-              'px-3 py-1.5 rounded text-xs font-medium transition-colors',
-              // WF-INK-01: a progress toast is painted with --accent (almost white
-              // in Ink, main.css:58), so its buttons use the token ink.
-              toast.type === 'progress'
-                ? (action.primary
-                    ? 'bg-on-accent text-accent hover:opacity-90'
-                    : 'border border-on-accent/40 text-on-accent hover:bg-on-accent/10')
-                : (action.primary
-                    ? 'bg-white text-gray-900 hover:bg-gray-100'
-                    : 'border border-white/30 text-white hover:bg-white/10')
-            ]"
+            type="button"
+            :class="action.primary ? 'toast-button is-primary' : 'toast-button'"
+            @click="handleAction(toast, action)"
           >
             {{ action.label }}
           </button>
         </div>
-        
-        <!-- Auto-dismiss Progress Bar -->
-        <div 
+
+        <!-- Auto-dismiss countdown -->
+        <div
           v-if="toast.autoDismiss && toast.duration && toast.type !== 'progress'"
-          class="h-0.5 bg-white/30"
+          class="toast-timer"
         >
-          <div 
-            class="h-full bg-white transition-all ease-linear"
-            :style="{ 
+          <div
+            class="toast-timer-fill"
+            :style="{
               width: getTimerProgress(toast) + '%',
               transitionDuration: toast.paused ? '0ms' : '100ms'
             }"
@@ -99,7 +106,7 @@
         </div>
       </div>
     </TransitionGroup>
-  </div>
+  </section>
 
   <!-- Internal dialogs: they replace the native alert/confirm/message -->
   <Teleport to="body">
@@ -165,12 +172,58 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { useToast, useDialog, type Toast, type ToastAction } from '@/composables/useToast'
+import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast, type ToastAction } from '@/composables/useToast'
+import { useCopy, fullMessage } from '@/composables/useCopy'
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()
 
-const visibleToasts = computed(() => toasts.value.slice(0, 5))
+const visibleToasts = computed(() => toasts.value.slice(0, MAX_VISIBLE_TOASTS))
+
+/** Text past this length (or with line breaks) starts clamped to 3 lines. */
+const LONG_TEXT = 140
+/** What the card helpers read; the store hands out readonly toasts. */
+type ToastView = Pick<Toast, 'id' | 'type' | 'title' | 'description'> & { actions?: readonly unknown[] }
+const expanded = ref(new Set<string>())
+const copiedId = ref<string | null>(null)
+const { copy } = useCopy()
+
+function iconFor(type: Toast['type']): string {
+  if (type === 'success') return 'check_circle'
+  if (type === 'error') return 'error'
+  if (type === 'warning') return 'warning'
+  if (type === 'progress') return 'sync'
+  return 'info'
+}
+
+function isLong(toast: ToastView): boolean {
+  const text = toast.description ?? ''
+  return text.length > LONG_TEXT || text.includes('\n')
+}
+
+function hasFooter(toast: ToastView): boolean {
+  return isLong(toast) || toast.type === 'error' || (toast.actions?.length ?? 0) > 0
+}
+
+function toggleExpanded(id: string) {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
+}
+
+async function copyToast(toast: ToastView) {
+  if (await copy(fullMessage(toast.title, toast.description))) {
+    copiedId.value = toast.id
+    setTimeout(() => { if (copiedId.value === toast.id) copiedId.value = null }, 1600)
+  }
+}
+
+function onFocusOut(id: string, event: FocusEvent) {
+  const card = event.currentTarget as HTMLElement | null
+  if (card && event.relatedTarget instanceof Node && card.contains(event.relatedTarget)) return
+  resumeToast(id)
+}
 
 const dialogInput = ref<HTMLInputElement | null>(null)
 
@@ -222,12 +275,6 @@ function getTimerProgress(toast: { autoDismiss?: boolean; duration?: number; pau
   return Math.max(0, 100 - (elapsed / toast.duration) * 100)
 }
 
-function handleToastClick(toast: { id: string }, event: MouseEvent) {
-  if (!(event.target as HTMLElement).closest('button')) {
-    dismissToast(toast.id)
-  }
-}
-
 function handleAction(toast: { id: string }, action: { handler: () => void }) {
   action.handler()
   dismissToast(toast.id)
@@ -235,27 +282,121 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 </script>
 
 <style scoped>
-/* Toast Types: semantic color + one darker step at the end of the gradient
-   (equivalent to the previous -500 → -600, now in theme tokens). */
-.toast-success {
-  background: linear-gradient(135deg, var(--ok), color-mix(in srgb, var(--ok) 70%, black));
+.toast-system {
+  position: fixed;
+  right: var(--space-4, 16px);
+  /* Sits above the 48px status bar. */
+  bottom: calc(var(--shell-status-h, 48px) + var(--space-3, 12px));
+  z-index: var(--z-toast, 100);
+  display: flex;
+  flex-direction: column-reverse;
+  gap: var(--space-2, 8px);
 }
 
-.toast-error {
-  background: linear-gradient(135deg, var(--error), color-mix(in srgb, var(--error) 80%, black));
+.toast {
+  width: min(360px, calc(100vw - 32px));
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-1);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
 }
 
-.toast-warning {
-  background: linear-gradient(135deg, var(--warn), color-mix(in srgb, var(--warn) 80%, black));
+.toast-error { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); }
+.toast-warning { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.toast-progress { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+
+.toast-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2-5, 10px);
+  padding: var(--space-2-5, 10px) var(--space-3, 12px);
 }
 
-.toast-info {
-  background: linear-gradient(135deg, var(--info), color-mix(in srgb, var(--info) 80%, black));
-}
+.toast-icon { font-size: var(--icon-size-md, 18px); margin-top: 1px; flex-shrink: 0; }
+.toast-success .toast-icon { color: var(--ok); }
+.toast-error .toast-icon { color: var(--error); }
+.toast-warning .toast-icon { color: var(--warn); }
+.toast-info .toast-icon { color: var(--info); }
+.toast-progress .toast-icon { color: var(--accent); }
 
-.toast-progress {
-  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 80%, black));
+.toast-message { flex: 1; min-width: 0; }
+.toast-title { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.toast-description {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
+.toast-description.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.toast-meta { margin-top: 2px; font-size: 12px; color: var(--text-2); }
+
+.toast-progress { margin-top: var(--space-2, 8px); }
+.toast-progress-track { height: 6px; border-radius: 9999px; background: var(--surface-lowest); overflow: hidden; }
+.toast-progress-fill { height: 100%; border-radius: 9999px; background: var(--accent); transition: width 0.3s ease; }
+.toast-progress-labels { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-2); }
+
+.toast-close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--target-min, 32px);
+  height: var(--target-min, 32px);
+  margin: -6px -8px -6px 0;
+  border-radius: var(--radius-sm, 4px);
+  color: var(--text-2);
+}
+.toast-close:hover { background: var(--surface-2); color: var(--text-1); }
+.toast-close .material-symbols-outlined { font-size: var(--icon-size-sm, 16px); }
+
+.toast-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  padding: 0 var(--space-3, 12px) var(--space-2-5, 10px);
+}
+.toast-actions-spacer { flex: 1; }
+.toast-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--target-min, 32px);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.toast-link:hover { color: var(--text-1); text-decoration: underline; }
+.toast-link .material-symbols-outlined { font-size: var(--icon-size-xs, 14px); }
+.toast-button {
+  min-height: var(--target-min, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border);
+  background: var(--surface-lowest);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+.toast-button:hover { background: var(--surface-2); }
+.toast-button.is-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.toast-button.is-primary:hover { background: var(--accent-hover); }
+
+.toast-timer { height: 2px; background: var(--surface-2); }
+.toast-timer-fill { height: 100%; background: var(--accent); transition-property: width; transition-timing-function: linear; }
+
+.toast-close:focus-visible,
+.toast-link:focus-visible,
+.toast-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Toast Animations */
 .toast-enter-active,
@@ -263,14 +404,10 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   transition: all 0.2s ease;
 }
 
-.toast-enter-from {
-  opacity: 0;
-  transform: translateX(100%);
-}
-
+.toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateX(100%);
+  transform: translateY(8px);
 }
 
 .toast-move {

@@ -9,10 +9,14 @@
    ========================================================================== */
 
 :root {
-  /* Spacing steps: 4, 8, 12, 16, 20, 24, 32px (no 10px or 14px). */
+  /* Spacing steps: 4, 8, 10, 12, 14, 16, 20, 24, 32px. 10 and 14px come from
+     the Master Skeleton's distribution (conflict #2): compact paddings of
+     chips, pills and card headers. */
   --space-1: 4px;
   --space-2: 8px;
+  --space-2-5: 10px;
   --space-3: 12px;
+  --space-3-5: 14px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
@@ -43,6 +47,19 @@
   --sidebar-w: 256px;
   --sidebar-rail-w: 72px;
   --popover-w: 296px;
+
+  /* Layers (States & Modals): popovers under modals; toasts above modals so an
+     error raised from inside a modal is still read; the confirm/alert queue
+     above everything. */
+  --z-popover: 40;
+  --z-modal: 60;
+  --z-toast: 100;
+  --z-dialog: 300;
+
+  /* Solid destructive button: the same red in every theme, white text 4.8:1. */
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
+  --on-danger: #ffffff;
 
   /* Minimum interactive target: 32px, 44px on touch. */
   --target-min: 32px;
@@ -90,7 +107,7 @@
   --density-gutter: clamp(8px, 0.8vw, 12px);
   --density-panel-pad: clamp(12px, 0.9vw, 16px);
   --density-card-pad: clamp(8px, 0.75vw, 12px);
-  --density-row-height: 36px;
+  --density-row-height: 38px; /* Master Skeleton compact rows (conflict #3) */
   --density-nav-pad-y: 4px;
   --density-nav-pad-x: 12px;
   --type-headline: clamp(19px, 1.3vw, 21px);

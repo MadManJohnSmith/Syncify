@@ -6,13 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Syncify</title>
     <script>
-      // Anti-FOUC: el primer frame usa el mismo default que useTheme (tinta).
+      // Anti-FOUC: el primer frame usa el mismo default que useTheme (syncify).
       try {
         var t = localStorage.getItem("syncify.theme");
-        var validos = ["tinta", "camaleon", "consola", "riso", "spotify", "apple_music", "tidal", "qobuz", "deezer", "soundcloud"];
-        document.documentElement.dataset.theme = validos.indexOf(t) >= 0 ? t : "tinta";
+        var validos = ["syncify", "tinta", "camaleon", "consola", "riso", "spotify", "apple_music", "tidal", "qobuz", "deezer", "soundcloud"];
+        document.documentElement.dataset.theme = validos.indexOf(t) >= 0 ? t : "syncify";
       } catch (e) {
-        document.documentElement.dataset.theme = "tinta";
+        document.documentElement.dataset.theme = "syncify";
       }
     </script>
     <!-- Tipografías e iconos self-hosted: ui/src/styles/fonts.css + ui/public/fonts/.

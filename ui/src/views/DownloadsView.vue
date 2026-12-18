@@ -27,35 +27,6 @@
     </header>
 
     <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
-      <div class="relative flex-1 max-w-md min-w-[220px]">
-        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 material-symbols-outlined text-[20px]" aria-hidden="true">search</span>
-        <input
-          v-model="searchQuery"
-          type="search"
-          aria-label="Filter queue"
-          placeholder="Filter queue: title, artist, album or error"
-          :class="searchInput"
-        >
-        <button
-          v-if="searchQuery"
-          type="button"
-          aria-label="Clear the filter text"
-          class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-          @click="searchQuery = ''"
-        >
-          <span class="material-symbols-outlined text-[18px]">close</span>
-        </button>
-      </div>
-
-      <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" :class="selectField">
-        <option :value="null">Job: all</option>
-        <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
-      </select>
-      <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" :class="selectField">
-        <option value="">Service: all</option>
-        <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
-      </select>
-
       <span class="flex-1"></span>
 
       <div class="flex items-center bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark text-xs font-semibold" title="Parallel downloads (1-10)">
@@ -101,35 +72,45 @@
       </div>
     </div>
 
-    <div class="filter-pills px-8 py-2 flex items-center gap-2 shrink-0 flex-wrap" role="group" aria-label="Show">
-      <button
-        v-for="tab in filterTabs"
-        :key="tab.value"
-        type="button"
-        :data-testid="`tab-${tab.value}`"
-        :aria-pressed="viewFilter === tab.value"
-        :class="[filterPill, viewFilter === tab.value ? filterPillOn : filterPillOff]"
-        @click="viewFilter = tab.value"
+    <!-- App-wide filter standard: the 06 · Downloads filter card (FilterBar). -->
+    <div class="px-8 py-2 shrink-0">
+      <FilterBar
+        v-model="viewFilter"
+        v-model:query="searchQuery"
+        :options="filterTabs"
+        label="Show"
+        searchable
+        search-placeholder="Filter queue…"
+        search-label="Filter queue: title, artist, album or error"
+        search-width="16rem"
       >
-        <span v-if="viewFilter === tab.value" class="w-1.5 h-1.5 rounded-full bg-primary" aria-hidden="true"></span>
-        {{ tab.label }} <strong class="tabular-nums">{{ tab.count.toLocaleString() }}</strong>
-      </button>
-
-      <span class="flex-1"></span>
-      <span v-if="missingRowsNotice" class="text-xs text-text-secondary" data-testid="missing-rows-notice" role="status">{{ missingRowsNotice }}</span>
-      <button
-        v-if="viewFilter === 'all'"
-        type="button"
-        data-testid="history-toggle"
-        :aria-expanded="!historyCollapsed"
-        :class="[filterPill, filterPillOff]"
-        :title="historyCollapsed ? 'Show the finished rows again' : 'Hide finished rows and keep only what needs attention'"
-        @click="toggleHistory"
-      >
-        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ historyCollapsed ? 'expand_more' : 'expand_less' }}</span>
-        {{ historyCollapsed ? 'Show history' : 'Hide history' }}
-        <strong class="tabular-nums">{{ historyCount.toLocaleString() }}</strong>
-      </button>
+        <template #controls>
+          <select v-model="jobFilter" data-testid="job-filter" aria-label="Job">
+            <option :value="null">Job: all</option>
+            <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
+          </select>
+          <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service">
+            <option value="">Service: all</option>
+            <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
+          </select>
+        </template>
+        <template #trailing>
+          <span v-if="missingRowsNotice" class="text-xs text-ink-2" data-testid="missing-rows-notice" role="status">{{ missingRowsNotice }}</span>
+          <button
+            v-if="viewFilter === 'all'"
+            type="button"
+            data-testid="history-toggle"
+            :aria-expanded="!historyCollapsed"
+            class="filter-chip"
+            :title="historyCollapsed ? 'Show the finished rows again' : 'Hide finished rows and keep only what needs attention'"
+            @click="toggleHistory"
+          >
+            <AppIcon :name="historyCollapsed ? ICONS.nav.expand : ICONS.nav.less" size="xs" />
+            {{ historyCollapsed ? 'Show history' : 'Hide history' }}
+            <strong class="tabular-nums">{{ historyCount.toLocaleString() }}</strong>
+          </button>
+        </template>
+      </FilterBar>
     </div>
 
     <DownloadFailureGroups
@@ -435,17 +416,15 @@ import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICONS } from '@/design/icons'
 import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
 import {
   compactPrimaryButton,
   compactSecondaryButton,
-  filterPill,
-  filterPillOff,
-  filterPillOn,
   primaryButton,
-  searchInput,
   secondaryButton,
-  selectField,
 } from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -891,12 +870,13 @@ const statsTotalCount = computed(() => queueStats.value?.total ?? totalItemCount
 const activeCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? activeDownloads.value.length)
 const queuedTotal = computed(() => queueStats.value?.queued ?? queuedCount.value)
 
-const filterTabs = computed(() => [
-  { value: 'all' as const, label: 'All', count: statsTotalCount.value },
-  { value: 'active' as const, label: 'Active', count: activeDownloads.value.length },
-  { value: 'queued' as const, label: 'Queued', count: queuedCount.value },
-  { value: 'failed' as const, label: 'Failed', count: totalFailedCount.value },
-  { value: 'completed' as const, label: 'Done', count: totalCompletedCount.value },
+// Same order, names and icons as the 06 · Downloads filter card.
+const filterTabs = computed<FilterOption[]>(() => [
+  { value: 'all', label: 'All Queue', icon: ICONS.system.batches, count: statsTotalCount.value, testid: 'tab-all' },
+  { value: 'active', label: 'Active', icon: ICONS.sync.downloading, count: activeDownloads.value.length, testid: 'tab-active' },
+  { value: 'queued', label: 'Queued', icon: ICONS.status.scheduled, count: queuedCount.value, testid: 'tab-queued' },
+  { value: 'completed', label: 'Completed', icon: ICONS.status.success, count: totalCompletedCount.value, testid: 'tab-completed' },
+  { value: 'failed', label: 'Failed', icon: ICONS.status.warningOutline, count: totalFailedCount.value, testid: 'tab-failed' },
 ])
 
 const serviceOptions = computed(() =>

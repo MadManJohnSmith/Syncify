@@ -10,7 +10,7 @@ const SRC = resolve(__dirname, '../..')
 const TOKENS = readFileSync(join(SRC, 'styles/tokens.css'), 'utf8')
 const MAIN = readFileSync(join(SRC, 'styles/main.css'), 'utf8')
 
-const SPACING_STEPS = [4, 8, 12, 16, 20, 24, 32]
+const SPACING_STEPS = [4, 8, 10, 12, 14, 16, 20, 24, 32]
 const RADIUS_STEPS = [4, 8, 12]
 
 function block(css: string, selector: RegExp): string {

@@ -36,9 +36,9 @@ const CASES: Case[] = THEMES.flatMap((t): Case[] =>
 )
 
 describe('WCAG AA contrast of the themes (main.css)', () => {
-  it('covers the four default themes and the service ones', () => {
+  it('covers the five default themes and the service ones', () => {
     const ids = new Set(CASES.map((c) => c.themeId))
-    for (const id of ['tinta', 'camaleon', 'consola', 'riso', 'spotify', 'apple_music', 'tidal', 'qobuz', 'deezer', 'soundcloud']) {
+    for (const id of ['syncify', 'tinta', 'camaleon', 'consola', 'riso', 'spotify', 'apple_music', 'tidal', 'qobuz', 'deezer', 'soundcloud']) {
       expect(ids.has(id)).toBe(true)
     }
   })

@@ -6,6 +6,8 @@
  * etiqueta de la barra lateral (decisión de diseño «titles match sidebar»).
  */
 
+import { ICONS } from '@/design/icons'
+
 export interface NavItem {
   to: string
   label: string
@@ -27,41 +29,41 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'overview',
     label: null,
-    items: [{ to: '/dashboard', label: 'Dashboard', icon: 'dashboard' }],
+    items: [{ to: '/dashboard', label: 'Dashboard', icon: ICONS.nav.dashboard }],
   },
   {
     id: 'collection',
     label: 'Collection',
     items: [
-      { to: '/library', label: 'Library', icon: 'library_music', prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
-      { to: '/playlists', label: 'Playlists', icon: 'queue_music' },
-      { to: '/favorites', label: 'Favorites', icon: 'favorite', testid: 'nav-sidebar-favorites' },
-      { to: '/reviews', label: 'Reviews', icon: 'rate_review', testid: 'nav-sidebar-reviews' },
+      { to: '/library', label: 'Library', icon: ICONS.nav.library, prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
+      { to: '/playlists', label: 'Playlists', icon: ICONS.nav.playlists },
+      { to: '/favorites', label: 'Favorites', icon: ICONS.nav.favorites, testid: 'nav-sidebar-favorites' },
+      { to: '/reviews', label: 'Reviews', icon: ICONS.nav.reviews, testid: 'nav-sidebar-reviews' },
     ],
   },
   {
     id: 'transfer',
     label: 'Sync & Transfer',
     items: [
-      { to: '/downloads', label: 'Downloads', icon: 'download', tour: 'downloads' },
-      { to: '/migration', label: 'Migrate', icon: 'swap_horiz' },
-      { to: '/accounts', label: 'Accounts', icon: 'manage_accounts', tour: 'accounts' },
+      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, tour: 'downloads' },
+      { to: '/migration', label: 'Migrate', icon: ICONS.nav.migrate },
+      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, tour: 'accounts' },
     ],
   },
   {
     id: 'enrichment',
     label: 'Enrichment',
     items: [
-      { to: '/metadata', label: 'Metadata', icon: 'label' },
-      { to: '/lyrics', label: 'Lyrics', icon: 'lyrics' },
+      { to: '/metadata', label: 'Metadata', icon: ICONS.nav.metadata },
+      { to: '/lyrics', label: 'Lyrics', icon: ICONS.nav.lyrics },
     ],
   },
 ]
 
 /** Destinos de la barra de estado: no están en la barra lateral del diseño. */
 export const UTILITY_ITEMS: NavItem[] = [
-  { to: '/logs', label: 'Logs', icon: 'terminal', testid: 'nav-status-logs' },
-  { to: '/settings', label: 'Settings', icon: 'settings', testid: 'nav-sidebar-settings', tour: 'settings' },
+  { to: '/logs', label: 'Logs', icon: ICONS.nav.logs, testid: 'nav-status-logs' },
+  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, testid: 'nav-sidebar-settings', tour: 'settings' },
 ]
 
 /** Pestañas de la barra inferior en ventanas estrechas; «More» abre el menú completo. */
