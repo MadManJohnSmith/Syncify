@@ -23,7 +23,7 @@ describe('ServiceConnectionModal', () => {
             return null;
         });
 
-        const wrapper = mount(ServiceConnectionModal, {
+        const wrapper = mount(ServiceConnectionModal, { global: { stubs: { teleport: true } },
             props: { modelValue: true }
         });
 
@@ -59,7 +59,7 @@ describe('ServiceConnectionModal', () => {
             return null;
         });
 
-        const wrapper = mount(ServiceConnectionModal, {
+        const wrapper = mount(ServiceConnectionModal, { global: { stubs: { teleport: true } },
             props: { modelValue: true }
         });
 

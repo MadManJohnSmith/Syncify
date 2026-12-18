@@ -39,7 +39,7 @@
       <!-- Album content -->
       <div v-else-if="album" class="p-6 space-y-8">
         <!-- Album header -->
-        <div class="flex gap-6">
+        <div ref="headerEl" class="flex gap-6">
           <TrackCover
             :src="album.cover_art_url"
             :item-id="album.id"
@@ -169,7 +169,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, nextTick, watch } from 'vue'
+import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
 import { getAlbum, toggleAlbumFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -324,6 +325,14 @@ async function loadAlbum() {
     isLoading.value = false
   }
 }
+
+// La portada de la tarjeta pulsada aterriza en la cabecera al cargar.
+const headerEl = ref<HTMLElement | null>(null)
+watch(album, async (value, previous) => {
+  if (!value || previous?.id === value.id) return
+  await nextTick()
+  void landSharedElement(sharedCoverName.album(value.id), headerEl.value?.querySelector<HTMLElement>('.track-cover'))
+})
 
 const eventBus = useEventBus()
 

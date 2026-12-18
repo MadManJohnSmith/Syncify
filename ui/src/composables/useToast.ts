@@ -150,12 +150,16 @@ function formatNow(): string {
     return now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-// Toast default durations. `error` used to be 0, so no error ever went away
-// on its own: it stayed on screen until the user closed it by hand (R16).
-// It gets a longer window than the rest because it demands reading.
+/** At most three toasts on screen (States & Modals); history keeps the rest. */
+export const MAX_VISIBLE_TOASTS = 3
+
+// Toast default durations. Errors stay until the user closes them: they
+// carry text people copy into a bug report, and a timer took it away while
+// they were reading (design rule, Dec 2026). The cap of three keeps a burst
+// of errors from piling up, and every one is still in the history.
 const defaultDurations: Record<string, number> = {
     success: 3000,
-    error: 8000,
+    error: 0,
     warning: 5000,
     info: 4000,
     progress: 0 // Never auto-dismiss until complete
@@ -243,7 +247,7 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         if (history.value.length > MAX_HISTORY) {
             history.value.length = MAX_HISTORY
         }
-        if (toasts.value.length > 5) {
+        if (toasts.value.length > MAX_VISIBLE_TOASTS) {
             const oldest = toasts.value[toasts.value.length - 1]
             dismissToast(oldest.id)
         }
@@ -287,8 +291,8 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         startTimer(id, duration)
     }
 
-    // Prune if more than 5 toasts
-    if (toasts.value.length > 5) {
+    // Prune past the on-screen cap
+    if (toasts.value.length > MAX_VISIBLE_TOASTS) {
         const oldest = toasts.value[toasts.value.length - 1]
         dismissToast(oldest.id)
     }
@@ -391,12 +395,13 @@ function completeProgress(id: string, success: boolean, message?: string) {
         if (message) toast.title = message
         toast.progress = undefined
         toast.timeRemaining = undefined
-        // A failed download also dismisses itself: `duration = 0` used to
-        // leave the notice stuck on screen forever.
-        toast.autoDismiss = true
+        // Success goes away on its own; a failure stays until closed, like
+        // every other error, so its message can be read and copied.
         toast.duration = success ? 3000 : defaultDurations.error
+        toast.autoDismiss = toast.duration > 0
+        toast.timerRemaining = toast.duration
         toast.createdAt = Date.now()
-        startTimer(id, toast.duration)
+        if (toast.autoDismiss) startTimer(id, toast.duration)
     }
 }
 

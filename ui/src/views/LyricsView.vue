@@ -1,5 +1,28 @@
 <template>
-  <div class="lyrics-page h-full flex bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="lyrics-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.lyrics"
+        eyebrow="Enrichment"
+        title="Lyrics"
+        subtitle="Find, sync, and embed time-coded lyrics and LRC sidecars across your library"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="lyrics-total">{{ tracks.length.toLocaleString() }} tracks</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="openQualityReport" class="btn btn--compact btn--secondary" title="Lyrics Quality Report">
+            <AppIcon :name="ICONS.system.coverage" size="sm" />
+            Quality Report
+          </button>
+          <button @click="showProviderSettings = true" class="btn btn--compact btn--secondary" title="Lyrics sources and preferences">
+            <AppIcon :name="ICONS.action.tune" size="sm" />
+            Sources
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="flex-1 min-h-0 flex">
     
     <!-- Left Panel: Track List (35%) -->
     <div class="lyrics-track-list w-[35%] flex flex-col border-r border-gray-200 dark:border-border-dark">
@@ -9,36 +32,20 @@
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
-          <!-- Search -->
-          <div class="relative flex-1 min-w-[10rem]">
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
-            <input 
-              v-model="searchQuery"
-              type="text" 
-              placeholder="Search tracks..."
-              class="w-full pl-10 pr-4 py-2 bg-gray-100 dark:bg-surface-highlight border-0 rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-            >
-          </div>
-          
-          <!-- Filter -->
-          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="all">All Tracks</option>
-            <option value="synced">Synced Lyrics</option>
-            <option value="unsynced">Unsynced Lyrics</option>
-            <option value="none">No Lyrics</option>
-            <option value="downloaded">Downloaded Only</option>
-            <option value="invalid-ts">Timestamp Issues</option>
-          </select>
-          
-          <!-- Quality Analyzer Button -->
-          <button @click="openQualityReport" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Lyrics Quality Report">
-            <span class="material-symbols-outlined text-[20px]">analytics</span>
-          </button>
+          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+          <FilterBar
+            v-model="filterType"
+            v-model:query="searchQuery"
+            :options="lyricsFilterTabs"
+            label="Filter tracks"
+            searchable
+            search-placeholder="Search tracks..."
+            search-label="Search tracks: title, artist or album"
+            search-width="100%"
+            class="w-full"
+          />
 
-          <!-- Lyrics Sources / Providers -->
-          <button @click="showProviderSettings = true" class="p-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg transition-colors" title="Lyrics sources and preferences">
-            <span class="material-symbols-outlined text-[20px]">tune</span>
-          </button>
+          <!-- Quality Report y Sources viven en la cabecera de página. -->
         </div>
 
         <!-- Stats strip -->
@@ -156,17 +163,17 @@
       </div>
       
       <!-- Loading State -->
-      <div v-if="isLoading" class="flex-1 flex items-center justify-center">
-        <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
+      <div v-if="isLoading" class="flex-1 min-h-0">
+        <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- Empty Library -->
       <div v-else-if="tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center p-8">
-          <span class="material-symbols-outlined text-5xl text-gray-400 mb-4">lyrics</span>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">No tracks in library</h3>
-          <p class="text-text-secondary">Import music from streaming services to get started</p>
-        </div>
+        <EmptyState
+          :icon="ICONS.nav.lyrics"
+          title="No tracks in library"
+          hint="Import music from streaming services to get started"
+        />
       </div>
 
       <!-- Track List: same fixed-row virtual window as DownloadsView -->
@@ -177,7 +184,15 @@
         class="flex-1 min-h-0 overflow-y-auto custom-scrollbar relative"
         style="contain: strict;"
       >
-        <p v-if="filteredTracks.length === 0" class="px-4 py-6 text-center text-xs text-text-secondary italic">No results for this filter.</p>
+        <div v-if="filteredTracks.length === 0" class="p-6">
+          <EmptyState
+            kind="filtered"
+            compact
+            title="No results for this filter."
+            action-label="Clear filters"
+            @action="filterType = 'all'; searchQuery = ''"
+          />
+        </div>
         <!-- Spacer keeps the full scroll range; only the visible rows are mounted. -->
         <div v-else :style="{ height: totalTrackHeight + 'px', position: 'relative', width: '100%' }">
           <div :style="{ transform: `translateY(${trackOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
@@ -584,372 +599,343 @@
     </div>
     
     <!-- Fetch Lyrics Dialog -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showFetchDialog" class="fetch-dialog fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showFetchDialog = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden shadow-2xl flex flex-col">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Search for Lyrics</h3>
-              <button @click="showFetchDialog = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            
-            <div class="p-6 overflow-y-auto custom-scrollbar">
-              <!-- Search Info -->
-              <div class="mb-4 p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg flex items-center gap-3">
-                <span class="material-symbols-outlined text-primary">search</span>
-                <span class="text-sm text-gray-700 dark:text-gray-300">
-                  Searching for: <span class="font-medium text-gray-900 dark:text-white">{{ currentTrack?.title }}</span> by <span class="font-medium text-gray-900 dark:text-white">{{ currentTrack?.artist }}</span>
+    <BaseModal
+      :open="showFetchDialog"
+      class="fetch-dialog"
+      title="Search for Lyrics"
+      :icon="ICONS.library.search"
+      size="lg"
+      @close="showFetchDialog = false"
+    >
+      <div>
+        <!-- Search Info -->
+        <div class="mb-4 p-3 bg-elevated rounded-lg flex items-center gap-3">
+          <AppIcon :name="ICONS.library.search" size="md" class="text-accent" />
+          <span class="text-sm text-ink">
+            Searching for: <span class="font-medium text-ink">{{ currentTrack?.title }}</span> by <span class="font-medium text-ink">{{ currentTrack?.artist }}</span>
+          </span>
+          <button @click="runLyricsSearch" :disabled="isSearching" type="button" class="btn btn--secondary btn--compact ml-auto">
+            <AppIcon :name="isSearching ? ICONS.status.loading : 'refresh'" size="sm" :class="{ 'animate-spin': isSearching }" />
+            Retry
+          </button>
+        </div>
+
+        <!-- Loading -->
+        <div v-if="isSearching" class="py-10 text-center text-ink-2 text-sm flex flex-col items-center gap-2">
+          <AppIcon :name="ICONS.status.loading" size="lg" class="text-accent animate-spin" />
+          Querying providers…
+        </div>
+
+        <!-- Error -->
+        <div v-else-if="searchError" class="notice-banner is-error">
+          <AppIcon :name="ICONS.status.error" size="sm" />
+          <span class="select-text">{{ searchError }}</span>
+        </div>
+
+        <!-- Empty -->
+        <div v-else-if="lyricsResults.length === 0">
+          <EmptyState compact :icon="ICONS.library.noResults" title="No results" hint="No provider returned results for this track." />
+        </div>
+
+        <!-- Results -->
+        <div v-else class="space-y-3">
+          <div v-for="(result, ri) in lyricsResults" :key="ri" class="lyrics-result p-4 border border-line rounded-xl hover:border-accent transition-colors">
+            <div class="flex items-start justify-between mb-3 gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-medium text-ink">{{ result.source }}</span>
+                <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', result.sync_type === 'WORD_SYNCED' ? 'bg-purple-500/10 text-purple-500' : result.sync_type === 'LINE_SYNCED' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-ink-2' ]">
+                  {{ result.sync_type === 'WORD_SYNCED' ? 'Word-synced' : result.sync_type === 'LINE_SYNCED' ? 'Synced' : 'Unsynced' }}
                 </span>
-                <button @click="runLyricsSearch" :disabled="isSearching" class="ml-auto px-3 py-1.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1">
-                  <span :class="['material-symbols-outlined text-[14px]', isSearching && 'animate-spin']">{{ isSearching ? 'progress_activity' : 'refresh' }}</span>
-                  Retry
-                </button>
-              </div>
-
-              <!-- Loading -->
-              <div v-if="isSearching" class="py-10 text-center text-text-secondary text-sm flex flex-col items-center gap-2">
-                <span class="material-symbols-outlined text-3xl text-primary animate-spin">progress_activity</span>
-                Querying providers…
-              </div>
-
-              <!-- Error -->
-              <div v-else-if="searchError" class="mb-4 px-4 py-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm flex items-center gap-2">
-                <span class="material-symbols-outlined text-[16px]">error</span>
-                <span class="select-text">{{ searchError }}</span>
-              </div>
-
-              <!-- Empty -->
-              <div v-else-if="lyricsResults.length === 0" class="py-10 text-center">
-                <span class="material-symbols-outlined text-4xl text-gray-400 mb-2 block">search_off</span>
-                <p class="text-sm text-text-secondary">No provider returned results for this track.</p>
-              </div>
-              
-              <!-- Results -->
-              <div v-else class="space-y-3">
-                <div v-for="(result, ri) in lyricsResults" :key="ri" class="lyrics-result p-4 border border-gray-200 dark:border-border-dark rounded-xl hover:border-primary/50 transition-colors">
-                  <div class="flex items-start justify-between mb-3 gap-2">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-sm font-medium text-gray-900 dark:text-white">{{ result.source }}</span>
-                      <span :class="[
-                        'px-2 py-0.5 text-[10px] font-medium rounded',
-                        result.sync_type === 'WORD_SYNCED' ? 'bg-purple-500/10 text-purple-500' :
-                        result.sync_type === 'LINE_SYNCED' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-gray-500'
-                      ]">
-                        {{ result.sync_type === 'WORD_SYNCED' ? 'Word-synced' : result.sync_type === 'LINE_SYNCED' ? 'Synced' : 'Unsynced' }}
-                      </span>
-                      <span v-if="result.instrumental" class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-[10px] font-medium rounded">Instrumental</span>
-                      <span v-if="result.album" class="px-2 py-0.5 bg-gray-500/10 text-gray-500 text-[10px] font-medium rounded truncate max-w-[180px]">{{ result.album }}</span>
-                    </div>
-                  </div>
-                  <p class="text-sm text-text-secondary mb-3 line-clamp-3 whitespace-pre-line">{{ resultPreview(result) }}</p>
-                  <button @click="applySearchResult(result)" :disabled="isApplyingResult" class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5">
-                    <span :class="['material-symbols-outlined text-[14px]', isApplyingResult && 'animate-spin']">{{ isApplyingResult ? 'progress_activity' : 'download_done' }}</span>
-                    Use This
-                  </button>
-                </div>
-              </div>
-              
-              <!-- Manual Search -->
-              <div class="mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
-                <button @click="enterManually" class="w-full py-3 border border-gray-200 dark:border-border-dark hover:border-primary hover:text-primary rounded-lg text-sm font-medium text-gray-600 dark:text-gray-400 transition-colors flex items-center justify-center gap-2">
-                  <span class="material-symbols-outlined text-[18px]">edit</span>
-                  Enter Lyrics Manually
-                </button>
+                <span v-if="result.instrumental" class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-[10px] font-medium rounded">Instrumental</span>
+                <span v-if="result.album" class="px-2 py-0.5 bg-gray-500/10 text-ink-2 text-[10px] font-medium rounded truncate max-w-[180px]">{{ result.album }}</span>
               </div>
             </div>
+            <p class="text-sm text-ink-2 mb-3 line-clamp-3 whitespace-pre-line">{{ resultPreview(result) }}</p>
+            <button @click="applySearchResult(result)" :disabled="isApplyingResult" type="button" class="btn btn--secondary w-full">
+              <AppIcon :name="isApplyingResult ? ICONS.status.loading : 'download_done'" size="sm" :class="{ 'animate-spin': isApplyingResult }" />
+              Use This
+            </button>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="enterManually">
+          <AppIcon :name="ICONS.action.edit" size="sm" />
+          Enter Lyrics Manually
+        </button>
+      </template>
+    </BaseModal>
     
     <!-- Batch Fetch Progress Dialog -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showBatchProgress" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">{{ batchProgress.cancelling ? 'Cancelling Lyrics Fetch' : 'Fetching Lyrics' }}</h3>
-            </div>
-            
-            <div class="p-6">
-              <!-- Progress Bar -->
-              <div class="mb-4">
-                <div class="flex items-center justify-between mb-2">
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Progress</span>
-                  <span class="text-sm font-medium text-gray-900 dark:text-white">{{ batchProgress.current }} / {{ batchProgress.total }}</span>
-                </div>
-                <div class="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                  <div class="h-full bg-primary rounded-full transition-all" :style="{ width: batchProgress.total ? (batchProgress.current / batchProgress.total * 100) + '%' : '0%' }"></div>
-                </div>
-              </div>
-              
-              <!-- Current Track -->
-              <p class="text-sm text-text-secondary mb-4 truncate">
-                {{ batchProgress.currentTrack || '—' }}
-              </p>
-              
-              <!-- Stats -->
-              <div class="flex items-center gap-4 mb-6">
-                <span class="flex items-center gap-1 text-sm text-success">
-                  <span class="material-symbols-outlined text-[16px]">check_circle</span>
-                  Found: {{ batchProgress.success }}
-                </span>
-                <span class="flex items-center gap-1 text-sm text-error">
-                  <span class="material-symbols-outlined text-[16px]">cancel</span>
-                  Not found: {{ batchProgress.failed }}
-                </span>
-                <span v-if="batchProgress.skipped > 0" class="flex items-center gap-1 text-sm text-text-secondary">
-                  <span class="material-symbols-outlined text-[16px]">skip_next</span>
-                  Skipped: {{ batchProgress.skipped }}
-                </span>
-              </div>
-              
-              <!-- Cancel Button (the backend stops after the track in progress) -->
-              <button
-                data-testid="batch-cancel"
-                @click="requestCancelBatchFetch"
-                :disabled="batchProgress.cancelling"
-                class="w-full py-2.5 border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {{ batchProgress.cancelling ? 'Cancelling after the current track…' : 'Cancel (stops after the current track)' }}
-              </button>
-            </div>
-          </div>
+    <BaseModal
+      :open="showBatchProgress"
+      :title="batchProgress.cancelling ? 'Cancelling Lyrics Fetch' : 'Fetching Lyrics'"
+      :icon="ICONS.nav.lyrics"
+      size="sm"
+      persistent
+      hide-close
+    >
+      <!-- Progress Bar -->
+      <div class="mb-4">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-sm text-ink-2">Progress</span>
+          <span class="text-sm font-medium text-ink">{{ batchProgress.current }} / {{ batchProgress.total }}</span>
         </div>
-      </Transition>
-    </Teleport>
+        <div class="h-2 bg-elevated rounded-full overflow-hidden">
+          <div class="h-full bg-accent rounded-full transition-all" :style="{ width: batchProgress.total ? (batchProgress.current / batchProgress.total * 100) + '%' : '0%' }"></div>
+        </div>
+      </div>
+
+      <!-- Current Track -->
+      <p class="text-sm text-ink-2 mb-4 truncate">
+        {{ batchProgress.currentTrack || '—' }}
+      </p>
+
+      <!-- Stats -->
+      <div class="flex items-center gap-4">
+        <span class="flex items-center gap-1 text-sm text-success">
+          <AppIcon :name="ICONS.status.success" size="sm" />
+          Found: {{ batchProgress.success }}
+        </span>
+        <span class="flex items-center gap-1 text-sm text-error">
+          <AppIcon :name="ICONS.status.error" size="sm" />
+          Not found: {{ batchProgress.failed }}
+        </span>
+        <span v-if="batchProgress.skipped > 0" class="flex items-center gap-1 text-sm text-ink-2">
+          <AppIcon :name="ICONS.media.next" size="sm" />
+          Skipped: {{ batchProgress.skipped }}
+        </span>
+      </div>
+      <template #footer>
+        <!-- The backend stops after the track in progress -->
+        <button
+          type="button"
+          data-testid="batch-cancel"
+          class="btn btn--secondary w-full"
+          :disabled="batchProgress.cancelling"
+          @click="requestCancelBatchFetch"
+        >
+          {{ batchProgress.cancelling ? 'Cancelling after the current track…' : 'Cancel (stops after the current track)' }}
+        </button>
+      </template>
+    </BaseModal>
     
     <!-- Quality Report Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showQualityReport" class="quality-report fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showQualityReport = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden shadow-2xl flex flex-col">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Lyrics Quality Report</h3>
-              <button @click="showQualityReport = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            
-            <div class="p-6 overflow-y-auto custom-scrollbar max-h-[calc(85vh-140px)]">
-              <!-- Loading -->
-              <div v-if="isReportLoading" class="py-12 text-center text-text-secondary text-sm flex flex-col items-center gap-2">
-                <span class="material-symbols-outlined text-3xl text-primary animate-spin">progress_activity</span>
-                Analyzing library…
-              </div>
+    <BaseModal
+      :open="showQualityReport"
+      class="quality-report"
+      title="Lyrics Quality Report"
+      :icon="ICONS.status.verified"
+      size="lg"
+      @close="showQualityReport = false"
+    >
+      <div>
+        <!-- Loading -->
+        <div v-if="isReportLoading" class="py-12 text-center text-ink-2 text-sm flex flex-col items-center gap-2">
+          <AppIcon :name="ICONS.status.loading" size="lg" class="text-accent animate-spin" />
+          Analyzing library…
+        </div>
 
-              <template v-else>
-                <!-- Stats Overview -->
-                <div class="grid grid-cols-3 gap-4 mb-6">
-                  <div class="p-4 bg-blue-500/10 rounded-xl text-center">
-                    <p class="text-2xl font-bold text-blue-500">{{ reportData.synced }}</p>
-                    <p class="text-xs text-text-secondary mt-1">Synced ({{ reportData.syncedPct }}%)</p>
-                  </div>
-                  <div class="p-4 bg-gray-500/10 rounded-xl text-center">
-                    <p class="text-2xl font-bold text-gray-500">{{ reportData.unsynced }}</p>
-                    <p class="text-xs text-text-secondary mt-1">Unsynced ({{ reportData.unsyncedPct }}%)</p>
-                  </div>
-                  <div class="p-4 bg-error/10 rounded-xl text-center">
-                    <p class="text-2xl font-bold text-error">{{ reportData.none }}</p>
-                    <p class="text-xs text-text-secondary mt-1">No Lyrics ({{ reportData.nonePct }}%)</p>
-                  </div>
-                </div>
-                
-                <!-- Sync Level Breakdown -->
-                <div class="mb-6" v-if="reportData.withLyrics > 0">
-                  <h5 class="font-semibold text-gray-900 dark:text-white mb-3">Sync Level Breakdown</h5>
-                  <div class="space-y-2">
-                    <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Syllable-level</span>
-                      <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ reportData.syllable }} tracks</span>
-                    </div>
-                    <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Word-level</span>
-                      <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ reportData.word }} tracks</span>
-                    </div>
-                    <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Line-level</span>
-                      <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ reportData.line }} tracks</span>
-                    </div>
-                    <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Embedded in file</span>
-                      <span class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-xs font-medium rounded">{{ lyricsStats.embedded_lyrics }} tracks</span>
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Issues Found -->
-                <div class="mb-6">
-                  <h5 class="font-semibold text-gray-900 dark:text-white mb-3">Issues Found</h5>
-                  <div class="space-y-2">
-                    <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Invalid or out-of-order timestamps (LRC)</span>
-                      <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.invalidTs }} tracks</span>
-                    </button>
-                    <button @click="filterByIssue('missing-ts')" :disabled="reportData.missingTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Marked as synced but with no valid timestamps</span>
-                      <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.missingTs }} tracks</span>
-                    </button>
-                    <button @click="filterByIssue('not-embedded')" :disabled="reportData.notEmbedded === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Downloaded with lyrics not yet embedded in the FLAC</span>
-                      <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.notEmbedded }} tracks</span>
-                    </button>
-                  </div>
-                </div>
-                
-                <!-- Recommendations -->
-                <div>
-                  <h5 class="font-semibold text-gray-900 dark:text-white mb-3">Recommendations</h5>
-                  <div class="space-y-3">
-                    <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
-                      <span class="material-symbols-outlined text-blue-500">download</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Fetch lyrics for {{ reportData.none }} tracks without lyrics</span>
-                      <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
-                    </div>
-                    <div class="flex items-center gap-3 p-3 bg-purple-500/5 border border-purple-500/20 rounded-lg">
-                      <span class="material-symbols-outlined text-purple-500">upgrade</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Upgrade {{ reportData.unsynced }} tracks to synced lyrics</span>
-                      <button @click="runUpgradeUnsynced()" :disabled="reportData.unsynced === 0 || isRunningAction" class="px-3 py-1.5 bg-purple-500 text-white rounded-lg text-xs font-medium hover:bg-purple-600 transition-colors disabled:opacity-40">Run</button>
-                    </div>
-                    <div class="flex items-center gap-3 p-3 bg-teal-500/5 border border-teal-500/20 rounded-lg">
-                      <span class="material-symbols-outlined text-teal-500">save</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
-                      <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-1.5 bg-teal-500 text-white rounded-lg text-xs font-medium hover:bg-teal-600 transition-colors disabled:opacity-40">Run</button>
-                    </div>
-                  </div>
-                </div>
-              </template>
+        <template v-else>
+          <!-- Stats Overview -->
+          <div class="grid grid-cols-3 gap-4 mb-6">
+            <div class="p-4 bg-blue-500/10 rounded-xl text-center">
+              <p class="text-2xl font-bold text-blue-500">{{ reportData.synced }}</p>
+              <p class="text-xs text-ink-2 mt-1">Synced ({{ reportData.syncedPct }}%)</p>
             </div>
-            
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end shrink-0">
-              <button 
-                @click="autoFixAll"
-                :disabled="isRunningAction"
-                class="px-6 py-2.5 bg-purple-500 hover:bg-purple-600 text-white rounded-lg font-medium transition-colors flex items-center gap-2 disabled:opacity-50"
-              >
-                <span :class="['material-symbols-outlined text-[18px]', isRunningAction && 'animate-spin']">{{ isRunningAction ? 'progress_activity' : 'auto_fix_high' }}</span>
-                {{ isRunningAction ? 'Running…' : 'Auto-Fix All' }}
+            <div class="p-4 bg-gray-500/10 rounded-xl text-center">
+              <p class="text-2xl font-bold text-ink-2">{{ reportData.unsynced }}</p>
+              <p class="text-xs text-ink-2 mt-1">Unsynced ({{ reportData.unsyncedPct }}%)</p>
+            </div>
+            <div class="p-4 bg-error/10 rounded-xl text-center">
+              <p class="text-2xl font-bold text-error">{{ reportData.none }}</p>
+              <p class="text-xs text-ink-2 mt-1">No Lyrics ({{ reportData.nonePct }}%)</p>
+            </div>
+          </div>
+
+          <!-- Sync Level Breakdown -->
+          <div class="mb-6" v-if="reportData.withLyrics > 0">
+            <h5 class="font-semibold text-ink mb-3">Sync Level Breakdown</h5>
+            <div class="space-y-2">
+              <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
+                <span class="text-sm text-ink">Syllable-level</span>
+                <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ reportData.syllable }} tracks</span>
+              </div>
+              <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
+                <span class="text-sm text-ink">Word-level</span>
+                <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ reportData.word }} tracks</span>
+              </div>
+              <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
+                <span class="text-sm text-ink">Line-level</span>
+                <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ reportData.line }} tracks</span>
+              </div>
+              <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
+                <span class="text-sm text-ink">Embedded in file</span>
+                <span class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-xs font-medium rounded">{{ lyricsStats.embedded_lyrics }} tracks</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Issues Found -->
+          <div class="mb-6">
+            <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+            <div class="space-y-2">
+              <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+                <span class="text-sm text-ink">Invalid or out-of-order timestamps (LRC)</span>
+                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.invalidTs }} tracks</span>
+              </button>
+              <button @click="filterByIssue('missing-ts')" :disabled="reportData.missingTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+                <span class="text-sm text-ink">Marked as synced but with no valid timestamps</span>
+                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.missingTs }} tracks</span>
+              </button>
+              <button @click="filterByIssue('not-embedded')" :disabled="reportData.notEmbedded === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+                <span class="text-sm text-ink">Downloaded with lyrics not yet embedded in the FLAC</span>
+                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.notEmbedded }} tracks</span>
               </button>
             </div>
           </div>
-        </div>
-      </Transition>
-    </Teleport>
+
+          <!-- Recommendations -->
+          <div>
+            <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+            <div class="space-y-3">
+              <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
+                <span class="material-symbols-outlined text-blue-500">download</span>
+                <span class="text-sm text-ink flex-1">Fetch lyrics for {{ reportData.none }} tracks without lyrics</span>
+                <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
+              </div>
+              <div class="flex items-center gap-3 p-3 bg-purple-500/5 border border-purple-500/20 rounded-lg">
+                <span class="material-symbols-outlined text-purple-500">upgrade</span>
+                <span class="text-sm text-ink flex-1">Upgrade {{ reportData.unsynced }} tracks to synced lyrics</span>
+                <button @click="runUpgradeUnsynced()" :disabled="reportData.unsynced === 0 || isRunningAction" class="px-3 py-1.5 bg-purple-500 text-white rounded-lg text-xs font-medium hover:bg-purple-600 transition-colors disabled:opacity-40">Run</button>
+              </div>
+              <div class="flex items-center gap-3 p-3 bg-teal-500/5 border border-teal-500/20 rounded-lg">
+                <span class="material-symbols-outlined text-teal-500">save</span>
+                <span class="text-sm text-ink flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
+                <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-1.5 bg-teal-500 text-white rounded-lg text-xs font-medium hover:bg-teal-600 transition-colors disabled:opacity-40">Run</button>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showQualityReport = false">Close</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          :disabled="isRunningAction"
+          @click="autoFixAll"
+        >
+          <AppIcon :name="isRunningAction ? ICONS.status.loading : ICONS.library.autoFix" size="sm" :class="{ 'animate-spin': isRunningAction }" />
+          {{ isRunningAction ? 'Running…' : 'Auto-Fix All' }}
+        </button>
+      </template>
+    </BaseModal>
     
     <!-- Provider Settings Panel -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showProviderSettings" class="provider-settings fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showProviderSettings = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-lg max-h-[85vh] overflow-hidden shadow-2xl flex flex-col">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Lyrics Sources</h3>
-              <button @click="showProviderSettings = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            
-            <div class="p-6 overflow-y-auto custom-scrollbar max-h-[calc(85vh-140px)]">
-              <!-- Provider List -->
-              <div class="mb-6">
-                <h5 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">Priority Order (first = highest priority)</h5>
-                <div class="provider-list space-y-2">
-                  <div v-for="(provider, pi) in providers" :key="provider.provider_id" class="flex items-center gap-2 p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                    <div class="flex flex-col gap-0.5">
-                      <button @click="moveProvider(pi, -1)" :disabled="pi === 0" class="p-0.5 text-gray-400 hover:text-primary disabled:opacity-30" title="Move up priority">
-                        <span class="material-symbols-outlined text-[16px]">arrow_drop_up</span>
-                      </button>
-                      <button @click="moveProvider(pi, 1)" :disabled="pi === providers.length - 1" class="p-0.5 text-gray-400 hover:text-primary disabled:opacity-30" title="Move down priority">
-                        <span class="material-symbols-outlined text-[16px]">arrow_drop_down</span>
-                      </button>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <p class="text-sm font-medium text-gray-900 dark:text-white">{{ provider.provider_name }}</p>
-                      <p class="text-xs text-text-secondary">#{{ provider.priority }} · {{ provider.sync_level }}</p>
-                    </div>
-                    <button v-if="provider.test_supported" @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="px-2 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1"
-                      :class="testResults[provider.provider_id] === true ? 'bg-success/10 text-success' : testResults[provider.provider_id] === false ? 'bg-error/10 text-error' : 'bg-gray-500/10 text-gray-500 hover:bg-gray-500/20'"
-                      title="Test provider connection">
-                      <span :class="['material-symbols-outlined text-[12px]', testingProviderId === provider.provider_id && 'animate-spin']">
-                        {{ testingProviderId === provider.provider_id ? 'progress_activity' : testResults[provider.provider_id] === true ? 'check_circle' : testResults[provider.provider_id] === false ? 'cancel' : 'network_check' }}
-                      </span>
-                      Test
-                    </button>
-                    <button role="switch" :aria-checked="provider.enabled" @click="toggleProvider(provider)" :class="['relative inline-flex items-center h-5 w-9 rounded-full transition-colors shrink-0', provider.enabled ? 'bg-primary' : 'bg-gray-300 dark:bg-gray-600']">
-                      <span :class="['inline-block w-4 h-4 bg-white rounded-full shadow transition-transform', provider.enabled ? 'translate-x-4' : 'translate-x-0.5']"></span>
-                    </button>
-                  </div>
-                  <p v-if="providers.length === 0" class="text-xs text-text-secondary italic">No providers configured in the database.</p>
-                </div>
+    <BaseModal
+      :open="showProviderSettings"
+      class="provider-settings"
+      title="Lyrics Sources"
+      :icon="ICONS.nav.lyrics"
+      @close="showProviderSettings = false"
+    >
+      <div>
+        <!-- Provider List -->
+        <div class="mb-6">
+          <h5 class="text-sm font-medium text-ink mb-3">Priority Order (first = highest priority)</h5>
+          <div class="provider-list space-y-2">
+            <div v-for="(provider, pi) in providers" :key="provider.provider_id" class="flex items-center gap-2 p-3 bg-elevated rounded-lg">
+              <div class="flex flex-col gap-0.5">
+                <button @click="moveProvider(pi, -1)" :disabled="pi === 0" class="p-0.5 text-ink-3 hover:text-accent disabled:opacity-30" title="Move up priority">
+                  <span class="material-symbols-outlined text-[16px]">arrow_drop_up</span>
+                </button>
+                <button @click="moveProvider(pi, 1)" :disabled="pi === providers.length - 1" class="p-0.5 text-ink-3 hover:text-accent disabled:opacity-30" title="Move down priority">
+                  <span class="material-symbols-outlined text-[16px]">arrow_drop_down</span>
+                </button>
               </div>
-              
-              <!-- Preferences -->
-              <div class="mb-6" v-if="providerForm">
-                <h5 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">Preferences</h5>
-                <div class="grid grid-cols-2 gap-3">
-                  <div>
-                    <label class="block text-xs text-text-secondary mb-1">Preferred language</label>
-                    <select v-model="providerForm.preferred_language" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                      <option value="">Original</option>
-                      <option value="en">English</option>
-                      <option value="es">Spanish</option>
-                      <option value="any">All Languages</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-xs text-text-secondary mb-1">Minimum sync level</label>
-                    <select v-model="providerForm.min_sync_level" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                      <option value="none">Any</option>
-                      <option value="line">Line-level</option>
-                      <option value="word">Word-level</option>
-                      <option value="syllable">Syllable-level</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-xs text-text-secondary mb-1">Storage format</label>
-                    <select v-model="providerForm.storage_format" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                      <option value="lrc">LRC file + embedded in tags</option>
-                      <option value="embedded">Embedded in tags only (no .lrc file)</option>
-                      <option value="database">Database only (no file is written)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="block text-xs text-text-secondary mb-1">Retry failures</label>
-                    <select v-model="providerForm.retry_frequency" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50" :disabled="!providerForm.retry_failed">
-                      <option value="always">Always</option>
-                      <option value="daily">Daily</option>
-                      <option value="weekly">Weekly</option>
-                      <option value="never">Never</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="mt-3 space-y-2">
-                  <label class="flex items-center gap-3 cursor-pointer">
-                    <input type="checkbox" v-model="providerForm.auto_fetch_on_import" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                    <span class="text-sm text-gray-700 dark:text-gray-300">Fetch lyrics automatically on import</span>
-                  </label>
-                  <label class="flex items-center gap-3 cursor-pointer">
-                    <input type="checkbox" v-model="providerForm.retry_failed" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                    <span class="text-sm text-gray-700 dark:text-gray-300">Retry tracks whose search failed</span>
-                  </label>
-                </div>
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-medium text-ink">{{ provider.provider_name }}</p>
+                <p class="text-xs text-ink-2">#{{ provider.priority }} · {{ provider.sync_level }}</p>
               </div>
-            </div>
-            
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end gap-3 shrink-0">
-              <button @click="showProviderSettings = false" class="px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg font-medium transition-colors">
-                Cancel
+              <button v-if="provider.test_supported" @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="px-2 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1"
+                :class="testResults[provider.provider_id] === true ? 'bg-success/10 text-success' : testResults[provider.provider_id] === false ? 'bg-error/10 text-error' : 'bg-gray-500/10 text-ink-2 hover:bg-gray-500/20'"
+                title="Test provider connection">
+                <span :class="['material-symbols-outlined text-[12px]', testingProviderId === provider.provider_id && 'animate-spin']">
+                  {{ testingProviderId === provider.provider_id ? 'progress_activity' : testResults[provider.provider_id] === true ? 'check_circle' : testResults[provider.provider_id] === false ? 'cancel' : 'network_check' }}
+                </span>
+                Test
               </button>
-              <button @click="saveProviderSettings" :disabled="isSavingProviders || !providerForm" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5">
-                <span :class="['material-symbols-outlined text-[14px]', isSavingProviders && 'animate-spin']">{{ isSavingProviders ? 'progress_activity' : 'done' }}</span>
-                {{ isSavingProviders ? 'Saving…' : 'Save Settings' }}
+              <button role="switch" :aria-checked="provider.enabled" @click="toggleProvider(provider)" :class="['relative inline-flex items-center h-5 w-9 rounded-full transition-colors shrink-0', provider.enabled ? 'bg-accent' : 'bg-line']">
+                <span :class="['inline-block w-4 h-4 bg-white rounded-full shadow transition-transform', provider.enabled ? 'translate-x-4' : 'translate-x-0.5']"></span>
               </button>
             </div>
+            <p v-if="providers.length === 0" class="text-xs text-ink-2 italic">No providers configured in the database.</p>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Preferences -->
+        <div class="mb-6" v-if="providerForm">
+          <h5 class="text-sm font-medium text-ink mb-3">Preferences</h5>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="form-label">Preferred language</label>
+              <select v-model="providerForm.preferred_language" class="form-field">
+                <option value="">Original</option>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="any">All Languages</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Minimum sync level</label>
+              <select v-model="providerForm.min_sync_level" class="form-field">
+                <option value="none">Any</option>
+                <option value="line">Line-level</option>
+                <option value="word">Word-level</option>
+                <option value="syllable">Syllable-level</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Storage format</label>
+              <select v-model="providerForm.storage_format" class="form-field">
+                <option value="lrc">LRC file + embedded in tags</option>
+                <option value="embedded">Embedded in tags only (no .lrc file)</option>
+                <option value="database">Database only (no file is written)</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Retry failures</label>
+              <select v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
+                <option value="always">Always</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="never">Never</option>
+              </select>
+            </div>
+          </div>
+          <div class="mt-3 space-y-2">
+            <label class="form-check">
+              <input type="checkbox" v-model="providerForm.auto_fetch_on_import">
+              <span class="text-sm text-ink">Fetch lyrics automatically on import</span>
+            </label>
+            <label class="form-check">
+              <input type="checkbox" v-model="providerForm.retry_failed">
+              <span class="text-sm text-ink">Retry tracks whose search failed</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showProviderSettings = false">
+          Cancel
+        </button>
+        <button type="button" class="btn btn--primary" :disabled="isSavingProviders || !providerForm" @click="saveProviderSettings">
+          <AppIcon :name="isSavingProviders ? ICONS.status.loading : ICONS.status.check" size="sm" :class="{ 'animate-spin': isSavingProviders }" />
+          {{ isSavingProviders ? 'Saving…' : 'Save Settings' }}
+        </button>
+      </template>
+    </BaseModal>
     
     <!-- Advanced Sync Editor Modal -->
     <Teleport to="body">
@@ -1105,190 +1091,181 @@
     </Teleport>
     
     <!-- Lyrics History Panel -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showLyricsHistory" class="lyrics-history fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showLyricsHistory = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md max-h-[70vh] overflow-hidden shadow-2xl flex flex-col">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Saved Versions</h3>
-              <button @click="showLyricsHistory = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
+    <BaseModal
+      :open="showLyricsHistory"
+      class="lyrics-history"
+      title="Saved Versions"
+      :icon="ICONS.status.history"
+      @close="showLyricsHistory = false"
+    >
+      <div class="space-y-3" data-testid="lyrics-version-list">
+        <p v-if="trackVersions.length === 0" class="text-sm text-ink-2 italic text-center py-6">
+          This track has only one stored version (or none).
+        </p>
+        <div
+          v-for="version in versionsByQuality"
+          :key="version.id"
+          data-testid="lyrics-version-row"
+          :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-primary/60 bg-accent-tint' : 'border-line hover:border-accent']"
+        >
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span class="text-sm font-medium text-ink truncate" :title="version.provider_id">
+                {{ versionSourceLabel(version) }}
+              </span>
+              <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', version.format === 'lrc' || version.format === 'ttml' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-ink-2' ]">{{ version.format }} · {{ version.sync_level }}</span>
+              <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-green-500/10 text-green-500 uppercase" :title="version.language ?? 'und'">
+                {{ version.language ?? 'und' }}
+              </span>
+              <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 text-amber-500">
+                <AppIcon :name="ICONS.library.pin" size="xs" /> Pinned
+              </span>
+              <span v-if="version.active" data-testid="version-active" class="px-2 py-0.5 text-[10px] font-medium rounded bg-accent-soft text-accent">Current</span>
             </div>
-            
-            <div class="p-6 space-y-3 overflow-y-auto custom-scrollbar max-h-[calc(70vh-80px)]" data-testid="lyrics-version-list">
-              <p v-if="trackVersions.length === 0" class="text-sm text-text-secondary italic text-center py-6">
-                This track has only one stored version (or none).
-              </p>
-              <div
-                v-for="version in versionsByQuality"
-                :key="version.id"
-                data-testid="lyrics-version-row"
-                :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-primary/60 bg-primary/5' : 'border-gray-200 dark:border-border-dark hover:border-primary/50']"
-              >
-                <div class="flex items-start justify-between gap-2 mb-2">
-                  <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                    <span class="text-sm font-medium text-gray-900 dark:text-white truncate" :title="version.provider_id">
-                      {{ versionSourceLabel(version) }}
-                    </span>
-                    <span :class="[
-                      'px-2 py-0.5 text-[10px] font-medium rounded',
-                      version.format === 'lrc' || version.format === 'ttml' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-gray-500'
-                    ]">{{ version.format }} · {{ version.sync_level }}</span>
-                    <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-green-500/10 text-green-500 uppercase" :title="version.language ?? 'und'">
-                      {{ version.language ?? 'und' }}
-                    </span>
-                    <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 text-amber-500">
-                      <span class="material-symbols-outlined text-[11px]">push_pin</span> Pinned
-                    </span>
-                    <span v-if="version.active" data-testid="version-active" class="px-2 py-0.5 text-[10px] font-medium rounded bg-primary/10 text-primary">Current</span>
-                  </div>
-                  <span class="text-xs text-text-secondary shrink-0">{{ version.obtained_at?.slice(0, 19).replace('T', ' ') }}</span>
-                </div>
-                <button
-                  v-if="version.pinned"
-                  data-testid="unpin-version"
-                  :disabled="isPinningVersion"
-                  @click="unpinVersion(version)"
-                  class="w-full py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                >
-                  Unpin (use the rule)
-                </button>
-                <button
-                  v-else
-                  data-testid="pin-version"
-                  :disabled="isPinningVersion"
-                  @click="pinVersion(version)"
-                  class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                >
-                  Pin this version
-                </button>
-              </div>
-            </div>
+            <span class="text-xs text-ink-2 shrink-0">{{ version.obtained_at?.slice(0, 19).replace('T', ' ') }}</span>
           </div>
+          <button
+            v-if="version.pinned"
+            type="button"
+            data-testid="unpin-version"
+            :disabled="isPinningVersion"
+            @click="unpinVersion(version)"
+            class="btn btn--secondary btn--compact w-full"
+          >
+            Unpin (use the rule)
+          </button>
+          <button
+            v-else
+            type="button"
+            data-testid="pin-version"
+            :disabled="isPinningVersion"
+            @click="pinVersion(version)"
+            class="btn btn--primary btn--compact w-full"
+          >
+            Pin this version
+          </button>
         </div>
-      </Transition>
-    </Teleport>
+      </div>
+    </BaseModal>
     <!-- S202: Karaoke refetch dialog (LY-03: background-capable) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showKaraokeDialog" class="karaoke-dialog fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showKaraokeDialog = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Re-check lyrics (Karaoke)</h3>
-              <button @click="showKaraokeDialog = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors" title="Close window (the process continues if running)">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
+    <BaseModal
+      :open="showKaraokeDialog"
+      class="karaoke-dialog"
+      title="Re-check lyrics (Karaoke)"
+      :icon="ICONS.nav.lyrics"
+      size="sm"
+      close-label="Close window (the process continues if running)"
+      @close="showKaraokeDialog = false"
+    >
+      <div class="space-y-4">
+        <p class="form-hint leading-relaxed">
+          Re-request lyrics even for tracks that already have them, prioritizing karaoke level (word by word).
+          Existing word-synced lyrics are never replaced with a worse version: they are only improved or left unchanged.
+        </p>
 
-            <div class="p-6 space-y-4">
-              <p class="text-xs text-text-secondary leading-relaxed">
-                Re-request lyrics even for tracks that already have them, prioritizing karaoke level (word by word).
-                Existing word-synced lyrics are never replaced with a worse version: they are only improved or left unchanged.
-              </p>
-
-              <div class="space-y-2" v-if="!isKaraokeRunning && !karaokeResult">
-                <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                  <input type="radio" value="downloaded" v-model="karaokeScope"> Downloaded tracks only
-                </label>
-                <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                  <input type="radio" value="all" v-model="karaokeScope"> Whole library
-                </label>
-              </div>
-
-              <!-- Live progress -->
-              <div v-if="isKaraokeRunning">
-                <div class="flex items-center justify-between mb-2 text-sm">
-                  <span class="text-gray-700 dark:text-gray-300">Progress</span>
-                  <span class="font-medium text-gray-900 dark:text-white">{{ karaokeProgress.current }} / {{ karaokeProgress.total }}</span>
-                </div>
-                <div class="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                  <div class="h-full bg-primary rounded-full transition-all" :style="{ width: karaokeProgress.total ? (karaokeProgress.current / karaokeProgress.total * 100) + '%' : '0%' }"></div>
-                </div>
-                <p class="mt-3 text-sm text-text-secondary truncate">{{ karaokeProgress.currentTrack || '—' }}</p>
-                <p v-if="karaokeProgress.message" class="mt-1 text-xs text-text-secondary">{{ karaokeProgress.message }}</p>
-              </div>
-
-              <!-- Honest final summary -->
-              <div v-if="karaokeResult" class="karaoke-summary grid grid-cols-2 gap-2 text-xs">
-                <span>Checked: <b>{{ karaokeResult.checked }}</b></span>
-                <span class="text-purple-500">Upgraded to word: <b>{{ karaokeResult.upgraded_to_word }}</b></span>
-                <span>Other improvements: <b>{{ karaokeResult.upgraded_other }}</b></span>
-                <span>Filled (had none): <b>{{ karaokeResult.filled_from_missing }}</b></span>
-                <span>Already optimal: <b>{{ karaokeResult.kept }}</b></span>
-                <span class="text-error">Rejected as worse: <b>{{ karaokeResult.downgraded_rejected }}</b></span>
-                <span class="text-error">Failed: <b>{{ karaokeResult.failed }}</b></span>
-                <span>No FLAC embed: <b>{{ karaokeResult.embed_skipped }}</b></span>
-                <span v-if="karaokeResult.cancelled" class="col-span-2 text-warning">Process cancelled by the user.</span>
-              </div>
-            </div>
-
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-end gap-3">
-              <button
-                v-if="isKaraokeRunning"
-                type="button"
-                @click="showKaraokeDialog = false"
-                class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
-                title="Continue in the background"
-              >
-                <span class="material-symbols-outlined text-[16px]">visibility_off</span>
-                Background
-              </button>
-              <button v-if="isKaraokeRunning" @click="cancelKaraokeRefetchAction" class="px-4 py-2 rounded-lg text-sm border border-gray-300 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors text-gray-700 dark:text-gray-300">
-                Cancel process
-              </button>
-              <button v-if="!isKaraokeRunning" @click="runKaraokeRefetch" data-testid="karaoke-run" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-                {{ karaokeResult ? 'Re-run check' : 'Run' }}
-              </button>
-            </div>
-          </div>
+        <div class="space-y-2" v-if="!isKaraokeRunning && !karaokeResult">
+          <label class="form-check">
+            <input type="radio" value="downloaded" v-model="karaokeScope"> Downloaded tracks only
+          </label>
+          <label class="form-check">
+            <input type="radio" value="all" v-model="karaokeScope"> Whole library
+          </label>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Live progress -->
+        <div v-if="isKaraokeRunning">
+          <div class="flex items-center justify-between mb-2 text-sm">
+            <span class="text-ink-2">Progress</span>
+            <span class="font-medium text-ink">{{ karaokeProgress.current }} / {{ karaokeProgress.total }}</span>
+          </div>
+          <div class="h-2 bg-elevated rounded-full overflow-hidden">
+            <div class="h-full bg-accent rounded-full transition-all" :style="{ width: karaokeProgress.total ? (karaokeProgress.current / karaokeProgress.total * 100) + '%' : '0%' }"></div>
+          </div>
+          <p class="mt-3 text-sm text-ink-2 truncate">{{ karaokeProgress.currentTrack || '—' }}</p>
+          <p v-if="karaokeProgress.message" class="mt-1 text-xs text-ink-2">{{ karaokeProgress.message }}</p>
+        </div>
+
+        <!-- Honest final summary -->
+        <div v-if="karaokeResult" class="karaoke-summary grid grid-cols-2 gap-2 text-xs">
+          <span>Checked: <b>{{ karaokeResult.checked }}</b></span>
+          <span class="text-accent">Upgraded to word: <b>{{ karaokeResult.upgraded_to_word }}</b></span>
+          <span>Other improvements: <b>{{ karaokeResult.upgraded_other }}</b></span>
+          <span>Filled (had none): <b>{{ karaokeResult.filled_from_missing }}</b></span>
+          <span>Already optimal: <b>{{ karaokeResult.kept }}</b></span>
+          <span class="text-error">Rejected as worse: <b>{{ karaokeResult.downgraded_rejected }}</b></span>
+          <span class="text-error">Failed: <b>{{ karaokeResult.failed }}</b></span>
+          <span>No FLAC embed: <b>{{ karaokeResult.embed_skipped }}</b></span>
+          <span v-if="karaokeResult.cancelled" class="col-span-2 text-warn">Process cancelled by the user.</span>
+        </div>
+      </div>
+      <template #footer>
+        <button
+          v-if="isKaraokeRunning"
+          type="button"
+          class="btn btn--ghost"
+          title="Continue in the background"
+          @click="showKaraokeDialog = false"
+        >
+          <AppIcon :name="ICONS.action.hide" size="sm" />
+          Background
+        </button>
+        <button v-if="isKaraokeRunning" type="button" class="btn btn--secondary" @click="cancelKaraokeRefetchAction">
+          Cancel process
+        </button>
+        <button v-if="!isKaraokeRunning" type="button" class="btn btn--primary" data-testid="karaoke-run" @click="runKaraokeRefetch">
+          {{ karaokeResult ? 'Re-run check' : 'Run' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- LY-12: Delete confirmation modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showDeleteConfirmModal" class="delete-lyrics-modal fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-6" @click.self="showDeleteConfirmModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl p-6">
-            <div class="flex items-center gap-3 text-error mb-4">
-              <span class="material-symbols-outlined text-3xl">warning</span>
-              <h3 class="text-lg font-bold text-gray-900 dark:text-white">Delete track lyrics?</h3>
-            </div>
-            <p class="text-sm text-gray-600 dark:text-gray-300 mb-2 leading-relaxed">
-              This action only deletes the lyrics stored in the database for <strong class="text-gray-900 dark:text-white">{{ currentTrack?.title }}</strong>.
-            </p>
-            <div class="p-3 bg-blue-500/10 border border-blue-500/20 rounded-xl mb-6 text-xs text-blue-400 flex items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] shrink-0">info</span>
-              <span>The downloaded audio file and the track in your library <strong>will be kept intact</strong>.</span>
-            </div>
-            <div class="flex items-center justify-end gap-3">
-              <button
-                @click="showDeleteConfirmModal = false"
-                class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                @click="executeDeleteTrackLyrics"
-                class="px-4 py-2 bg-error hover:bg-error/90 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
-                data-testid="confirm-delete-lyrics-btn"
-              >
-                <span class="material-symbols-outlined text-[16px]">delete</span>
-                Delete lyrics only
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseModal
+      :open="showDeleteConfirmModal"
+      class="delete-lyrics-modal"
+      role="alertdialog"
+      title="Delete track lyrics?"
+      :icon="ICONS.status.warning"
+      size="sm"
+      @close="showDeleteConfirmModal = false"
+    >
+      <p class="text-sm text-ink-2 mb-3 leading-relaxed">
+        This action only deletes the lyrics stored in the database for <strong class="text-ink">{{ currentTrack?.title }}</strong>.
+      </p>
+      <div class="notice-banner">
+        <AppIcon :name="ICONS.status.info" size="sm" class="shrink-0" />
+        <span>The downloaded audio file and the track in your library <strong>will be kept intact</strong>.</span>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showDeleteConfirmModal = false">
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn--danger-solid"
+          data-testid="confirm-delete-lyrics-btn"
+          @click="executeDeleteTrackLyrics"
+        >
+          <AppIcon :name="ICONS.action.delete" size="sm" />
+          Delete lyrics only
+        </button>
+      </template>
+    </BaseModal>
 
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '../api/library'
@@ -1309,6 +1286,14 @@ import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsS
 
 const searchQuery = ref('')
 const filterType = ref('all')
+const lyricsFilterTabs: FilterOption[] = [
+  { value: 'all', label: 'All', icon: ICONS.system.batches, testid: 'lyrics-filter-all' },
+  { value: 'synced', label: 'Synced', icon: ICONS.status.success, testid: 'lyrics-filter-synced' },
+  { value: 'unsynced', label: 'Unsynced', icon: ICONS.status.scheduled, testid: 'lyrics-filter-unsynced' },
+  { value: 'none', label: 'No lyrics', icon: ICONS.status.warningOutline, testid: 'lyrics-filter-none' },
+  { value: 'downloaded', label: 'Downloaded', icon: ICONS.sync.downloaded, testid: 'lyrics-filter-downloaded' },
+  { value: 'invalid-ts', label: 'Timestamp issues', icon: ICONS.status.duration, testid: 'lyrics-filter-invalid-ts' },
+]
 
 // Selection
 const selectedTrackId = ref<number | null>(null)

@@ -8,20 +8,23 @@
 /* Design-system scales: type, spacing and density, radius, icons, targets,
    motion, focus. Theme colors stay below. */
 @import './tokens.css';
+@import './filters.css';
+@import './buttons.css';
+@import './forms.css';
 
 /* ==========================================================================
    Syncify — runtime theme system
    A layer of semantic tokens + 4 base skins and 6 service palettes. Changing data-theme on <html>
    re-themes the app on the fly: colors use @theme inline and the
    utilities reference variables, not values.
-   Themes: tinta (default) · camaleon · consola · riso · servicios
+   Themes: syncify (default) · tinta · camaleon · consola · riso · servicios
    ========================================================================== */
 
 /* dark: follows the app theme (the dark ones), not the operating system.
    Riso is light and must stay out (#893): dark:text-white on its paper is 1.12:1. */
-@custom-variant dark (&:where([data-theme="camaleon"] *, [data-theme="tinta"] *, [data-theme="consola"] *, [data-theme="spotify"] *, [data-theme="apple_music"] *, [data-theme="tidal"] *, [data-theme="qobuz"] *, [data-theme="deezer"] *, [data-theme="soundcloud"] *));
+@custom-variant dark (&:where([data-theme="syncify"] *, [data-theme="camaleon"] *, [data-theme="tinta"] *, [data-theme="consola"] *, [data-theme="spotify"] *, [data-theme="apple_music"] *, [data-theme="tidal"] *, [data-theme="qobuz"] *, [data-theme="deezer"] *, [data-theme="soundcloud"] *));
 
-/* ---------- Chameleon (default): tints with the playing cover art ---------- */
+/* ---------- Chameleon: tints with the playing cover art (also the :root fallback) ---------- */
 :root,
 [data-theme="camaleon"] {
   color-scheme: dark;
@@ -36,6 +39,17 @@
   --surface-lowest: var(--bg-shell);
   --surface-highest: var(--surface-2);
   --border-hover: var(--border-strong);
+  /* Accent ink (eyebrows, icon tints) and accent tint (icon tiles, selected
+     rows). Themes without their own use the accent and its soft wash. */
+  --accent-ink: var(--accent);
+  --accent-tint: var(--accent-soft);
+  /* Brand mark (components/ui/BrandMark.vue). The two facets keep the
+     brand's red and sky in every dark theme; the seam and the name follow
+     the theme's text, so a light theme draws them dark. */
+  --logo-facet-a: #ef4444;
+  --logo-facet-b: #38bdf8;
+  --logo-seam: var(--text-1);
+  --logo-bone: var(--text-1);
   --border: oklch(0.33 calc(0.045 * var(--tint-k)) var(--tint-h) / 55%);
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
   --text-1: oklch(0.95 0.012 var(--tint-h));
@@ -59,7 +73,46 @@
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.5);
 }
 
-/* ---------- Tinta (Syncify Default): graphite ink, cool slate accent ----------
+/* ---------- Syncify (default): slate surfaces, violet accent ----------
+   The palette of the final Stitch screens (project "Syncify"). Values come
+   from the design system (tinta-DESIGN.md, theme "Syncify"). Accent and the
+   raised surface are nudged from the Stitch hexes (#8069bf, #334155) so that
+   controls keep 3:1 and text 4.5:1 on every surface. Mirror in
+   utils/dynamicAccent.ts. */
+[data-theme="syncify"] {
+  color-scheme: dark;
+  --bg-base: #0f172a;
+  --bg-shell: #141318;
+  --surface-lowest: #141318;
+  --surface-1: #1e293b;
+  --surface-2: #2a3649;
+  --surface-highest: #334155;
+  --border: #334155;
+  --border-hover: #64748b;
+  --border-strong: #7d8ba1;
+  --text-1: #f8fafc;
+  --text-2: #94a3b8;
+  --text-3: #7d8ba1;
+  --accent: #8b74cf;
+  --accent-hover: #9a83e0;
+  --accent-soft: rgba(128, 105, 191, 0.16);
+  --accent-ink: #cdc0e8;
+  --accent-tint: rgba(55, 30, 114, 0.6);
+  --on-accent: #000000;
+  --ok: #10b981;
+  --warn: #fbbf24;
+  --error: #f87171;
+  --info: #38bdf8;
+  --heart: #cdc0e8;
+  --aura: linear-gradient(90deg, #8069bf, #cdc0e8);
+  --glow: 0 -20px 50px rgba(128, 105, 191, 0.1);
+  --prog: #8b74cf;
+  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
+}
+
+/* ---------- Tinta: graphite ink, cool slate accent ----------
    Values come from the design system (tinta-DESIGN.md). Mirror in
    utils/dynamicAccent.ts. */
 [data-theme="tinta"] {
@@ -147,6 +200,9 @@
   --glow: none;
   --prog: #ff48b0;
   --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* On paper the brand's sky facet fades (2.1:1); a deeper sky keeps the
+     mark at 3:1 or more. The seam and name already turn dark with text-1. */
+  --logo-facet-b: #0284c7;
   --shadow-card: 0 2px 0 rgba(20, 22, 26, 0.08);
   --shadow-pop: 0 16px 40px rgba(20, 22, 26, 0.16);
 }
@@ -214,6 +270,8 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-soft: var(--accent-soft);
   --color-on-accent: var(--on-accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-tint: var(--accent-tint);
   --color-heart: var(--heart);
   --color-ok: var(--ok);
   --color-warn: var(--warn);

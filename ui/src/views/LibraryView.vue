@@ -1,88 +1,83 @@
 <template>
   <div class="library-page tinta-library h-full flex flex-col bg-base overflow-hidden">
 
-    <!-- Tinta: cabecera en banda (icono, título, total, resumen y
-         subnavegación de la biblioteca). Los chips Álbumes y Artistas viven
-         en el resumen: cuentan y navegan como antes (L07/L08). -->
+    <!-- Cabecera de página compartida (PageHeader): icono, título, total,
+         resumen y subnavegación de la biblioteca. Los chips Álbumes y
+         Artistas viven en el resumen: cuentan y navegan como antes (L07/L08). -->
     <div class="px-(--lp-margin) pt-(--lp-gap) shrink-0 flex flex-col gap-(--lp-gap)">
-    <section
-      class="library-header rounded-[12px] bg-surface border border-line px-4 py-3 md:px-5 md:py-4 flex flex-wrap items-center justify-between gap-4"
-      aria-labelledby="library-title"
+    <PageHeader
+      class="library-header"
+      :icon="ICONS.nav.library"
+      eyebrow="Library"
+      title="Tracks"
+      title-id="library-title"
     >
-      <div class="flex items-center gap-4 min-w-0">
-        <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent shrink-0" aria-hidden="true">
-          <span class="material-symbols-outlined text-[20px]">library_music</span>
+      <template #badges>
+        <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
+      </template>
+      <template #subtitle>
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span>Your unified music collection from all services</span>
+          <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
+               su pestaña conservando texto y orden. -->
+          <button
+            v-for="chip in summaryChips"
+            :key="chip.id"
+            type="button"
+            :disabled="chip.disabled"
+            :title="chip.reason"
+            :data-testid="`library-chip-${chip.id}`"
+            @click="toggleHeaderChip(chip)"
+            class="h-6 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-surface-2 text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <strong
+              class="font-semibold text-ink tabular-nums transition-opacity"
+              :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
+              data-testid="library-chip-count"
+            >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+            <span>{{ chip.label }}</span>
+          </button>
         </div>
-        <div class="min-w-0">
-          <p class="text-[10px] font-semibold uppercase tracking-[0.14em] text-accent">Library</p>
-          <div class="flex items-baseline gap-3 flex-wrap">
-            <h1 id="library-title" class="library-title font-bold tracking-tight text-ink">Tracks</h1>
-            <span
-              class="px-2.5 py-0.5 rounded-full bg-surface-2 border border-line text-[11px] font-semibold text-accent tabular-nums"
-              data-testid="library-total"
-            >{{ totalTracks.toLocaleString() }} Tracks</span>
-          </div>
-          <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs text-ink-2">
-            <span>Your unified music collection from all services</span>
-            <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
-                 su pestaña conservando texto y orden. -->
-            <button
-              v-for="chip in summaryChips"
-              :key="chip.id"
-              type="button"
-              :disabled="chip.disabled"
-              :title="chip.reason"
-              :data-testid="`library-chip-${chip.id}`"
-              @click="toggleHeaderChip(chip)"
-              class="h-6 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-surface-2 text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
-              <strong
-                class="font-semibold text-ink tabular-nums transition-opacity"
-                :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
-                data-testid="library-chip-count"
-              >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-              <span>{{ chip.label }}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-      <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-           cambio conserva los filtros compatibles (`libraryTabQuery`) y
-           descarta solo los que no aplican. -->
-      <LibraryTabs current="tracks" variant="band" />
-    </section>
+      </template>
+      <template #actions>
+        <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
+             cambio conserva los filtros compatibles (`libraryTabQuery`) y
+             descarta solo los que no aplican. -->
+        <LibraryTabs current="tracks" variant="band" />
+      </template>
+    </PageHeader>
 
     <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
          horizontal en pantallas estrechas en lugar de partirse en filas. -->
     <section
-      class="library-toolbar rounded-[12px] bg-surface border border-line px-3 py-2 flex items-center gap-2.5 overflow-x-auto custom-scrollbar"
+      class="library-toolbar filter-card !flex-nowrap overflow-x-auto custom-scrollbar"
       aria-label="Search and filters"
     >
       <!-- Búsqueda -->
-      <div class="relative flex-1 min-w-[200px] max-w-sm">
-        <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 material-symbols-outlined text-[16px] pointer-events-none" aria-hidden="true">search</span>
+      <div class="filter-search flex-1 min-w-[200px] max-w-sm">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
           v-model="searchQuery"
           type="text"
           aria-label="Filter tracks"
           placeholder="Filter by title, artist, album, genre..."
-          class="w-full h-8 pl-8 pr-8 bg-surface-2 border border-line rounded-[8px] text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all"
+          class="filter-field"
         >
         <button
           v-if="searchQuery"
           type="button"
           aria-label="Clear search"
           @click="searchQuery = ''"
-          class="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-[4px] text-ink-3 hover:text-ink cursor-pointer"
+          class="filter-search__clear cursor-pointer"
         >
-          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+          <AppIcon :name="ICONS.nav.close" size="xs" />
         </button>
       </div>
 
       <!-- Filtros rápidos (Tinta). «Multi-Source» no es dimensión del
            contrato (L01): se omite en lugar de mostrarse deshabilitado. -->
-      <div class="filter-pills flex items-center gap-1 shrink-0" role="group" aria-label="Quick filters">
+      <div class="filter-pills filter-tray !flex-nowrap shrink-0" role="group" aria-label="Quick filters">
         <button
           v-for="filter in primaryFilterPills"
           :key="filter.id"
@@ -90,12 +85,7 @@
           :aria-pressed="activeFilters.includes(filter.id)"
           :title="filter.reason"
           @click="toggleFilter(filter.id)"
-          :class="[
-            'filter-pill h-8 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors cursor-pointer border',
-            activeFilters.includes(filter.id)
-              ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
-              : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium'
-          ]"
+          class="filter-pill"
         >{{ filter.label }}</button>
       </div>
 
@@ -104,7 +94,7 @@
       <!-- L03 (#100) / L09 (#457/#466): chips de estado con contador del
            servidor (#619: llamada aparte; «—» mientras no llega). -->
       <div
-        class="library-chips flex items-center gap-1 shrink-0"
+        class="library-chips filter-tray !flex-nowrap shrink-0"
         data-testid="library-chips"
         :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
       >
@@ -116,19 +106,12 @@
             :aria-pressed="chip.disabled ? undefined : chip.active"
             :data-testid="`library-chip-${chip.id}`"
             @click="toggleHeaderChip(chip)"
-            :class="[
-              'h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] text-xs whitespace-nowrap transition-colors border',
-              chip.disabled
-                ? 'opacity-40 cursor-not-allowed border-line text-ink-3'
-                : chip.active
-                ? 'bg-accent-soft border-accent/40 text-accent font-semibold cursor-pointer'
-                : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface-2 font-medium cursor-pointer'
-            ]"
+            class="library-chip filter-chip"
           >
-            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
             <span>{{ chip.label }}</span>
             <strong
-              class="font-semibold tabular-nums transition-opacity"
+              class="filter-pill__count transition-opacity"
               :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
               data-testid="library-chip-count"
             >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
@@ -144,7 +127,7 @@
             <span class="sr-only">Quarantine mode</span>
             <select
               v-model="quarantineMode"
-              class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2 pr-6 text-xs font-medium text-ink-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+              class="filter-field"
               data-testid="library-quarantine-mode"
             >
               <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
@@ -162,7 +145,7 @@
           <select
             v-model="groupBy"
             data-testid="library-group-by"
-            class="h-8 rounded-[8px] border border-line bg-surface-2 pl-2.5 pr-7 text-xs font-medium text-ink cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent"
+            class="filter-field"
           >
             <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
@@ -387,20 +370,15 @@
     </div>
 
     <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
-    <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 mr-1">Download state</span>
+    <div class="filter-tray self-start max-w-full overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
+      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 px-2">Download state</span>
       <button
         v-for="filter in stateFilterPills"
         :key="filter.id"
         type="button"
         :aria-pressed="activeFilters.includes(filter.id)"
         @click="toggleFilter(filter.id)"
-        :class="[
-          'filter-pill h-7 px-2.5 rounded-full text-[11px] whitespace-nowrap transition-colors cursor-pointer border',
-          activeFilters.includes(filter.id)
-            ? 'bg-accent-soft border-accent/40 text-accent font-semibold'
-            : 'bg-surface border-line text-ink-2 hover:text-ink font-medium'
-        ]"
+        class="filter-pill"
       >{{ filter.label }}</button>
     </div>
 
@@ -606,68 +584,56 @@
     </Transition>
 
     <!-- Confirmación de acción por lotes: recuento exacto ANTES de ejecutar -->
-    <div
-      v-if="bulkDialog"
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+    <BaseModal
+      :open="!!bulkDialog"
+      :title="bulkDialog?.preview.label ?? ''"
       data-testid="library-bulk-confirm"
-      @click.self="bulkDialog = null"
+      @close="bulkDialog = null"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-2xl p-5 space-y-3">
-        <h3 class="text-sm font-bold text-ink">{{ bulkDialog.preview.label }}</h3>
+      <div v-if="bulkDialog" class="space-y-3">
         <p class="text-sm text-ink">
           <strong>{{ bulkDialog.preview.eligible }}</strong> of
           <strong>{{ bulkDialog.preview.total }}</strong> selected tracks are eligible.
         </p>
-        <ul v-if="bulkDialog.preview.omissions.length" class="text-xs text-text-secondary space-y-1 max-h-40 overflow-y-auto">
+        <ul v-if="bulkDialog.preview.omissions.length" class="max-h-40 space-y-1 overflow-y-auto text-xs text-ink-2">
           <li v-for="omission in bulkDialog.preview.omissions" :key="omission.reason">
             {{ omission.count }} · {{ omission.message }}
           </li>
         </ul>
-        <p class="text-[11px] text-text-secondary">
+        <p class="form-hint">
           The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
         </p>
-        <div class="flex justify-end gap-2 pt-1">
-          <button @click="bulkDialog = null" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink">Cancel</button>
-          <button
-            @click="confirmBulkAction"
-            :disabled="isBulkRunning"
-            class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent disabled:opacity-60"
-          >
-            {{ isBulkRunning ? 'Running…' : `Run on ${bulkDialog.preview.eligible}` }}
-          </button>
-        </div>
       </div>
-    </div>
+      <template #footer>
+        <button class="btn btn--secondary" @click="bulkDialog = null">Cancel</button>
+        <button
+          class="btn btn--primary"
+          :disabled="isBulkRunning"
+          @click="confirmBulkAction"
+        >
+          {{ isBulkRunning ? 'Running…' : `Run on ${bulkDialog?.preview.eligible ?? 0}` }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- L06 (#465): edición de metadatos por lotes. La selección elige SOLO
          los campos a escribir; la vista previa explica cada omisión y la
          ejecución devuelve el resumen por bloques de L05. Ni la lista ni el
          panel de detalle editan metadatos: esta acción vive aquí y el panel
          enlaza a /metadata. -->
-    <div
-      v-if="metadataEditOpen"
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+    <BaseModal
+      :open="metadataEditOpen"
+      :title="metadataEditSummary ? 'Batch metadata edit finished' : metadataEditPreview ? metadataEditPreview.label : 'Edit metadata'"
+      :subtitle="metadataEditSummary ? 'Read-only summary returned by the server (L05).' : metadataEditPreview ? 'Nothing has been written yet.' : 'Choose only the fields this batch should write. Unchecked fields are left untouched.'"
+      :icon="ICONS.library.tag"
+      close-label="Close metadata edit"
       data-testid="library-metadata-edit-dialog"
-      @click.self="closeMetadataEdit"
+      @close="closeMetadataEdit"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-2xl p-5 space-y-3">
-        <div class="flex items-start justify-between gap-3">
-          <div>
-            <h3 class="text-sm font-bold text-ink">
-              {{ metadataEditSummary ? 'Batch metadata edit finished' : metadataEditPreview ? metadataEditPreview.label : 'Edit metadata' }}
-            </h3>
-            <p class="text-[11px] text-text-secondary">
-              {{ metadataEditSummary ? 'Read-only summary returned by the server (L05).' : metadataEditPreview ? 'Nothing has been written yet.' : 'Choose only the fields this batch should write. Unchecked fields are left untouched.' }}
-            </p>
-          </div>
-          <button type="button" class="p-1 text-text-secondary hover:text-ink transition-colors" aria-label="Close metadata edit" data-testid="library-metadata-edit-close" @click="closeMetadataEdit">
-            <span class="material-symbols-outlined text-[18px]">close</span>
-          </button>
-        </div>
-
+      <div class="space-y-3">
         <!-- Paso 1: elegir campos y valores -->
         <template v-if="!metadataEditPreview && !metadataEditSummary">
-          <div class="space-y-2 max-h-[19rem] overflow-y-auto custom-scrollbar pr-1">
+          <div class="space-y-2">
             <div
               v-for="field in METADATA_EDIT_FIELD_OPTIONS"
               :key="field.key"
@@ -679,7 +645,6 @@
                 type="checkbox"
                 :checked="metadataEditEnabled[field.key]"
                 :data-testid="`metadata-edit-toggle-${field.key}`"
-                class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600"
                 @change="toggleMetadataEditField(field.key, ($event.target as HTMLInputElement).checked)"
               />
               <label :for="`metadata-edit-toggle-${field.key}`" class="text-xs text-ink cursor-pointer">{{ field.label }}</label>
@@ -688,7 +653,7 @@
                 v-model="metadataEditValues[field.key]"
                 :disabled="!metadataEditEnabled[field.key]"
                 :data-testid="`metadata-edit-value-${field.key}`"
-                class="w-full px-2 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-ink disabled:opacity-50"
+                class="form-field"
               >
                 <option value="true">Yes</option>
                 <option value="false">No</option>
@@ -703,26 +668,14 @@
                 :disabled="!metadataEditEnabled[field.key]"
                 :placeholder="field.placeholder"
                 :data-testid="`metadata-edit-value-${field.key}`"
-                class="w-full px-2 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-ink disabled:opacity-50"
+                class="form-field"
               />
             </div>
           </div>
-          <p class="text-[11px] text-text-secondary" data-testid="metadata-edit-locked-note">
+          <p class="form-hint" data-testid="metadata-edit-locked-note">
             ISRC, MusicBrainz and provider ids are locked. They are never part of a batch edit.
           </p>
           <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
-          <div class="flex justify-end gap-2 pt-1">
-            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="closeMetadataEdit">Cancel</button>
-            <button
-              type="button"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent disabled:opacity-60"
-              :disabled="metadataEditBusy || metadataEditSelectedCount === 0"
-              data-testid="metadata-edit-preview"
-              @click="previewBulkMetadataEdit"
-            >
-              {{ metadataEditBusy ? 'Checking…' : 'Preview' }}
-            </button>
-          </div>
         </template>
 
         <!-- Paso 2: vista previa; cada omisión conserva el motivo del servidor -->
@@ -733,49 +686,36 @@
           </p>
           <div v-if="metadataEditPreview.omissions.length" class="space-y-1" data-testid="metadata-edit-omissions">
             <p class="text-xs font-semibold text-ink">Omitted tracks</p>
-            <ul class="text-xs text-text-secondary space-y-1 max-h-40 overflow-y-auto">
+            <ul class="text-xs text-ink-2 space-y-1 max-h-40 overflow-y-auto">
               <li v-for="omission in metadataEditPreview.omissions" :key="omission.reason" class="flex items-start justify-between gap-3" :data-testid="`metadata-edit-omission-${omission.reason}`">
                 <span>{{ omission.message }}</span>
-                <span class="shrink-0 font-mono text-[10px] text-text-secondary">{{ omission.count }} · {{ omission.reason }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-ink-2">{{ omission.count }} · {{ omission.reason }}</span>
               </li>
             </ul>
-            <p class="text-[11px] text-text-secondary">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
+            <p class="form-hint">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
           </div>
-          <p v-else class="text-xs text-text-secondary">No tracks omitted.</p>
-          <p class="text-[11px] text-text-secondary">
+          <p v-else class="text-xs text-ink-2">No tracks omitted.</p>
+          <p class="form-hint">
             The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
           </p>
           <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
-          <div class="flex justify-end gap-2 pt-1">
-            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="backToMetadataEditForm">Back</button>
-            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="closeMetadataEdit">Cancel</button>
-            <button
-              type="button"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent disabled:opacity-60"
-              :disabled="metadataEditBusy || metadataEditPreview.eligible === 0"
-              data-testid="metadata-edit-run"
-              @click="runBulkMetadataEdit"
-            >
-              {{ metadataEditBusy ? 'Running…' : `Run on ${metadataEditPreview.eligible}` }}
-            </button>
-          </div>
         </template>
 
         <!-- Paso 3: resumen por bloques de L05, con omisiones y recálculo -->
         <template v-else-if="metadataEditSummary">
           <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" data-testid="metadata-edit-summary">
-            <dt class="text-text-secondary">Processed</dt>
+            <dt class="text-ink-2">Processed</dt>
             <dd data-testid="metadata-edit-summary-processed">{{ metadataEditSummary.processed }} of {{ metadataEditSummary.total }}</dd>
-            <dt class="text-text-secondary">Succeeded</dt>
+            <dt class="text-ink-2">Succeeded</dt>
             <dd data-testid="metadata-edit-summary-succeeded">{{ metadataEditSummary.succeeded }}</dd>
-            <dt class="text-text-secondary">Failed</dt>
+            <dt class="text-ink-2">Failed</dt>
             <dd data-testid="metadata-edit-summary-failed">{{ metadataEditSummary.failed }}</dd>
-            <dt class="text-text-secondary">Omitted</dt>
+            <dt class="text-ink-2">Omitted</dt>
             <dd data-testid="metadata-edit-summary-skipped">{{ metadataEditSummary.skipped }}</dd>
-            <dt class="text-text-secondary">Blocks</dt>
+            <dt class="text-ink-2">Blocks</dt>
             <dd data-testid="metadata-edit-summary-blocks">{{ metadataEditSummary.blocks }} ({{ metadataEditSummary.blocksFailed }} failed)</dd>
           </dl>
-          <p v-if="metadataEditSummary.recalculated" class="text-[11px] text-warning" data-testid="metadata-edit-recalculated">
+          <p v-if="metadataEditSummary.recalculated" class="text-[11px] text-warn" data-testid="metadata-edit-recalculated">
             The library changed while previewing; the summary was recalculated.
           </p>
           <div v-if="metadataEditSummary.errors.length" class="space-y-1" data-testid="metadata-edit-summary-errors">
@@ -788,18 +728,46 @@
           </div>
           <div v-if="metadataEditSummary.omissions.length" class="space-y-1" data-testid="metadata-edit-summary-omissions">
             <p class="text-xs font-semibold text-ink">Omitted after the run</p>
-            <ul class="text-xs text-text-secondary space-y-1 max-h-32 overflow-y-auto">
+            <ul class="text-xs text-ink-2 space-y-1 max-h-32 overflow-y-auto">
               <li v-for="omission in metadataEditSummary.omissions" :key="omission.reason" :data-testid="`metadata-edit-summary-omission-${omission.reason}`">
                 {{ omission.count }} · {{ omission.message }} <span class="font-mono text-[10px]">({{ omission.reason }})</span>
               </li>
             </ul>
           </div>
-          <div class="flex justify-end gap-2 pt-1">
-            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent" data-testid="metadata-edit-done" @click="closeMetadataEdit">Close</button>
-          </div>
         </template>
+
       </div>
-    </div>
+      <template #footer>
+        <template v-if="!metadataEditPreview && !metadataEditSummary">
+          <button type="button" class="btn btn--secondary" @click="closeMetadataEdit">Cancel</button>
+          <button
+            type="button"
+            class="btn btn--primary"
+            :disabled="metadataEditBusy || metadataEditSelectedCount === 0"
+            data-testid="metadata-edit-preview"
+            @click="previewBulkMetadataEdit"
+          >
+            {{ metadataEditBusy ? 'Checking…' : 'Preview' }}
+          </button>
+        </template>
+        <template v-else-if="metadataEditPreview && !metadataEditSummary">
+          <button type="button" class="btn btn--secondary" @click="backToMetadataEditForm">Back</button>
+          <button type="button" class="btn btn--secondary" @click="closeMetadataEdit">Cancel</button>
+          <button
+            type="button"
+            class="btn btn--primary"
+            :disabled="metadataEditBusy || metadataEditPreview.eligible === 0"
+            data-testid="metadata-edit-run"
+            @click="runBulkMetadataEdit"
+          >
+            {{ metadataEditBusy ? 'Running…' : `Run on ${metadataEditPreview.eligible}` }}
+          </button>
+        </template>
+        <template v-else-if="metadataEditSummary">
+          <button type="button" class="btn btn--primary" data-testid="metadata-edit-done" @click="closeMetadataEdit">Close</button>
+        </template>
+      </template>
+    </BaseModal>
 
     <!-- Context Menu (Viewport Clamped) -->
     <Teleport to="body">
@@ -968,51 +936,42 @@
     </Teleport>
 
     <!-- Keyboard Shortcuts Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showShortcutsModal" class="shortcut-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" @click="showShortcutsModal = false">
-          <div class="bg-elevated border border-line rounded-2xl shadow-2xl w-full max-w-md overflow-hidden" @click.stop>
-            <div class="flex items-center justify-between px-6 py-4 border-b border-line">
-              <h3 class="text-lg font-bold text-ink flex items-center gap-2">
-                <span class="material-symbols-outlined">keyboard</span>
-                Keyboard Shortcuts
-              </h3>
-              <button @click="showShortcutsModal = false" class="text-gray-400 hover:text-ink transition-colors">
-                <span class="material-symbols-outlined">close</span>
-              </button>
+    <BaseModal
+      :open="showShortcutsModal"
+      title="Keyboard Shortcuts"
+      :icon="ICONS.settings.shortcuts"
+      size="sm"
+      @close="showShortcutsModal = false"
+    >
+      <div class="space-y-4">
+        <div class="space-y-3">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Playback</h4>
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-ink-2">Play / Pause</span>
+              <kbd class="keyboard-key">Space</kbd>
             </div>
-            <div class="p-6 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
-              <div class="space-y-3">
-                <h4 class="text-xs font-bold text-gray-400 uppercase tracking-wider">Playback</h4>
-                <div class="flex items-center justify-between text-sm">
-                  <span class="text-gray-300">Play / Pause</span>
-                  <kbd class="px-2 py-1 bg-base border border-line rounded text-xs text-gray-300 font-mono">Space</kbd>
-                </div>
-                <div class="flex items-center justify-between text-sm">
-                  <span class="text-gray-300">Play Next</span>
-                  <kbd class="px-2 py-1 bg-base border border-line rounded text-xs text-gray-300 font-mono">N</kbd>
-                </div>
-              </div>
-              <div class="space-y-3">
-                <h4 class="text-xs font-bold text-gray-400 uppercase tracking-wider">Library</h4>
-                <div class="flex items-center justify-between text-sm">
-                  <span class="text-gray-300">Add to Downloads</span>
-                  <kbd class="px-2 py-1 bg-base border border-line rounded text-xs text-gray-300 font-mono">Q</kbd>
-                </div>
-                <div class="flex items-center justify-between text-sm">
-                  <span class="text-gray-300">Download Track</span>
-                  <kbd class="px-2 py-1 bg-base border border-line rounded text-xs text-gray-300 font-mono">D</kbd>
-                </div>
-                <div class="flex items-center justify-between text-sm">
-                  <span class="text-gray-300">Toggle Favorite</span>
-                  <kbd class="px-2 py-1 bg-base border border-line rounded text-xs text-gray-300 font-mono">F</kbd>
-                </div>
-              </div>
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-ink-2">Play Next</span>
+              <kbd class="keyboard-key">N</kbd>
             </div>
-          </div>
         </div>
-      </Transition>
-    </Teleport>
+        <div class="space-y-3">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</h4>
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-ink-2">Add to Downloads</span>
+              <kbd class="keyboard-key">Q</kbd>
+            </div>
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-ink-2">Download Track</span>
+              <kbd class="keyboard-key">D</kbd>
+            </div>
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-ink-2">Toggle Favorite</span>
+              <kbd class="keyboard-key">F</kbd>
+            </div>
+        </div>
+      </div>
+    </BaseModal>
 
     <!-- Content Area -->
     <div class="flex-1 overflow-hidden px-(--lp-margin) pt-(--lp-gap) pb-(--lp-margin) flex flex-col">
@@ -1568,16 +1527,21 @@
       </template>
 
       <!-- Existing summary is service-level only; account/collection provenance needs a new backend contract. -->
-      <div v-if="provenanceTrack" role="dialog" aria-label="Known track origins" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60" @click.self="provenanceTrack = null">
-        <div class="rounded-xl bg-white dark:bg-surface-dark p-6 max-w-md w-full space-y-3 text-ink">
-          <div class="flex justify-between gap-4"><h2 class="font-semibold">Known origins · {{ provenanceTrack.title }}</h2><button type="button" aria-label="Close known origins" @click="provenanceTrack = null">Close</button></div>
-          <p class="text-xs text-text-secondary">Service-level summary only. Accounts, collections and multiple editions are not available from this library response; no single origin is implied.</p>
+      <BaseModal
+        :open="!!provenanceTrack"
+        :title="`Known origins · ${provenanceTrack?.title ?? ''}`"
+        size="sm"
+        close-label="Close known origins"
+        @close="provenanceTrack = null"
+      >
+        <div v-if="provenanceTrack" class="space-y-3 text-sm text-ink">
+          <p class="form-hint">Service-level summary only. Accounts, collections and multiple editions are not available from this library response; no single origin is implied.</p>
           <p v-if="provenanceTrack.importedFrom">Imported from: {{ provenanceTrack.importedFrom }}</p>
           <p v-if="provenanceTrack.downloadedFrom">Downloaded from: {{ provenanceTrack.downloadedFrom }}</p>
           <p v-if="provenanceTrack.services.length">Services: {{ provenanceTrack.services.join(', ') }}</p>
           <p v-else>No service origins recorded.</p>
         </div>
-      </div>
+      </BaseModal>
 
       <!-- Download Favorites Modal -->
       <DownloadFavoritesModal
@@ -1776,6 +1740,11 @@
 defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
 import { trackRowBackground } from '@/utils/trackRowState'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1803,7 +1772,7 @@ import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
-import { useToast } from '@/composables/useToast'
+import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -3693,7 +3662,11 @@ async function reconcilePlaylistCounts() {
 
 async function handleRemoveFromLibrary(track: Track) {
   closeContextMenu();
-  const confirmed = window.confirm(`Remove "${track.title}" from your library? This cannot be undone.`);
+  const confirmed = await askConfirm(`Remove "${track.title}" from your library? This cannot be undone.`, {
+    title: 'Remove from library',
+    variant: 'danger',
+    confirmLabel: 'Remove',
+  });
   if (!confirmed) return;
 
   try {
@@ -3721,7 +3694,11 @@ async function handleBulkRemove() {
   const selectedTracks = tracks.value.filter(t => selection.isSelected(t.id));
   if (selectedTracks.length === 0) return;
 
-  const ok = window.confirm(`Remove ${selectedTracks.length} track(s) from your library? This cannot be undone.`);
+  const ok = await askConfirm(`Remove ${selectedTracks.length} track(s) from your library? This cannot be undone.`, {
+    title: 'Remove from library',
+    variant: 'danger',
+    confirmLabel: 'Remove',
+  });
   if (!ok) return;
 
   try {
@@ -4468,7 +4445,7 @@ async function panelRestoreQuarantine() {
     `Restore "${track.title}" from quarantine?\n\n` +
     `Cause: ${cause}${affectedText}\n\n` +
     'Only the quarantine marks are removed. The track, its sources, its memberships and its audio are kept.'
-  if (!window.confirm(message)) return
+  if (!(await askConfirm(message, { title: 'Restore from quarantine', confirmLabel: 'Restore' }))) return
   restoringQuarantine.value = true
   try {
     const result = await libraryApi.restoreTrackFromQuarantine({ trackId: track.id, confirm: true })
@@ -4568,7 +4545,11 @@ async function deleteAudioFromContextMenu() {
 }
 
 async function confirmDeleteAudio(track: Track): Promise<boolean> {
-  const confirmed = window.confirm(`Delete downloaded audio for "${track.title}"? The track, its sources and memberships are kept.`)
+  const confirmed = await askConfirm(`Delete downloaded audio for "${track.title}"? The track, its sources and memberships are kept.`, {
+    title: 'Delete downloaded audio',
+    variant: 'danger',
+    confirmLabel: 'Delete audio',
+  })
   if (!confirmed) return false
   try {
     const summary = await libraryApi.deleteTrackAudio(track.id)
@@ -4798,15 +4779,10 @@ onUnmounted(() => {
 
 <style scoped>
 /* Tinta: márgenes fluidos de la vista de pistas (12px en teléfono, hasta 32px
-   en escritorio ancho) y título fluido como en el Dashboard. */
+   en escritorio ancho). El título lo pone PageHeader. */
 .tinta-library {
   --lp-margin: clamp(12px, 1.8vw, 32px);
   --lp-gap: clamp(10px, 1vw, 16px);
-}
-
-.library-title {
-  font-size: clamp(22px, 1.65vw, 28px);
-  line-height: 1.15;
 }
 
 .custom-scrollbar::-webkit-scrollbar {

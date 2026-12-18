@@ -1,5 +1,35 @@
 <template>
-  <div class="metadata-page h-full flex bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="metadata-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.metadata"
+        eyebrow="Enrichment"
+        title="Metadata"
+        subtitle="Score, fix, and verify catalog tags, identifiers, and embedded file metadata"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="metadata-total">{{ totalTracks.toLocaleString() }} tracks</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="showQualityReport = true" class="btn btn--compact btn--secondary" title="Analyze Quality">
+            <AppIcon :name="ICONS.system.quality" size="sm" />
+            Analyze Quality
+          </button>
+          <!-- MET-03 / LY-04: cover sweep for downloaded albums -->
+          <button
+            @click="openCoverSweepDialog"
+            :disabled="isCoverSweepRunning"
+            data-testid="open-cover-sweep"
+            class="btn btn--compact btn--secondary"
+            title="Animated cover sweep for downloaded albums: saves cover.webp and cover.animated.webp next to the audio without modifying the FLAC CoverFront."
+          >
+            <AppIcon :name="isCoverSweepRunning ? ICONS.status.loading : ICONS.library.animatedCover" size="sm" :class="isCoverSweepRunning && 'animate-spin'" />
+            Animated Covers
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="flex-1 min-h-0 flex">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-gray-200 dark:border-border-dark">
@@ -9,58 +39,37 @@
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
-          <!-- Search -->
-          <div class="relative flex-1 min-w-[10rem]">
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
-            <input
-              v-model="searchQuery"
-              type="text"
-              placeholder="Search tracks..."
-              class="w-full pl-10 pr-4 py-2 bg-gray-100 dark:bg-surface-highlight border-0 rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-            >
-            <span v-if="isRefreshing" class="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-primary text-[16px] animate-spin" title="Refreshing tracks...">sync</span>
-          </div>
+          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+          <FilterBar
+            v-model="filterType"
+            v-model:query="searchQuery"
+            :options="metadataFilterTabs"
+            label="Filter tracks"
+            searchable
+            search-placeholder="Search tracks..."
+            search-label="Search tracks: title, artist or album"
+            search-width="100%"
+            class="w-full"
+          >
+            <template #controls>
+              <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
+                <option value="title">Title</option>
+                <option value="artist">Artist</option>
+                <option value="album">Album</option>
+                <option value="score">Metadata Score</option>
+                <option value="date">Date Added</option>
+              </select>
+              <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
+            </template>
+          </FilterBar>
 
-          <!-- Filter -->
-          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="all">All Tracks</option>
-            <option value="needs_work">Needs Work</option>
-            <option value="downloaded">Downloaded Only</option>
-            <option value="low-quality">Low Quality (&lt;70%)</option>
-            <option value="missing">Missing Metadata</option>
-            <option value="no-art">No Album Art</option>
-          </select>
-
-          <!-- Sort -->
-          <select v-model="sortBy" aria-label="Sort tracks by" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-            <option value="title">Title</option>
-            <option value="artist">Artist</option>
-            <option value="album">Album</option>
-            <option value="score">Metadata Score</option>
-            <option value="date">Date Added</option>
-          </select>
-
-          <!-- Quality Analyzer Button -->
-          <button @click="showQualityReport = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Analyze Quality">
-            <span class="material-symbols-outlined text-[20px]">analytics</span>
-          </button>
+          <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
 
           <!-- S158: Tidal Repair Dry-Run Review Button -->
           <button @click="showTidalRepairModal = true" class="p-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg transition-colors" title="Review Tidal Repair Dry-Run Plan">
             <span class="material-symbols-outlined text-[20px]">build_circle</span>
           </button>
 
-          <!-- MET-03 / LY-04: cover sweep for downloaded albums -->
-          <button
-            @click="openCoverSweepDialog"
-            :disabled="isCoverSweepRunning"
-            data-testid="open-cover-sweep"
-            class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors disabled:opacity-50"
-            title="Animated cover sweep for downloaded albums: saves cover.webp and cover.animated.webp next to the audio without modifying the FLAC CoverFront."
-            aria-label="Animated covers"
-          >
-            <span :class="['material-symbols-outlined text-[20px]', isCoverSweepRunning && 'animate-spin']">{{ isCoverSweepRunning ? 'progress_activity' : 'animation' }}</span>
-          </button>
 
           <!-- S163: Applied Repairs History Button -->
           <button @click="showRepairHistoryModal = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="View Applied Repairs History">
@@ -130,20 +139,17 @@
       </div>
 
       <!-- Loading State (initial only) -->
-      <div v-if="isLoading && tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center">
-          <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
-          <p class="text-text-secondary mt-2">Loading tracks...</p>
-        </div>
+      <div v-if="isLoading && tracks.length === 0" class="flex-1 min-h-0">
+        <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- Empty State -->
       <div v-else-if="!isLoading && tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center p-8">
-          <span class="material-symbols-outlined text-5xl text-gray-400 mb-4">library_music</span>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">No tracks in library</h3>
-          <p class="text-text-secondary">Import music from streaming services to get started</p>
-        </div>
+        <EmptyState
+          :icon="ICONS.nav.library"
+          title="No tracks in library"
+          hint="Import music from streaming services to get started"
+        />
       </div>
 
       <!-- Track List with High-Performance Virtual Scrolling -->
@@ -153,9 +159,14 @@
         @scroll="onTrackScroll"
         class="track-list flex-1 overflow-y-auto custom-scrollbar relative"
       >
-        <div v-if="filteredTracks.length === 0" class="p-8 text-center text-text-secondary text-xs">
-          <span class="material-symbols-outlined text-3xl text-gray-300 dark:text-gray-600 mb-1">search_off</span>
-          <p>No tracks match current filters</p>
+        <div v-if="filteredTracks.length === 0" class="p-6">
+          <EmptyState
+            kind="filtered"
+            compact
+            title="No tracks match current filters"
+            action-label="Clear filters"
+            @action="filterType = 'all'; searchQuery = ''"
+          />
         </div>
         <!-- Virtual scroll spacer -->
         <div v-else :style="{ height: totalVirtualHeight + 'px', position: 'relative', width: '100%' }">
@@ -962,236 +973,217 @@
     </div>
 
     <!-- Album Art Picker Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showArtPicker" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showArtPicker = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Choose Album Art</h3>
-              <button @click="showArtPicker = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-
-            <div class="p-6">
-              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2" for="album-art-url">Image URL</label>
-              <input
-                id="album-art-url"
-                v-model="artUrlInput"
-                type="url"
-                placeholder="https://example.com/cover.jpg"
-                class="w-full px-4 py-3 bg-gray-100 dark:bg-surface-highlight border-0 rounded-xl text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              >
-              <p class="mt-2 text-xs text-text-secondary">Use a direct HTTP(S) image URL. The selection is saved to the album shared by this track.</p>
-              <div v-if="artUrlInput" class="mt-5 flex justify-center">
-                <img :src="artUrlInput" alt="Album art preview" class="w-48 h-48 rounded-xl object-cover bg-gray-200 dark:bg-surface-highlight" @error="artPreviewFailed = true" @load="artPreviewFailed = false">
-              </div>
-              <p v-if="artPreviewFailed" class="mt-2 text-sm text-error">The image preview could not be loaded.</p>
-              <button
-                @click="applyAlbumArt"
-                :disabled="isApplyingArt || artPreviewFailed || !isValidArtUrl"
-                class="mt-6 w-full py-3 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {{ isApplyingArt ? 'Saving…' : 'Use This Image' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseModal
+      :open="showArtPicker"
+      title="Choose Album Art"
+      subtitle="The selection is saved to the album shared by this track."
+      :icon="ICONS.media.image"
+      @close="showArtPicker = false"
+    >
+      <label class="form-label" for="album-art-url">Image URL</label>
+      <input
+        id="album-art-url"
+        v-model="artUrlInput"
+        type="url"
+        placeholder="https://example.com/cover.jpg"
+        class="form-field"
+      >
+      <p class="form-hint">Use a direct HTTP(S) image URL.</p>
+      <div v-if="artUrlInput" class="mt-5 flex justify-center">
+        <img :src="artUrlInput" alt="Album art preview" class="w-48 h-48 rounded-xl object-cover bg-elevated" @error="artPreviewFailed = true" @load="artPreviewFailed = false">
+      </div>
+      <p v-if="artPreviewFailed" class="mt-2 text-sm text-error">The image preview could not be loaded.</p>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showArtPicker = false">Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          :disabled="isApplyingArt || artPreviewFailed || !isValidArtUrl"
+          @click="applyAlbumArt"
+        >
+          {{ isApplyingArt ? 'Saving…' : 'Use This Image' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Quality Report Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showQualityReport" class="quality-report fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showQualityReport = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Metadata Quality Report</h3>
-              <button @click="showQualityReport = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
+    <BaseModal
+      :open="showQualityReport"
+      class="quality-report"
+      title="Metadata Quality Report"
+      :icon="ICONS.status.verified"
+      size="lg"
+      @close="showQualityReport = false"
+    >
+      <div>
+        <!-- Overall Score -->
+        <div class="flex items-center gap-6 mb-8">
+          <div class="relative w-28 h-28">
+            <svg class="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none" class="text-gray-200 dark:text-gray-700" />
+              <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none"
+                :class="qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error'"
+                stroke-dasharray="283"
+                :stroke-dashoffset="283 - (283 * qualityReportData.averageScore / 100)"
+                stroke-linecap="round"
+              />
+            </svg>
+            <div class="absolute inset-0 flex items-center justify-center">
+              <span :class="['text-3xl font-bold', qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error']">{{ qualityReportData.averageScore }}%</span>
             </div>
-
-            <div class="p-6 overflow-y-auto custom-scrollbar max-h-[calc(85vh-140px)]">
-              <!-- Overall Score -->
-              <div class="flex items-center gap-6 mb-8">
-                <div class="relative w-28 h-28">
-                  <svg class="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
-                    <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none" class="text-gray-200 dark:text-gray-700" />
-                    <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none"
-                      :class="qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error'"
-                      stroke-dasharray="283"
-                      :stroke-dashoffset="283 - (283 * qualityReportData.averageScore / 100)"
-                      stroke-linecap="round"
-                    />
-                  </svg>
-                  <div class="absolute inset-0 flex items-center justify-center">
-                    <span :class="['text-3xl font-bold', qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error']">{{ qualityReportData.averageScore }}%</span>
-                  </div>
-                </div>
-                <div>
-                  <h4 class="text-xl font-semibold text-gray-900 dark:text-white">Overall Quality</h4>
-                  <p class="text-text-secondary mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
-                  <div class="flex items-center gap-4 mt-3">
-                    <span class="flex items-center gap-1 text-sm text-success"><span class="w-2 h-2 rounded-full bg-success"></span> {{ qualityReportData.complete }} complete</span>
-                    <span class="flex items-center gap-1 text-sm text-amber-500"><span class="w-2 h-2 rounded-full bg-amber-500"></span> {{ qualityReportData.partial }} partial</span>
-                    <span class="flex items-center gap-1 text-sm text-error"><span class="w-2 h-2 rounded-full bg-error"></span> {{ qualityReportData.poor }} poor</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Issues Breakdown -->
-              <div class="mb-8">
-                <h5 class="font-semibold text-gray-900 dark:text-white mb-3">Issues Found</h5>
-                <div class="space-y-2">
-                  <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
-                    <div class="flex items-center gap-3">
-                      <span class="material-symbols-outlined text-amber-500 text-[20px]">image</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Missing album art</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ qualityReportData.missingArt }} tracks</span>
-                  </button>
-                  <button @click="setQualityFilter('no-isrc')" class="w-full flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
-                    <div class="flex items-center gap-3">
-                      <span class="material-symbols-outlined text-blue-500 text-[20px]">qr_code</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">No ISRC</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ qualityReportData.missingIsrc }} tracks</span>
-                  </button>
-                  <button @click="setQualityFilter('no-genre')" class="w-full flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
-                    <div class="flex items-center gap-3">
-                      <span class="material-symbols-outlined text-purple-500 text-[20px]">sell</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">No genre tags</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ qualityReportData.missingGenre }} tracks</span>
-                  </button>
-                  <button @click="setQualityFilter('no-year')" class="w-full flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
-                    <div class="flex items-center gap-3">
-                      <span class="material-symbols-outlined text-green-500 text-[20px]">calendar_month</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Missing year</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ qualityReportData.missingYear }} tracks</span>
-                  </button>
-                  <button @click="setQualityFilter('no-mb')" class="w-full flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
-                    <div class="flex items-center gap-3">
-                      <span class="material-symbols-outlined text-red-500 text-[20px]">database</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Missing MusicBrainz IDs</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-red-500/10 text-red-500 text-xs font-medium rounded">{{ qualityReportData.missingMbId }} tracks</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Recommendations -->
-              <div class="mb-6">
-                <h5 class="font-semibold text-gray-900 dark:text-white mb-3">Recommendations</h5>
-                <div class="space-y-3">
-                  <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
-                    <span class="material-symbols-outlined text-blue-500">database</span>
-                    <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Run MusicBrainz lookup for {{ tracksWithIsrcNoMb }} tracks with ISRC</span>
-                    <button @click="runMusicBrainzEnrichment(); showQualityReport = false" :disabled="isEnriching || tracksWithIsrcNoMb === 0" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
-                  </div>
-                  <div class="flex items-center gap-3 p-3 bg-green-500/5 border border-green-500/20 rounded-lg">
-                    <span class="material-symbols-outlined text-green-500">fingerprint</span>
-                    <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Use AcoustID for {{ unidentifiedWithFiles }} unidentified track(s)</span>
-                    <button @click="batchIdentifyAcoustID(); showQualityReport = false" :disabled="isBatchIdentifying || unidentifiedWithFiles === 0" class="px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 transition-colors disabled:opacity-40">Run</button>
-                  </div>
-                  <div class="flex items-center gap-3 p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg">
-                    <span class="material-symbols-outlined text-amber-500">image</span>
-                    <span class="text-sm text-gray-700 dark:text-gray-300 flex-1">Fetch album art for {{ tracksWithoutArt }} track(s)</span>
-                    <button @click="fetchMissingArtwork(); showQualityReport = false" :disabled="isFetchingArt || tracksWithoutArt === 0" class="px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-medium hover:bg-amber-600 transition-colors disabled:opacity-40">Run</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Footer -->
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end">
-              <button
-                @click="runMusicBrainzEnrichment(); showQualityReport = false"
-                :disabled="isEnriching"
-                class="px-6 py-2.5 bg-purple-500 hover:bg-purple-600 text-white rounded-lg font-medium transition-colors flex items-center gap-2 disabled:opacity-50"
-              >
-                <span :class="['material-symbols-outlined text-[18px]', isEnriching && 'animate-spin']">{{ isEnriching ? 'progress_activity' : 'auto_fix_high' }}</span>
-                {{ isEnriching ? 'Enriching...' : 'Auto-Fix All Issues' }}
-              </button>
+          </div>
+          <div>
+            <h4 class="text-xl font-semibold text-ink">Overall Quality</h4>
+            <p class="text-text-secondary mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
+            <div class="flex items-center gap-4 mt-3">
+              <span class="flex items-center gap-1 text-sm text-success"><span class="w-2 h-2 rounded-full bg-success"></span> {{ qualityReportData.complete }} complete</span>
+              <span class="flex items-center gap-1 text-sm text-amber-500"><span class="w-2 h-2 rounded-full bg-amber-500"></span> {{ qualityReportData.partial }} partial</span>
+              <span class="flex items-center gap-1 text-sm text-error"><span class="w-2 h-2 rounded-full bg-error"></span> {{ qualityReportData.poor }} poor</span>
             </div>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Issues Breakdown -->
+        <div class="mb-8">
+          <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
+          <div class="space-y-2">
+            <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-amber-500 text-[20px]">image</span>
+                <span class="text-sm text-ink">Missing album art</span>
+              </div>
+              <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ qualityReportData.missingArt }} tracks</span>
+            </button>
+            <button @click="setQualityFilter('no-isrc')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-blue-500 text-[20px]">qr_code</span>
+                <span class="text-sm text-ink">No ISRC</span>
+              </div>
+              <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ qualityReportData.missingIsrc }} tracks</span>
+            </button>
+            <button @click="setQualityFilter('no-genre')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-purple-500 text-[20px]">sell</span>
+                <span class="text-sm text-ink">No genre tags</span>
+              </div>
+              <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ qualityReportData.missingGenre }} tracks</span>
+            </button>
+            <button @click="setQualityFilter('no-year')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-green-500 text-[20px]">calendar_month</span>
+                <span class="text-sm text-ink">Missing year</span>
+              </div>
+              <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ qualityReportData.missingYear }} tracks</span>
+            </button>
+            <button @click="setQualityFilter('no-mb')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-red-500 text-[20px]">database</span>
+                <span class="text-sm text-ink">Missing MusicBrainz IDs</span>
+              </div>
+              <span class="px-2 py-0.5 bg-red-500/10 text-red-500 text-xs font-medium rounded">{{ qualityReportData.missingMbId }} tracks</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Recommendations -->
+        <div class="mb-6">
+          <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
+          <div class="space-y-3">
+            <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
+              <span class="material-symbols-outlined text-blue-500">database</span>
+              <span class="text-sm text-ink flex-1">Run MusicBrainz lookup for {{ tracksWithIsrcNoMb }} tracks with ISRC</span>
+              <button @click="runMusicBrainzEnrichment(); showQualityReport = false" :disabled="isEnriching || tracksWithIsrcNoMb === 0" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
+            </div>
+            <div class="flex items-center gap-3 p-3 bg-green-500/5 border border-green-500/20 rounded-lg">
+              <span class="material-symbols-outlined text-green-500">fingerprint</span>
+              <span class="text-sm text-ink flex-1">Use AcoustID for {{ unidentifiedWithFiles }} unidentified track(s)</span>
+              <button @click="batchIdentifyAcoustID(); showQualityReport = false" :disabled="isBatchIdentifying || unidentifiedWithFiles === 0" class="px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 transition-colors disabled:opacity-40">Run</button>
+            </div>
+            <div class="flex items-center gap-3 p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg">
+              <span class="material-symbols-outlined text-amber-500">image</span>
+              <span class="text-sm text-ink flex-1">Fetch album art for {{ tracksWithoutArt }} track(s)</span>
+              <button @click="fetchMissingArtwork(); showQualityReport = false" :disabled="isFetchingArt || tracksWithoutArt === 0" class="px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-medium hover:bg-amber-600 transition-colors disabled:opacity-40">Run</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showQualityReport = false">Close</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          :disabled="isEnriching"
+          @click="runMusicBrainzEnrichment(); showQualityReport = false"
+        >
+          <AppIcon :name="isEnriching ? ICONS.status.loading : ICONS.library.autoFix" size="sm" :class="{ 'animate-spin': isEnriching }" />
+          {{ isEnriching ? 'Enriching...' : 'Auto-Fix All Issues' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Comparison Modal: file tags vs database -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showComparison" class="comparison-modal fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showComparison = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-3xl max-h-[85vh] overflow-hidden shadow-2xl flex flex-col">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0">
-              <div>
-                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Compare Sources</h3>
-                <p v-if="currentTrack" class="text-xs text-text-secondary truncate max-w-[420px]">{{ currentTrack.title }} — {{ currentTrack.artist }}</p>
-              </div>
-              <button @click="showComparison = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-
-            <div class="overflow-auto custom-scrollbar flex-1">
-              <!-- Loading -->
-              <div v-if="isComparingSources" class="py-14 text-center text-sm text-text-secondary flex flex-col items-center gap-2">
-                <span class="material-symbols-outlined text-3xl text-primary animate-spin">progress_activity</span>
-                Reading file tags…
-              </div>
-
-              <!-- Error -->
-              <div v-else-if="comparisonError" class="select-text m-6 px-4 py-3 rounded-lg bg-error/10 border border-error/30 text-error text-sm">
-                {{ comparisonError }}
-              </div>
-
-              <!-- Diff table -->
-              <table v-else-if="comparisonRows.length > 0" class="w-full text-sm">
-                <thead class="bg-gray-50 dark:bg-surface-highlight sticky top-0">
-                  <tr>
-                    <th class="px-4 py-3 text-left font-medium text-text-secondary">Field</th>
-                    <th class="px-4 py-3 text-left font-medium text-text-secondary">Database (editable)</th>
-                    <th class="px-4 py-3 text-left font-medium text-text-secondary">File Tags (FLAC)</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-200 dark:divide-border-dark">
-                  <tr
-                    v-for="row in comparisonRows"
-                    :key="row.field"
-                    :class="['hover:bg-gray-50 dark:hover:bg-surface-highlight cursor-pointer', row.differs ? 'bg-amber-500/5' : '']"
-                    @click="adoptComparisonValue(row)"
-                  >
-                    <td class="px-4 py-3 font-medium text-gray-900 dark:text-white">{{ row.field }}</td>
-                    <td :class="['px-4 py-3', row.differs ? 'text-gray-900 dark:text-white font-medium' : 'text-gray-600 dark:text-gray-400']">
-                      {{ row.dbDisplay || '—' }}
-                      <span v-if="row.adoptedFromFile" class="ml-2 px-1.5 py-0.5 bg-primary/10 text-primary text-[10px] rounded">from file</span>
-                    </td>
-                    <td :class="['px-4 py-3', row.differs ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-gray-600 dark:text-gray-400']">
-                      {{ row.fileDisplay || '—' }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <p v-else class="py-12 text-center text-sm text-text-secondary italic">
-                Select a track to compare its sources.
-              </p>
-            </div>
-
-            <!-- Footer -->
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-between items-center gap-3 shrink-0">
-              <p class="text-xs text-text-secondary">Click a row to adopt the file value in the form · highlighted rows differ</p>
-              <button @click="showComparison = false; notifyComparisonHint()" class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium transition-colors shrink-0">
-                Done
-              </button>
-            </div>
-          </div>
+    <BaseModal
+      :open="showComparison"
+      class="comparison-modal"
+      title="Compare Sources"
+      :subtitle="currentTrack ? `${currentTrack.title} — ${currentTrack.artist}` : undefined"
+      :icon="ICONS.sync.twoWay"
+      size="lg"
+      @close="showComparison = false"
+    >
+      <div>
+        <!-- Loading -->
+        <div v-if="isComparingSources" class="py-14 text-center text-sm text-text-secondary flex flex-col items-center gap-2">
+          <AppIcon :name="ICONS.status.loading" size="lg" class="text-accent animate-spin" />
+          Reading file tags…
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Error -->
+        <div v-else-if="comparisonError" class="notice-banner is-error select-text">
+          {{ comparisonError }}
+        </div>
+
+        <!-- Diff table -->
+        <table v-else-if="comparisonRows.length > 0" class="w-full text-sm">
+          <thead class="bg-elevated sticky top-0">
+            <tr>
+              <th class="px-4 py-3 text-left font-medium text-text-secondary">Field</th>
+              <th class="px-4 py-3 text-left font-medium text-text-secondary">Database (editable)</th>
+              <th class="px-4 py-3 text-left font-medium text-text-secondary">File Tags (FLAC)</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line">
+            <tr
+              v-for="row in comparisonRows"
+              :key="row.field"
+              :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-amber-500/5' : '']"
+              @click="adoptComparisonValue(row)"
+            >
+              <td class="px-4 py-3 font-medium text-ink">{{ row.field }}</td>
+              <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
+                {{ row.dbDisplay || '—' }}
+                <span v-if="row.adoptedFromFile" class="ml-2 px-1.5 py-0.5 bg-accent-soft text-accent text-[10px] rounded">from file</span>
+              </td>
+              <td :class="['px-4 py-3', row.differs ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-ink-2']">
+                {{ row.fileDisplay || '—' }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p v-else class="py-12 text-center text-sm text-text-secondary italic">
+          Select a track to compare its sources.
+        </p>
+      </div>
+      <template #footer>
+        <div class="flex w-full flex-wrap items-center justify-between gap-2">
+          <p class="text-xs text-text-secondary">Click a row to adopt the file value in the form · highlighted rows differ</p>
+          <button type="button" class="btn btn--primary shrink-0" @click="showComparison = false; notifyComparisonHint()">
+            Done
+          </button>
+        </div>
+      </template>
+    </BaseModal>
 
     <!-- Toast Notifications -->
     <Teleport to="body">
@@ -1214,65 +1206,60 @@
 
 
     <!-- MET-03 / LY-04: animated cover sweep for downloaded albums -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showCoverSweepDialog" class="cover-sweep-dialog fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="!isCoverSweepRunning && (showCoverSweepDialog = false)">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Animated Covers</h3>
-              <button v-if="!isCoverSweepRunning" @click="showCoverSweepDialog = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors" aria-label="Close cover sweep">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
+    <BaseModal
+      :open="showCoverSweepDialog"
+      class="cover-sweep-dialog"
+      title="Animated Covers"
+      :icon="ICONS.library.animatedCover"
+      size="sm"
+      :persistent="isCoverSweepRunning"
+      :hide-close="isCoverSweepRunning"
+      close-label="Close cover sweep"
+      @close="showCoverSweepDialog = false"
+    >
+      <div class="space-y-4">
+        <p class="form-hint leading-relaxed">
+          Looks for animated covers on Apple Music and, as a fallback, on Tidal for downloaded albums.
+          If one is found, saves the cover.webp and cover.animated.webp sidecars next to the audio;
+          it does not modify the FLAC CoverFront. Skips albums that already have a valid animated cover.
+          Public sources may fail; the summary will show "Source unavailable" if that happens.
+        </p>
 
-            <div class="p-6 space-y-4">
-              <p class="text-xs text-text-secondary leading-relaxed">
-                Looks for animated covers on Apple Music and, as a fallback, on Tidal for downloaded albums.
-                If one is found, saves the cover.webp and cover.animated.webp sidecars next to the audio;
-                it does not modify the FLAC CoverFront. Skips albums that already have a valid animated cover.
-                Public sources may fail; the summary will show "Source unavailable" if that happens.
-              </p>
+        <label v-if="!isCoverSweepRunning && !coverSweepResult" class="form-check">
+          <input type="checkbox" v-model="coverSweepForce"> Re-download even if cover.webp already exists
+        </label>
 
-              <label v-if="!isCoverSweepRunning && !coverSweepResult" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input type="checkbox" v-model="coverSweepForce"> Re-download even if cover.webp already exists
-              </label>
-
-              <div v-if="isCoverSweepRunning">
-                <div class="flex items-center justify-between mb-2 text-sm">
-                  <span class="text-gray-700 dark:text-gray-300">Progress</span>
-                  <span class="font-medium text-gray-900 dark:text-white">{{ coverSweepProgress.current }} / {{ coverSweepProgress.total }}</span>
-                </div>
-                <div class="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                  <div class="h-full bg-primary rounded-full transition-all" :style="{ width: coverSweepProgress.total ? (coverSweepProgress.current / coverSweepProgress.total * 100) + '%' : '0%' }"></div>
-                </div>
-                <p class="mt-3 text-sm text-text-secondary truncate">{{ coverSweepProgress.currentAlbum || '—' }}</p>
-                <p v-if="coverSweepProgress.message" class="mt-1 text-xs text-text-secondary">{{ coverSweepProgress.message }}</p>
-              </div>
-
-              <div v-if="coverSweepResult" class="cover-sweep-summary grid grid-cols-2 gap-2 text-xs">
-                <span>Albums: <b>{{ coverSweepResult.scanned_albums }}</b></span>
-                <span class="text-success">Already animated: <b>{{ coverSweepResult.already_animated }}</b></span>
-                <span class="text-success">Downloaded: <b>{{ coverSweepResult.downloaded }}</b></span>
-                <span>No animation available: <b>{{ coverSweepResult.not_found }}</b></span>
-                <span>Source unavailable: <b>{{ coverSweepResult.source_unavailable }}</b></span>
-                <span class="text-error">Failures: <b>{{ coverSweepResult.failed }}</b></span>
-                <span v-if="coverSweepResult.cancelled" class="col-span-2 text-warning">Sweep cancelled by the user.</span>
-              </div>
-            </div>
-
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-end gap-3">
-              <button v-if="isCoverSweepRunning" @click="cancelCoverSweepAction" class="px-4 py-2 rounded-lg text-sm border border-gray-300 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors text-gray-700 dark:text-gray-300">
-                Cancel Process
-              </button>
-              <button v-else @click="runCoverSweep" data-testid="cover-sweep-run" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-                {{ coverSweepResult ? 'Run Again' : 'Run' }}
-              </button>
-            </div>
+        <div v-if="isCoverSweepRunning">
+          <div class="flex items-center justify-between mb-2 text-sm">
+            <span class="text-ink-2">Progress</span>
+            <span class="font-medium text-ink">{{ coverSweepProgress.current }} / {{ coverSweepProgress.total }}</span>
           </div>
+          <div class="h-2 bg-elevated rounded-full overflow-hidden">
+            <div class="h-full bg-accent rounded-full transition-all" :style="{ width: coverSweepProgress.total ? (coverSweepProgress.current / coverSweepProgress.total * 100) + '%' : '0%' }"></div>
+          </div>
+          <p class="mt-3 text-sm text-ink-2 truncate">{{ coverSweepProgress.currentAlbum || '—' }}</p>
+          <p v-if="coverSweepProgress.message" class="mt-1 text-xs text-ink-2">{{ coverSweepProgress.message }}</p>
         </div>
-      </Transition>
-    </Teleport>
 
+        <div v-if="coverSweepResult" class="cover-sweep-summary grid grid-cols-2 gap-2 text-xs">
+          <span>Albums: <b>{{ coverSweepResult.scanned_albums }}</b></span>
+          <span class="text-success">Already animated: <b>{{ coverSweepResult.already_animated }}</b></span>
+          <span class="text-success">Downloaded: <b>{{ coverSweepResult.downloaded }}</b></span>
+          <span>No animation available: <b>{{ coverSweepResult.not_found }}</b></span>
+          <span>Source unavailable: <b>{{ coverSweepResult.source_unavailable }}</b></span>
+          <span class="text-error">Failures: <b>{{ coverSweepResult.failed }}</b></span>
+          <span v-if="coverSweepResult.cancelled" class="col-span-2 text-warn">Sweep cancelled by the user.</span>
+        </div>
+      </div>
+      <template #footer>
+        <button v-if="isCoverSweepRunning" type="button" class="btn btn--secondary" @click="cancelCoverSweepAction">
+          Cancel Process
+        </button>
+        <button v-else type="button" class="btn btn--primary" data-testid="cover-sweep-run" @click="runCoverSweep">
+          {{ coverSweepResult ? 'Run Again' : 'Run' }}
+        </button>
+      </template>
+    </BaseModal>
     <!-- Metadata Edit Modal -->
     <MetadataEditModal
       v-model="showEditModal"
@@ -1298,153 +1285,135 @@
     />
 
     <!-- 80c (#437): revisión de contradicciones de metadatos -->
-    <Teleport to="body">
-      <div
-        v-if="showMetadataReviews"
-        class="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/60"
-        data-testid="metadata-reviews-modal"
-        @click.self="closeMetadataReviews"
-      >
-        <div class="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-xl bg-white dark:bg-surface-dark shadow-2xl border border-gray-200 dark:border-border-dark">
-          <div class="px-5 py-4 border-b border-gray-200 dark:border-border-dark shrink-0">
-            <div class="flex items-start justify-between gap-4">
-              <div>
-                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Metadata contradiction reviews</h3>
-                <p class="mt-1 text-xs text-text-secondary max-w-2xl">
-                  Both values are frozen when the contradiction is detected. Accepting the provider value rewrites the catalog;
-                  every decision stays in the review row as a trace.
-                </p>
-              </div>
-              <button
-                @click="closeMetadataReviews"
-                class="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight"
-                aria-label="Close metadata reviews"
-              >
-                <span class="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-            <div class="mt-3 flex items-center gap-2">
-              <select
-                v-model="metadataReviewFilter"
-                data-testid="metadata-review-filter"
-                @change="changeMetadataReviewFilter"
-                class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-xs rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="pending">Pending</option>
-                <option value="closed">Closed</option>
-                <option value="all">All</option>
-              </select>
-              <button
-                @click="loadMetadataReviews"
-                :disabled="metadataReviewsLoading"
-                data-testid="refresh-metadata-reviews"
-                class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-              >
-                Refresh
-              </button>
-              <span v-if="metadataReviewsLoading" class="material-symbols-outlined text-[16px] text-primary animate-spin" aria-hidden="true">progress_activity</span>
-            </div>
-            <p
-              v-if="metadataReviewNotice"
-              data-testid="metadata-review-notice"
-              class="mt-3 rounded-lg bg-success/10 text-success px-3 py-2 text-xs"
-            >{{ metadataReviewNotice }}</p>
-            <p
-              v-if="metadataReviewsError"
-              data-testid="metadata-review-error"
-              class="select-text mt-3 rounded-lg bg-error/10 text-error px-3 py-2 text-xs"
-            >{{ metadataReviewsError }}</p>
-          </div>
-
-          <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3">
-            <p v-if="metadataReviewsLoading && metadataReviews.length === 0" class="py-10 text-center text-sm text-text-secondary">
-              Loading reviews…
-            </p>
-            <p
-              v-else-if="metadataReviews.length === 0"
-              data-testid="metadata-review-empty"
-              class="py-10 text-center text-sm text-text-secondary"
-            >
-              No metadata reviews in this view.
-            </p>
-            <article
-              v-for="review in metadataReviews"
-              :key="review.id"
-              data-testid="metadata-review"
-              :data-review-id="review.id"
-              class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/40 p-4"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="material-symbols-outlined text-[18px] text-amber-500">rule</span>
-                  <span class="text-sm font-semibold text-gray-900 dark:text-white">{{ metadataFieldLabel(review.field) }}</span>
-                  <span class="text-xs text-text-secondary">Track #{{ review.track_id }}</span>
-                </div>
-                <span
-                  :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-amber-500/10 text-amber-500' : 'bg-gray-200 dark:bg-surface-dark text-text-secondary']"
-                  data-testid="metadata-review-status"
-                >{{ metadataStatusLabel(review.status) }}</span>
-              </div>
-
-              <p class="mt-1 text-[11px] text-text-secondary">
-                <span>{{ review.service_name }}</span>
-                <template v-if="review.account_name">
-                  <span> · {{ review.account_name }}</span>
-                </template>
-                <template v-if="review.service_track_id.trim()">
-                  <span class="font-mono"> · item {{ review.service_track_id }}</span>
-                </template>
-              </p>
-
-              <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
-                  <p class="text-[10px] uppercase tracking-wide text-text-secondary">Local value</p>
-                  <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.local_value) }}</p>
-                </div>
-                <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
-                  <p class="text-[10px] uppercase tracking-wide text-text-secondary">Provider value</p>
-                  <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.provider_value) }}</p>
-                </div>
-              </div>
-
-              <div
-                v-if="review.status !== 'pending'"
-                data-testid="metadata-review-trace"
-                class="mt-3 rounded-lg bg-gray-100 dark:bg-surface-dark/60 px-3 py-2 text-[11px] text-text-secondary"
-              >
-                <span class="font-medium text-gray-900 dark:text-white">Decision: {{ metadataStatusLabel(review.status) }}</span>
-                <span v-if="review.resolved_value"> · Value: {{ review.resolved_value }}</span>
-                <span v-if="review.resolved_at"> · {{ review.resolved_at }}</span>
-              </div>
-
-              <div v-if="review.status === 'pending'" class="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  @click="resolveMetadataReview(review, 'keep_local')"
-                  :disabled="metadataReviewResolvingId !== null"
-                  data-testid="metadata-review-keep-local"
-                  class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                  title="Keep the local catalog value; the decision is recorded in the review"
-                >Keep local</button>
-                <button
-                  @click="resolveMetadataReview(review, 'accept_provider')"
-                  :disabled="metadataReviewResolvingId !== null"
-                  data-testid="metadata-review-accept-provider"
-                  class="px-3 py-1.5 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                  title="Write the provider value into the catalog; the review row keeps the trace"
-                >Accept provider</button>
-                <button
-                  @click="resolveMetadataReview(review, 'dismiss')"
-                  :disabled="metadataReviewResolvingId !== null"
-                  data-testid="metadata-review-dismiss"
-                  class="px-3 py-1.5 bg-gray-200 dark:bg-surface-dark text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-border-dark rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                  title="Close the review without choosing a value"
-                >Dismiss</button>
-              </div>
-            </article>
-          </div>
-        </div>
+    <BaseModal
+      :open="showMetadataReviews"
+      data-testid="metadata-reviews-modal"
+      title="Metadata contradiction reviews"
+      subtitle="Both values are frozen when the contradiction is detected. Accepting the provider value rewrites the catalog; every decision stays in the review row as a trace."
+      :icon="ICONS.nav.reviews"
+      size="xl"
+      close-label="Close metadata reviews"
+      @close="closeMetadataReviews"
+    >
+      <div class="flex items-center gap-2">
+        <select
+          v-model="metadataReviewFilter"
+          data-testid="metadata-review-filter"
+          @change="changeMetadataReviewFilter"
+          class="form-field w-auto"
+        >
+          <option value="pending">Pending</option>
+          <option value="closed">Closed</option>
+          <option value="all">All</option>
+        </select>
+        <button
+          @click="loadMetadataReviews"
+          :disabled="metadataReviewsLoading"
+          data-testid="refresh-metadata-reviews"
+          type="button"
+          class="btn btn--secondary btn--compact"
+        >
+          Refresh
+        </button>
+        <AppIcon v-if="metadataReviewsLoading" :name="ICONS.status.loading" size="sm" class="text-accent animate-spin" />
       </div>
-    </Teleport>
+      <p
+        v-if="metadataReviewNotice"
+        data-testid="metadata-review-notice"
+        class="notice-banner is-ok mt-3"
+      >{{ metadataReviewNotice }}</p>
+      <p
+        v-if="metadataReviewsError"
+        data-testid="metadata-review-error"
+        class="notice-banner is-error select-text mt-3"
+      >{{ metadataReviewsError }}</p>
+      <div class="mt-4 space-y-3">
+        <p v-if="metadataReviewsLoading && metadataReviews.length === 0" class="py-10 text-center text-sm text-text-secondary">
+          Loading reviews…
+        </p>
+        <p
+          v-else-if="metadataReviews.length === 0"
+          data-testid="metadata-review-empty"
+          class="py-10 text-center text-sm text-text-secondary"
+        >
+          No metadata reviews in this view.
+        </p>
+        <article
+          v-for="review in metadataReviews"
+          :key="review.id"
+          data-testid="metadata-review"
+          :data-review-id="review.id"
+          class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/40 p-4"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="material-symbols-outlined text-[18px] text-amber-500">rule</span>
+              <span class="text-sm font-semibold text-gray-900 dark:text-white">{{ metadataFieldLabel(review.field) }}</span>
+              <span class="text-xs text-text-secondary">Track #{{ review.track_id }}</span>
+            </div>
+            <span
+              :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-amber-500/10 text-amber-500' : 'bg-gray-200 dark:bg-surface-dark text-text-secondary']"
+              data-testid="metadata-review-status"
+            >{{ metadataStatusLabel(review.status) }}</span>
+          </div>
+
+          <p class="mt-1 text-[11px] text-text-secondary">
+            <span>{{ review.service_name }}</span>
+            <template v-if="review.account_name">
+              <span> · {{ review.account_name }}</span>
+            </template>
+            <template v-if="review.service_track_id.trim()">
+              <span class="font-mono"> · item {{ review.service_track_id }}</span>
+            </template>
+          </p>
+
+          <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
+              <p class="text-[10px] uppercase tracking-wide text-text-secondary">Local value</p>
+              <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.local_value) }}</p>
+            </div>
+            <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
+              <p class="text-[10px] uppercase tracking-wide text-text-secondary">Provider value</p>
+              <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.provider_value) }}</p>
+            </div>
+          </div>
+
+          <div
+            v-if="review.status !== 'pending'"
+            data-testid="metadata-review-trace"
+            class="mt-3 rounded-lg bg-gray-100 dark:bg-surface-dark/60 px-3 py-2 text-[11px] text-text-secondary"
+          >
+            <span class="font-medium text-gray-900 dark:text-white">Decision: {{ metadataStatusLabel(review.status) }}</span>
+            <span v-if="review.resolved_value"> · Value: {{ review.resolved_value }}</span>
+            <span v-if="review.resolved_at"> · {{ review.resolved_at }}</span>
+          </div>
+
+          <div v-if="review.status === 'pending'" class="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              @click="resolveMetadataReview(review, 'keep_local')"
+              :disabled="metadataReviewResolvingId !== null"
+              data-testid="metadata-review-keep-local"
+              class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              title="Keep the local catalog value; the decision is recorded in the review"
+            >Keep local</button>
+            <button
+              @click="resolveMetadataReview(review, 'accept_provider')"
+              :disabled="metadataReviewResolvingId !== null"
+              data-testid="metadata-review-accept-provider"
+              class="px-3 py-1.5 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              title="Write the provider value into the catalog; the review row keeps the trace"
+            >Accept provider</button>
+            <button
+              @click="resolveMetadataReview(review, 'dismiss')"
+              :disabled="metadataReviewResolvingId !== null"
+              data-testid="metadata-review-dismiss"
+              class="px-3 py-1.5 bg-gray-200 dark:bg-surface-dark text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-border-dark rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              title="Close the review without choosing a value"
+            >Dismiss</button>
+          </div>
+        </article>
+      </div>
+    </BaseModal>
     <!-- Context Menu -->
     <Teleport to="body">
       <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
@@ -1469,12 +1438,21 @@
         </div>
       </div>
     </Teleport>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
 import { useRoute } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -1626,6 +1604,14 @@ const backgroundEnrichment = ref<BackgroundEnrichmentStatus | null>(null)
 // Search and Filter
 const searchQuery = ref('')
 const filterType = ref('all')
+const metadataFilterTabs: FilterOption[] = [
+  { value: 'all', label: 'All', icon: ICONS.system.batches, testid: 'metadata-filter-all' },
+  { value: 'needs_work', label: 'Needs work', icon: ICONS.action.tools, testid: 'metadata-filter-needs-work' },
+  { value: 'downloaded', label: 'Downloaded', icon: ICONS.sync.downloaded, testid: 'metadata-filter-downloaded' },
+  { value: 'low-quality', label: 'Low quality (<70%)', icon: ICONS.system.quality, testid: 'metadata-filter-low-quality' },
+  { value: 'missing', label: 'Missing metadata', icon: ICONS.status.warningOutline, testid: 'metadata-filter-missing' },
+  { value: 'no-art', label: 'No art', icon: ICONS.status.blocked, testid: 'metadata-filter-no-art' },
+]
 const sortBy = ref('score')
 
 // Selection: los ids viven en el composable (ADR-0025, decisión 3); la vista

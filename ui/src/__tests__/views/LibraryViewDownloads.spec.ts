@@ -15,6 +15,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
+// Las confirmaciones usan el diálogo compartido de la app (useToast.confirm), no window.confirm.
+const askConfirm = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useToast', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/composables/useToast')>()),
+    confirm: askConfirm,
+}))
+beforeEach(() => askConfirm.mockReset())
 import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack } from '@/api/types'
 
@@ -221,7 +228,7 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
             }
             return undefined
         })
-        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(confirmed)
+        const confirmSpy = askConfirm.mockResolvedValue(confirmed)
 
         await openContextMenu(wrapper, 1)
         const deleteButton = document.querySelector('[data-testid="context-delete-audio"]') as HTMLButtonElement | null
@@ -230,7 +237,7 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         await settle(wrapper)
 
         if (confirmed) {
-            expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Downloaded'))
+            expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Downloaded'), expect.anything())
             const deleteCall = calls.find((call) => call.command === 'delete_track_audio')
             expect(deleteCall?.args).toEqual({ trackId: 1 })
             // La fila vuelve a la lista (recarga de la página), no se elimina la

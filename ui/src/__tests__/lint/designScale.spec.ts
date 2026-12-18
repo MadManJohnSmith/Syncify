@@ -30,9 +30,14 @@ describe('syncify/design-scale', () => {
     expect(lint('<div class="text-[rgb(1,2,3)]"></div>')).toHaveLength(1)
   })
 
-  it('rechaza espaciado fuera de los pasos de 4px', () => {
-    expect(lint('<div class="gap-2.5"></div>')).toHaveLength(1)
-    expect(lint('<div class="px-[10px]"></div>')).toHaveLength(1)
+  it('rechaza espaciado fuera de la escala', () => {
+    expect(lint('<div class="gap-1.5"></div>')).toHaveLength(1)
+    expect(lint('<div class="px-[6px]"></div>')).toHaveLength(1)
+    expect(lint('<div class="px-[18px]"></div>')).toHaveLength(1)
+  })
+
+  it('acepta los pasos de 10 y 14px del Master Skeleton', () => {
+    expect(lint('<div class="gap-2.5 px-3.5 py-[10px] mt-[14px]"></div>')).toEqual([])
   })
 
   it('rechaza radios fuera de 4, 8 y 12px', () => {

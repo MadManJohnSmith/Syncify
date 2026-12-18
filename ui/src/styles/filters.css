@@ -1,0 +1,206 @@
+/* ==========================================================================
+   App-wide filter standard: the 06 · Downloads filter card (Stitch).
+   One recipe for every view with filters. `FilterBar` renders it for the
+   common case (one choice + search + selects); toolbars with toggles,
+   counters and extra controls (Library) use the same classes directly.
+
+   .filter-card   the card: surface-1, 1px border, radius 12, 8×12 padding
+   .filter-tray   a fully rounded pill group on surface-lowest
+   .filter-pill   a pill; on = .is-on, [aria-pressed="true"] or
+                  [aria-selected="true"]
+   .filter-field  32px input or select on surface-lowest, radius 8
+   .filter-search wrapper for a field with the filter_list icon
+   .filter-chip   a chip in the pill style for actions and counters; a
+                  toggle chip turns on with [aria-pressed="true"]
+
+   Stitch drew 11px and 28px; the app uses 12px and 32px for the minimum
+   target and clickable-text rules (design-scale).
+   ========================================================================== */
+@layer components {
+  .filter-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+  }
+  .filter-card__group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .filter-tray {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    border-radius: 9999px;
+    background: var(--surface-lowest);
+    border: 1px solid var(--border);
+  }
+  .filter-pill,
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--target-min);
+    padding: var(--space-1) var(--space-3-5);
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 16px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease),
+      background-color var(--motion-fast) var(--motion-ease);
+  }
+  .filter-chip { font-weight: 600; padding: 0 var(--space-3); }
+  .filter-pill .material-symbols-outlined,
+  .filter-chip .material-symbols-outlined { font-size: var(--icon-size-xs); }
+  .filter-pill:hover,
+  .filter-chip:hover {
+    color: var(--text-1);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+  .filter-pill.is-on,
+  .filter-pill[aria-pressed="true"],
+  .filter-pill[aria-selected="true"],
+  .filter-chip[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    box-shadow: var(--shadow-elev-1);
+  }
+  .filter-pill.is-on .material-symbols-outlined,
+  .filter-pill[aria-pressed="true"] .material-symbols-outlined,
+  .filter-pill[aria-selected="true"] .material-symbols-outlined,
+  .filter-chip[aria-pressed="true"] .material-symbols-outlined {
+    font-variation-settings: 'FILL' 1, 'wght' var(--icon-weight-active, 400), 'GRAD' 0, 'opsz' 20;
+  }
+  .filter-pill:disabled,
+  .filter-pill[aria-disabled="true"],
+  .filter-chip:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .filter-pill:focus-visible,
+  .filter-chip:focus-visible,
+  .filter-field:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  .filter-pill__count { font-variant-numeric: tabular-nums; }
+  .filter-field {
+    height: var(--target-min);
+    max-width: 14rem;
+    padding: 0 var(--space-2-5);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface-lowest);
+    color: var(--text-1);
+    font-size: 12px;
+  }
+  select.filter-field { cursor: pointer; }
+  .filter-field::placeholder { color: var(--text-2); }
+  .filter-search {
+    position: relative;
+    width: 12rem;
+    max-width: 100%;
+  }
+  .filter-search > .filter-field {
+    width: 100%;
+    max-width: none;
+    padding-left: 28px;
+    padding-right: 28px;
+  }
+  .filter-search > .filter-field::-webkit-search-cancel-button { display: none; }
+  .filter-search__icon {
+    position: absolute;
+    left: var(--space-2-5);
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-2);
+    pointer-events: none;
+  }
+  .filter-search__clear {
+    position: absolute;
+    right: 0;
+    top: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--target-min);
+    height: var(--target-min);
+    border-radius: var(--radius-md);
+    color: var(--text-2);
+  }
+  .filter-search__clear:hover { color: var(--text-1); }
+  .filter-search__clear:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+}
+
+/* ==========================================================================
+   Sub-view tabs (Library: Tracks · Albums · Artists; Favorites: Albums ·
+   Artists). Sub-views are transitions inside one screen, so they sit in the
+   page header's actions, not in a row of their own.
+
+   .view-tabs  the group: surface-2, 1px border, radius 12, 4px padding
+   .view-tab   a tab; current = [aria-current="page"] (links) or
+               [aria-selected="true"] (tablist), shown with an accent dot
+   ========================================================================== */
+@layer components {
+  .view-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    max-width: 100%;
+    overflow-x: auto;
+    flex-shrink: 0;
+    border-radius: var(--radius-lg);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .view-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: var(--target-min);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+  }
+  .view-tab:hover { color: var(--text-1); }
+  .view-tab[aria-current="page"],
+  .view-tab[aria-selected="true"] {
+    background: var(--surface-1);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    color: var(--text-1);
+    font-weight: 600;
+  }
+  .view-tab[aria-current="page"]::before,
+  .view-tab[aria-selected="true"]::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--accent);
+  }
+  .view-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .view-tab__count { font-variant-numeric: tabular-nums; color: var(--text-2); }
+}

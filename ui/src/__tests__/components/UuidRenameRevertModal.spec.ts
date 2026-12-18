@@ -74,7 +74,7 @@ describe('UuidRenameRevertModal', () => {
       return cmd === 'plan_uuid_rename_revert' ? planPayload : null;
     });
 
-    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true } });
+    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true }, global: { stubs: { teleport: true } } });
     await flushPromises();
 
     const text = wrapper.text();
@@ -93,7 +93,7 @@ describe('UuidRenameRevertModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(false);
 
-    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true } });
+    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true }, global: { stubs: { teleport: true } } });
     await flushPromises();
     await wrapper.findAll('button').find((b) => b.text().includes('Restore names'))!.trigger('click');
     await flushPromises();
@@ -119,7 +119,7 @@ describe('UuidRenameRevertModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(true);
 
-    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true } });
+    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true }, global: { stubs: { teleport: true } } });
     await flushPromises();
     await wrapper.findAll('button').find((b) => b.text().includes('Restore names'))!.trigger('click');
     await flushPromises();
@@ -140,7 +140,7 @@ describe('UuidRenameRevertModal', () => {
     });
     unifiedConfirm.mockResolvedValueOnce(true);
 
-    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true } });
+    const wrapper = mount(UuidRenameRevertModal, { props: { modelValue: true }, global: { stubs: { teleport: true } } });
     await flushPromises();
     await wrapper.findAll('button').find((b) => b.text().includes('Restore names'))!.trigger('click');
     await flushPromises();

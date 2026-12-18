@@ -16,6 +16,13 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
+// Las confirmaciones usan el diálogo compartido de la app (useToast.confirm), no window.confirm.
+const askConfirm = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useToast', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/composables/useToast')>()),
+    confirm: askConfirm,
+}))
+beforeEach(() => askConfirm.mockReset())
 import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack } from '@/api/types'
 
@@ -286,7 +293,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
 
     it('borrar audio con confirmación: una llamada, refresca el panel', async () => {
         installDefaultDetailMocks()
-        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        const confirmSpy = askConfirm.mockResolvedValue(true);
         const { wrapper } = await mountLibrary()
         await openPanelForTrack1()
 
@@ -297,7 +304,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         await flushPromises();
         await flushPromises();
 
-        expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Target Track'));
+        expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Target Track'), expect.anything());
         const deleteCalls = detailCalls.filter((c) => c.command === 'delete_track_audio');
         expect(deleteCalls.length).toBe(1);
         expect(deleteCalls[0].args).toEqual({ trackId: 1 });
@@ -311,7 +318,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
 
     it('borrar audio sin confirmación no llama al backend', async () => {
         installDefaultDetailMocks()
-        vi.spyOn(window, 'confirm').mockReturnValue(false);
+        askConfirm.mockResolvedValue(false);
         const { wrapper } = await mountLibrary()
         await openPanelForTrack1()
 

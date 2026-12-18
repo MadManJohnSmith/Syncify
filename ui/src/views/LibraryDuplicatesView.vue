@@ -14,6 +14,7 @@
  * bloqueos los muestra y no fuerza la restauración.
  */
 import { computed, onMounted, ref } from 'vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import {
   applyTrackMergeProposals,
   getTrackDuplicateClusters,
@@ -34,6 +35,12 @@ import type {
   TrackMerge,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import { ICONS } from '@/design/icons'
 import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
 
 defineOptions({ name: 'LibraryDuplicatesView' })
@@ -298,35 +305,39 @@ onMounted(() => {
 
 <template>
   <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <LibraryTabs current="duplicates" />
-
     <div class="flex-1 overflow-auto px-8 py-6 space-y-6" data-testid="library-duplicates-view">
-      <header class="space-y-1">
-        <h1 class="text-2xl font-bold text-ink">Duplicates</h1>
-        <p class="text-sm text-text-secondary" data-testid="duplicates-summary">
-          {{ proposals.length }} proposed merges of the same recording. {{ totalGroups }} groups ·
-          {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
-        </p>
-      </header>
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Duplicates">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="duplicates-total">{{ totalGroups }} groups</AppBadge>
+        </template>
+        <template #subtitle>
+          <span data-testid="duplicates-summary">
+            {{ proposals.length }} proposed merges of the same recording. {{ totalGroups }} groups ·
+            {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
+          </span>
+        </template>
+        <template #actions>
+          <LibraryTabs current="duplicates" variant="band" />
+        </template>
+      </PageHeader>
 
-      <div v-if="error" class="select-text rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="duplicates-error">
-        {{ error }}
+      <div v-if="error" data-testid="duplicates-error">
+        <ErrorMessage title="Something went wrong with duplicates" :message="error" />
       </div>
       <div v-if="notice" class="rounded-lg border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-700" data-testid="duplicates-notice">
         {{ notice }}
       </div>
 
-      <div v-if="loading" class="text-sm text-text-secondary" data-testid="duplicates-loading">
-        Loading duplicate groups…
+      <div v-if="loading" data-testid="duplicates-loading">
+        <SkeletonRows :count="6" label="Loading duplicate groups…" />
       </div>
 
-      <div
-        v-else-if="!clusters.length && !proposals.length"
-        class="rounded-lg border border-gray-200 dark:border-border-dark px-6 py-10 text-center text-sm text-text-secondary"
-        data-testid="duplicates-empty"
-      >
-        No duplicates: no two live tracks share an ISRC or an acoustic fingerprint, and no rows
-        look like the same recording.
+      <div v-else-if="!clusters.length && !proposals.length" data-testid="duplicates-empty">
+        <EmptyState
+          :icon="ICONS.status.ready"
+          title="No duplicates"
+          hint="No two live tracks share an ISRC or an acoustic fingerprint, and no rows look like the same recording."
+        />
       </div>
 
       <section
@@ -611,20 +622,18 @@ onMounted(() => {
       </section>
     </div>
 
-    <div
-      v-if="proposalConfirmation"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="merge-proposals-confirm-title"
+    <BaseModal
+      :open="!!proposalConfirmation"
+      :title="`Merge ${foldedRows} ${foldedRows === 1 ? 'row' : 'rows'}?`"
+      role="alertdialog"
+      size="lg"
+      :persistent="busy"
       data-testid="merge-proposals-confirm"
+      @close="proposalConfirmation = null"
     >
-      <div class="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-xl bg-white dark:bg-surface-dark p-6 space-y-4 shadow-xl">
-        <h2 id="merge-proposals-confirm-title" class="text-lg font-bold text-ink">
-          Merge {{ foldedRows }} {{ foldedRows === 1 ? 'row' : 'rows' }}?
-        </h2>
-        <ul class="flex-1 min-h-0 overflow-auto space-y-3 text-xs text-text-secondary">
-          <li v-for="proposal in proposalConfirmation" :key="proposal.keep.id" data-testid="merge-proposals-confirm-group">
+      <div class="space-y-4">
+        <ul class="space-y-3 text-xs text-ink-2">
+          <li v-for="proposal in proposalConfirmation ?? []" :key="proposal.keep.id" data-testid="merge-proposals-confirm-group">
             <div class="font-semibold text-ink">
               Stays: {{ proposal.keep.title }} (track {{ proposal.keep.id }},
               {{ proposal.keep.albumName || 'Unknown album' }})
@@ -634,101 +643,99 @@ onMounted(() => {
             </div>
           </li>
         </ul>
-        <p class="text-xs text-text-secondary">
+        <p class="form-hint">
           Sources, favorites, accounts, playlists, plays, downloads and lyrics end up on the row that
           stays. Audio files are never deleted. All the listed groups are merged together or not at all,
           and each merge can be undone from the merge record.
         </p>
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 dark:border-border-dark px-4 py-2 text-sm font-semibold text-ink"
-            data-testid="merge-proposals-cancel"
-            :disabled="busy"
-            @click="proposalConfirmation = null"
-          >Cancel</button>
-          <button
-            type="button"
-            class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50"
-            data-testid="merge-proposals-confirm-button"
-            :disabled="busy"
-            @click="confirmProposals"
-          >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
-        </div>
       </div>
-    </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-testid="merge-proposals-cancel"
+          :disabled="busy"
+          @click="proposalConfirmation = null"
+        >Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-testid="merge-proposals-confirm-button"
+          :disabled="busy"
+          @click="confirmProposals"
+        >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
+      </template>
+    </BaseModal>
 
-    <div
-      v-if="mergeConfirmation"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="duplicate-merge-confirm-title"
+    <BaseModal
+      :open="!!mergeConfirmation"
+      title="Confirm manual merge"
+      role="alertdialog"
+      :persistent="busy"
       data-testid="duplicate-merge-confirm"
+      @close="mergeConfirmation = null"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark p-6 space-y-4 shadow-xl">
-        <h2 id="duplicate-merge-confirm-title" class="text-lg font-bold text-ink">Confirm manual merge</h2>
-        <p class="text-sm text-text-secondary">
+      <div v-if="mergeConfirmation" class="space-y-3">
+        <p class="text-sm text-ink-2">
           Fold <strong>{{ mergeConfirmation.source.title }}</strong> (track
           {{ mergeConfirmation.source.id }}) into <strong>{{ mergeConfirmation.target.title }}</strong>
           (track {{ mergeConfirmation.target.id }})?
         </p>
-        <p class="text-xs text-text-secondary">
+        <p class="form-hint">
           Sources, accounts, playlist entries and the download move to the target; conflicting rows are
           kept in the merge record. Audio files are never deleted. This can be undone while nothing else
           changes.
         </p>
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 dark:border-border-dark px-4 py-2 text-sm font-semibold text-ink"
-            data-testid="duplicate-merge-cancel"
-            @click="mergeConfirmation = null"
-          >Cancel</button>
-          <button
-            type="button"
-            class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50"
-            data-testid="duplicate-merge-confirm-button"
-            :disabled="busy"
-            @click="confirmMerge"
-          >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
-        </div>
       </div>
-    </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-testid="duplicate-merge-cancel"
+          @click="mergeConfirmation = null"
+        >Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-testid="duplicate-merge-confirm-button"
+          :disabled="busy"
+          @click="confirmMerge"
+        >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
+      </template>
+    </BaseModal>
 
-    <div
-      v-if="undoConfirmation"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="duplicate-undo-confirm-title"
+    <BaseModal
+      :open="!!undoConfirmation"
+      title="Confirm undo"
+      role="alertdialog"
+      :persistent="busy"
       data-testid="duplicate-undo-confirm"
+      @close="undoConfirmation = null"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark p-6 space-y-4 shadow-xl">
-        <h2 id="duplicate-undo-confirm-title" class="text-lg font-bold text-ink">Confirm undo</h2>
-        <p class="text-sm text-text-secondary">
+      <div v-if="undoConfirmation" class="space-y-3">
+        <p class="text-sm text-ink-2">
           Restore track {{ undoConfirmation.sourceTrackId }} from merge #{{ undoConfirmation.id }}?
         </p>
-        <p class="text-xs text-text-secondary">
+        <p class="form-hint">
           Every row moved by the merge returns to the source and every absorbed row is reinserted with its
           id. Nothing is forced: if something changed after the merge, the undo is rejected.
         </p>
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 dark:border-border-dark px-4 py-2 text-sm font-semibold text-ink"
-            data-testid="duplicate-undo-cancel"
-            @click="undoConfirmation = null"
-          >Cancel</button>
-          <button
-            type="button"
-            class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50"
-            data-testid="duplicate-undo-confirm-button"
-            :disabled="busy"
-            @click="confirmUndo"
-          >{{ busy ? 'Restoring…' : 'Confirm undo' }}</button>
-        </div>
       </div>
-    </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-testid="duplicate-undo-cancel"
+          @click="undoConfirmation = null"
+        >Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-testid="duplicate-undo-confirm-button"
+          :disabled="busy"
+          @click="confirmUndo"
+        >{{ busy ? 'Restoring…' : 'Confirm undo' }}</button>
+      </template>
+    </BaseModal>
   </div>
 </template>

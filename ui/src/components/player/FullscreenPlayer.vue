@@ -5,7 +5,7 @@
        Teleport makes it a direct child of body and keeps the Close/Esc buttons
        and the usePlayer state without duplicating players. -->
   <Teleport to="body">
-    <Transition name="fullscreen-fade">
+    <Transition name="fullscreen-fade" @enter="onOverlayEnter" @before-leave="onOverlayLeave">
     <div
       v-if="isFullscreenOpen"
       data-testid="fullscreen-player"
@@ -124,6 +124,7 @@
                  contenedor (debajo), nunca encima del arte. -->
             <div
               data-testid="fullscreen-cover-container"
+              data-shared-element="now-playing-cover"
               class="relative w-full aspect-square max-w-[24rem] sm:max-w-[30rem] md:max-w-[36rem] rounded-2xl overflow-hidden shadow-2xl border border-line/60 bg-surface flex items-center justify-center group"
             >
               <!-- Animated Cover (WebP) -->
@@ -239,13 +240,13 @@
               class="text-xl sm:text-2xl font-bold text-ink truncate px-2"
               :title="current?.title"
             >
-              {{ current?.title ?? 'Nothing playing' }}
+              <span class="inline-block max-w-full truncate align-top" data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
             </h2>
             <p
               data-testid="fullscreen-artist"
               class="text-base text-text-secondary truncate px-2"
             >
-              {{ current?.artist ?? '—' }}
+              <span class="inline-block max-w-full truncate align-top" data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
             </p>
             <p
               v-if="current?.album"
@@ -260,18 +261,12 @@
           <div class="space-y-4">
             <!-- Progress Bar / Seek Slider -->
             <div class="space-y-1">
-              <div class="relative flex items-center">
-                <input
-                  type="range"
-                  min="0"
-                  :max="durationSec || 0"
-                  step="0.1"
+              <div class="relative flex items-center py-1">
+                <SeekBar
                   :value="positionSec"
-                  @input="seek(Number(($event.target as HTMLInputElement).value))"
-                  :disabled="!durationSec"
+                  :max="durationSec || 0"
                   data-testid="fullscreen-seek"
-                  class="w-full h-2 rounded-lg bg-surface appearance-none cursor-pointer accent-accent"
-                  aria-label="Playback position"
+                  @seek="seek"
                 />
               </div>
               <div class="flex items-center justify-between text-xs font-mono text-ink-3 tabular-nums px-0.5">
@@ -825,6 +820,8 @@ import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
 import LyricsPane from './LyricsPane.vue'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import TrackCover from '../TrackCover.vue'
+import SeekBar from '../ui/SeekBar.vue'
+import { morphSharedElements } from '../../design/motion'
 
 const player = usePlayer()
 
@@ -880,6 +877,17 @@ const isFullscreenOpen = player.isFullscreenOpen ?? ref(false)
 const closeFullscreen = player.closeFullscreen ?? (() => {
   isFullscreenOpen.value = false
 })
+
+// La portada, el título y el artista viajan desde el reproductor de la barra
+// lateral al abrir y vuelven a él al cerrar (un solo argumento: Vue no espera
+// `done` y el fundido CSS de la capa sigue su curso).
+function onOverlayEnter(el: Element) {
+  void morphSharedElements(el as HTMLElement, 'enter')
+}
+
+function onOverlayLeave(el: Element) {
+  void morphSharedElements(el as HTMLElement, 'leave')
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('syncify:open-fullscreen-player', () => {
@@ -1357,14 +1365,15 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Solo opacidad: la escala de la capa desplazaría los destinos mientras la
+   portada y el título viajan hacia ellos. */
 .fullscreen-fade-enter-active,
 .fullscreen-fade-leave-active {
-  transition: opacity 0.3s ease, transform 0.3s ease;
+  transition: opacity var(--motion-fade) var(--motion-ease);
 }
 
 .fullscreen-fade-enter-from,
 .fullscreen-fade-leave-to {
   opacity: 0;
-  transform: scale(0.98);
 }
 </style>

@@ -75,7 +75,7 @@ describe('R13 — sistema unificado de avisos sin diálogos nativos', () => {
     })
 })
 
-describe('R16 — las notificaciones se van solas', () => {
+describe('R16 — routine notices go away on their own, errors wait to be read', () => {
     beforeEach(() => {
         vi.useFakeTimers()
         document.body.innerHTML = ''
@@ -89,16 +89,42 @@ describe('R16 — las notificaciones se van solas', () => {
         document.body.innerHTML = ''
     })
 
-    it('an error toast dismisses itself instead of waiting for a manual close', () => {
-        const { error, toasts } = useToast()
-        const id = error('Worker crashed', 'The download worker stopped unexpectedly.')
-
+    it('a success toast still dismisses itself', () => {
+        const { success, toasts } = useToast()
+        success('Playlist synced', '142 tracks')
+        vi.advanceTimersByTime(2999)
         expect(toasts.value.length).toBe(1)
-        vi.advanceTimersByTime(7999)
-        expect(toasts.value.length).toBe(1)
-
         vi.advanceTimersByTime(1)
         expect(toasts.value.length).toBe(0)
-        void id
+    })
+
+    // Design rule (States & Modals, Dec 2026): an error carries text people
+    // copy into a report, so it stays until closed. The on-screen cap and the
+    // history keep a burst of errors from piling up.
+    it('an error toast stays until the user closes it', () => {
+        const { error, toasts, dismiss } = useToast()
+        const id = error('Worker crashed', 'The download worker stopped unexpectedly.')
+
+        vi.advanceTimersByTime(60_000)
+        expect(toasts.value.length).toBe(1)
+
+        dismiss(id)
+        expect(toasts.value.length).toBe(0)
+    })
+
+    it('a failed progress toast also stays until closed', () => {
+        const { progress, completeProgress, toasts } = useToast()
+        const id = progress('Downloading album', 25)
+        completeProgress(id, false, 'Download failed')
+
+        vi.advanceTimersByTime(60_000)
+        expect(toasts.value.map((t) => t.type)).toEqual(['error'])
+    })
+
+    it('keeps at most three toasts on screen, newest first', () => {
+        const { error, toasts } = useToast()
+        for (const n of [1, 2, 3, 4]) error(`Error ${n}`)
+        expect(toasts.value.map((t) => t.title)).toEqual(['Error 4', 'Error 3', 'Error 2'])
+        expect(useToast().history.value.length).toBe(4)
     })
 })

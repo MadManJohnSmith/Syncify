@@ -15,6 +15,14 @@
  * reproducir/encolar sobre uno sin pistas avisa en vez de fallar callendo.
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import { ICONS } from '@/design/icons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
@@ -60,6 +68,11 @@ const downloadingAlbumId = ref<number | null>(null)
 const albums = ref<FavoriteAlbumItem[]>([])
 const artists = ref<FavoriteArtistItem[]>([])
 const services = ref<Service[]>([])
+const serviceTabs = computed<FilterOption[]>(() => [
+  { value: '', label: 'All services', icon: ICONS.system.batches, testid: 'favorites-service-all' },
+  { value: 'local', label: 'Local', icon: ICONS.system.storage, testid: 'favorites-service-local' },
+  ...services.value.map(s => ({ value: s.name, label: s.name, icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
+])
 
 const service = ref('')
 const loadingAlbums = ref(true)
@@ -297,11 +310,13 @@ function openDownloads(): void {
   void router.push({ name: 'Downloads' })
 }
 
-function openAlbum(albumId: number): void {
+function openAlbum(albumId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
 }
 
-function openArtist(artistId: number): void {
+function openArtist(artistId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.artist(artistId), event)
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
 }
 
@@ -353,46 +368,45 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
 
 <template>
   <div class="favorites-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Favorites</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="favorites-total">
-            {{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">Albums and artists you marked as favorites in your library and services</p>
-      </div>
-      <select
-        v-model="service"
-        data-testid="favorites-filter-service"
-        aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.favorites"
+        eyebrow="Collection"
+        title="Favorites"
+        subtitle="Albums and artists you marked as favorites in your library and services"
       >
-        <option value="">All services</option>
-        <option value="local">Local</option>
-        <option v-for="s in services" :key="s.id" :value="s.name">
-          {{ s.name }}
-        </option>
-      </select>
-    </header>
+        <template #badges>
+          <AppBadge tone="accent" data-testid="favorites-total">{{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists</AppBadge>
+        </template>
+        <template #actions>
+          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :id="`favorites-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              :aria-controls="`favorites-panel-${tab.id}`"
+              :data-testid="`favorites-tab-${tab.id}`"
+              class="view-tab"
+              @click="selectTab(tab.id)"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
+        </template>
+      </PageHeader>
+    </div>
 
-    <div role="tablist" aria-label="Favorites sections" class="px-8 shrink-0 flex gap-2 border-b border-gray-200 dark:border-border-dark">
-      <button
-        v-for="tab in tabs"
-        :id="`favorites-tab-${tab.id}`"
-        :key="tab.id"
-        type="button"
-        role="tab"
-        :aria-selected="activeTab === tab.id"
-        :aria-controls="`favorites-panel-${tab.id}`"
-        :data-testid="`favorites-tab-${tab.id}`"
-        class="px-3 py-2 -mb-px border-b-2 text-sm font-medium transition-colors"
-        :class="activeTab === tab.id ? 'border-primary text-primary' : 'border-transparent text-text-secondary hover:text-ink'"
-        @click="selectTab(tab.id)"
-      >
-        {{ tab.label }} ({{ tab.count }})
-      </button>
+    <!-- Filtro de servicio: estándar de la tarjeta de 06 · Downloads. -->
+    <div class="px-8 pt-3 shrink-0">
+      <FilterBar
+        v-model="service"
+        :options="serviceTabs"
+        label="Filter by service"
+        data-testid="favorites-filter-service"
+      />
     </div>
 
     <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
@@ -420,22 +434,20 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       >
 
         <div v-if="albumsError" class="py-4" data-testid="favorites-albums-error">
-          <p class="text-sm font-medium text-error">Could not load favorite albums</p>
-          <p class="text-xs text-text-secondary mt-1">{{ albumsError }}</p>
-          <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-            Try again
-          </button>
+          <ErrorMessage title="Could not load favorite albums" :message="albumsError" retry-label="Try again" @retry="reload" />
         </div>
 
-        <div v-else-if="loadingAlbums" class="flex items-center text-text-secondary py-4" data-testid="favorites-albums-loading">
-          <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-          Loading favorite albums…
+        <div v-else-if="loadingAlbums" class="py-4" data-testid="favorites-albums-loading">
+          <SkeletonRows variant="grid" :count="10" label="Loading favorite albums…" />
         </div>
 
-        <div v-else-if="albums.length === 0" class="py-8 text-center" data-testid="favorites-albums-empty">
-          <span class="material-symbols-outlined text-4xl text-gray-300">album</span>
-          <p class="text-sm text-text-secondary mt-2">No favorite albums match this filter.</p>
-          <p class="text-xs text-text-secondary mt-1">Favorite albums from your library or sync them from a service.</p>
+        <div v-else-if="albums.length === 0" class="py-8" data-testid="favorites-albums-empty">
+          <EmptyState
+            :kind="service ? 'filtered' : 'empty'"
+            :icon="service ? undefined : ICONS.media.album"
+            title="No favorite albums match this filter."
+            hint="Favorite albums from your library or sync them from a service."
+          />
         </div>
 
         <template v-else>
@@ -446,7 +458,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-album-card"
               :data-album-id="album.id"
               class="group cursor-pointer"
-              @click="openAlbum(album.id)"
+              @click="openAlbum(album.id, $event)"
             >
               <TrackCover
                 :src="album.cover_art_url"
@@ -531,21 +543,19 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       >
 
         <div v-if="artistsError" class="py-4" data-testid="favorites-artists-error">
-          <p class="text-sm font-medium text-error">Could not load favorite artists</p>
-          <p class="text-xs text-text-secondary mt-1">{{ artistsError }}</p>
-          <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-            Try again
-          </button>
+          <ErrorMessage title="Could not load favorite artists" :message="artistsError" retry-label="Try again" @retry="reload" />
         </div>
 
-        <div v-else-if="loadingArtists" class="flex items-center text-text-secondary py-4" data-testid="favorites-artists-loading">
-          <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-          Loading favorite artists…
+        <div v-else-if="loadingArtists" class="py-4" data-testid="favorites-artists-loading">
+          <SkeletonRows variant="avatars" :count="8" label="Loading favorite artists…" />
         </div>
 
-        <div v-else-if="artists.length === 0" class="py-8 text-center" data-testid="favorites-artists-empty">
-          <span class="material-symbols-outlined text-4xl text-gray-300">person</span>
-          <p class="text-sm text-text-secondary mt-2">No favorite artists match this filter.</p>
+        <div v-else-if="artists.length === 0" class="py-8" data-testid="favorites-artists-empty">
+          <EmptyState
+            :kind="service ? 'filtered' : 'empty'"
+            :icon="service ? undefined : ICONS.media.artist"
+            title="No favorite artists match this filter."
+          />
         </div>
 
         <template v-else>
@@ -556,7 +566,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
               class="group cursor-pointer text-center"
-              @click="openArtist(artist.id)"
+              @click="openArtist(artist.id, $event)"
             >
               <TrackCover
                 :src="artist.image_url"

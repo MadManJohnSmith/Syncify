@@ -419,7 +419,7 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
             return null;
         });
 
-        const wrapper = mount(LibraryView);
+        const wrapper = mount(LibraryView, { global: { stubs: { teleport: true } } });
         await flushPromises();
         await wrapper.findAll('input[type="checkbox"]')[0].setValue(true);
         await flushPromises();
@@ -572,7 +572,7 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
             return null;
         });
 
-        const wrapper = mount(LibraryView);
+        const wrapper = mount(LibraryView, { global: { stubs: { teleport: true } } });
         await flushPromises();
         // Índice 0 es «todo el filtro»; la fila 1 es una selección por ids.
         await wrapper.findAll('input[type="checkbox"]')[1].trigger('click');

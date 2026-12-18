@@ -1,185 +1,173 @@
 <template>
   <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <!-- Header -->
-    <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-shell shrink-0">
-      <div class="flex items-center gap-4 flex-wrap">
-        <h1 class="text-lg font-bold tracking-tight text-gray-900 dark:text-white">Audit & System Logs</h1>
-        
-        <!-- Status summary badge -->
-        <div v-if="enrichmentStatus" class="flex items-center gap-2 text-xs">
-          <span class="px-2 py-0.5 rounded-full font-medium" :class="enrichmentStatus.is_paused ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'">
+    <!-- Cabecera de página compartida (PageHeader). -->
+    <div class="px-6 pt-4 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.logs"
+        eyebrow="System"
+        title="Logs"
+      >
+        <template #badges>
+          <AppBadge
+            v-if="enrichmentStatus"
+            :tone="enrichmentStatus.is_paused ? 'warn' : 'ok'"
+            :live="!enrichmentStatus.is_paused"
+          >
             {{ enrichmentStatus.is_paused ? 'Enrichment Paused' : 'Enrichment Active' }}
-          </span>
-          <span class="text-text-secondary">
-            Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong> |
-            Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
-          </span>
-        </div>
-
-        <!-- File Logging Active badge (confirmed by backend) -->
-        <div v-if="loggingStatus?.file_logging_active" class="flex items-center gap-2 text-xs">
-          <span class="px-2 py-0.5 rounded-full font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5" :title="loggingStatus.active_log_file_path || 'Rotating file logging active'">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          </AppBadge>
+          <AppBadge
+            v-if="loggingStatus?.file_logging_active"
+            tone="ok"
+            live
+            :title="loggingStatus.active_log_file_path || 'Rotating file logging active'"
+          >
             File Logging Active
+          </AppBadge>
+          <AppBadge tone="accent">{{ filteredLogs.length }} / {{ logs.length }} logs</AppBadge>
+        </template>
+        <template #subtitle>
+          <span>Structured diagnostic events across workers, sync engines, and audio output</span>
+          <span v-if="enrichmentStatus" class="ml-2 font-mono">
+            · Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong>
+            · Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
           </span>
           <!-- Dev file path copy button if in dev mode -->
-          <button 
-            v-if="loggingStatus.is_development && loggingStatus.active_log_file_path"
-            @click="copyLogPath" 
-            class="px-2 py-0.5 rounded bg-gray-100 dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-[11px] text-gray-400 hover:text-ink flex items-center gap-1 font-mono transition-colors"
+          <button
+            v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
+            @click="copyLogPath"
+            class="ml-2 inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 font-mono text-[11px] text-ink-2 hover:text-ink"
             title="Click to copy active log file path to clipboard"
           >
-            <span class="material-symbols-outlined text-[13px]">description</span>
+            <AppIcon :name="ICONS.system.logFile" size="xs" />
             {{ activeLogFileName }}
           </button>
-        </div>
-
-        <span class="text-xs text-text-secondary font-mono">
-          ({{ filteredLogs.length }} / {{ logs.length }} logs)
-        </span>
-      </div>
-      
-      <!-- Toolbar Controls -->
-      <div class="flex items-center gap-3 flex-wrap">
-        <!-- Worker Controls -->
-        <button 
-          v-if="enrichmentStatus"
-          @click="toggleWorkerPause" 
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors"
-          :class="enrichmentStatus.is_paused ? 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10' : 'border-amber-500/40 text-amber-400 hover:bg-amber-500/10'"
-        >
-          <span class="material-symbols-outlined text-[16px]">{{ enrichmentStatus.is_paused ? 'play_arrow' : 'pause' }}</span>
-          {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
-        </button>
-
-        <!-- Search input -->
-        <div class="relative group">
-          <span class="absolute left-3 top-2 text-gray-400 material-symbols-outlined text-[18px]">search</span>
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search logs & events..."
-            class="pl-9 pr-4 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary w-48 focus:w-60 transition-all"
+        </template>
+        <template #actions>
+          <!-- Worker Controls -->
+          <button
+            v-if="enrichmentStatus"
+            @click="toggleWorkerPause"
+            class="btn btn--compact btn--secondary"
           >
-        </div>
+            <AppIcon :name="enrichmentStatus.is_paused ? ICONS.media.play : ICONS.media.pause" size="sm" />
+            {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
+          </button>
 
-        <!-- R15: history date range (read back from the rotating files on disk) -->
-        <div class="flex items-center gap-1.5" title="History date range">
-          <input
-            v-model="historyFrom"
-            type="date"
-            aria-label="History from date"
-            class="px-2 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+          <!-- R15: load history from disk (paginated) -->
+          <button
+            @click="loadHistoryPage(true)"
+            :disabled="historyLoading"
+            class="btn btn--compact btn--secondary"
+            title="Load the log history stored on disk for the current filters"
           >
-          <span class="text-gray-500 text-xs select-none">→</span>
-          <input
-            v-model="historyTo"
-            type="date"
-            aria-label="History to date"
-            class="px-2 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+            <AppIcon :name="ICONS.status.history" size="sm" />
+            {{ historyLoading ? 'Loading…' : 'Load History' }}
+          </button>
+
+          <!-- R15: load the next (older) history page -->
+          <button
+            v-if="historyHasMore"
+            @click="loadHistoryPage(false)"
+            :disabled="historyLoading"
+            class="btn btn--compact btn--secondary"
+            :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
           >
-        </div>
+            <AppIcon :name="ICONS.nav.expand" size="sm" />
+            Load Older
+          </button>
 
-        <!-- R15: load history from disk (paginated) -->
-        <button
-          @click="loadHistoryPage(true)"
-          :disabled="historyLoading"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors border-gray-300 dark:border-border-dark text-gray-500 hover:text-ink hover:bg-primary/10 disabled:opacity-50 disabled:cursor-wait"
-          title="Load the log history stored on disk for the current filters"
-        >
-          <span class="material-symbols-outlined text-[16px]">history</span>
-          {{ historyLoading ? 'Loading…' : 'Load History' }}
-        </button>
+          <!-- Auto-scroll Toggle -->
+          <button
+            @click="toggleAutoScroll"
+            class="btn btn--icon btn--secondary"
+            :class="autoScroll && '!border-accent !text-accent'"
+            :aria-pressed="autoScroll"
+            :title="autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll paused'"
+            aria-label="Auto-scroll"
+          >
+            <AppIcon :name="ICONS.action.followLine" size="sm" />
+          </button>
 
-        <!-- R15: load the next (older) history page -->
-        <button
-          v-if="historyHasMore"
-          @click="loadHistoryPage(false)"
-          :disabled="historyLoading"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors border-gray-300 dark:border-border-dark text-gray-500 hover:text-ink hover:bg-primary/10 disabled:opacity-50 disabled:cursor-wait"
-          :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
-        >
-          <span class="material-symbols-outlined text-[16px]">unfold_more</span>
-          Load Older
-        </button>
+          <!-- Copy Logs -->
+          <button
+            @click="handleCopy"
+            class="btn btn--icon btn--secondary"
+            title="Copy displayed logs"
+            aria-label="Copy displayed logs"
+          >
+            <AppIcon :name="ICONS.action.copy" size="sm" />
+          </button>
 
-        <!-- Filter Level -->
-        <select 
-          v-model="filterLevel" 
-          aria-label="Filter by level"
-          class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
-        >
-          <option value="all">All Levels</option>
-          <option value="info">INFO</option>
-          <option value="warn">WARN</option>
-          <option value="error">ERROR</option>
-          <option value="success" title="SUCCESS entries only live in the in-memory buffer (they are never written to disk), so 'Load History' / 'Export' are not filtered by this level">SUCCESS</option>
-          <option value="debug">DEBUG</option>
-          <option value="trace">TRACE</option>
-        </select>
+          <!-- Export Log File -->
+          <button
+            @click="handleExport"
+            class="btn btn--compact btn--secondary"
+            title="Export the log history (disk) for the current filters to a file"
+          >
+            <AppIcon :name="ICONS.nav.downloads" size="sm" />
+            Export
+          </button>
 
-        <!-- Filter Provider / Module -->
-        <select 
-          v-model="filterProvider" 
-          aria-label="Filter by module"
-          class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
-        >
-          <option value="all">All Modules</option>
-          <option value="spotify">Spotify</option>
-          <option value="qobuz">Qobuz</option>
-          <option value="tidal">Tidal</option>
-          <option value="deezer">Deezer</option>
-          <option value="apple">Apple Music</option>
-          <option value="soundcloud">SoundCloud</option>
-          <option value="musicbrainz">MusicBrainz</option>
-          <option value="lastfm">Last.fm</option>
-          <option value="downloads">Downloads</option>
-          <option value="lyrics">Lyrics</option>
-          <option value="enrichment">Enrichment</option>
-          <option value="worker">Worker</option>
-          <option value="database">Database</option>
-          <option value="filesystem">Filesystem</option>
-          <option value="security">Security</option>
-          <option value="library">Library</option>
-          <option value="system">System</option>
-        </select>
+          <!-- Clear Logs -->
+          <button
+            @click="handleClear"
+            class="btn btn--compact btn--danger"
+            title="Clear system and console logs"
+          >
+            <AppIcon :name="ICONS.action.clearAll" size="sm" />
+            Clear logs
+          </button>
+        </template>
+      </PageHeader>
+    </div>
 
-        <!-- Auto-scroll Toggle -->
-        <button 
-          @click="toggleAutoScroll" 
-          :class="['p-2 rounded-lg border transition-colors flex items-center justify-center', autoScroll ? 'bg-primary/10 border-primary text-primary' : 'bg-gray-100 dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-400']"
-          :title="autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll paused'"
-        >
-          <span class="material-symbols-outlined text-[18px]">vertical_align_bottom</span>
-        </button>
-
-        <!-- Copy Logs -->
-        <button 
-          @click="handleCopy" 
-          class="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors"
-          title="Copy displayed logs"
-        >
-          <span class="material-symbols-outlined text-[18px]">content_copy</span>
-        </button>
-
-        <!-- Export Log File -->
-        <button
-          @click="handleExport"
-          class="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors"
-          title="Export the log history (disk) for the current filters to a file"
-        >
-          <span class="material-symbols-outlined text-[18px]">download</span>
-        </button>
-
-        <!-- Clear Logs -->
-        <button 
-          @click="handleClear" 
-          class="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-          title="Clear system and console logs"
-        >
-          <span class="material-symbols-outlined text-[18px]">delete</span>
-        </button>
-      </div>
+    <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+    <div class="px-6 pt-3 shrink-0">
+      <FilterBar
+        v-model="filterLevel"
+        v-model:query="searchQuery"
+        :options="levelTabs"
+        label="Log level"
+        searchable
+        search-placeholder="Search logs & events..."
+        search-label="Search logs: message, module, provider or level"
+        search-width="16rem"
+      >
+        <template #controls>
+            <!-- Filter Provider / Module -->
+            <select 
+              v-model="filterProvider" 
+              aria-label="Filter by module"
+              data-testid="log-module-filter"
+              class="filter-field"
+            >
+              <option value="all">All Modules</option>
+              <option value="spotify">Spotify</option>
+              <option value="qobuz">Qobuz</option>
+              <option value="tidal">Tidal</option>
+              <option value="deezer">Deezer</option>
+              <option value="apple">Apple Music</option>
+              <option value="soundcloud">SoundCloud</option>
+              <option value="musicbrainz">MusicBrainz</option>
+              <option value="lastfm">Last.fm</option>
+              <option value="downloads">Downloads</option>
+              <option value="lyrics">Lyrics</option>
+              <option value="enrichment">Enrichment</option>
+              <option value="worker">Worker</option>
+              <option value="database">Database</option>
+              <option value="filesystem">Filesystem</option>
+              <option value="security">Security</option>
+              <option value="library">Library</option>
+              <option value="system">System</option>
+            </select>
+          <!-- R15: history date range (read back from the rotating files on disk) -->
+          <div class="flex items-center gap-1.5" title="History date range">
+            <input v-model="historyFrom" type="date" aria-label="History from date" class="filter-field">
+            <span class="text-ink-2 text-xs select-none" aria-hidden="true">→</span>
+            <input v-model="historyTo" type="date" aria-label="History to date" class="filter-field">
+          </div>
+        </template>
+      </FilterBar>
     </div>
 
     <!-- Logs Console Output -->
@@ -189,22 +177,22 @@
       class="flex-1 overflow-y-auto custom-scrollbar p-6 bg-shell font-mono text-sm"
     >
       <!-- Initial Loading State -->
-      <div v-if="isLoadingLogs" class="flex flex-col items-center justify-center py-20 gap-3 select-none">
-        <div class="relative w-12 h-12">
-          <div class="absolute inset-0 rounded-full border-4 border-primary/20"></div>
-          <div class="absolute inset-0 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
-        </div>
-        <p class="text-sm text-ink-2 font-sans">Loading system logs...</p>
-      </div>
+      <SkeletonRows v-if="isLoadingLogs" :count="10" label="Loading system logs…" />
 
       <!-- Honest Empty State -->
-      <div v-else-if="filteredLogs.length === 0" class="text-ink-3 text-center py-16 flex flex-col items-center justify-center gap-3 select-none">
-        <span class="material-symbols-outlined text-5xl text-ink-3">terminal</span>
-        <p v-if="logs.length === 0" class="text-base text-ink-2 font-sans">No system logs recorded</p>
-        <p v-else class="text-sm text-ink-2 font-sans">No audit logs match the current filter or search criteria.</p>
-        <span v-if="logs.length === 0" class="text-xs text-ink-3 max-w-sm text-center">
-          Native events and operations will appear here in real-time.
-        </span>
+      <div v-else-if="filteredLogs.length === 0" class="py-16 flex items-center justify-center font-sans">
+        <EmptyState
+          v-if="logs.length === 0"
+          :icon="ICONS.nav.logs"
+          title="No system logs recorded"
+          hint="Native events and operations will appear here in real-time."
+        />
+        <EmptyState
+          v-else
+          kind="filtered"
+          title="No logs match these filters"
+          hint="No audit logs match the current filter or search criteria."
+        />
       </div>
 
       <!-- Live Logs List -->
@@ -271,17 +259,56 @@
 </template>
 
 <script setup lang="ts">
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
 import { useLogs, type LogEntry } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 
 const toast = useToast()
 const isLoadingLogs = ref(true)
 const searchQuery = ref('')
 const filterLevel = ref<string>('all')
 const filterProvider = ref<string>('all')
+
+// Niveles como píldoras del estándar de filtros; el recuento es del búfer en
+// memoria. SUCCESS solo vive en memoria: Load History / Export no lo filtran.
+const LEVELS: Array<{ value: string; label: string; icon: FilterOption['icon']; title?: string }> = [
+  { value: 'all', label: 'All Levels', icon: ICONS.system.batches },
+  { value: 'error', label: 'Errors', icon: ICONS.status.error },
+  { value: 'warn', label: 'Warnings', icon: ICONS.status.warning },
+  { value: 'info', label: 'Info', icon: ICONS.status.info },
+  {
+    value: 'success',
+    label: 'Success',
+    icon: ICONS.status.success,
+    title: 'SUCCESS entries only live in the in-memory buffer (they are never written to disk), so Load History and Export are not filtered by this level',
+  },
+  { value: 'debug', label: 'Debug', icon: ICONS.status.debug },
+  { value: 'trace', label: 'Trace', icon: ICONS.status.trace },
+]
+const levelTabs = computed<FilterOption[]>(() => {
+  const counts = new Map<string, number>()
+  for (const log of logs.value) {
+    const level = (log.level || '').toLowerCase()
+    counts.set(level, (counts.get(level) ?? 0) + 1)
+  }
+  return LEVELS.map(l => ({
+    value: l.value,
+    label: l.label,
+    icon: l.icon,
+    title: l.title,
+    count: l.value === 'all' ? logs.value.length : counts.get(l.value) ?? 0,
+    testid: `log-level-${l.value}`,
+  }))
+})
 const autoScroll = ref(true)
 const logContainerRef = ref<HTMLElement | null>(null)
 const enrichmentStatus = ref<EnrichmentStatus | null>(null)

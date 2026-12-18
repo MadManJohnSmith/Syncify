@@ -1,109 +1,73 @@
 <template>
-  <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-    <div class="bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-      
-      <!-- Modal Header -->
-      <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-surface-highlight/30">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-500 flex items-center justify-center">
-            <span class="material-symbols-outlined text-[24px]">history_edu</span>
-          </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <h2 class="text-lg font-bold text-gray-900 dark:text-white">Applied Repairs History</h2>
-              <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20">
-                Audit Trail (Append-Only)
-              </span>
-            </div>
-            <p class="text-xs text-text-secondary">Read-only cryptographic log of all executed repairs, hash verifications, and rollback events.</p>
-          </div>
-        </div>
-
-        <button
-          @click="closeModal"
-          class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
-          title="Close modal"
-        >
-          <span class="material-symbols-outlined text-[20px]">close</span>
-        </button>
-      </div>
-
-      <!-- Controls & Filter Toolbar -->
-      <div class="px-6 py-3 bg-gray-50 dark:bg-surface-highlight/20 border-b border-gray-200 dark:border-border-dark flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div class="flex items-center gap-2 flex-1 min-w-[200px]">
-          <div class="relative flex-1">
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[16px]">search</span>
+  <BaseModal
+    :open="modelValue"
+    title="Applied Repairs History"
+    subtitle="Read-only cryptographic log of all executed repairs, hash verifications, and rollback events."
+    :icon="ICONS.status.history"
+    size="xl"
+    @close="closeModal"
+  >
+    <div class="space-y-4">
+      <section class="filter-card">
+        <div class="filter-card__group flex-1">
+          <div class="filter-search flex-1">
+            <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
             <input
               v-model="searchQuery"
               type="text"
               placeholder="Search by path, ID, or provenance..."
-              class="w-full pl-9 pr-3 py-1.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/40"
+              aria-label="Search repair history"
+              class="filter-field"
             />
           </div>
-          <select
-            v-model="filterResult"
-            class="px-2.5 py-1.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-gray-900 dark:text-white text-xs rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/40"
-          >
+          <select v-model="filterResult" class="filter-field" aria-label="Filter by result">
             <option value="all">All Results</option>
             <option value="success">Success Only</option>
             <option value="failed">Failed / Rollback</option>
           </select>
         </div>
-
-        <div class="flex items-center gap-2 shrink-0">
-          <button
-            @click="fetchHistory"
-            :disabled="isLoading"
-            class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-surface-highlight/80 text-gray-800 dark:text-gray-200 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5"
-          >
-            <span :class="['material-symbols-outlined text-[15px]', isLoading && 'animate-spin']">refresh</span>
+        <div class="filter-card__group">
+          <AppBadge tone="accent" :icon="ICONS.status.verified">Audit Trail (Append-Only)</AppBadge>
+          <button type="button" :disabled="isLoading" class="btn btn--secondary btn--compact" @click="fetchHistory">
+            <AppIcon :name="ICONS.sync.retry" size="sm" :class="{ 'animate-spin': isLoading }" />
             Refresh
           </button>
         </div>
-      </div>
+      </section>
+      <div class="space-y-6">
 
-      <!-- Modal Body -->
-      <div class="p-6 flex-1 overflow-y-auto custom-scrollbar space-y-6">
-        
         <!-- Loading State -->
         <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
-          <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
-          <p class="text-sm font-medium text-gray-900 dark:text-white">Loading repair history...</p>
+          <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
+          <p class="text-sm font-medium text-ink">Loading repair history...</p>
           <p class="text-xs text-text-secondary">Retrieving audit records and cryptographic hashes</p>
         </div>
 
         <!-- Error State -->
-        <div v-else-if="errorMessage" class="p-6 rounded-xl bg-red-500/10 border border-red-500/30 text-center space-y-3">
-          <div class="w-12 h-12 rounded-full bg-red-500/20 text-red-500 flex items-center justify-center mx-auto">
-            <span class="material-symbols-outlined text-[28px]">error</span>
-          </div>
-          <h4 class="text-sm font-bold text-red-600 dark:text-red-400">Failed to load repair history</h4>
-          <p class="text-xs text-red-700 dark:text-red-300 font-mono break-all max-w-xl mx-auto">{{ errorMessage }}</p>
-          <button
-            @click="fetchHistory"
-            class="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5"
-          >
-            <span class="material-symbols-outlined text-[16px]">refresh</span>
-            Retry
-          </button>
-        </div>
+        <ErrorMessage
+          v-else-if="errorMessage"
+          variant="block"
+          title="Failed to load repair history"
+          :message="errorMessage"
+          retry-label="Retry"
+          retry-testid="repair-history-retry"
+          @retry="fetchHistory"
+        />
 
         <!-- Empty State -->
-        <div v-else-if="filteredRecords.length === 0" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
-          <div class="w-12 h-12 rounded-full bg-purple-500/10 text-purple-500 flex items-center justify-center">
-            <span class="material-symbols-outlined text-[28px]">history_toggle_off</span>
-          </div>
-          <h4 class="text-base font-bold text-gray-900 dark:text-white">No Applied Repairs Found</h4>
-          <p class="text-xs text-text-secondary max-w-md">
-            {{ searchQuery ? 'No repair records match your filter criteria.' : 'No repairs have been executed yet. Applied repairs will automatically be logged here with full hash audit trails.' }}
-          </p>
-        </div>
+        <EmptyState
+          v-else-if="filteredRecords.length === 0"
+          :kind="searchQuery ? 'filtered' : 'empty'"
+          :icon="searchQuery ? undefined : ICONS.status.history"
+          title="No Applied Repairs Found"
+          :hint="searchQuery ? 'No repair records match your filter criteria.' : 'No repairs have been executed yet. Applied repairs will automatically be logged here with full hash audit trails.'"
+        />
 
         <!-- Records List -->
         <div v-else class="space-y-4">
           <!-- Summary Header -->
-          <div class="flex items-center justify-between p-3.5 bg-gray-50 dark:bg-surface-highlight/30 rounded-xl border border-gray-200 dark:border-border-dark text-xs">
-            <span class="font-bold text-gray-900 dark:text-white">
+          <div class="flex items-center justify-between p-3.5 bg-gray-50 dark:bg-surface-highlight/30 rounded-xl border border-line text-xs">
+            <span class="font-bold text-ink">
               Showing {{ filteredRecords.length }} {{ filteredRecords.length === 1 ? 'audit record' : 'audit records' }}
             </span>
             <span class="text-text-secondary flex items-center gap-1">
@@ -116,7 +80,7 @@
           <div
             v-for="record in filteredRecords"
             :key="record.id"
-            class="repair-history-card p-5 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs space-y-4 transition-all hover:border-purple-500/40"
+            class="repair-history-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-purple-500/40"
           >
             <!-- Header: Timestamp, Repair ID, Result -->
             <div class="flex items-start justify-between gap-3 flex-wrap">
@@ -124,18 +88,13 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <!-- Result Badge -->
                   <span
-                    :class="[
-                      'px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider',
-                      record.result === 'success'
-                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                        : 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20'
-                    ]"
+                    :class="[ 'px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider', record.result === 'success' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' : 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20' ]"
                   >
                     {{ record.result }}
                   </span>
 
                   <!-- Repair ID -->
-                  <span class="px-2 py-0.5 text-xs font-mono rounded bg-gray-100 dark:bg-surface-highlight text-gray-800 dark:text-gray-200">
+                  <span class="px-2 py-0.5 text-xs font-mono rounded bg-elevated text-ink">
                     {{ record.repair_id }}
                   </span>
 
@@ -154,19 +113,14 @@
                     {{ formatDate(record.timestamp) }}
                   </span>
                   <span>&bull;</span>
-                  <span>Provenance: <strong class="text-gray-700 dark:text-gray-300 font-mono">{{ record.provenance }}</strong></span>
+                  <span>Provenance: <strong class="text-ink font-mono">{{ record.provenance }}</strong></span>
                 </div>
               </div>
 
               <!-- Baseline Validation -->
               <div class="shrink-0 text-right">
                 <span
-                  :class="[
-                    'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium font-mono',
-                    record.baseline_validation === 'valid'
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                  ]"
+                  :class="[ 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium font-mono', record.baseline_validation === 'valid' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400' ]"
                 >
                   <span class="material-symbols-outlined text-[13px]">{{ record.baseline_validation === 'valid' ? 'check' : 'warning' }}</span>
                   Baseline: {{ record.baseline_validation }}
@@ -178,11 +132,11 @@
             <div class="p-3 bg-gray-50 dark:bg-surface-highlight/30 rounded-lg text-xs space-y-1.5">
               <div class="flex items-start gap-2">
                 <span class="text-[10px] font-bold uppercase text-red-500 shrink-0 w-16">Old Path:</span>
-                <span class="font-mono text-gray-700 dark:text-gray-300 break-all">{{ formatPathDisplay(record.old_path) }}</span>
+                <span class="font-mono text-ink break-all">{{ formatPathDisplay(record.old_path) }}</span>
               </div>
               <div class="flex items-start gap-2">
                 <span class="text-[10px] font-bold uppercase text-emerald-500 shrink-0 w-16">New Path:</span>
-                <span class="font-mono text-gray-900 dark:text-white font-medium break-all">{{ formatPathDisplay(record.new_path) }}</span>
+                <span class="font-mono text-ink font-medium break-all">{{ formatPathDisplay(record.new_path) }}</span>
               </div>
             </div>
 
@@ -198,7 +152,7 @@
                 </div>
               </div>
 
-              <div class="space-y-1 border-t md:border-t-0 md:border-l border-gray-200 dark:border-border-dark pt-2 md:pt-0 md:pl-3">
+              <div class="space-y-1 border-t md:border-t-0 md:border-l border-line pt-2 md:pt-0 md:pl-3">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1">
                   <span>Audio Payload (Frames)</span>
                   <span
@@ -221,7 +175,7 @@
               <span
                 v-for="(action, aIdx) in record.actions"
                 :key="aIdx"
-                class="px-2 py-0.5 bg-gray-100 dark:bg-surface-highlight text-gray-800 dark:text-gray-200 text-[10px] font-mono rounded"
+                class="px-2 py-0.5 bg-elevated text-ink text-[10px] font-mono rounded"
               >
                 {{ action }}
               </span>
@@ -239,27 +193,27 @@
         </div>
 
       </div>
-
-      <!-- Modal Footer -->
-      <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-surface-highlight/30">
+    </div>
+    <template #footer>
+      <div class="flex w-full flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-text-secondary flex items-center gap-1">
-          <span class="material-symbols-outlined text-[16px] text-purple-500">security</span>
+          <AppIcon :name="ICONS.status.verified" size="sm" class="text-accent" />
           Syncify Cryptographic Repair Audit v1.0
         </div>
-        <button
-          @click="closeModal"
-          class="px-4 py-2 bg-gray-200 dark:bg-surface-highlight hover:bg-gray-300 dark:hover:bg-surface-highlight/80 text-gray-900 dark:text-white text-xs font-semibold rounded-lg transition-colors"
-        >
-          Close
-        </button>
+        <button type="button" class="btn btn--secondary btn--compact" @click="closeModal">Close</button>
       </div>
-
-    </div>
-  </div>
+    </template>
+  </BaseModal>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import { ICONS } from '@/design/icons'
 import { getRepairHistory } from '@/api/metadata'
 import type { RepairHistoryRecord } from '@/api/types'
 
