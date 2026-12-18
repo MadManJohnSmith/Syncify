@@ -413,15 +413,20 @@ están en inglés hoy.
 |---|---|
 | [`docs/historico/`](docs/historico/) | Handoffs fechados, errores de pruebas, notas de rendimiento y release notes. Evidencia, **no** estado actual |
 | [`docs/design-mockups/`](docs/design-mockups/) | Exploraciones visuales tempranas que informaron los temas actuales |
-| [`docs/screenshots/`](docs/screenshots/) | Capturas de la aplicación usadas por el README y la web de producto |
+| [`docs/screenshots/`](docs/screenshots/) | Capturas de la aplicación usadas por el README |
 
-### Web de producto
+### Web de producto y marca
 
 La web de marketing vive en [`website/`](website/index.html). Es una página
-estática autocontenida hecha a partir del diseño de homepage de Stitch (el
-isotipo Split Pulse y el logotipo Axis Pivot con su animación al subir), con
-las fuentes y los SVG de marca en `website/assets/`. El workflow `pages` la
-publica en GitHub Pages junto con los diagramas.
+estática con las mismas once paletas que la app: el selector de tema cambia el
+estilo de la página, del logo y de las pantallas de la app dibujadas en ella,
+que son HTML y no capturas. Debajo de la portada, el logotipo Axis Pivot
+alinea sus letras al hacer scroll.
+
+Todos los logos, isotipos, logotipos y fuentes de marca viven en
+[`brand/`](brand/README.es.md), con SVG que siguen los tokens del tema, copias
+con color fijo, exportaciones PNG y una guía de cada archivo. El workflow
+`pages` publica la web, la carpeta de marca y los diagramas en GitHub Pages.
 
 
 ## Contribuir

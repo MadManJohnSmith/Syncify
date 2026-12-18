@@ -394,15 +394,20 @@ Everything consultable, grouped by what it answers. The master index is
 |---|---|
 | [`docs/historico/`](docs/historico/) | Dated handoffs, test-error logs, performance notes and release notes. Evidence, **not** current state |
 | [`docs/design-mockups/`](docs/design-mockups/) | Early visual explorations that informed the current themes |
-| [`docs/screenshots/`](docs/screenshots/) | Application screenshots used by the README and the product site |
+| [`docs/screenshots/`](docs/screenshots/) | Application screenshots used by the README |
 
-### Product site
+### Product site and brand
 
-The marketing site lives in [`website/`](website/index.html). It is a
-self-contained static page built from the Stitch homepage design (the Split
-Pulse mark and the Axis Pivot wordmark with its scroll-up animation), with
-fonts and brand SVGs in `website/assets/`. The `pages` workflow publishes it
-to GitHub Pages together with the diagrams.
+The marketing site lives in [`website/`](website/index.html). It is a static
+page with the same eleven palettes as the app: the theme picker restyles the
+page, the logo and the app screens drawn on it, which are plain HTML rather
+than screenshots. Below the hero, the Axis Pivot logotype aligns its letters
+as you scroll.
+
+Every logo, isotype, logotype and brand font lives in [`brand/`](brand/README.md),
+with SVGs that follow the theme tokens, fixed-colour copies, PNG exports and a
+guide to each file. The `pages` workflow publishes the site, the brand folder
+and the diagrams to GitHub Pages.
 
 
 ## Contributing

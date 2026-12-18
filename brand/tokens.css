@@ -1,0 +1,76 @@
+/*
+ * Syncify brand tokens.
+ * Source: Stitch screens 37 (Axis Pivot), 38 (Split Pulse brand spec)
+ * and 39 (homepage). Every SVG in svg/ reads the --logo-* variables below,
+ * so a theme recolours the mark by overriding them. Files in svg-fijo/
+ * carry the same default colours as fixed hex for places that cannot read
+ * CSS variables (image tags, emails, rasterisers).
+ */
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Unbounded";
+  src: url("fonts/unbounded-800.woff2") format("woff2");
+  font-weight: 700 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono-700.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  /* Palette */
+  --brand-primary: #8069bf;
+  --brand-primary-hover: #9379dc;
+  --brand-secondary: #cdc0e8;
+  --brand-accent: #371e72;
+  --brand-ink: #141318;
+  --brand-slate: #0f172a;
+  --brand-surface: #1e293b;
+  --brand-border: #334155;
+  --brand-text: #f8fafc;
+  --brand-muted: #94a3b8;
+  --brand-crimson: #ef4444;
+  --brand-cyan: #38bdf8;
+  --brand-success: #10b981;
+
+  /* Type */
+  --brand-font-display: "Unbounded", "Inter", system-ui, sans-serif;
+  --brand-font-sans: "Inter", system-ui, sans-serif;
+  --brand-font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  /* Logo colours (defaults = Syncify theme) */
+  --logo-facet-a: var(--brand-crimson);
+  --logo-facet-b: var(--brand-cyan);
+  --logo-seam: var(--brand-text);
+  --logo-bone: var(--brand-text);
+  --logo-ify: var(--brand-cyan);
+  --logo-primary: var(--brand-primary);
+  --logo-secondary: var(--brand-secondary);
+  --logo-on-primary: #000;
+  --logo-pivot-a: var(--brand-cyan);
+  --logo-pivot-b: var(--brand-crimson);
+  --logo-guide: var(--brand-border);
+  /* --logo-mono-a, --logo-mono-b and --logo-mono-seam are left unset on
+     purpose: each one-colour isotype carries its own fallback (dark or light
+     background). Set them only to recolour those files. */
+
+  /* Split Pulse motion */
+  --logo-pulse-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --logo-pulse-in: 280ms;
+  --logo-pulse-out: 420ms;
+}

@@ -6,6 +6,7 @@ name: pages
     paths:
       - 'docs/diagrams/**'
       - 'website/**'
+      - 'brand/**'
       - '.github/workflows/diagrams-pages.yml'
   workflow_dispatch:
 
@@ -28,11 +29,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       # El sitio de producto vive en la raíz; los diagramas conservan la ruta
-      # /docs/diagrams/ que ya enlazan los README y los documentos.
+      # /docs/diagrams/ que ya enlazan los README y los documentos. La web
+      # toma logos, fuentes y tokens de la carpeta de marca (brand/).
       - run: |
           mkdir -p site/docs
           cp -r docs/diagrams site/docs/diagrams
           cp -r website/. site/
+          cp -r brand site/brand
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

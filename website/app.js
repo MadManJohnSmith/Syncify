@@ -1,8 +1,108 @@
-// Axis Pivot (scroll-up realignment) and Split Pulse (facet shear) from the
-// Stitch homepage screen. Phase 0 = scattered glyphs, 1 = one upright axis.
 (() => {
   "use strict";
 
+  /* ---------- Themes ----------
+     Same ids, names and descriptions as the app (ui/src/composables/useTheme.ts).
+     The page, the logo and every app screen drawn on it read the same CSS
+     variables, so one switch restyles all of them. */
+  const THEMES = {
+    syncify: { name: "Syncify", description: "Violet accent on slate: the default palette." },
+    tinta: { name: "Ink", description: "Monochrome: the only color comes from the cover art." },
+    camaleon: { name: "Chameleon", description: "The interface takes on the color of the playing album." },
+    consola: { name: "Console", description: "Amber on neutral charcoal." },
+    riso: { name: "Riso", description: "Cool paper with two inks: blue and pink." },
+    spotify: { name: "Spotify", description: "Vibrant green on jet black." },
+    apple_music: { name: "Apple Music", description: "Crimson red on polished midnight gray." },
+    tidal: { name: "Tidal", description: "High-resolution cyan on pure black." },
+    qobuz: { name: "Qobuz", description: "Deep audiophile blue on dark sapphire." },
+    deezer: { name: "Deezer", description: "Dynamic neon purple on charcoal." },
+    soundcloud: { name: "SoundCloud", description: "Warm orange on matte carbon." }
+  };
+
+  const STORAGE_KEY = "syncify.site.theme";
+  const DEFAULT_THEME = "syncify";
+
+  const root = document.documentElement;
+  const select = document.getElementById("theme-select");
+  const themeName = document.getElementById("theme-name");
+  const themeDescription = document.getElementById("theme-description");
+  const chips = Array.from(document.querySelectorAll(".theme-chip"));
+  const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function isValidTheme(id) {
+    return Object.prototype.hasOwnProperty.call(THEMES, id);
+  }
+
+  function storedTheme() {
+    try {
+      const value = localStorage.getItem(STORAGE_KEY);
+      return value && isValidTheme(value) ? value : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function applyTheme(id, persist) {
+    const theme = isValidTheme(id) ? id : DEFAULT_THEME;
+    root.dataset.theme = theme;
+
+    if (select) select.value = theme;
+
+    for (const chip of chips) {
+      const active = chip.dataset.theme === theme;
+      chip.classList.toggle("is-active", active);
+      chip.setAttribute("aria-pressed", String(active));
+    }
+
+    if (themeName) themeName.textContent = THEMES[theme].name;
+    if (themeDescription) themeDescription.textContent = THEMES[theme].description;
+
+    if (metaThemeColor) {
+      const background = getComputedStyle(root).getPropertyValue("--bg").trim();
+      if (background) metaThemeColor.setAttribute("content", background);
+    }
+
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_KEY, theme);
+      } catch (_error) {
+        /* Private mode: the theme still applies for this visit. */
+      }
+    }
+  }
+
+  applyTheme(storedTheme() || DEFAULT_THEME, false);
+
+  if (select) {
+    select.addEventListener("change", (event) => applyTheme(event.target.value, true));
+  }
+  for (const chip of chips) {
+    chip.addEventListener("click", () => applyTheme(chip.dataset.theme, true));
+  }
+
+  /* ---------- Split Pulse on the header mark ----------
+     Facets shear 2.5 px and the seam scales to 1.08, then return to rest. */
+  const brand = document.querySelector(".brand");
+  let pulseTimer = 0;
+  function pulse() {
+    if (!brand || reduceMotion) return;
+    clearTimeout(pulseTimer);
+    brand.classList.add("is-pulsing");
+    pulseTimer = setTimeout(() => brand.classList.remove("is-pulsing"), 280);
+  }
+  if (brand) {
+    brand.addEventListener("mouseenter", pulse);
+    brand.addEventListener("click", pulse);
+    brand.addEventListener("focus", pulse);
+  }
+
+  /* ---------- Axis Pivot ----------
+     Phase 0: letters scattered around their pivots. Phase 1: one axis.
+     The phase follows the stage's place on screen: the letters align as the
+     stage scrolls up to the middle of the window and scatter again when it
+     goes back down. The slider and the buttons set it by hand until the next
+     scroll. */
   const SCATTER = [
     { dx: -4, dy: -16, deg: -22 },
     { dx: -6, dy: 34, deg: 26 },
@@ -12,91 +112,77 @@
     { dx: 10, dy: 120, deg: 42 },
     { dx: 14, dy: -142, deg: -46 }
   ];
-
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const stage = document.getElementById("axis-stage");
   const glyphs = Array.from(document.querySelectorAll(".glyph"));
   const slider = document.getElementById("phase-slider");
   const readout = document.getElementById("phase-readout");
   const axisLine = document.getElementById("axis-line");
-  const chips = Array.from(document.querySelectorAll(".chip[data-phase]"));
-  let phase = 0;
+  const phaseChips = Array.from(document.querySelectorAll(".phase-chip"));
+  let phase = -1;
 
-  function apply(p) {
-    phase = Math.min(1, Math.max(0, p));
-    if (slider) slider.value = String(Math.round(phase * 100));
+  function setPhase(value) {
+    const p = Math.min(1, Math.max(0, value));
+    if (Math.abs(p - phase) < 0.001) return;
+    phase = p;
+    if (slider) slider.value = String(Math.round(p * 100));
     if (readout) {
-      readout.textContent = phase <= 0.02
-        ? "State: disordered · scroll up to align"
-        : phase >= 0.98
-          ? "State: unified axis"
-          : `State: converging · ±${Math.round(142 * (1 - phase))}px / ±${Math.round(46 * (1 - phase))}°`;
+      readout.textContent = p <= 0.02
+        ? "State: scattered"
+        : p >= 0.98
+          ? "State: aligned on one axis"
+          : `State: converging · ${Math.round(p * 100)}%`;
     }
-    if (axisLine) axisLine.setAttribute("opacity", (0.35 + 0.65 * phase).toFixed(2));
-    const t = 1 - Math.pow(phase, 1.35);
-    glyphs.forEach((g, i) => {
+    if (axisLine) axisLine.style.opacity = (0.35 + 0.65 * p).toFixed(2);
+    const t = 1 - Math.pow(p, 1.35);
+    glyphs.forEach((glyph, i) => {
       const s = SCATTER[i];
-      g.style.transform = `translate(${(s.dx * t).toFixed(2)}px, ${(s.dy * t).toFixed(2)}px) rotate(${(s.deg * t).toFixed(2)}deg)`;
+      glyph.style.transform = `translate(${(s.dx * t).toFixed(2)}px, ${(s.dy * t).toFixed(2)}px) rotate(${(s.deg * t).toFixed(2)}deg)`;
     });
-    chips.forEach((c) => c.setAttribute("aria-pressed", String(Math.abs(phase - parseFloat(c.dataset.phase)) < 0.04)));
+    for (const chip of phaseChips) {
+      chip.setAttribute("aria-pressed", String(Math.abs(p - parseFloat(chip.dataset.phase)) < 0.04));
+    }
   }
 
-  document.querySelectorAll("[data-phase]").forEach((el) => {
-    el.addEventListener("click", () => apply(parseFloat(el.dataset.phase)));
-  });
-  if (slider) slider.addEventListener("input", () => apply(slider.value / 100));
+  function phaseFromScroll() {
+    if (!stage) return 1;
+    const rect = stage.getBoundingClientRect();
+    const vh = window.innerHeight || 1;
+    const center = rect.top + rect.height / 2;
+    // Scattered while the stage's centre is at the bottom edge of the window,
+    // aligned once it reaches 55% of the window height.
+    return (vh - center) / (vh * 0.45);
+  }
 
-  if (!reduceMotion) {
-    window.addEventListener("wheel", (e) => {
-      if (Math.abs(e.deltaY) < 1) return;
-      apply(phase - e.deltaY / 420);
-    }, { passive: true });
-    let lastY = window.scrollY;
-    window.addEventListener("scroll", () => {
-      const dy = lastY - window.scrollY;
-      lastY = window.scrollY;
-      if (Math.abs(dy) >= 1) apply(phase + dy / 360);
-    }, { passive: true });
+  for (const chip of phaseChips) {
+    chip.addEventListener("click", () => setPhase(parseFloat(chip.dataset.phase)));
   }
-  apply(reduceMotion ? 1 : 0);
+  if (slider) slider.addEventListener("input", () => setPhase(slider.value / 100));
 
-  const stage = document.getElementById("pulse-stage");
-  const btn = document.getElementById("pulse-btn");
-  const status = document.getElementById("pulse-status");
-  let timer = 0;
-  function pulse() {
-    if (!stage) return;
-    clearTimeout(timer);
-    stage.classList.add("is-pulsing");
-    if (status) status.textContent = "Ignition · ±2.5px facet shear";
-    timer = setTimeout(() => {
-      stage.classList.remove("is-pulsing");
-      if (status) status.textContent = "Rest state · click the mark";
-    }, 420);
+  if (reduceMotion) {
+    setPhase(1);
+  } else {
+    let queued = false;
+    const onScroll = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        setPhase(phaseFromScroll());
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    setPhase(phaseFromScroll());
   }
-  if (stage) stage.addEventListener("click", pulse);
-  if (btn) btn.addEventListener("click", pulse);
-  // Theme preview: restyles the mock window only; the page keeps the 39 palette.
-  const data = document.getElementById("theme-data");
-  const preview = document.getElementById("theme-preview");
-  const themes = data ? JSON.parse(data.textContent) : {};
-  const nameEl = document.getElementById("tp-name");
-  const descEl = document.getElementById("tp-desc");
-  const themeChips = Array.from(document.querySelectorAll(".theme-chip"));
-  function showTheme(id) {
-    const t = themes[id];
-    if (!t || !preview) return;
-    const set = (k, v) => preview.style.setProperty(k, v);
-    set("--tp-bg", t.bg); set("--tp-surface", t.surface); set("--tp-text", t.text);
-    set("--tp-muted", t.muted); set("--tp-border", t.border);
-    set("--tp-accent", t.accent); set("--tp-accent-2", t["accent-2"]);
-    const branded = id === "syncify";
-    set("--tp-logo-a", branded ? "#ef4444" : t.accent);
-    set("--tp-logo-b", branded ? "#38bdf8" : t["accent-2"]);
-    set("--tp-seam", branded ? "#f8fafc" : t.bg);
-    if (nameEl) nameEl.textContent = t.name;
-    if (descEl) descEl.textContent = t.desc;
-    themeChips.forEach((c) => c.setAttribute("aria-checked", String(c.dataset.theme === id)));
+
+  /* ---------- Header and footer ---------- */
+  const header = document.querySelector(".site-header");
+  if (header) {
+    const updateHeader = () => header.classList.toggle("is-scrolled", window.scrollY > 8);
+    updateHeader();
+    window.addEventListener("scroll", updateHeader, { passive: true });
   }
-  themeChips.forEach((c) => c.addEventListener("click", () => showTheme(c.dataset.theme)));
-  showTheme("syncify");
+
+  const year = document.getElementById("year");
+  if (year) year.textContent = String(new Date().getFullYear());
 })();
