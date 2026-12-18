@@ -162,6 +162,7 @@ export const ICONS = {
     tab: 'tab',
     window: 'web_asset',
     drawerOpen: 'menu_open',
+    logFile: 'description',
   },
   /** Categorías de Settings (barra lateral de la pantalla). */
   settings: {

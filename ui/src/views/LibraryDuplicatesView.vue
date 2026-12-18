@@ -34,6 +34,9 @@ import type {
   TrackMerge,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import { ICONS } from '@/design/icons'
 import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
 
 defineOptions({ name: 'LibraryDuplicatesView' })
@@ -298,16 +301,21 @@ onMounted(() => {
 
 <template>
   <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <LibraryTabs current="duplicates" />
-
     <div class="flex-1 overflow-auto px-8 py-6 space-y-6" data-testid="library-duplicates-view">
-      <header class="space-y-1">
-        <h1 class="text-2xl font-bold text-ink">Duplicates</h1>
-        <p class="text-sm text-text-secondary" data-testid="duplicates-summary">
-          {{ proposals.length }} proposed merges of the same recording. {{ totalGroups }} groups ·
-          {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
-        </p>
-      </header>
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Duplicates">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="duplicates-total">{{ totalGroups }} groups</AppBadge>
+        </template>
+        <template #subtitle>
+          <span data-testid="duplicates-summary">
+            {{ proposals.length }} proposed merges of the same recording. {{ totalGroups }} groups ·
+            {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
+          </span>
+        </template>
+        <template #actions>
+          <LibraryTabs current="duplicates" variant="band" />
+        </template>
+      </PageHeader>
 
       <div v-if="error" class="select-text rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="duplicates-error">
         {{ error }}

@@ -1,5 +1,35 @@
 <template>
-  <div class="metadata-page h-full flex bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="metadata-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.metadata"
+        eyebrow="Enrichment"
+        title="Metadata"
+        subtitle="Score, fix, and verify catalog tags, identifiers, and embedded file metadata"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="metadata-total">{{ totalTracks.toLocaleString() }} tracks</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="showQualityReport = true" class="btn btn--compact btn--secondary" title="Analyze Quality">
+            <AppIcon :name="ICONS.system.quality" size="sm" />
+            Analyze Quality
+          </button>
+          <!-- MET-03 / LY-04: cover sweep for downloaded albums -->
+          <button
+            @click="openCoverSweepDialog"
+            :disabled="isCoverSweepRunning"
+            data-testid="open-cover-sweep"
+            class="btn btn--compact btn--secondary"
+            title="Animated cover sweep for downloaded albums: saves cover.webp and cover.animated.webp next to the audio without modifying the FLAC CoverFront."
+          >
+            <AppIcon :name="isCoverSweepRunning ? ICONS.status.loading : ICONS.library.animatedCover" size="sm" :class="isCoverSweepRunning && 'animate-spin'" />
+            Animated Covers
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="flex-1 min-h-0 flex">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-gray-200 dark:border-border-dark">
@@ -33,27 +63,13 @@
             </template>
           </FilterBar>
 
-          <!-- Quality Analyzer Button -->
-          <button @click="showQualityReport = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Analyze Quality">
-            <span class="material-symbols-outlined text-[20px]">analytics</span>
-          </button>
+          <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
 
           <!-- S158: Tidal Repair Dry-Run Review Button -->
           <button @click="showTidalRepairModal = true" class="p-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg transition-colors" title="Review Tidal Repair Dry-Run Plan">
             <span class="material-symbols-outlined text-[20px]">build_circle</span>
           </button>
 
-          <!-- MET-03 / LY-04: cover sweep for downloaded albums -->
-          <button
-            @click="openCoverSweepDialog"
-            :disabled="isCoverSweepRunning"
-            data-testid="open-cover-sweep"
-            class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors disabled:opacity-50"
-            title="Animated cover sweep for downloaded albums: saves cover.webp and cover.animated.webp next to the audio without modifying the FLAC CoverFront."
-            aria-label="Animated covers"
-          >
-            <span :class="['material-symbols-outlined text-[20px]', isCoverSweepRunning && 'animate-spin']">{{ isCoverSweepRunning ? 'progress_activity' : 'animation' }}</span>
-          </button>
 
           <!-- S163: Applied Repairs History Button -->
           <button @click="showRepairHistoryModal = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="View Applied Repairs History">
@@ -1462,11 +1478,15 @@
         </div>
       </div>
     </Teleport>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'

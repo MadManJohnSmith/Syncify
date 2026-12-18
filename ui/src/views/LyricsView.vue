@@ -1,5 +1,28 @@
 <template>
-  <div class="lyrics-page h-full flex bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="lyrics-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.lyrics"
+        eyebrow="Enrichment"
+        title="Lyrics"
+        subtitle="Find, sync, and embed time-coded lyrics and LRC sidecars across your library"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="lyrics-total">{{ tracks.length.toLocaleString() }} tracks</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="openQualityReport" class="btn btn--compact btn--secondary" title="Lyrics Quality Report">
+            <AppIcon :name="ICONS.system.coverage" size="sm" />
+            Quality Report
+          </button>
+          <button @click="showProviderSettings = true" class="btn btn--compact btn--secondary" title="Lyrics sources and preferences">
+            <AppIcon :name="ICONS.action.tune" size="sm" />
+            Sources
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="flex-1 min-h-0 flex">
     
     <!-- Left Panel: Track List (35%) -->
     <div class="lyrics-track-list w-[35%] flex flex-col border-r border-gray-200 dark:border-border-dark">
@@ -22,15 +45,7 @@
             class="w-full"
           />
 
-          <!-- Quality Analyzer Button -->
-          <button @click="openQualityReport" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="Lyrics Quality Report">
-            <span class="material-symbols-outlined text-[20px]">analytics</span>
-          </button>
-
-          <!-- Lyrics Sources / Providers -->
-          <button @click="showProviderSettings = true" class="p-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg transition-colors" title="Lyrics sources and preferences">
-            <span class="material-symbols-outlined text-[20px]">tune</span>
-          </button>
+          <!-- Quality Report y Sources viven en la cabecera de página. -->
         </div>
 
         <!-- Stats strip -->
@@ -1275,11 +1290,15 @@
       </Transition>
     </Teleport>
 
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'

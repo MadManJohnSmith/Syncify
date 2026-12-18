@@ -1,23 +1,41 @@
 <template>
-  <div class="playlist-view flex h-full">
+  <div class="playlist-page h-full flex flex-col overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.playlists"
+        eyebrow="Collection"
+        title="Playlists"
+        subtitle="Local, smart, and synced service playlists"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlists</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.sync.sync" size="sm" :class="{ 'animate-spin': isSyncing }" />
+            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
+          </button>
+          <button @click="showImportModal = true" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.sync.linked" size="sm" />
+            Import URL
+          </button>
+          <button @click="openSmartBuilder()" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.library.smart" size="sm" />
+            Smart Playlist
+          </button>
+          <button @click="showCreateModal = true" class="btn btn--compact btn--primary">
+            <AppIcon :name="ICONS.action.add" size="sm" />
+            New Playlist
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="playlist-view flex flex-1 min-h-0">
     <!-- Playlist Sidebar (30%) -->
     <div class="playlist-sidebar w-80 border-r border-gray-200 dark:border-border-dark flex flex-col bg-gray-50 dark:bg-surface-dark">
       <!-- Sidebar Header -->
       <div class="p-4 border-b border-gray-200 dark:border-border-dark">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Playlists</h2>
-            <p class="text-xs text-gray-500">{{ totalPlaylists }} playlists</p>
-          </div>
-          <button 
-            @click="showCreateModal = true"
-            class="px-3 py-1.5 bg-primary hover:bg-primary-hover text-on-accent text-sm font-medium rounded-lg flex items-center gap-1"
-          >
-            <span class="material-symbols-outlined text-sm">add</span>
-            New
-          </button>
-        </div>
-        
+        <!-- Título, conteo y acciones viven en la cabecera de página. -->
         <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
         <FilterBar
           v-model="playlistKind"
@@ -31,22 +49,6 @@
           class="w-full"
         />
         
-        <!-- Quick Actions -->
-        <div class="flex gap-2 mt-3">
-          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="flex-1 py-1.5 text-xs text-accent bg-primary/10 hover:bg-primary/20 rounded-lg flex items-center justify-center gap-1 disabled:opacity-50 font-medium">
-            <span class="material-symbols-outlined text-sm" :class="{ 'animate-spin': isSyncing }">sync</span>
-            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
-          </button>
-          <button @click="showImportModal = true" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
-            <span class="material-symbols-outlined text-sm">link</span>
-            Import URL
-          </button>
-          <button @click="openSmartBuilder()" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
-            <span class="material-symbols-outlined text-sm">auto_awesome</span>
-            Smart
-          </button>
-        </div>
-
         <!-- #410: conflictos de playlist pendientes de revisión -->
         <button
           v-if="pendingConflictReviews.length"
@@ -270,13 +272,14 @@
                 <p class="text-xs text-gray-500 uppercase tracking-wide mb-1">
                   {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
                 </p>
-                <h1 
+                <h2 
                   v-if="!isEditingName"
+                  data-testid="playlist-name-heading"
                   @click="startEditName"
                   class="text-2xl font-bold text-gray-900 dark:text-white mb-1 cursor-pointer hover:text-primary"
                 >
                   {{ selectedPlaylist.name }}
-                </h1>
+                </h2>
                 <input 
                   v-else
                   ref="nameInput"
@@ -986,11 +989,15 @@
       @close="showConflictReviewsDialog = false"
     />
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'

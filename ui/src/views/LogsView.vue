@@ -1,118 +1,125 @@
 <template>
   <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <!-- Header -->
-    <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-shell shrink-0">
-      <div class="flex items-center gap-4 flex-wrap">
-        <h1 class="text-lg font-bold tracking-tight text-gray-900 dark:text-white">Audit & System Logs</h1>
-        
-        <!-- Status summary badge -->
-        <div v-if="enrichmentStatus" class="flex items-center gap-2 text-xs">
-          <span class="px-2 py-0.5 rounded-full font-medium" :class="enrichmentStatus.is_paused ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'">
+    <!-- Cabecera de página compartida (PageHeader). -->
+    <div class="px-6 pt-4 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.logs"
+        eyebrow="System"
+        title="Logs"
+      >
+        <template #badges>
+          <AppBadge
+            v-if="enrichmentStatus"
+            :tone="enrichmentStatus.is_paused ? 'warn' : 'ok'"
+            :live="!enrichmentStatus.is_paused"
+          >
             {{ enrichmentStatus.is_paused ? 'Enrichment Paused' : 'Enrichment Active' }}
-          </span>
-          <span class="text-text-secondary">
-            Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong> |
-            Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
-          </span>
-        </div>
-
-        <!-- File Logging Active badge (confirmed by backend) -->
-        <div v-if="loggingStatus?.file_logging_active" class="flex items-center gap-2 text-xs">
-          <span class="px-2 py-0.5 rounded-full font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5" :title="loggingStatus.active_log_file_path || 'Rotating file logging active'">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          </AppBadge>
+          <AppBadge
+            v-if="loggingStatus?.file_logging_active"
+            tone="ok"
+            live
+            :title="loggingStatus.active_log_file_path || 'Rotating file logging active'"
+          >
             File Logging Active
+          </AppBadge>
+          <AppBadge tone="accent">{{ filteredLogs.length }} / {{ logs.length }} logs</AppBadge>
+        </template>
+        <template #subtitle>
+          <span>Structured diagnostic events across workers, sync engines, and audio output</span>
+          <span v-if="enrichmentStatus" class="ml-2 font-mono">
+            · Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong>
+            · Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
           </span>
           <!-- Dev file path copy button if in dev mode -->
-          <button 
-            v-if="loggingStatus.is_development && loggingStatus.active_log_file_path"
-            @click="copyLogPath" 
-            class="px-2 py-0.5 rounded bg-gray-100 dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-[11px] text-gray-400 hover:text-ink flex items-center gap-1 font-mono transition-colors"
+          <button
+            v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
+            @click="copyLogPath"
+            class="ml-2 inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 font-mono text-[11px] text-ink-2 hover:text-ink"
             title="Click to copy active log file path to clipboard"
           >
-            <span class="material-symbols-outlined text-[13px]">description</span>
+            <AppIcon :name="ICONS.system.logFile" size="xs" />
             {{ activeLogFileName }}
           </button>
-        </div>
+        </template>
+        <template #actions>
+          <!-- Worker Controls -->
+          <button
+            v-if="enrichmentStatus"
+            @click="toggleWorkerPause"
+            class="btn btn--compact btn--secondary"
+          >
+            <AppIcon :name="enrichmentStatus.is_paused ? ICONS.media.play : ICONS.media.pause" size="sm" />
+            {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
+          </button>
 
-        <span class="text-xs text-text-secondary font-mono">
-          ({{ filteredLogs.length }} / {{ logs.length }} logs)
-        </span>
-      </div>
-      
-      <!-- Toolbar Controls -->
-      <div class="flex items-center gap-3 flex-wrap">
-        <!-- Worker Controls -->
-        <button 
-          v-if="enrichmentStatus"
-          @click="toggleWorkerPause" 
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors"
-          :class="enrichmentStatus.is_paused ? 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10' : 'border-amber-500/40 text-amber-400 hover:bg-amber-500/10'"
-        >
-          <span class="material-symbols-outlined text-[16px]">{{ enrichmentStatus.is_paused ? 'play_arrow' : 'pause' }}</span>
-          {{ enrichmentStatus.is_paused ? 'Resume Worker' : 'Pause Worker' }}
-        </button>
+          <!-- R15: load history from disk (paginated) -->
+          <button
+            @click="loadHistoryPage(true)"
+            :disabled="historyLoading"
+            class="btn btn--compact btn--secondary"
+            title="Load the log history stored on disk for the current filters"
+          >
+            <AppIcon :name="ICONS.status.history" size="sm" />
+            {{ historyLoading ? 'Loading…' : 'Load History' }}
+          </button>
 
-        <!-- R15: load history from disk (paginated) -->
-        <button
-          @click="loadHistoryPage(true)"
-          :disabled="historyLoading"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors border-gray-300 dark:border-border-dark text-gray-500 hover:text-ink hover:bg-primary/10 disabled:opacity-50 disabled:cursor-wait"
-          title="Load the log history stored on disk for the current filters"
-        >
-          <span class="material-symbols-outlined text-[16px]">history</span>
-          {{ historyLoading ? 'Loading…' : 'Load History' }}
-        </button>
+          <!-- R15: load the next (older) history page -->
+          <button
+            v-if="historyHasMore"
+            @click="loadHistoryPage(false)"
+            :disabled="historyLoading"
+            class="btn btn--compact btn--secondary"
+            :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
+          >
+            <AppIcon :name="ICONS.nav.expand" size="sm" />
+            Load Older
+          </button>
 
-        <!-- R15: load the next (older) history page -->
-        <button
-          v-if="historyHasMore"
-          @click="loadHistoryPage(false)"
-          :disabled="historyLoading"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors border-gray-300 dark:border-border-dark text-gray-500 hover:text-ink hover:bg-primary/10 disabled:opacity-50 disabled:cursor-wait"
-          :title="`Load older history (${historyShownCount} of ${historyTotal} loaded)`"
-        >
-          <span class="material-symbols-outlined text-[16px]">unfold_more</span>
-          Load Older
-        </button>
+          <!-- Auto-scroll Toggle -->
+          <button
+            @click="toggleAutoScroll"
+            class="btn btn--icon btn--secondary"
+            :class="autoScroll && '!border-accent !text-accent'"
+            :aria-pressed="autoScroll"
+            :title="autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll paused'"
+            aria-label="Auto-scroll"
+          >
+            <AppIcon :name="ICONS.action.followLine" size="sm" />
+          </button>
 
-        <!-- Auto-scroll Toggle -->
-        <button 
-          @click="toggleAutoScroll" 
-          :class="['p-2 rounded-lg border transition-colors flex items-center justify-center', autoScroll ? 'bg-primary/10 border-primary text-primary' : 'bg-gray-100 dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-400']"
-          :title="autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll paused'"
-        >
-          <span class="material-symbols-outlined text-[18px]">vertical_align_bottom</span>
-        </button>
+          <!-- Copy Logs -->
+          <button
+            @click="handleCopy"
+            class="btn btn--icon btn--secondary"
+            title="Copy displayed logs"
+            aria-label="Copy displayed logs"
+          >
+            <AppIcon :name="ICONS.action.copy" size="sm" />
+          </button>
 
-        <!-- Copy Logs -->
-        <button 
-          @click="handleCopy" 
-          class="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors"
-          title="Copy displayed logs"
-        >
-          <span class="material-symbols-outlined text-[18px]">content_copy</span>
-        </button>
+          <!-- Export Log File -->
+          <button
+            @click="handleExport"
+            class="btn btn--compact btn--secondary"
+            title="Export the log history (disk) for the current filters to a file"
+          >
+            <AppIcon :name="ICONS.nav.downloads" size="sm" />
+            Export
+          </button>
 
-        <!-- Export Log File -->
-        <button
-          @click="handleExport"
-          class="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors"
-          title="Export the log history (disk) for the current filters to a file"
-        >
-          <span class="material-symbols-outlined text-[18px]">download</span>
-        </button>
-
-        <!-- Clear Logs -->
-        <button 
-          @click="handleClear" 
-          class="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-          title="Clear system and console logs"
-        >
-          <span class="material-symbols-outlined text-[18px]">delete</span>
-        </button>
-      </div>
+          <!-- Clear Logs -->
+          <button
+            @click="handleClear"
+            class="btn btn--compact btn--danger"
+            title="Clear system and console logs"
+          >
+            <AppIcon :name="ICONS.action.clearAll" size="sm" />
+            Clear logs
+          </button>
+        </template>
+      </PageHeader>
     </div>
-
 
     <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
     <div class="px-6 pt-3 shrink-0">
@@ -252,6 +259,9 @@
 </template>
 
 <script setup lang="ts">
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'
 import { getLoggingStatus, type LoggingStatus } from '@/api/logs'
