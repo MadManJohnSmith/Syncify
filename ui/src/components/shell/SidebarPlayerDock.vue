@@ -1,19 +1,39 @@
 <template>
   <!-- Dock del reproductor al pie de la barra lateral (Stitch «Estructura
        Base»): la tarjeta abre el reproductor completo y, con algo sonando y la
-       barra expandida, lleva anterior / reproducir / siguiente y el tiempo. El
-       borde de la tarjeta se rellena con el avance de la pista. -->
+       barra expandida, lleva la barra de avance de la pista, el tiempo y
+       anterior / reproducir / siguiente. Al pasar el cursor (o con el foco
+       dentro) emergen encima las letras sincronizadas. -->
   <div
-    class="shrink-0 mt-2 rounded-xl p-px"
-    :class="collapsed ? 'flex justify-center' : ''"
-    :style="ringStyle"
+    class="shrink-0 mt-2 flex flex-col min-h-0"
     data-testid="sidebar-player-dock"
+    @pointerenter="onEnter"
+    @pointerleave="onLeave"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
+    @keydown.esc="closePeek"
   >
+    <SidebarLyricsPeek
+      v-if="track && !collapsed"
+      :track-id="track.id"
+      :open="peekOpen"
+      :prefetch="pointerHere"
+    />
     <div
-      class="rounded-lg bg-surface"
-      :class="track && !collapsed ? 'p-2' : 'p-1'"
+      class="rounded-xl border border-line bg-surface"
+      :class="[track && !collapsed ? 'p-2' : 'p-1', collapsed ? 'self-center' : '']"
+      data-testid="sidebar-player-card"
     >
       <NowPlayingNavButton :track="track" :collapsed="collapsed" @open="emit('open')" />
+      <SeekBar
+        v-if="track"
+        variant="thin"
+        :value="positionSec"
+        :max="durationSec"
+        :class="collapsed ? 'mt-1 mb-0.5' : 'mt-2'"
+        data-testid="sidebar-player-seek"
+        @seek="seek"
+      />
       <div
         v-if="track && !collapsed"
         class="flex items-center justify-between gap-2 px-1 pt-2"
@@ -70,8 +90,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import NowPlayingNavButton from '../player/NowPlayingNavButton.vue'
+import SeekBar from '../ui/SeekBar.vue'
+import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 
@@ -87,24 +109,73 @@ const durationSec = player.durationSec ?? ref(0)
 const toggle = () => player.toggle?.()
 const next = () => player.next?.()
 const previous = () => player.previous?.()
+const seek = (sec: number) => player.seek?.(sec)
 
 const playbackStatus = computed<PlaybackStatus>(() => player.playbackStatus?.value ?? 'idle')
 const statusView = computed(() =>
   describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null),
 )
 
-const progressPct = computed(() => {
-  const total = durationSec.value
-  if (!props.track || !total || total <= 0) return 0
-  return Math.min(100, Math.max(0, (positionSec.value / total) * 100))
-})
+// Intención de mirar las letras: abrir tras una pausa corta (pasar el cursor
+// de camino a otro sitio no las despliega) y cerrar con algo de margen (salir
+// un instante del borde no las pliega).
+const OPEN_DELAY_MS = 140
+const CLOSE_DELAY_MS = 260
+const peekOpen = ref(false)
+const pointerHere = ref(false)
+let pointerInside = false
+let focusInside = false
+let timer: ReturnType<typeof setTimeout> | null = null
 
-// Anillo de avance: un degradado cónico del acento sobre la línea del tema.
-const ringStyle = computed(() => ({
-  background: props.track
-    ? `conic-gradient(var(--accent) ${progressPct.value}%, var(--border) 0)`
-    : 'var(--border)',
-}))
+function clearTimer() {
+  if (timer !== null) clearTimeout(timer)
+  timer = null
+}
+
+function schedule(open: boolean, delay: number) {
+  clearTimer()
+  if (peekOpen.value === open) return
+  timer = setTimeout(() => {
+    timer = null
+    peekOpen.value = open
+  }, delay)
+}
+
+function onEnter(event: PointerEvent) {
+  if (event.pointerType === 'touch') return
+  pointerInside = true
+  pointerHere.value = true
+  schedule(true, OPEN_DELAY_MS)
+}
+
+function onLeave() {
+  pointerInside = false
+  pointerHere.value = false
+  if (!focusInside) schedule(false, CLOSE_DELAY_MS)
+}
+
+function onFocusIn() {
+  focusInside = true
+  clearTimer()
+  peekOpen.value = true
+}
+
+function onFocusOut(event: FocusEvent) {
+  const nextTarget = event.relatedTarget as Node | null
+  if (nextTarget && (event.currentTarget as HTMLElement).contains(nextTarget)) return
+  focusInside = false
+  if (!pointerInside) schedule(false, CLOSE_DELAY_MS)
+}
+
+function closePeek() {
+  clearTimer()
+  peekOpen.value = false
+}
+
+watch(() => props.collapsed || !props.track, (hidden) => {
+  if (hidden) closePeek()
+})
+onBeforeUnmount(clearTimer)
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'

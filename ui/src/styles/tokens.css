@@ -88,6 +88,8 @@
   --motion-panel: 320ms;     /* focus lyrics panel */
   --motion-progress: 500ms;  /* progress widths */
   --motion-accent: 600ms;    /* accent color shifts */
+  --motion-shared: 420ms;    /* shared element: cover/title moving between places */
+  --motion-peek: 280ms;      /* sidebar lyrics peek opening/closing */
   --press-scale: 0.98;
 
   /* Focus: dual ring, inner ring in the theme's canvas, outer accent at 72%. */
@@ -130,6 +132,8 @@
     --motion-panel: 150ms;
     --motion-progress: 0ms;
     --motion-accent: 150ms;
+    --motion-shared: 0ms;
+    --motion-peek: 150ms;
     --press-scale: 1;
   }
 }
@@ -143,6 +147,8 @@
   --motion-panel: 150ms;
   --motion-progress: 0ms;
   --motion-accent: 150ms;
+  --motion-shared: 0ms;
+  --motion-peek: 150ms;
   --press-scale: 1;
 }
 

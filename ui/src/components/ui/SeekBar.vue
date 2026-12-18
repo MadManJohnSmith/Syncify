@@ -1,0 +1,132 @@
+<template>
+  <!-- Barra de avance de la pista, compartida por el reproductor de la barra
+       lateral y el de pantalla completa. Es un `input range` nativo (teclado,
+       lector de pantalla y arrastre gratis); el relleno de acento sale de
+       `--seek-fill`. La variante `thin` es una línea de 3px cuyo tirador solo
+       aparece al pasar el cursor o con foco. -->
+  <input
+    type="range"
+    class="seek-bar"
+    :class="`seek-bar--${variant}`"
+    min="0"
+    :max="max"
+    step="0.1"
+    :value="clampedValue"
+    :disabled="disabled || max <= 0"
+    :aria-label="label"
+    :aria-valuetext="valueText"
+    :style="{ '--seek-fill': `${fillPct}%` }"
+    @input="onInput"
+  />
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+
+const props = withDefaults(defineProps<{
+  /** Posición actual en segundos. */
+  value: number
+  /** Duración total en segundos; sin ella la barra queda inactiva. */
+  max: number
+  label?: string
+  variant?: 'thin' | 'regular'
+  disabled?: boolean
+}>(), {
+  label: 'Playback position',
+  variant: 'regular',
+  disabled: false,
+})
+
+const emit = defineEmits<{ (e: 'seek', sec: number): void }>()
+
+const max = computed(() => (Number.isFinite(props.max) && props.max > 0 ? props.max : 0))
+const clampedValue = computed(() => {
+  if (!Number.isFinite(props.value) || max.value <= 0) return 0
+  return Math.min(max.value, Math.max(0, props.value))
+})
+const fillPct = computed(() => (max.value > 0 ? (clampedValue.value / max.value) * 100 : 0))
+const valueText = computed(() => `${formatClock(clampedValue.value)} of ${formatClock(max.value)}`)
+
+function onInput(event: Event) {
+  const sec = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(sec)) emit('seek', sec)
+}
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${m}:${s.toString().padStart(2, '0')}`
+}
+</script>
+
+<style scoped>
+.seek-bar {
+  --seek-h: 6px;
+  --seek-thumb: 14px;
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: var(--seek-h);
+  margin: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0 var(--seek-fill, 0%),
+    var(--border-strong, var(--border)) var(--seek-fill, 0%) 100%
+  );
+  cursor: pointer;
+  transition: height var(--motion-fast) var(--motion-ease);
+}
+
+.seek-bar--thin {
+  --seek-h: 3px;
+  --seek-thumb: 10px;
+}
+
+.seek-bar--thin:hover,
+.seek-bar--thin:focus-visible {
+  --seek-h: 5px;
+}
+
+.seek-bar:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.seek-bar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.seek-bar::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--seek-thumb);
+  height: var(--seek-thumb);
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid var(--surface-1);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.seek-bar::-moz-range-thumb {
+  width: var(--seek-thumb);
+  height: var(--seek-thumb);
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid var(--surface-1);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+/* En la línea fina el tirador se esconde hasta que el usuario la toca. */
+.seek-bar--thin::-webkit-slider-thumb { transform: scale(0); }
+.seek-bar--thin::-moz-range-thumb { transform: scale(0); }
+.seek-bar--thin:hover::-webkit-slider-thumb,
+.seek-bar--thin:focus-visible::-webkit-slider-thumb { transform: scale(1); }
+.seek-bar--thin:hover::-moz-range-thumb,
+.seek-bar--thin:focus-visible::-moz-range-thumb { transform: scale(1); }
+.seek-bar:disabled::-webkit-slider-thumb { transform: scale(0); }
+.seek-bar:disabled::-moz-range-thumb { transform: scale(0); }
+</style>
