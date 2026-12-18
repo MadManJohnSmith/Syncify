@@ -413,13 +413,23 @@ están en inglés hoy.
 |---|---|
 | [`docs/historico/`](docs/historico/) | Handoffs fechados, errores de pruebas, notas de rendimiento y release notes. Evidencia, **no** estado actual |
 | [`docs/design-mockups/`](docs/design-mockups/) | Exploraciones visuales tempranas que informaron los temas actuales |
-| [`docs/screenshots/`](docs/screenshots/) | Capturas de la aplicación usadas por el README y la web de producto |
+| [`docs/screenshots/`](docs/screenshots/) | Capturas de la aplicación usadas por el README |
 
-### Web de producto
+### Web de producto y marca
 
 La web de marketing vive en [`website/`](website/index.html). Es una página
-estática autocontenida con las mismas diez paletas que la app, y el workflow
-`pages` la publica en GitHub Pages junto con los diagramas.
+estática con las mismas once paletas que la app: el selector de tema cambia el
+estilo de la página, del logo y de las pantallas de la app dibujadas en ella,
+que son HTML y no capturas. Cada sección es una escena a pantalla completa que
+se queda fija mientras haces scroll y cambia de estado en cada paso, como el
+logotipo Axis Pivot que alinea sus letras o una descarga que avanza por sus
+fases. Con la reducción de movimiento activada, las secciones muestran su
+estado final en una página normal.
+
+Todos los logos, isotipos, logotipos y fuentes de marca viven en
+[`brand/`](brand/README.es.md), con SVG que siguen los tokens del tema, copias
+con color fijo, exportaciones PNG y una guía de cada archivo. El workflow
+`pages` publica la web, la carpeta de marca y los diagramas en GitHub Pages.
 
 
 ## Contribuir

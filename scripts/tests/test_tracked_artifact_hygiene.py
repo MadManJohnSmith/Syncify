@@ -64,6 +64,11 @@ ALLOWED_TRACKED_TXT = (
     # del portable Windows (#247): el texto vive en fichero, no en un
     # here-string del workflow.
     "scripts/ci/portable/LEEME.txt",
+    # Licencias OFL de las fuentes de marca (brand/fonts/): deben viajar
+    # junto a los .woff2 que se distribuyen.
+    "brand/fonts/OFL-Inter.txt",
+    "brand/fonts/OFL-JetBrainsMono.txt",
+    "brand/fonts/OFL-Unbounded.txt",
 )
 
 # Directories that are build output or dependencies, never repository content.
