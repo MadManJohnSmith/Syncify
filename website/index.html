@@ -27,7 +27,8 @@
       <nav class="nav" aria-label="Primary">
         <a href="#features">Features</a>
         <a href="#services">Services</a>
-        <a href="#brand">Brand</a>
+        <a href="#library">Library</a>
+        <a href="#themes">Themes</a>
         <a href="#install">Install</a>
       </nav>
       <div class="topbar-actions">
@@ -104,6 +105,41 @@
       </div>
     </section>
 
+
+    <section id="library" class="split split-media">
+      <figure class="shot shot-main">
+        <img src="assets/library.png" width="1440" height="900" loading="lazy" alt="Library view with service filters and track details">
+      </figure>
+      <div class="panel">
+        <div>
+          <span class="eyebrow">The library</span>
+          <h2 class="display h2 gap-top">Clean on the surface. Rigorous underneath.</h2>
+          <p class="sub">Filter by service, account, quality, playlist or quarantine state. Open any track to see where it came from, which playlist it belongs to and what changed.</p>
+        </div>
+        <ul class="rows">
+          <li class="row"><span class="row-title">Virtualized track browser for very large libraries</span></li>
+          <li class="row"><span class="row-title">Duplicate clusters with a reversible merge record</span></li>
+          <li class="row"><span class="row-title">Batch metadata edits with protected fields</span></li>
+          <li class="row"><span class="row-title">Playlist appearances with account and position</span></li>
+        </ul>
+        <a class="btn btn-ghost self-start" href="https://github.com/MadManJohnSmith/Syncify/blob/main/docs/features/track-browser.md">Read the library spec</a>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <div>
+          <h2 class="display h2">Quality you can verify</h2>
+          <p class="sub">The pipeline chooses an eligible account, checks the delivered file and records the real quality. If something does not match, it fails honestly.</p>
+        </div>
+      </div>
+      <div class="grid3">
+        <figure class="shot"><img src="assets/downloads.png" width="1440" height="900" loading="lazy" alt="Download queue with phases, quality and account routing"><figcaption><b>Download queue</b><span>Phases, retries and account routing in one view.</span></figcaption></figure>
+        <figure class="shot"><img src="assets/services.png" width="1440" height="900" loading="lazy" alt="Service accounts and capabilities"><figcaption><b>Accounts</b><span>Per-service sessions, health and preferences.</span></figcaption></figure>
+        <figure class="shot"><img src="assets/lyrics.png" width="1440" height="900" loading="lazy" alt="Lyrics view with synced lyrics"><figcaption><b>Lyrics</b><span>Synced, word-level or plain, from a source cascade.</span></figcaption></figure>
+      </div>
+    </section>
+
     <section class="split">
       <div id="brand" class="panel panel-mark">
         <div class="panel-head">
@@ -136,6 +172,30 @@
       </div>
     </section>
 
+
+    <section id="themes" class="split split-themes">
+      <div class="panel">
+        <div>
+          <span class="eyebrow">Make it yours</span>
+          <h2 class="display h2 gap-top">One app. Eleven atmospheres.</h2>
+          <p class="sub">Syncify, Ink, Chameleon, Console and Riso set the tone. Six service palettes bring a familiar accent when you want it. The logo follows the theme.</p>
+        </div>
+        <div class="theme-chips" role="radiogroup" aria-label="Theme preview"><button type="button" class="theme-chip" role="radio" data-theme="syncify" aria-checked="true"><span class="sw" style="background:#8069bf"></span>Syncify</button><button type="button" class="theme-chip" role="radio" data-theme="tinta" aria-checked="false"><span class="sw" style="background:#f4f2ee"></span>Ink</button><button type="button" class="theme-chip" role="radio" data-theme="camaleon" aria-checked="false"><span class="sw" style="background:#b48cff"></span>Chameleon</button><button type="button" class="theme-chip" role="radio" data-theme="consola" aria-checked="false"><span class="sw" style="background:#f5b642"></span>Console</button><button type="button" class="theme-chip" role="radio" data-theme="riso" aria-checked="false"><span class="sw" style="background:#2f5bff"></span>Riso</button><button type="button" class="theme-chip" role="radio" data-theme="spotify" aria-checked="false"><span class="sw" style="background:#1ed760"></span>Spotify</button><button type="button" class="theme-chip" role="radio" data-theme="apple_music" aria-checked="false"><span class="sw" style="background:#fa2d48"></span>Apple Music</button><button type="button" class="theme-chip" role="radio" data-theme="tidal" aria-checked="false"><span class="sw" style="background:#38e1ff"></span>Tidal</button><button type="button" class="theme-chip" role="radio" data-theme="qobuz" aria-checked="false"><span class="sw" style="background:#4c8dff"></span>Qobuz</button><button type="button" class="theme-chip" role="radio" data-theme="deezer" aria-checked="false"><span class="sw" style="background:#a86bff"></span>Deezer</button><button type="button" class="theme-chip" role="radio" data-theme="soundcloud" aria-checked="false"><span class="sw" style="background:#ff6a2b"></span>SoundCloud</button></div>
+      </div>
+      <div class="theme-preview" id="theme-preview">
+        <div class="tp-bar"><svg class="tp-mark" viewBox="0 0 64 64" aria-hidden="true"><path class="facet-a" d="M 44 12 C 30 9, 17 15, 19 25 C 21 33, 36 33, 36 33 L 28 33 C 28 33, 41 34, 41 42 C 41 49, 29 53, 18 49 C 28 50, 34 46, 33 41 L 23 31 L 34 31 C 25 27, 25 18, 44 12 Z"/><path class="facet-b" d="M 46 14 C 35 16, 29 24, 34 30 L 45 30 L 25 53 C 38 52, 46 45, 44 37 C 42 30, 31 30, 31 24 C 31 18, 39 15, 46 14 Z"/><path class="seam" d="M 45 13 L 28 31 L 36 31 L 19 50" stroke-width="1.8"/></svg><span class="tp-word">Syncify</span><span class="tp-dots"><i></i><i></i><i></i></span></div>
+        <div class="tp-body">
+          <div class="tp-side"><span class="on">Library</span><span>Playlists</span><span>Downloads</span><span>Lyrics</span></div>
+          <div class="tp-main">
+            <div class="tp-name" id="tp-name">Syncify</div>
+            <div class="tp-desc" id="tp-desc"></div>
+            <div class="tp-rows"><span></span><span></span><span></span></div>
+            <div class="tp-player"><span class="tp-btn"></span><span class="tp-track"><i></i></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="install" class="cta">
       <div>
         <h2 class="display h4">Bring your library home.</h2>
@@ -145,6 +205,19 @@
         <a class="btn btn-primary" href="https://github.com/MadManJohnSmith/Syncify/releases/latest">Windows · x64</a>
         <a class="btn btn-primary" href="https://github.com/MadManJohnSmith/Syncify/releases/latest">Linux · AppImage, DEB</a>
         <a class="btn btn-ghost" href="https://github.com/MadManJohnSmith/Syncify#building-from-source">Build from source</a>
+      </div>
+    </section>
+
+
+    <section id="faq" class="block">
+      <div class="block-head"><div><h2 class="display h2">No fine print</h2></div></div>
+      <div class="faq">
+        <details class="card"><summary>Which services can actually download?</summary><p>Native lossless downloads are available for Qobuz and Tidal. Spotify, Deezer, SoundCloud and Apple Music are used for imports and catalog search. Apple Music is catalog-only by design, and SoundCloud's native engine is still pending.</p></details>
+        <details class="card"><summary>Where do my files and data live?</summary><p>Wherever you choose. Syncify writes real audio files and sidecars to your folders and keeps its library in a local SQLite database. There is no Syncify cloud and no account to create.</p></details>
+        <details class="card"><summary>Does it work offline?</summary><p>Your local library, playlists and player work offline. Syncing, catalog search and downloads need a connection to the provider.</p></details>
+        <details class="card"><summary>Is Syncify open source?</summary><p>The source is public on GitHub, but the repository does not currently grant an open-source license; all rights are reserved. See <a class="link" href="https://github.com/MadManJohnSmith/Syncify#license">License</a> for the current terms.</p></details>
+        <details class="card"><summary>Windows, Linux, macOS?</summary><p>Windows and Linux are the supported desktop targets today. macOS is not shipped.</p></details>
+        <details class="card"><summary>Is Syncify affiliated with the music services?</summary><p>No. Qobuz, Tidal, Spotify, Deezer, SoundCloud and Apple Music are trademarks of their respective owners. Syncify is an independent local-first client.</p></details>
       </div>
     </section>
 
@@ -159,6 +232,7 @@
     </footer>
     </div>
   </main>
+  <script id="theme-data" type="application/json">{"syncify": {"name": "Syncify", "desc": "Violet on slate. The default, with the Split Pulse colors.", "bg": "#0f172a", "surface": "#1e293b", "text": "#f8fafc", "muted": "#94a3b8", "border": "#334155", "accent": "#8069bf", "accent-2": "#cdc0e8", "accent-ink": "#000000"}, "tinta": {"bg": "#0b0b0c", "surface": "#161618", "surface-2": "#1d1d20", "text": "#f4f2ee", "muted": "#a8a49b", "border": "rgba(255, 255, 255, .10)", "accent": "#f4f2ee", "accent-2": "#c7c1b3", "accent-ink": "#0b0b0c", "name": "Ink", "desc": "Monochrome. The only color comes from the cover art."}, "camaleon": {"bg": "#0b0a13", "surface": "#191627", "surface-2": "#211d32", "text": "#f5f1ff", "muted": "#b0a7c8", "border": "rgba(220, 200, 255, .13)", "accent": "#b48cff", "accent-2": "#5fe0c2", "accent-ink": "#0b0a13", "name": "Chameleon", "desc": "Deep violet and mint. The interface shifts with the music."}, "consola": {"bg": "#0d0e0b", "surface": "#181a14", "surface-2": "#20231a", "text": "#f2ead6", "muted": "#a9a28c", "border": "rgba(245, 182, 66, .16)", "accent": "#f5b642", "accent-2": "#9fdc7a", "accent-ink": "#17140b", "name": "Console", "desc": "Amber on charcoal, like a terminal that learned to sing."}, "riso": {"bg": "#f5efe3", "surface": "#fffaf0", "surface-2": "#f1e7d7", "text": "#1b2438", "muted": "#667085", "border": "rgba(27, 36, 56, .14)", "accent": "#2f5bff", "accent-2": "#ff4f8b", "accent-ink": "#fffaf0", "name": "Riso", "desc": "Warm paper with blue and pink inks. Bright, printed, alive."}, "spotify": {"bg": "#07110b", "surface": "#101e16", "surface-2": "#16281d", "text": "#f2fff7", "muted": "#9bb8a7", "border": "rgba(30, 215, 96, .16)", "accent": "#1ed760", "accent-2": "#9bffc1", "accent-ink": "#04130a", "name": "Spotify", "desc": "Vibrant green on jet black."}, "apple_music": {"bg": "#0d0d10", "surface": "#1a1a20", "surface-2": "#23232b", "text": "#f5f3f4", "muted": "#a9a4a8", "border": "rgba(250, 45, 72, .16)", "accent": "#fa2d48", "accent-2": "#ff8a9a", "accent-ink": "#1a0508", "name": "Apple Music", "desc": "Crimson red on polished midnight gray."}, "tidal": {"bg": "#000000", "surface": "#0d1113", "surface-2": "#141b1e", "text": "#f1fdff", "muted": "#8fa6ab", "border": "rgba(56, 225, 255, .16)", "accent": "#38e1ff", "accent-2": "#8af5ff", "accent-ink": "#001418", "name": "Tidal", "desc": "High-resolution cyan on pure black."}, "qobuz": {"bg": "#07111f", "surface": "#0f2036", "surface-2": "#152b46", "text": "#f0f6ff", "muted": "#94a9c4", "border": "rgba(76, 141, 255, .18)", "accent": "#4c8dff", "accent-2": "#9cc2ff", "accent-ink": "#041225", "name": "Qobuz", "desc": "Deep audiophile blue on dark sapphire."}, "deezer": {"bg": "#100b16", "surface": "#1e1629", "surface-2": "#291d37", "text": "#faf4ff", "muted": "#b8a5c8", "border": "rgba(168, 107, 255, .18)", "accent": "#a86bff", "accent-2": "#e0a8ff", "accent-ink": "#170727", "name": "Deezer", "desc": "Dynamic neon purple on charcoal."}, "soundcloud": {"bg": "#140d08", "surface": "#24180f", "surface-2": "#302015", "text": "#fff6ef", "muted": "#c2a892", "border": "rgba(255, 106, 43, .18)", "accent": "#ff6a2b", "accent-2": "#ffb38a", "accent-ink": "#200b02", "name": "SoundCloud", "desc": "Warm orange on matte carbon."}}</script>
   <script src="app.js"></script>
 </body>
 </html>

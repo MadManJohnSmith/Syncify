@@ -75,4 +75,28 @@
   }
   if (stage) stage.addEventListener("click", pulse);
   if (btn) btn.addEventListener("click", pulse);
+  // Theme preview: restyles the mock window only; the page keeps the 39 palette.
+  const data = document.getElementById("theme-data");
+  const preview = document.getElementById("theme-preview");
+  const themes = data ? JSON.parse(data.textContent) : {};
+  const nameEl = document.getElementById("tp-name");
+  const descEl = document.getElementById("tp-desc");
+  const themeChips = Array.from(document.querySelectorAll(".theme-chip"));
+  function showTheme(id) {
+    const t = themes[id];
+    if (!t || !preview) return;
+    const set = (k, v) => preview.style.setProperty(k, v);
+    set("--tp-bg", t.bg); set("--tp-surface", t.surface); set("--tp-text", t.text);
+    set("--tp-muted", t.muted); set("--tp-border", t.border);
+    set("--tp-accent", t.accent); set("--tp-accent-2", t["accent-2"]);
+    const branded = id === "syncify";
+    set("--tp-logo-a", branded ? "#ef4444" : t.accent);
+    set("--tp-logo-b", branded ? "#38bdf8" : t["accent-2"]);
+    set("--tp-seam", branded ? "#f8fafc" : t.bg);
+    if (nameEl) nameEl.textContent = t.name;
+    if (descEl) descEl.textContent = t.desc;
+    themeChips.forEach((c) => c.setAttribute("aria-checked", String(c.dataset.theme === id)));
+  }
+  themeChips.forEach((c) => c.addEventListener("click", () => showTheme(c.dataset.theme)));
+  showTheme("syncify");
 })();
