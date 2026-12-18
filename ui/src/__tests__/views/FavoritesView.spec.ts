@@ -253,7 +253,8 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         // El backend no envía display_name para servicios: la opción muestra el nombre crudo.
         expect(wrapper.find('[data-testid="favorites-filter-service"]').text()).toContain('qobuz');
 
-        await wrapper.find('[data-testid="favorites-filter-service"]').setValue('qobuz');
+        // El servicio es una píldora del filtro estándar (06 · Downloads).
+        await wrapper.get('[data-testid="favorites-service-qobuz"]').trigger('click');
         await flushPromises();
 
         expect(albumCalls[albumCalls.length - 1]).toMatchObject({ service: 'qobuz', offset: 0, includeStubs: true });

@@ -18,16 +18,18 @@
           </button>
         </div>
         
-        <!-- Search -->
-        <div class="relative">
-          <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-lg">search</span>
-          <input 
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search playlists..."
-            class="w-full pl-10 pr-4 py-2 bg-white dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-          >
-        </div>
+        <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+        <FilterBar
+          v-model="playlistKind"
+          v-model:query="searchQuery"
+          :options="playlistKindTabs"
+          label="Playlist type"
+          searchable
+          search-placeholder="Search playlists..."
+          search-label="Search playlists by name"
+          search-width="100%"
+          class="w-full"
+        />
         
         <!-- Quick Actions -->
         <div class="flex gap-2 mt-3">
@@ -61,6 +63,7 @@
       <div class="flex-1 overflow-y-auto custom-scrollbar">
 <!-- Favorites (System) -->
         <div
+          v-if="playlistKind === 'all' || playlistKind === 'local'"
           class="playlist-item p-3 mx-2 mt-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3"
           :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
           @click="selectPlaylist(favoritesPlaylist)"
@@ -75,7 +78,7 @@
         </div>
         
         <!-- My Playlists -->
-        <div class="mt-4">
+        <div v-if="playlistKind === 'all' || playlistKind === 'local'" class="mt-4">
           <button 
             @click="expandedCategories.myPlaylists = !expandedCategories.myPlaylists"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -123,7 +126,7 @@
         </div>
         
         <!-- Imported Playlists (per service) -->
-        <div v-for="service in filteredImportedServices" :key="service.id" class="mt-2">
+        <div v-for="service in (playlistKind === 'all' || playlistKind === 'imported' ? filteredImportedServices : [])" :key="service.id" class="mt-2">
           <button
             @click="expandedCategories[service.id] = !expandedCategories[service.id]"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -178,7 +181,7 @@
         </div>
 
         <!-- Smart Playlists -->
-        <div class="mt-2">
+        <div v-if="playlistKind === 'all' || playlistKind === 'smart'" class="mt-2">
           <button
             @click="expandedCategories.smart = !expandedCategories.smart"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -986,6 +989,8 @@
 </template>
 
 <script setup lang="ts">
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -1047,6 +1052,8 @@ const route = useRoute()
 
 // State
 const searchQuery = ref('')
+// Tipo de playlist en el filtro estándar: oculta las secciones de la lista.
+const playlistKind = ref<'all' | 'local' | 'smart' | 'imported'>('all')
 const selectedPlaylist = ref<any>(null)
 const selectedTracks = ref<number[]>([])
 const showCreateModal = ref(false)
@@ -1294,6 +1301,16 @@ const totalPlaylists = computed(() => {
   return 1 + myPlaylists.value.length +
     importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0) +
     smartPlaylists.value.length
+})
+
+const playlistKindTabs = computed<FilterOption[]>(() => {
+  const imported = importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0)
+  return [
+    { value: 'all', label: 'All', icon: ICONS.system.batches, count: myPlaylists.value.length + smartPlaylists.value.length + imported, testid: 'playlist-kind-all' },
+    { value: 'local', label: 'Local', icon: ICONS.nav.playlists, count: myPlaylists.value.length, testid: 'playlist-kind-local' },
+    { value: 'smart', label: 'Smart', icon: ICONS.action.fast, count: smartPlaylists.value.length, testid: 'playlist-kind-smart' },
+    { value: 'imported', label: 'Imported', icon: ICONS.sync.linked, count: imported, testid: 'playlist-kind-imported' },
+  ]
 })
 
 const filteredMyPlaylists = computed(() => {

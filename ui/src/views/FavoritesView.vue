@@ -15,6 +15,8 @@
  * reproducir/encolar sobre uno sin pistas avisa en vez de fallar callendo.
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
@@ -60,6 +62,11 @@ const downloadingAlbumId = ref<number | null>(null)
 const albums = ref<FavoriteAlbumItem[]>([])
 const artists = ref<FavoriteArtistItem[]>([])
 const services = ref<Service[]>([])
+const serviceTabs = computed<FilterOption[]>(() => [
+  { value: '', label: 'All services', icon: ICONS.system.batches, testid: 'favorites-service-all' },
+  { value: 'local', label: 'Local', icon: ICONS.system.storage, testid: 'favorites-service-local' },
+  ...services.value.map(s => ({ value: s.name, label: s.name, icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
+])
 
 const service = ref('')
 const loadingAlbums = ref(true)
@@ -363,18 +370,6 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         </div>
         <p class="text-text-secondary mt-1">Albums and artists you marked as favorites in your library and services</p>
       </div>
-      <select
-        v-model="service"
-        data-testid="favorites-filter-service"
-        aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
-      >
-        <option value="">All services</option>
-        <option value="local">Local</option>
-        <option v-for="s in services" :key="s.id" :value="s.name">
-          {{ s.name }}
-        </option>
-      </select>
     </header>
 
     <div role="tablist" aria-label="Favorites sections" class="px-8 shrink-0 flex gap-2 border-b border-gray-200 dark:border-border-dark">
@@ -393,6 +388,16 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       >
         {{ tab.label }} ({{ tab.count }})
       </button>
+    </div>
+
+    <!-- Filtro de servicio: estándar de la tarjeta de 06 · Downloads. -->
+    <div class="px-8 pt-3 shrink-0">
+      <FilterBar
+        v-model="service"
+        :options="serviceTabs"
+        label="Filter by service"
+        data-testid="favorites-filter-service"
+      />
     </div>
 
     <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">

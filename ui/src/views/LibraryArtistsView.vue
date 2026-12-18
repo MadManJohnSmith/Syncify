@@ -8,6 +8,8 @@
  * compartido y solo pide la página siguiente al acercarse al final. No se
  * cargan todos los artistas ni se filtra en el cliente.
  */
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryLibraryArtists } from '@/api/library'
@@ -267,19 +269,22 @@ onMounted(async () => {
 
     <LibraryTabs current="artists" />
 
-    <div class="library-artist-filters px-8 py-3 flex items-center gap-2 flex-wrap shrink-0" data-testid="artists-filters">
-      <input
-        v-model="text"
-        type="search"
-        data-testid="artists-filter-text"
-        placeholder="Filter by name, track, album..."
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink w-64"
-      />
+    <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="artists-filters">
+      <div class="filter-search" style="width: 16rem">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+        <input
+          v-model="text"
+          type="search"
+          data-testid="artists-filter-text"
+          placeholder="Filter by name, track, album..."
+          class="filter-field"
+        />
+      </div>
       <select
         v-model="accountId"
         data-testid="artists-filter-account"
         aria-label="Filter by account"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All accounts</option>
         <option v-for="account in accounts" :key="account.id" :value="account.id">
@@ -290,7 +295,7 @@ onMounted(async () => {
         v-model="serviceId"
         data-testid="artists-filter-service"
         aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All services</option>
         <option v-for="service in services" :key="service.id" :value="service.id">
@@ -301,7 +306,7 @@ onMounted(async () => {
         v-model="sort"
         data-testid="artists-sort"
         aria-label="Sort artists"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option v-for="option in sortOptions" :key="option.value" :value="option.value">
           {{ option.label }}
@@ -310,7 +315,7 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="artists-direction"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-chip"
         :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
         @click="direction = direction === 'asc' ? 'desc' : 'asc'"
       >

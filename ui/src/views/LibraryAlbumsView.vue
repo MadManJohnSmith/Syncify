@@ -14,6 +14,8 @@
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
 import AccountsSummary from '@/components/AccountsSummary.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryLibraryAlbums } from '@/api/library'
@@ -293,19 +295,22 @@ onMounted(async () => {
 
     <LibraryTabs current="albums" />
 
-    <div class="library-album-filters px-8 py-3 flex items-center gap-2 flex-wrap shrink-0" data-testid="albums-filters">
-      <input
-        v-model="text"
-        type="search"
-        data-testid="albums-filter-text"
-        placeholder="Filter by title, artist, album..."
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink w-64"
-      />
+    <div class="library-album-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="albums-filters">
+      <div class="filter-search" style="width: 16rem">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+        <input
+          v-model="text"
+          type="search"
+          data-testid="albums-filter-text"
+          placeholder="Filter by title, artist, album..."
+          class="filter-field"
+        />
+      </div>
       <select
         v-model="accountId"
         data-testid="albums-filter-account"
         aria-label="Filter by account"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All accounts</option>
         <option v-for="account in accounts" :key="account.id" :value="account.id">
@@ -316,7 +321,7 @@ onMounted(async () => {
         v-model="serviceId"
         data-testid="albums-filter-service"
         aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All services</option>
         <option v-for="service in services" :key="service.id" :value="service.id">
@@ -327,7 +332,7 @@ onMounted(async () => {
         v-model="coverage"
         data-testid="albums-filter-coverage"
         aria-label="Filter by download coverage"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option value="">Any coverage</option>
         <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
@@ -338,7 +343,7 @@ onMounted(async () => {
         v-model="sort"
         data-testid="albums-sort"
         aria-label="Sort albums"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option v-for="option in sortOptions" :key="option.value" :value="option.value">
           {{ option.label }}
@@ -347,7 +352,7 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="albums-direction"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-chip"
         :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
         @click="direction = direction === 'desc' ? 'asc' : 'desc'"
       >
