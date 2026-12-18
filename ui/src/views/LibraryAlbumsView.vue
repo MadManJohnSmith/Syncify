@@ -15,6 +15,8 @@
  */
 import AccountsSummary from '@/components/AccountsSummary.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -281,19 +283,16 @@ onMounted(async () => {
 
 <template>
   <div class="library-albums-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Albums</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="library-albums-total">
-            {{ total.toLocaleString() }} Albums
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">One row per album with at least one live track in the library</p>
-      </div>
-    </header>
-
-    <LibraryTabs current="albums" />
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
+        </template>
+        <template #actions>
+          <LibraryTabs current="albums" variant="band" />
+        </template>
+      </PageHeader>
+    </div>
 
     <div class="library-album-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="albums-filters">
       <div class="filter-search" style="width: 16rem">

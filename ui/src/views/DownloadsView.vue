@@ -1,30 +1,34 @@
 <template>
   <div class="downloads-page h-full flex flex-col overflow-hidden bg-background-light dark:bg-background-dark text-gray-900 dark:text-white">
-    <header class="downloads-header px-8 pt-6 pb-2 shrink-0 flex items-center justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Downloads</h1>
-          <span class="text-lg text-text-secondary font-medium tabular-nums" data-testid="queue-total">{{ statsTotalCount.toLocaleString() }} Tracks</span>
-        </div>
-        <p class="text-text-secondary mt-1">Progress, problems and history of everything you have queued</p>
-      </div>
-
-      <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
-        <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
-        <StatusPill icon="schedule" icon-class="text-amber-500" label="Queued" :value="queuedTotal" title="Queued tracks" />
-        <StatusPill icon="check_circle" icon-class="text-success" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
-        <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
-        <div
-          v-if="activeDownloads.length > 0"
-          class="queue-speed-pill flex items-center justify-center gap-1.5 min-w-[14rem] whitespace-nowrap px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
-          data-testid="queue-speed"
-          title="Current speed and estimated time for the whole queue"
-        >
-          <span class="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">bolt</span>
-          {{ formattedThroughput }} · ETA {{ formattedEta }}
-        </div>
-      </div>
-    </header>
+    <div class="downloads-header px-8 pt-6 pb-2 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.downloads"
+        eyebrow="Sync & Transfer"
+        title="Downloads"
+        subtitle="Progress, problems and history of everything you have queued"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="queue-total">{{ statsTotalCount.toLocaleString() }} Tracks</AppBadge>
+        </template>
+        <template #actions>
+          <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
+            <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
+            <StatusPill icon="schedule" icon-class="text-amber-500" label="Queued" :value="queuedTotal" title="Queued tracks" />
+            <StatusPill icon="check_circle" icon-class="text-success" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
+            <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
+            <div
+              v-if="activeDownloads.length > 0"
+              class="queue-speed-pill flex items-center justify-center gap-1.5 min-w-[14rem] whitespace-nowrap px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
+              data-testid="queue-speed"
+              title="Current speed and estimated time for the whole queue"
+            >
+              <span class="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">bolt</span>
+              {{ formattedThroughput }} · ETA {{ formattedEta }}
+            </div>
+          </div>
+        </template>
+      </PageHeader>
+    </div>
 
     <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
       <span class="flex-1"></span>
@@ -416,6 +420,8 @@ import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import StatusPill from '@/components/StatusPill.vue'
 import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'

@@ -16,6 +16,8 @@
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -360,34 +362,35 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
 
 <template>
   <div class="favorites-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Favorites</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="favorites-total">
-            {{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">Albums and artists you marked as favorites in your library and services</p>
-      </div>
-    </header>
-
-    <div role="tablist" aria-label="Favorites sections" class="px-8 shrink-0 flex gap-2 border-b border-gray-200 dark:border-border-dark">
-      <button
-        v-for="tab in tabs"
-        :id="`favorites-tab-${tab.id}`"
-        :key="tab.id"
-        type="button"
-        role="tab"
-        :aria-selected="activeTab === tab.id"
-        :aria-controls="`favorites-panel-${tab.id}`"
-        :data-testid="`favorites-tab-${tab.id}`"
-        class="px-3 py-2 -mb-px border-b-2 text-sm font-medium transition-colors"
-        :class="activeTab === tab.id ? 'border-primary text-primary' : 'border-transparent text-text-secondary hover:text-ink'"
-        @click="selectTab(tab.id)"
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.favorites"
+        eyebrow="Collection"
+        title="Favorites"
+        subtitle="Albums and artists you marked as favorites in your library and services"
       >
-        {{ tab.label }} ({{ tab.count }})
-      </button>
+        <template #badges>
+          <AppBadge tone="accent" data-testid="favorites-total">{{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists</AppBadge>
+        </template>
+        <template #actions>
+          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :id="`favorites-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              :aria-controls="`favorites-panel-${tab.id}`"
+              :data-testid="`favorites-tab-${tab.id}`"
+              class="view-tab"
+              @click="selectTab(tab.id)"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
+        </template>
+      </PageHeader>
     </div>
 
     <!-- Filtro de servicio: estándar de la tarjeta de 06 · Downloads. -->

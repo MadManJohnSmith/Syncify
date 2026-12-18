@@ -1,57 +1,52 @@
 <template>
   <div class="library-page tinta-library h-full flex flex-col bg-base overflow-hidden">
 
-    <!-- Tinta: cabecera en banda (icono, título, total, resumen y
-         subnavegación de la biblioteca). Los chips Álbumes y Artistas viven
-         en el resumen: cuentan y navegan como antes (L07/L08). -->
+    <!-- Cabecera de página compartida (PageHeader): icono, título, total,
+         resumen y subnavegación de la biblioteca. Los chips Álbumes y
+         Artistas viven en el resumen: cuentan y navegan como antes (L07/L08). -->
     <div class="px-(--lp-margin) pt-(--lp-gap) shrink-0 flex flex-col gap-(--lp-gap)">
-    <section
-      class="library-header rounded-[12px] bg-surface border border-line px-4 py-3 md:px-5 md:py-4 flex flex-wrap items-center justify-between gap-4"
-      aria-labelledby="library-title"
+    <PageHeader
+      class="library-header"
+      :icon="ICONS.nav.library"
+      eyebrow="Library"
+      title="Tracks"
+      title-id="library-title"
     >
-      <div class="flex items-center gap-4 min-w-0">
-        <div class="w-11 h-11 rounded-[12px] bg-accent-soft border border-accent/30 flex items-center justify-center text-accent shrink-0" aria-hidden="true">
-          <span class="material-symbols-outlined text-[20px]">library_music</span>
+      <template #badges>
+        <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
+      </template>
+      <template #subtitle>
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span>Your unified music collection from all services</span>
+          <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
+               su pestaña conservando texto y orden. -->
+          <button
+            v-for="chip in summaryChips"
+            :key="chip.id"
+            type="button"
+            :disabled="chip.disabled"
+            :title="chip.reason"
+            :data-testid="`library-chip-${chip.id}`"
+            @click="toggleHeaderChip(chip)"
+            class="h-6 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-surface-2 text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <strong
+              class="font-semibold text-ink tabular-nums transition-opacity"
+              :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
+              data-testid="library-chip-count"
+            >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+            <span>{{ chip.label }}</span>
+          </button>
         </div>
-        <div class="min-w-0">
-          <p class="text-[10px] font-semibold uppercase tracking-[0.14em] text-accent">Library</p>
-          <div class="flex items-baseline gap-3 flex-wrap">
-            <h1 id="library-title" class="library-title font-bold tracking-tight text-ink">Tracks</h1>
-            <span
-              class="px-2.5 py-0.5 rounded-full bg-surface-2 border border-line text-[11px] font-semibold text-accent tabular-nums"
-              data-testid="library-total"
-            >{{ totalTracks.toLocaleString() }} Tracks</span>
-          </div>
-          <div class="flex items-center gap-1.5 flex-wrap mt-1 text-xs text-ink-2">
-            <span>Your unified music collection from all services</span>
-            <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
-                 su pestaña conservando texto y orden. -->
-            <button
-              v-for="chip in summaryChips"
-              :key="chip.id"
-              type="button"
-              :disabled="chip.disabled"
-              :title="chip.reason"
-              :data-testid="`library-chip-${chip.id}`"
-              @click="toggleHeaderChip(chip)"
-              class="h-6 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-surface-2 text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
-              <strong
-                class="font-semibold text-ink tabular-nums transition-opacity"
-                :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
-                data-testid="library-chip-count"
-              >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-              <span>{{ chip.label }}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-      <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-           cambio conserva los filtros compatibles (`libraryTabQuery`) y
-           descarta solo los que no aplican. -->
-      <LibraryTabs current="tracks" variant="band" />
-    </section>
+      </template>
+      <template #actions>
+        <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
+             cambio conserva los filtros compatibles (`libraryTabQuery`) y
+             descarta solo los que no aplican. -->
+        <LibraryTabs current="tracks" variant="band" />
+      </template>
+    </PageHeader>
 
     <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
          horizontal en pantallas estrechas en lugar de partirse en filas. -->
@@ -1760,6 +1755,8 @@ defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
 import { trackRowBackground } from '@/utils/trackRowState'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
@@ -4783,15 +4780,10 @@ onUnmounted(() => {
 
 <style scoped>
 /* Tinta: márgenes fluidos de la vista de pistas (12px en teléfono, hasta 32px
-   en escritorio ancho) y título fluido como en el Dashboard. */
+   en escritorio ancho). El título lo pone PageHeader. */
 .tinta-library {
   --lp-margin: clamp(12px, 1.8vw, 32px);
   --lp-gap: clamp(10px, 1vw, 16px);
-}
-
-.library-title {
-  font-size: clamp(22px, 1.65vw, 28px);
-  line-height: 1.15;
 }
 
 .custom-scrollbar::-webkit-scrollbar {

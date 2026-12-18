@@ -147,3 +147,60 @@
   .filter-search__clear:hover { color: var(--text-1); }
   .filter-search__clear:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 }
+
+/* ==========================================================================
+   Sub-view tabs (Library: Tracks · Albums · Artists; Favorites: Albums ·
+   Artists). Sub-views are transitions inside one screen, so they sit in the
+   page header's actions, not in a row of their own.
+
+   .view-tabs  the group: surface-2, 1px border, radius 12, 4px padding
+   .view-tab   a tab; current = [aria-current="page"] (links) or
+               [aria-selected="true"] (tablist), shown with an accent dot
+   ========================================================================== */
+@layer components {
+  .view-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    max-width: 100%;
+    overflow-x: auto;
+    flex-shrink: 0;
+    border-radius: var(--radius-lg);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .view-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: var(--target-min);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+  }
+  .view-tab:hover { color: var(--text-1); }
+  .view-tab[aria-current="page"],
+  .view-tab[aria-selected="true"] {
+    background: var(--surface-1);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    color: var(--text-1);
+    font-weight: 600;
+  }
+  .view-tab[aria-current="page"]::before,
+  .view-tab[aria-selected="true"]::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--accent);
+  }
+  .view-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .view-tab__count { font-variant-numeric: tabular-nums; color: var(--text-2); }
+}

@@ -9,6 +9,8 @@
  * cargan todos los artistas ni se filtra en el cliente.
  */
 import AppIcon from '@/components/ui/AppIcon.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -255,19 +257,16 @@ onMounted(async () => {
 
 <template>
   <div class="library-artists-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Artists</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="library-artists-total">
-            {{ total.toLocaleString() }} Artists
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">One row per artist with at least one live track in the library</p>
-      </div>
-    </header>
-
-    <LibraryTabs current="artists" />
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Artists" subtitle="One row per artist with at least one live track in the library">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="library-artists-total">{{ total.toLocaleString() }} Artists</AppBadge>
+        </template>
+        <template #actions>
+          <LibraryTabs current="artists" variant="band" />
+        </template>
+      </PageHeader>
+    </div>
 
     <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="artists-filters">
       <div class="filter-search" style="width: 16rem">
