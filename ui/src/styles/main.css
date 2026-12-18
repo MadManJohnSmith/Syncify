@@ -42,6 +42,13 @@
      rows). Themes without their own use the accent and its soft wash. */
   --accent-ink: var(--accent);
   --accent-tint: var(--accent-soft);
+  /* Brand mark (components/ui/BrandMark.vue). The two facets keep the
+     brand's red and sky in every dark theme; the seam and the name follow
+     the theme's text, so a light theme draws them dark. */
+  --logo-facet-a: #ef4444;
+  --logo-facet-b: #38bdf8;
+  --logo-seam: var(--text-1);
+  --logo-bone: var(--text-1);
   --border: oklch(0.33 calc(0.045 * var(--tint-k)) var(--tint-h) / 55%);
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
   --text-1: oklch(0.95 0.012 var(--tint-h));
@@ -192,6 +199,9 @@
   --glow: none;
   --prog: #ff48b0;
   --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* On paper the brand's sky facet fades (2.1:1); a deeper sky keeps the
+     mark at 3:1 or more. The seam and name already turn dark with text-1. */
+  --logo-facet-b: #0284c7;
   --shadow-card: 0 2px 0 rgba(20, 22, 26, 0.08);
   --shadow-pop: 0 16px 40px rgba(20, 22, 26, 0.16);
 }

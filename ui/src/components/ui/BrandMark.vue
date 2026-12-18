@@ -1,43 +1,59 @@
 <script setup lang="ts">
 /**
  * The one place Syncify's brand is drawn: header, splash, onboarding and any
- * other spot that shows the logo. The final isotype and logotype (made in
- * Stitch) replace the placeholder here, as inline SVG painted with theme
- * tokens (`currentColor`, `--accent`), so every theme recolours the mark and
- * no other file has to change.
- *
- * Until those SVGs land it draws the interim mark: an accent tile with the
- * waveform glyph, and the name in the UI type.
+ * other spot that shows the logo. Shapes come from design/brand.ts (the
+ * final mark made in Stitch); colours come from the --logo-* tokens, so
+ * every theme recolours the mark and no other file has to change.
  */
 import { computed } from 'vue'
-import AppIcon from './AppIcon.vue'
-import { ICONS } from '@/design/icons'
+import { BRAND_ISOTYPE, BRAND_LOCKUP, brandSeamWidth } from '@/design/brand'
 
 const props = withDefaults(
   defineProps<{
     /** isotype: the symbol alone; lockup: symbol and name side by side. */
     variant?: 'isotype' | 'lockup'
-    /** Tile edge in px: 28 header, 96 onboarding, 112 splash. */
+    /** Drawn height in px: 28 header, 96 onboarding, 112 splash. */
     size?: number
+    /** Accessible name; pass null where text next to it already names the app. */
+    label?: string | null
   }>(),
-  { variant: 'lockup', size: 28 },
+  { variant: 'lockup', size: 28, label: 'Syncify' },
 )
 
-const tileStyle = computed(() => ({
-  width: `${props.size}px`,
-  height: `${props.size}px`,
-  borderRadius: `${Math.round(props.size * 0.25)}px`,
-  fontSize: `${Math.round(props.size * 0.62)}px`,
-}))
-const nameStyle = computed(() => ({ fontSize: `${Math.max(18, Math.round(props.size * 0.64))}px` }))
+const viewBox = computed(() => (props.variant === 'lockup' ? BRAND_LOCKUP.viewBox : BRAND_ISOTYPE.viewBox))
+const width = computed(() => {
+  const [, , w, h] = viewBox.value.split(/\s+/).map(Number)
+  return Math.round((props.size * w) / h)
+})
+const seamWidth = computed(() => brandSeamWidth(props.size))
 </script>
 
 <template>
   <span class="brand-mark" :class="`is-${variant}`" data-testid="brand-mark">
-    <span class="brand-mark__tile" :style="tileStyle" aria-hidden="true">
-      <AppIcon :name="ICONS.media.brand" class="brand-mark__glyph" />
-    </span>
-    <span v-if="variant === 'lockup'" class="brand-mark__name" :style="nameStyle">Syncify</span>
+    <svg
+      :viewBox="viewBox"
+      :width="width"
+      :height="size"
+      :role="label ? 'img' : undefined"
+      :aria-label="label ?? undefined"
+      :aria-hidden="label ? undefined : 'true'"
+      focusable="false"
+    >
+      <path :d="BRAND_ISOTYPE.facetA" class="brand-mark__facet-a" />
+      <path :d="BRAND_ISOTYPE.facetB" class="brand-mark__facet-b" />
+      <path
+        :d="BRAND_ISOTYPE.seam"
+        class="brand-mark__seam"
+        fill="none"
+        :stroke-width="seamWidth"
+        stroke-linejoin="miter"
+        stroke-linecap="round"
+      />
+      <g v-if="variant === 'lockup'" :transform="BRAND_LOCKUP.nameTransform">
+        <path :d="BRAND_LOCKUP.nameBone" class="brand-mark__bone" />
+        <path :d="BRAND_LOCKUP.nameAccent" class="brand-mark__facet-b" />
+      </g>
+    </svg>
   </span>
 </template>
 
@@ -45,23 +61,11 @@ const nameStyle = computed(() => ({ fontSize: `${Math.max(18, Math.round(props.s
 .brand-mark {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-}
-.brand-mark__tile {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--accent);
-  color: var(--on-accent);
   flex-shrink: 0;
+  line-height: 0;
 }
-.brand-mark__glyph {
-  font-size: inherit !important;
-}
-.brand-mark__name {
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--text-1);
-  line-height: 1;
-}
+.brand-mark__facet-a { fill: var(--logo-facet-a); }
+.brand-mark__facet-b { fill: var(--logo-facet-b); }
+.brand-mark__seam { stroke: var(--logo-seam); }
+.brand-mark__bone { fill: var(--logo-bone); }
 </style>

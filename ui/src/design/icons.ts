@@ -61,7 +61,6 @@ export const ICONS = {
     moreMenu: 'more_horiz',
   },
   media: {
-    brand: 'graphic_eq',
     play: 'play_arrow',
     playLine: 'play_circle',
     pause: 'pause',
