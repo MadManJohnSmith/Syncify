@@ -11,6 +11,13 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { mockInvoke, resetMocks } from '../setup'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
+// Las confirmaciones usan el diálogo compartido de la app (useToast.confirm), no window.confirm.
+const askConfirm = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useToast', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/composables/useToast')>()),
+    confirm: askConfirm,
+}))
+beforeEach(() => askConfirm.mockReset())
 
 describe('SettingsServices — account actions', () => {
   beforeEach(() => {
@@ -216,7 +223,7 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
   })
 
   it('icon actions call the right wrappers', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = askConfirm.mockResolvedValue(true)
     const wrapper = await mountView()
     const row = wrapper.get('[data-testid="settings-account-row-11"]')
 

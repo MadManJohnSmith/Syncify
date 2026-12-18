@@ -1785,7 +1785,7 @@ import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
-import { useToast } from '@/composables/useToast'
+import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -3675,7 +3675,11 @@ async function reconcilePlaylistCounts() {
 
 async function handleRemoveFromLibrary(track: Track) {
   closeContextMenu();
-  const confirmed = window.confirm(`Remove "${track.title}" from your library? This cannot be undone.`);
+  const confirmed = await askConfirm(`Remove "${track.title}" from your library? This cannot be undone.`, {
+    title: 'Remove from library',
+    variant: 'danger',
+    confirmLabel: 'Remove',
+  });
   if (!confirmed) return;
 
   try {
@@ -3703,7 +3707,11 @@ async function handleBulkRemove() {
   const selectedTracks = tracks.value.filter(t => selection.isSelected(t.id));
   if (selectedTracks.length === 0) return;
 
-  const ok = window.confirm(`Remove ${selectedTracks.length} track(s) from your library? This cannot be undone.`);
+  const ok = await askConfirm(`Remove ${selectedTracks.length} track(s) from your library? This cannot be undone.`, {
+    title: 'Remove from library',
+    variant: 'danger',
+    confirmLabel: 'Remove',
+  });
   if (!ok) return;
 
   try {
@@ -4450,7 +4458,7 @@ async function panelRestoreQuarantine() {
     `Restore "${track.title}" from quarantine?\n\n` +
     `Cause: ${cause}${affectedText}\n\n` +
     'Only the quarantine marks are removed. The track, its sources, its memberships and its audio are kept.'
-  if (!window.confirm(message)) return
+  if (!(await askConfirm(message, { title: 'Restore from quarantine', confirmLabel: 'Restore' }))) return
   restoringQuarantine.value = true
   try {
     const result = await libraryApi.restoreTrackFromQuarantine({ trackId: track.id, confirm: true })
@@ -4550,7 +4558,11 @@ async function deleteAudioFromContextMenu() {
 }
 
 async function confirmDeleteAudio(track: Track): Promise<boolean> {
-  const confirmed = window.confirm(`Delete downloaded audio for "${track.title}"? The track, its sources and memberships are kept.`)
+  const confirmed = await askConfirm(`Delete downloaded audio for "${track.title}"? The track, its sources and memberships are kept.`, {
+    title: 'Delete downloaded audio',
+    variant: 'danger',
+    confirmLabel: 'Delete audio',
+  })
   if (!confirmed) return false
   try {
     const summary = await libraryApi.deleteTrackAudio(track.id)

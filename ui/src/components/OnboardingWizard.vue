@@ -19,9 +19,7 @@
           <div v-if="currentStep === 0" key="welcome" class="wizard-step text-center">
             <!-- Logo -->
             <div class="logo-container mb-8 animate-fade-in-up">
-              <div class="w-24 h-24 mx-auto rounded-2xl bg-gradient-to-br from-primary to-primary-600 flex items-center justify-center shadow-2xl shadow-primary/30">
-                <span class="material-symbols-outlined text-5xl text-white">music_note</span>
-              </div>
+              <BrandMark variant="isotype" :size="96" />
             </div>
             
             <!-- Heading -->
@@ -450,6 +448,7 @@
 </template>
 
 <script setup lang="ts">
+import BrandMark from '@/components/ui/BrandMark.vue'
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi } from '@/api/accounts'

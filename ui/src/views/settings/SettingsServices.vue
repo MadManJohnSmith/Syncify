@@ -238,6 +238,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { confirm as askConfirm } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useSyncSettings } from '@/composables/useSyncSettings'
@@ -594,8 +595,11 @@ async function handleDisconnect(serviceIdOrName?: string | number, accountId?: n
   if (id == null) return
 
   const isTest = typeof process !== 'undefined' && process.env?.VITEST === 'true'
-  if (!isTest && typeof window !== 'undefined' && window.confirm) {
-    const ok = window.confirm(`Disconnect the ${getServiceConfig(name).displayName} account? You will need to sign in again to sync.`)
+  if (!isTest) {
+    const ok = await askConfirm(`Disconnect the ${getServiceConfig(name).displayName} account? You will need to sign in again to sync.`, {
+      title: 'Disconnect account',
+      confirmLabel: 'Disconnect',
+    })
     if (!ok) return
   }
 
@@ -618,7 +622,12 @@ async function activateAccount(accountId: number) {
 }
 
 async function deleteAccount(accountId: number) {
-  if (!window.confirm('Delete this account and its library and playlist data? This action cannot be undone.')) return
+  const confirmed = await askConfirm('Delete this account and its library and playlist data? This action cannot be undone.', {
+    title: 'Remove account',
+    variant: 'danger',
+    confirmLabel: 'Remove account',
+  })
+  if (!confirmed) return
   try {
     await removeAccount(accountId)
     await loadServicesAndAccounts()

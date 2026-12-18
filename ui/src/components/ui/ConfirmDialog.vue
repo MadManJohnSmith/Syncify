@@ -20,8 +20,11 @@ const props = withDefaults(
     icon?: IconName
     checkboxLabel?: string
     busy?: boolean
+    /** An alert: one button, no Cancel. */
+    hideCancel?: boolean
+    layer?: 'modal' | 'dialog'
   }>(),
-  { confirmLabel: 'Confirm', cancelLabel: 'Cancel', tone: 'default', busy: false },
+  { confirmLabel: 'Confirm', cancelLabel: 'Cancel', tone: 'default', busy: false, hideCancel: false, layer: 'modal' },
 )
 
 const open = defineModel<boolean>('open', { default: false })
@@ -47,6 +50,7 @@ function cancel() {
     :title="title"
     size="sm"
     role="alertdialog"
+    :layer="layer"
     :persistent="tone === 'danger' || busy"
     hide-close
     @close="emit('cancel')"
@@ -61,10 +65,10 @@ function cancel() {
       <span>{{ checkboxLabel }}</span>
     </label>
     <template #footer>
-      <button type="button" class="confirm-button" :disabled="busy" @click="cancel">{{ cancelLabel }}</button>
+      <button v-if="!hideCancel" type="button" class="confirm-button dialog-cancel" :disabled="busy" @click="cancel">{{ cancelLabel }}</button>
       <button
         type="button"
-        class="confirm-button"
+        class="confirm-button dialog-confirm"
         :class="tone === 'danger' ? 'is-danger' : 'is-primary'"
         :disabled="busy"
         data-autofocus

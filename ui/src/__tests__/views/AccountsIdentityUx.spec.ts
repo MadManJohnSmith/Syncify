@@ -35,6 +35,13 @@ import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import AccountsView from '@/views/AccountsView.vue'
 import { openAccountDetails } from '../helpers/accountDetails'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
+// Las confirmaciones usan el diálogo compartido de la app (useToast.confirm), no window.confirm.
+const askConfirm = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useToast', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/composables/useToast')>()),
+    confirm: askConfirm,
+}))
+beforeEach(() => askConfirm.mockReset())
 
 // Fixtures deliberately include the hostile shapes the backend can return.
 const SECRET_LIKE = [
@@ -327,7 +334,7 @@ describe('per-account re-sync inside the service settings modal', () => {
       if (command === 'sync_service') return { success: true }
       return defaultInvokeHandler(command)
     })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirmSpy = askConfirm.mockResolvedValue(true)
     const wrapper = await mountAccounts()
 
     const card = wrapper.find('.service-card')

@@ -1505,7 +1505,7 @@ import type {
 import { libraryApi } from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
 import type { ImportPlaylistFromFileResult } from '@/api/playlists'
-import { useToast } from '@/composables/useToast'
+import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
@@ -2618,8 +2618,11 @@ async function disconnectService(serviceId: string, accountId?: number) {
 
   // SP-04: Confirmation dialog for destructive disconnect action
   const isTest = typeof process !== 'undefined' && process.env?.VITEST === 'true'
-  if (!isTest && typeof window !== 'undefined' && window.confirm) {
-    const ok = window.confirm(`Disconnect the ${serviceId} account? You will need to sign in again to sync.`)
+  if (!isTest) {
+    const ok = await askConfirm(`Disconnect the ${serviceId} account? You will need to sign in again to sync.`, {
+      title: 'Disconnect account',
+      confirmLabel: 'Disconnect',
+    })
     if (!ok) return
   }
 
@@ -2766,8 +2769,9 @@ async function resyncAccount(serviceId: string, accountId: number) {
     showToast(`${serviceName} sync already in progress`, 'info')
     return
   }
-  const confirmed = window.confirm(
+  const confirmed = await askConfirm(
     `Re-sync this ${serviceName} account from scratch? Its imported tracks, favorites, playlists and counters will be deleted. The account, its credentials and your downloads are kept.`,
+    { title: 'Re-sync from scratch', variant: 'danger', confirmLabel: 'Re-sync' },
   )
   if (!confirmed) return
   try {

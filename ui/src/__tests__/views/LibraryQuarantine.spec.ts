@@ -15,6 +15,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
+// Las confirmaciones usan el diálogo compartido de la app (useToast.confirm), no window.confirm.
+const askConfirm = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useToast', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/composables/useToast')>()),
+    confirm: askConfirm,
+}))
+beforeEach(() => askConfirm.mockReset())
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { TauriEvents } from '@/composables/useEventBus'
 import type { LibraryTrack } from '@/api/types'
@@ -288,7 +295,7 @@ describe('Library quarantine — chip, badge, panel y restauración (L09 #457/#4
         }
         await openPanel(2)
 
-        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(confirmed)
+        const confirmSpy = askConfirm.mockResolvedValue(confirmed)
         ;(document.querySelector('[data-testid="track-detail-restore-quarantine"]') as HTMLButtonElement).click()
         await flushPromises()
 

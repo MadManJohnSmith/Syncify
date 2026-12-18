@@ -21,8 +21,10 @@ const props = withDefaults(
     persistent?: boolean
     hideClose?: boolean
     role?: 'dialog' | 'alertdialog'
+    /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
+    layer?: 'modal' | 'dialog'
   }>(),
-  { size: 'md', persistent: false, hideClose: false, role: 'dialog' },
+  { size: 'md', persistent: false, hideClose: false, role: 'dialog', layer: 'modal' },
 )
 
 const open = defineModel<boolean>('open', { default: false })
@@ -55,7 +57,7 @@ function onKeydown(event: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="open" class="modal-backdrop" @click.self="onBackdrop" @keydown="onKeydown">
+      <div v-if="open" class="modal-backdrop" :class="{ 'is-dialog-layer': layer === 'dialog' }" @click.self="onBackdrop" @keydown="onKeydown">
         <div
           ref="card"
           class="modal-card"
@@ -93,6 +95,9 @@ function onKeydown(event: KeyboardEvent) {
   position: fixed;
   inset: 0;
   z-index: var(--z-modal, 60);
+}
+.modal-backdrop.is-dialog-layer {
+  z-index: var(--z-dialog, 300);
   display: flex;
   align-items: center;
   justify-content: center;

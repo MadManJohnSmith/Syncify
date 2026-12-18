@@ -108,72 +108,38 @@
     </TransitionGroup>
   </section>
 
-  <!-- Internal dialogs: they replace the native alert/confirm/message -->
-  <Teleport to="body">
-    <Transition name="dialog-overlay">
-      <div
-        v-if="activeDialog"
-        class="dialog-overlay fixed inset-0 z-[300] flex items-center justify-center p-4"
-        @click.self="cancelDialog"
-        @keydown.esc="cancelDialog"
-      >
-        <div
-          class="dialog-card w-full max-w-md rounded-2xl shadow-2xl overflow-hidden bg-surface text-ink"
-          role="alertdialog"
-          aria-modal="true"
-          :aria-label="activeDialog.title"
-        >
-          <div class="flex items-start gap-3 p-5">
-            <span
-              class="material-symbols-outlined text-2xl shrink-0"
-              :class="dialogIconClass"
-              aria-hidden="true"
-            >{{ dialogIcon }}</span>
-            <div class="min-w-0 flex-1">
-              <p class="text-base font-semibold">{{ activeDialog.title }}</p>
-              <p v-if="activeDialog.message" class="select-text text-sm text-ink-2 mt-1 whitespace-pre-line">
-                {{ activeDialog.message }}
-              </p>
-            </div>
-          </div>
-
-          <div v-if="activeDialog.kind === 'prompt'" class="px-5 pb-4">
-            <input
-              ref="dialogInput"
-              v-model="dialogValue"
-              type="text"
-              :placeholder="activeDialog.placeholder"
-              class="w-full px-3 py-2 bg-elevated rounded-lg text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
-              @keydown.enter.prevent="acceptDialog"
-            >
-          </div>
-
-          <div class="px-5 py-4 border-t border-line flex justify-end gap-3">
-            <button
-              v-if="activeDialog.kind !== 'alert'"
-              class="dialog-cancel px-4 py-2 rounded-lg text-sm font-medium border border-line-strong hover:bg-elevated transition-colors"
-              @click="cancelDialog"
-            >
-              {{ activeDialog.cancelLabel }}
-            </button>
-            <button
-              class="dialog-confirm px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-              :class="dialogConfirmClass"
-              @click="acceptDialog"
-            >
-              {{ activeDialog.confirmLabel }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </Transition>
-  </Teleport>
+  <!-- Internal dialogs: they replace the native alert/confirm/message.
+       One look for every confirm in the app: the shared ConfirmDialog. -->
+  <ConfirmDialog
+    :open="!!activeDialog"
+    :title="activeDialog?.title ?? ''"
+    :message="activeDialog?.message || undefined"
+    :tone="dialogTone"
+    :confirm-label="activeDialog?.confirmLabel"
+    :cancel-label="activeDialog?.cancelLabel"
+    :hide-cancel="activeDialog?.kind === 'alert'"
+    layer="dialog"
+    @confirm="acceptDialog"
+    @cancel="cancelDialog"
+  >
+    <input
+      v-if="activeDialog?.kind === 'prompt'"
+      ref="dialogInput"
+      v-model="dialogValue"
+      type="text"
+      data-autofocus
+      :placeholder="activeDialog.placeholder"
+      class="dialog-input"
+      @keydown.enter.prevent="acceptDialog"
+    >
+  </ConfirmDialog>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast, type ToastAction } from '@/composables/useToast'
 import { useCopy, fullMessage } from '@/composables/useCopy'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()
@@ -227,24 +193,10 @@ function onFocusOut(id: string, event: FocusEvent) {
 
 const dialogInput = ref<HTMLInputElement | null>(null)
 
-const dialogIcon = computed(() => {
-    if (activeDialog.value?.variant === 'danger') return 'error'
+const dialogTone = computed<'default' | 'danger' | 'warning'>(() => {
+    if (activeDialog.value?.variant === 'danger') return 'danger'
     if (activeDialog.value?.variant === 'warning') return 'warning'
-    return 'info'
-})
-
-const dialogIconClass = computed(() => {
-    if (activeDialog.value?.variant === 'danger') return 'text-error'
-    if (activeDialog.value?.variant === 'warning') return 'text-warn'
-    return 'text-accent'
-})
-
-const dialogConfirmClass = computed(() => {
-    if (activeDialog.value?.variant === 'danger') return 'bg-error text-white hover:bg-error/80'
-    // WF-INK-01: Ink paints --accent almost white (main.css:58) and --on-accent
-    // almost black (main.css:61). A fixed text-white over bg-accent left the dialog
-    // title and button invisible; the real pair comes from the theme token.
-    return 'bg-accent text-on-accent hover:bg-accent-hover'
+    return 'default'
 })
 
 watch(activeDialog, (dialog) => {
@@ -424,29 +376,21 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
   animation: spin 1s linear infinite;
 }
 
-/* Dialogs */
-.dialog-overlay {
-  background: rgba(0, 0, 0, 0.55);
+/* Prompt field inside the shared ConfirmDialog */
+.dialog-input {
+  width: 100%;
+  height: var(--target-min);
+  margin-top: var(--space-3);
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-lowest);
+  color: var(--text-1);
+  font-size: 13px;
 }
-
-.dialog-overlay-enter-active,
-.dialog-overlay-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.dialog-overlay-enter-active .dialog-card,
-.dialog-overlay-leave-active .dialog-card {
-  transition: transform 0.15s ease, opacity 0.15s ease;
-}
-
-.dialog-overlay-enter-from,
-.dialog-overlay-leave-to {
-  opacity: 0;
-}
-
-.dialog-overlay-enter-from .dialog-card,
-.dialog-overlay-leave-to .dialog-card {
-  transform: scale(0.96) translateY(8px);
-  opacity: 0;
+.dialog-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
 }
 </style>
