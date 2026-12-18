@@ -7,6 +7,7 @@
  * grupo. La detección vive en Rust: aquí no se agrupa nada.
  */
 import { computed, ref } from 'vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import {
   applyLibraryDedup,
   previewLibraryDedup,
@@ -197,39 +198,34 @@ async function confirm(): Promise<void> {
       </div>
     </div>
 
-    <div
-      v-if="pending"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="catalog-dedup-confirm-title"
+    <BaseModal
+      :open="!!pending"
+      :title="pending ? `Merge ${pending.albums.length} album groups and ${pending.artists.length} artist groups?` : ''"
+      role="alertdialog"
+      :persistent="busy"
       data-testid="catalog-dedup-confirm"
+      @close="pending = null"
     >
-      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark p-6 space-y-4 shadow-xl">
-        <h2 id="catalog-dedup-confirm-title" class="text-lg font-bold text-ink">
-          Merge {{ pending.albums.length }} album groups and {{ pending.artists.length }} artist groups?
-        </h2>
-        <p class="text-xs text-text-secondary">
-          Tracks, favorites, library memberships, credits and provider ids end up on the row that
-          stays. Audio files are never deleted. Everything is merged together or not at all.
-        </p>
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border border-gray-300 dark:border-border-dark px-4 py-2 text-sm font-semibold text-ink"
-            data-testid="catalog-dedup-cancel"
-            :disabled="busy"
-            @click="pending = null"
-          >Cancel</button>
-          <button
-            type="button"
-            class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50"
-            data-testid="catalog-dedup-confirm-button"
-            :disabled="busy"
-            @click="confirm"
-          >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
-        </div>
-      </div>
-    </div>
+      <p class="text-ink-2">
+        Tracks, favorites, library memberships, credits and provider ids end up on the row that
+        stays. Audio files are never deleted. Everything is merged together or not at all.
+      </p>
+      <template #footer>
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-testid="catalog-dedup-cancel"
+          :disabled="busy"
+          @click="pending = null"
+        >Cancel</button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-testid="catalog-dedup-confirm-button"
+          :disabled="busy"
+          @click="confirm"
+        >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
+      </template>
+    </BaseModal>
   </section>
 </template>

@@ -12,6 +12,9 @@ const FOCUSABLE = [
 function focusables(root: HTMLElement): HTMLElement[] {
     return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
         .filter((el) => !el.hasAttribute('inert') && el.getAttribute('aria-hidden') !== 'true')
+        // Tab order is document order; some DOM engines group a comma
+        // selector's matches by selector instead.
+        .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
 }
 
 /** Open traps, newest last: only the newest one handles Tab, so a dialog

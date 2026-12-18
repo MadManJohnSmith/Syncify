@@ -89,6 +89,7 @@ export const ICONS = {
     clearFilter: 'filter_list_off',
     search: 'search',
     noResults: 'search_off',
+    findMatch: 'manage_search',
     smart: 'auto_awesome',
     autoFix: 'auto_fix_high',
     animatedCover: 'motion_photos_on',
@@ -150,6 +151,10 @@ export const ICONS = {
     save: 'save',
     undo: 'undo',
     cloudDownload: 'cloud_download',
+    priority: 'priority_high',
+    edit: 'edit',
+    feedback: 'chat',
+    download: 'download_for_offline',
   },
   system: {
     fingerprint: 'fingerprint',

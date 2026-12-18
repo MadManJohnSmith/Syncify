@@ -76,7 +76,7 @@ describe('LibraryCatalogDedup — vista previa y fusión confirmada (#815, #816)
             }
             return null
         })
-        const wrapper = mount(LibraryCatalogDedup)
+        const wrapper = mount(LibraryCatalogDedup, { global: { stubs: { teleport: true } } })
 
         await wrapper.find('[data-testid="catalog-dedup-find"]').trigger('click')
         await flushPromises()
@@ -120,7 +120,7 @@ describe('LibraryCatalogDedup — vista previa y fusión confirmada (#815, #816)
             }
             return null
         })
-        const wrapper = mount(LibraryCatalogDedup)
+        const wrapper = mount(LibraryCatalogDedup, { global: { stubs: { teleport: true } } })
         await wrapper.find('[data-testid="catalog-dedup-find"]').trigger('click')
         await flushPromises()
 
@@ -142,7 +142,7 @@ describe('LibraryCatalogDedup — vista previa y fusión confirmada (#815, #816)
             }
             return null
         })
-        const wrapper = mount(LibraryCatalogDedup)
+        const wrapper = mount(LibraryCatalogDedup, { global: { stubs: { teleport: true } } })
         await wrapper.find('[data-testid="catalog-dedup-find"]').trigger('click')
         await flushPromises()
         await wrapper.find('[data-testid="catalog-dedup-all"]').trigger('click')

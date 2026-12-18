@@ -112,6 +112,7 @@ describe('Download Preflight & Safe Batch Enqueuing (S138A)', () => {
 
             const wrapper = mount(DownloadFavoritesModal, {
                 props: { modelValue: true },
+                global: { stubs: { teleport: true } },
             });
             await flushPromises();
 
