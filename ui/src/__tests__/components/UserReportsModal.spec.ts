@@ -209,9 +209,11 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         expect(dialog.contains(document.activeElement)).toBe(true)
 
         // Tab on the last focusable element wraps back to the first.
-        const focusables = Array.from(dialog.querySelectorAll(
+        // Tab order is document order; jsdom returns a comma selector's
+        // matches grouped by selector, so put them back in DOM order.
+        const focusables = (Array.from(dialog.querySelectorAll(
             'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled)'
-        )) as HTMLElement[]
+        )) as HTMLElement[]).sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
         expect(focusables.length).toBeGreaterThan(1)
         focusables[focusables.length - 1].focus()
         dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))

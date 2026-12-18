@@ -10,7 +10,7 @@ const SRC = resolve(__dirname, '../..')
 const TOKENS = readFileSync(join(SRC, 'styles/tokens.css'), 'utf8')
 const MAIN = readFileSync(join(SRC, 'styles/main.css'), 'utf8')
 
-const SPACING_STEPS = [4, 8, 12, 16, 20, 24, 32]
+const SPACING_STEPS = [4, 8, 10, 12, 14, 16, 20, 24, 32]
 const RADIUS_STEPS = [4, 8, 12]
 
 function block(css: string, selector: RegExp): string {
@@ -109,6 +109,15 @@ describe('design tokens: scales', () => {
       (k) => rootTokens.get(`--motion-${k}`),
     )
     expect(motion).toEqual(['80ms', '150ms', '180ms', '200ms', '220ms', '240ms', '300ms', '320ms', '500ms', '600ms'])
+  })
+
+  it('shared-element flights and the lyrics peek have their own tokens, off or short with reduced motion', () => {
+    expect(rootTokens.get('--motion-shared')).toBe('420ms')
+    expect(rootTokens.get('--motion-peek')).toBe('280ms')
+    const reduced = decls(block(TOKENS, /:root\[data-reduce-motion="on"\]/))
+    expect(reduced.get('--motion-shared')).toBe('0ms')
+    expect(reduced.get('--motion-peek')).toBe('150ms')
+    expect(reduced.get('--view-rise')).toBe('0px')
   })
 
   it('reduce motion makes movement instant and caps fades at 150ms', () => {

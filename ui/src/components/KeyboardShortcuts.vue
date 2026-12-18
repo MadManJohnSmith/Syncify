@@ -1,93 +1,81 @@
 <template>
   <div class="keyboard-shortcuts-system">
     <!-- Keyboard Shortcuts Help Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div 
-          v-if="showHelpModal" 
-          class="shortcuts-modal fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-8"
-          @click.self="showHelpModal = false"
-          @keydown.escape="showHelpModal = false"
+    <BaseModal
+      v-model:open="showHelpModal"
+      class="shortcuts-modal"
+      title="Keyboard Shortcuts"
+      :icon="ICONS.settings.shortcuts"
+      size="lg"
+      close-label="Close keyboard shortcuts"
+    >
+      <!-- Search -->
+      <div class="print-hidden relative">
+        <AppIcon :name="ICONS.library.search" size="md" class="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
+        <input
+          v-model="searchQuery"
+          type="text"
+          placeholder="Search shortcuts..."
+          aria-label="Search shortcuts"
+          class="shortcut-search form-field pl-10"
+          @keydown.escape.stop="searchQuery = ''"
         >
-          <div class="bg-surface rounded-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden shadow-2xl flex flex-col">
-            <!-- Header -->
-            <div class="px-6 py-4 border-b border-line flex items-center justify-between shrink-0">
-              <h2 class="text-xl font-bold text-ink">Keyboard Shortcuts</h2>
-              <button @click="showHelpModal = false" class="p-2 hover:bg-elevated rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-ink-2">close</span>
-              </button>
-            </div>
+      </div>
 
-            <!-- Search -->
-            <div class="print-hidden px-6 py-4 border-b border-line shrink-0">
-              <div class="relative">
-                <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-ink-3 text-[20px]">search</span>
-                <input
-                  v-model="searchQuery"
-                  type="text"
-                  placeholder="Search shortcuts..."
-                  class="shortcut-search w-full pl-10 pr-4 py-2.5 bg-elevated rounded-xl text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50"
-                  @keydown.escape.stop="searchQuery = ''"
-                >
+      <!-- Shortcuts List -->
+      <div class="shortcuts-list mt-4">
+        <div v-for="section in filteredSections" :key="section.name" class="shortcut-section mb-6 last:mb-0">
+          <!-- Section Header -->
+          <button 
+            @click="toggleSection(section.name)"
+            class="w-full flex items-center justify-between py-2 group"
+          >
+            <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wide">{{ section.name }}</h3>
+            <AppIcon :name="ICONS.nav.expand" size="md" class="text-ink-3 transition-transform" :class="{ 'rotate-180': !collapsedSections.includes(section.name) }" />
+          </button>
+          
+          <!-- Section Content -->
+          <Transition name="accordion">
+            <div v-if="!collapsedSections.includes(section.name)" class="space-y-1 mt-2">
+              <div 
+                v-for="shortcut in section.shortcuts" 
+                :key="shortcut.action"
+                class="shortcut-row flex items-center justify-between py-2.5 px-3 rounded-lg hover:bg-elevated transition-colors"
+              >
+                <span class="text-sm text-ink-2" v-html="highlightMatch(shortcut.action)"></span>
+                <div class="flex items-center gap-1">
+                  <template v-for="(key, index) in shortcut.keys" :key="index">
+                    <span v-if="index > 0" class="text-ink-3 text-xs">+</span>
+                    <kbd class="keyboard-key">{{ key }}</kbd>
+                  </template>
+                </div>
               </div>
             </div>
-
-            <!-- Shortcuts List -->
-            <div class="shortcuts-list flex-1 overflow-y-auto custom-scrollbar px-6 py-4">
-              <div v-for="section in filteredSections" :key="section.name" class="shortcut-section mb-6 last:mb-0">
-                <!-- Section Header -->
-                <button 
-                  @click="toggleSection(section.name)"
-                  class="w-full flex items-center justify-between py-2 group"
-                >
-                  <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wide">{{ section.name }}</h3>
-                  <span class="material-symbols-outlined text-ink-3 transition-transform" :class="{ 'rotate-180': !collapsedSections.includes(section.name) }">
-                    expand_more
-                  </span>
-                </button>
-                
-                <!-- Section Content -->
-                <Transition name="accordion">
-                  <div v-if="!collapsedSections.includes(section.name)" class="space-y-1 mt-2">
-                    <div 
-                      v-for="shortcut in section.shortcuts" 
-                      :key="shortcut.action"
-                      class="shortcut-row flex items-center justify-between py-2.5 px-3 rounded-lg hover:bg-elevated transition-colors"
-                    >
-                      <span class="text-sm text-ink-2" v-html="highlightMatch(shortcut.action)"></span>
-                      <div class="flex items-center gap-1">
-                        <template v-for="(key, index) in shortcut.keys" :key="index">
-                          <span v-if="index > 0" class="text-ink-3 text-xs">+</span>
-                          <kbd class="keyboard-key">{{ key }}</kbd>
-                        </template>
-                      </div>
-                    </div>
-                  </div>
-                </Transition>
-              </div>
-              
-              <!-- No Results -->
-              <div v-if="filteredSections.length === 0" class="text-center py-12">
-                <span class="material-symbols-outlined text-4xl text-ink-3 mb-2 block">search_off</span>
-                <p class="text-ink-2">No shortcuts found for "{{ searchQuery }}"</p>
-              </div>
-            </div>
-
-            <!-- Footer -->
-            <div class="print-hidden px-6 py-4 border-t border-line flex items-center justify-end shrink-0">
-              <!-- FE-12: real print support for the cheat sheet. The
-                   "Customize Shortcuts" button was removed: the shortcut
-                   registry has no rebinding support, so the button was dead. -->
-              <button @click="printCheatSheet" class="flex items-center gap-2 text-sm text-ink-2 hover:text-ink transition-colors">
-                <span class="material-symbols-outlined text-[18px]">print</span>
-                Print Cheat Sheet
-              </button>
-            </div>
-          </div>
+          </Transition>
         </div>
-      </Transition>
-    </Teleport>
-    
+        
+        <!-- No Results -->
+        <EmptyState
+          v-if="filteredSections.length === 0"
+          kind="filtered"
+          compact
+          :icon="ICONS.library.noResults"
+          title="No shortcuts found"
+          :hint="`Nothing matches &quot;${searchQuery}&quot;.`"
+        />
+      </div>
+
+      <template #footer>
+        <!-- FE-12: real print support for the cheat sheet. The
+             "Customize Shortcuts" button was removed: the shortcut
+             registry has no rebinding support, so the button was dead. -->
+        <button type="button" class="btn btn--ghost" @click="printCheatSheet">
+          <AppIcon :name="ICONS.action.print" size="sm" />
+          Print Cheat Sheet
+        </button>
+      </template>
+    </BaseModal>
+
     <!-- First-time hint (shows once) -->
     <Transition name="fade">
       <div 
@@ -109,6 +97,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import { ICONS } from '@/design/icons'
 import { escapeHtml, escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
 import { useKeyboardShortcuts, registerShortcut } from '@/composables/useKeyboardShortcuts'
 
@@ -318,33 +310,6 @@ defineExpose({
 </script>
 
 <style scoped>
-/* Keyboard Key Styling — theme tokens (the previous .dark variant was
-   dead: the theme lives in data-theme, not in a class). */
-.keyboard-key {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 24px;
-  padding: 0 8px;
-  background: linear-gradient(180deg, var(--surface-1) 0%, var(--surface-2) 100%);
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  box-shadow: 0 2px 0 var(--border-strong), inset 0 -1px 0 var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-2);
-  text-transform: capitalize;
-}
-
-.keyboard-key-sm {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  font-size: 10px;
-}
-
 /* Modal Transitions */
 .fade-enter-active,
 .fade-leave-active {
@@ -433,8 +398,15 @@ input:focus-visible {
     background: #fff !important;
   }
 
-  .shortcuts-modal .print-hidden {
+  .shortcuts-modal .print-hidden,
+  .shortcuts-modal .modal-close,
+  .shortcuts-modal .modal-footer {
     display: none !important;
+  }
+
+  .shortcuts-modal .modal-body {
+    overflow: visible !important;
+    max-height: none !important;
   }
 
   /* Show every section, not just what fits the on-screen scroll area. */

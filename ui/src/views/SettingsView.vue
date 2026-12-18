@@ -1,41 +1,56 @@
 <template>
-  <div class="h-full flex bg-background-light dark:bg-background-dark overflow-hidden">
-    <!-- Settings Sidebar -->
-    <aside class="w-64 flex-shrink-0 border-r border-gray-200 dark:border-border-dark flex flex-col bg-white/50 dark:bg-sidebar/50 backdrop-blur-sm">
-      <div class="p-6 pb-4">
-        <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Settings</h1>
-      </div>
-      <nav class="flex-1 overflow-y-auto px-3 pb-4 space-y-1 custom-scrollbar">
-        <button 
-          v-for="item in settingsCategories" 
-          :key="item.id"
-          @click="activeCategory = item.id"
-          :class="[
-            'w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors',
-            activeCategory === item.id 
-              ? 'bg-accent-soft text-accent' 
-              : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 hover:text-gray-900 dark:hover:text-white'
-          ]"
-        >
-          <span class="material-symbols-outlined text-[20px]">{{ item.icon }}</span>
-          {{ item.name }}
-        </button>
+  <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+    <div class="px-8 pt-6 pb-4 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.settings"
+        eyebrow="Workspace"
+        title="Settings"
+        subtitle="Preferences save automatically across all services and local storage"
+      >
+        <template #badges>
+          <AppBadge tone="accent">{{ settingsCategories.length }} Categories</AppBadge>
+        </template>
+        <template #actions>
+          <!-- #782: todo se guarda solo; este es el único indicador. -->
+          <div class="min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
+            <span v-if="saveStatus === 'saving'" class="text-xs text-ink-2">Saving…</span>
+            <span v-else-if="saveStatus === 'saved'" class="text-xs text-ink-2">Changes saved</span>
+            <span v-else-if="saveStatus === 'error'" class="select-text text-xs text-error">Could not save: {{ saveError }}</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            :disabled="isLoading"
+            @click="handleResetToDefaults"
+          >
+            <AppIcon :name="ICONS.sync.retry" size="sm" />
+            Reset to Defaults
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+
+  <div class="flex-1 min-h-0 flex">
+    <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
+    <aside class="settings-nav w-64 flex-shrink-0 border-r border-line overflow-y-auto px-3 py-2 custom-scrollbar">
+      <nav class="space-y-1" aria-label="Settings categories">
+      <button
+        v-for="item in settingsCategories"
+        :key="item.id"
+        type="button"
+        :aria-current="activeCategory === item.id ? 'page' : undefined"
+        @click="activeCategory = item.id"
+        :class="[
+          'w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer',
+          activeCategory === item.id
+            ? 'bg-accent-soft text-accent'
+            : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+        ]"
+      >
+        <AppIcon :name="item.icon" size="md" :active="activeCategory === item.id" />
+        {{ item.name }}
+      </button>
       </nav>
-      <!-- Bottom Actions -->
-      <div class="p-4 border-t border-gray-200 dark:border-border-dark bg-gray-50/50 dark:bg-shell/50 space-y-3">
-        <button 
-          @click="handleResetToDefaults"
-          :disabled="isLoading"
-          class="w-full py-2 px-4 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed">
-          Reset to Defaults
-        </button>
-        <!-- #782: todo se guarda solo; este es el único indicador. -->
-        <div class="text-center min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
-          <span v-if="saveStatus === 'saving'" class="text-xs text-text-secondary">Saving…</span>
-          <span v-else-if="saveStatus === 'saved'" class="text-xs text-text-secondary">Changes saved</span>
-          <span v-else-if="saveStatus === 'error'" class="text-xs text-red-500">Could not save: {{ saveError }}</span>
-        </div>
-      </div>
     </aside>
 
     <!-- Settings Content Panel -->
@@ -49,13 +64,7 @@
         </div>
 
         <!-- Global Loader -->
-        <div v-if="isLoading" class="flex flex-col items-center justify-center py-20 animate-in fade-in duration-500">
-          <div class="relative w-16 h-16">
-            <div class="absolute inset-0 rounded-full border-4 border-primary/20"></div>
-            <div class="absolute inset-0 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
-          </div>
-          <p class="mt-4 text-gray-600 dark:text-gray-400 font-medium">Loading settings...</p>
-        </div>
+        <SkeletonRows v-if="isLoading" :count="8" label="Loading settings…" />
 
         <!-- Settings Content (v-else) -->
         <template v-else>
@@ -77,13 +86,19 @@
         </template>
         </div>
       </main>
-    </div>
+  </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'SettingsView' })
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { settingsApi } from '@/api/settings'
@@ -157,19 +172,19 @@ async function handleResetToDefaults() {
 }
 
 const settingsCategories = [
-  { id: 'general', name: 'General', icon: 'tune', desc: 'Application behavior and storage paths' },
-  { id: 'appearance', name: 'Appearance', icon: 'palette', desc: 'Color themes, interface tint and WebKit rendering' },
-  { id: 'services', name: 'Services & Priorities', icon: 'hub', desc: 'Manage connections and download order' },
-  { id: 'quality', name: 'Audio Quality', icon: 'high_quality', desc: 'Format preferences and limits' },
-  { id: 'metadata', name: 'Metadata & Tags', icon: 'tag', desc: 'Tagging sources and rules' },
-  { id: 'lyrics', name: 'Lyrics', icon: 'lyrics', desc: 'Lyrics providers and storage' },
+  { id: 'general', name: 'General', icon: ICONS.settings.general, desc: 'Application behavior and storage paths' },
+  { id: 'appearance', name: 'Appearance', icon: ICONS.settings.appearance, desc: 'Color themes, interface tint and WebKit rendering' },
+  { id: 'services', name: 'Services & Priorities', icon: ICONS.settings.services, desc: 'Manage connections and download order' },
+  { id: 'quality', name: 'Audio Quality', icon: ICONS.settings.quality, desc: 'Format preferences and limits' },
+  { id: 'metadata', name: 'Metadata & Tags', icon: ICONS.settings.metadata, desc: 'Tagging sources and rules' },
+  { id: 'lyrics', name: 'Lyrics', icon: ICONS.settings.lyrics, desc: 'Lyrics providers and storage' },
   // #197 (SB02): la pestaña «Duplicates» se oculta — sus ajustes carecían de
   // lector; reapertura en docs/auditoria/matriz-ajustes.md.
-  { id: 'processing', name: 'Audio Processing', icon: 'graphic_eq', desc: 'Normalization and transcoding' },
-  { id: 'folders', name: 'Folder Structure', icon: 'folder_open', desc: 'Naming templates and organization' },
-  { id: 'sync', name: 'Sync & Scheduling', icon: 'sync', desc: 'Auto-sync and intervals' },
-  { id: 'backup', name: 'Backup & Restore', icon: 'backup', desc: 'Export & import full library backups' },
-  { id: 'advanced', name: 'Advanced', icon: 'terminal', desc: 'Database, networking, and debug' },
+  { id: 'processing', name: 'Audio Processing', icon: ICONS.settings.processing, desc: 'Normalization and transcoding' },
+  { id: 'folders', name: 'Folder Structure', icon: ICONS.settings.folders, desc: 'Naming templates and organization' },
+  { id: 'sync', name: 'Sync & Scheduling', icon: ICONS.settings.sync, desc: 'Auto-sync and intervals' },
+  { id: 'backup', name: 'Backup & Restore', icon: ICONS.settings.backup, desc: 'Export & import full library backups' },
+  { id: 'advanced', name: 'Advanced', icon: ICONS.settings.advanced, desc: 'Database, networking, and debug' },
 ]
 
 const initialCategory = typeof route?.query?.tab === 'string' 

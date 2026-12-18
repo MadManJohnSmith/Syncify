@@ -1,6 +1,7 @@
 <template>
   <div
     class="lyrics-pane relative flex-1 min-h-0"
+    :class="{ 'lyrics-pane--compact': compact }"
     data-testid="lyrics-pane"
     :data-reduced-motion="reducedMotion ? 'true' : 'false'"
   >
@@ -80,10 +81,12 @@
         type="button"
         class="lyrics-resume"
         data-testid="lyrics-resume-scroll"
+        :aria-label="compact ? 'Back to current line' : undefined"
+        :title="compact ? 'Back to current line' : undefined"
         @click="resume"
       >
         <span class="material-symbols-outlined text-base" aria-hidden="true">my_location</span>
-        <span>Back to current line</span>
+        <span v-if="!compact">Back to current line</span>
       </button>
     </Transition>
   </div>
@@ -117,6 +120,8 @@ const props = defineProps<{
   /** Si suena: solo entonces se interpola el relleno entre ticks (#823). */
   playing?: boolean
   playbackRate?: number
+  /** Versión reducida para la barra lateral: mismo karaoke, tipografía pequeña. */
+  compact?: boolean
 }>()
 const emit = defineEmits<{ (e: 'seek', sec: number): void }>()
 
@@ -418,6 +423,41 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
 .lyrics-resume-leave-to {
   opacity: 0;
   transform: translate(-50%, 0.5rem);
+}
+
+/* Compact: the sidebar peek. Same karaoke and states, sidebar-sized type,
+   room above/below scaled to its short height. */
+.lyrics-pane--compact .lyrics-scroll {
+  padding: 42% 0.25rem;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 78%, transparent 100%);
+}
+.lyrics-pane--compact .lyrics-scroll::-webkit-scrollbar { display: none; }
+.lyrics-pane--compact .lyrics-line {
+  margin: 0.1rem 0;
+  padding: 0.2em 0.35em;
+  border-radius: 0.5em;
+  font-size: 0.95rem;
+  line-height: 1.3;
+}
+.lyrics-pane--compact .lyrics-break {
+  height: 1.6rem;
+  gap: 0.35rem;
+  padding: 0 0.35em;
+}
+.lyrics-pane--compact .lyrics-break__dot {
+  width: 0.4rem;
+  height: 0.4rem;
+}
+.lyrics-pane--compact .lyrics-plain {
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+.lyrics-pane--compact .lyrics-plain__stanza { margin: 0 0 0.9rem; }
+.lyrics-pane--compact .lyrics-resume {
+  bottom: 0.4rem;
+  padding: 0.3rem;
 }
 
 /* prefers-reduced-motion: no transitions, no animations, no smooth scroll. */

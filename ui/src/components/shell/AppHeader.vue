@@ -24,10 +24,7 @@
       </button>
 
       <router-link to="/dashboard" class="flex items-center gap-2 shrink-0" aria-label="Syncify, go to Dashboard">
-        <span class="w-7 h-7 rounded-lg bg-accent text-on-accent flex items-center justify-center">
-          <span class="material-symbols-outlined text-[20px]">graphic_eq</span>
-        </span>
-        <span class="text-lg font-bold tracking-tight text-ink">Syncify</span>
+        <BrandMark :size="28" />
       </router-link>
 
       <span class="h-5 w-px bg-line hidden md:block shrink-0"></span>
@@ -206,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import BrandMark from '@/components/ui/BrandMark.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '../../composables/useToast'

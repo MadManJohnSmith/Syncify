@@ -16,14 +16,15 @@
         size-class="w-9 h-9 text-sm"
         rounded="rounded-lg"
         data-testid="nav-now-playing-cover"
+        data-shared-element="now-playing-cover"
       />
       <span
         v-if="!collapsed"
         class="min-w-0 flex-1 flex flex-col leading-tight"
         data-testid="nav-now-playing-info"
       >
-        <span class="text-[12px] font-semibold truncate text-ink" data-testid="nav-now-playing-title">{{ track.title }}</span>
-        <span class="text-[11px] truncate text-ink-2" data-testid="nav-now-playing-artist">{{ track.artist }}</span>
+        <span class="text-[12px] font-semibold truncate text-ink" data-testid="nav-now-playing-title" data-shared-element="now-playing-title">{{ track.title }}</span>
+        <span class="text-[11px] truncate text-ink-2" data-testid="nav-now-playing-artist" data-shared-element="now-playing-artist">{{ track.artist }}</span>
       </span>
     </template>
     <template v-else>

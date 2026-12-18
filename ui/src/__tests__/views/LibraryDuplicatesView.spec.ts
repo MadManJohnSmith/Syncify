@@ -156,7 +156,7 @@ async function mountView() {
     })
     await router.push('/library/duplicates')
     await router.isReady()
-    const wrapper = mount(LibraryDuplicatesView, { global: { plugins: [router] } })
+    const wrapper = mount(LibraryDuplicatesView, { global: { plugins: [router], stubs: { teleport: true } } })
     await flushPromises()
     await flushPromises()
     return { wrapper, router }

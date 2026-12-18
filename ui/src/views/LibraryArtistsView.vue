@@ -8,6 +8,14 @@
  * compartido y solo pide la página siguiente al acercarse al final. No se
  * cargan todos los artistas ni se filtra en el cliente.
  */
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryLibraryArtists } from '@/api/library'
@@ -217,7 +225,8 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && artists.value.length === 0)
 
-function openArtist(artistId: number): void {
+function openArtist(artistId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.artist(artistId), event)
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
 }
 
@@ -253,33 +262,33 @@ onMounted(async () => {
 
 <template>
   <div class="library-artists-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Artists</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="library-artists-total">
-            {{ total.toLocaleString() }} Artists
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">One row per artist with at least one live track in the library</p>
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Artists" subtitle="One row per artist with at least one live track in the library">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="library-artists-total">{{ total.toLocaleString() }} Artists</AppBadge>
+        </template>
+        <template #actions>
+          <LibraryTabs current="artists" variant="band" />
+        </template>
+      </PageHeader>
+    </div>
+
+    <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="artists-filters">
+      <div class="filter-search" style="width: 16rem">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+        <input
+          v-model="text"
+          type="search"
+          data-testid="artists-filter-text"
+          placeholder="Filter by name, track, album..."
+          class="filter-field"
+        />
       </div>
-    </header>
-
-    <LibraryTabs current="artists" />
-
-    <div class="library-artist-filters px-8 py-3 flex items-center gap-2 flex-wrap shrink-0" data-testid="artists-filters">
-      <input
-        v-model="text"
-        type="search"
-        data-testid="artists-filter-text"
-        placeholder="Filter by name, track, album..."
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink w-64"
-      />
       <select
         v-model="accountId"
         data-testid="artists-filter-account"
         aria-label="Filter by account"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All accounts</option>
         <option v-for="account in accounts" :key="account.id" :value="account.id">
@@ -290,7 +299,7 @@ onMounted(async () => {
         v-model="serviceId"
         data-testid="artists-filter-service"
         aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All services</option>
         <option v-for="service in services" :key="service.id" :value="service.id">
@@ -301,7 +310,7 @@ onMounted(async () => {
         v-model="sort"
         data-testid="artists-sort"
         aria-label="Sort artists"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option v-for="option in sortOptions" :key="option.value" :value="option.value">
           {{ option.label }}
@@ -310,7 +319,7 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="artists-direction"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-chip"
         :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
         @click="direction = direction === 'asc' ? 'desc' : 'asc'"
       >
@@ -319,23 +328,20 @@ onMounted(async () => {
     </div>
 
     <div v-if="error" class="px-8 py-6" data-testid="artists-error">
-      <p class="text-sm font-medium text-error">Could not load artists</p>
-      <p class="select-text text-xs text-text-secondary mt-1">{{ error }}</p>
-      <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-        Try again
-      </button>
+      <ErrorMessage title="Could not load artists" :message="error" retry-label="Try again" @retry="reload" />
     </div>
 
-    <div v-else-if="loading" class="flex-1 flex items-center justify-center text-text-secondary" data-testid="artists-loading">
-      <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-      Loading artists…
+    <div v-else-if="loading" class="flex-1 min-h-0 border-t border-line" data-testid="artists-loading">
+      <SkeletonRows variant="avatars" :count="8" label="Loading artists…" />
     </div>
 
-    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8 text-center" data-testid="artists-empty">
-      <div>
-        <span class="material-symbols-outlined text-4xl text-gray-300">person</span>
-        <p class="text-sm text-text-secondary mt-2">No artists with live tracks match this filter.</p>
-      </div>
+    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8" data-testid="artists-empty">
+      <EmptyState
+        :kind="text ? 'filtered' : 'empty'"
+        :icon="text ? undefined : ICONS.media.artist"
+        title="No artists to show"
+        hint="No artists with live tracks match this filter."
+      />
     </div>
 
     <div
@@ -355,7 +361,7 @@ onMounted(async () => {
             :data-artist-id="artist.artistId"
             :style="{ height: ROW_HEIGHT + 'px' }"
             class="artist-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
-            @click="openArtist(artist.artistId)"
+            @click="openArtist(artist.artistId, $event)"
           >
             <TrackCover
               :src="artist.imageUrl"

@@ -14,6 +14,14 @@
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
 import AccountsSummary from '@/components/AccountsSummary.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryLibraryAlbums } from '@/api/library'
@@ -233,7 +241,8 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
-function openAlbum(albumId: number): void {
+function openAlbum(albumId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
 }
 
@@ -279,33 +288,33 @@ onMounted(async () => {
 
 <template>
   <div class="library-albums-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-6 pb-2 shrink-0 flex items-end justify-between flex-wrap gap-4">
-      <div>
-        <div class="flex items-baseline gap-4">
-          <h1 class="text-3xl font-bold tracking-tight text-ink">Albums</h1>
-          <span class="text-lg text-text-secondary font-medium" data-testid="library-albums-total">
-            {{ total.toLocaleString() }} Albums
-          </span>
-        </div>
-        <p class="text-text-secondary mt-1">One row per album with at least one live track in the library</p>
+    <div class="px-8 pt-6 shrink-0">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
+        <template #badges>
+          <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
+        </template>
+        <template #actions>
+          <LibraryTabs current="albums" variant="band" />
+        </template>
+      </PageHeader>
+    </div>
+
+    <div class="library-album-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="albums-filters">
+      <div class="filter-search" style="width: 16rem">
+        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+        <input
+          v-model="text"
+          type="search"
+          data-testid="albums-filter-text"
+          placeholder="Filter by title, artist, album..."
+          class="filter-field"
+        />
       </div>
-    </header>
-
-    <LibraryTabs current="albums" />
-
-    <div class="library-album-filters px-8 py-3 flex items-center gap-2 flex-wrap shrink-0" data-testid="albums-filters">
-      <input
-        v-model="text"
-        type="search"
-        data-testid="albums-filter-text"
-        placeholder="Filter by title, artist, album..."
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink w-64"
-      />
       <select
         v-model="accountId"
         data-testid="albums-filter-account"
         aria-label="Filter by account"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All accounts</option>
         <option v-for="account in accounts" :key="account.id" :value="account.id">
@@ -316,7 +325,7 @@ onMounted(async () => {
         v-model="serviceId"
         data-testid="albums-filter-service"
         aria-label="Filter by service"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option :value="null">All services</option>
         <option v-for="service in services" :key="service.id" :value="service.id">
@@ -327,7 +336,7 @@ onMounted(async () => {
         v-model="coverage"
         data-testid="albums-filter-coverage"
         aria-label="Filter by download coverage"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option value="">Any coverage</option>
         <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
@@ -338,7 +347,7 @@ onMounted(async () => {
         v-model="sort"
         data-testid="albums-sort"
         aria-label="Sort albums"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-field"
       >
         <option v-for="option in sortOptions" :key="option.value" :value="option.value">
           {{ option.label }}
@@ -347,7 +356,7 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="albums-direction"
-        class="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-sm text-ink"
+        class="filter-chip"
         :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
         @click="direction = direction === 'desc' ? 'asc' : 'desc'"
       >
@@ -356,23 +365,20 @@ onMounted(async () => {
     </div>
 
     <div v-if="error" class="px-8 py-6" data-testid="albums-error">
-      <p class="text-sm font-medium text-error">Could not load albums</p>
-      <p class="select-text text-xs text-text-secondary mt-1">{{ error }}</p>
-      <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-        Try again
-      </button>
+      <ErrorMessage title="Could not load albums" :message="error" retry-label="Try again" @retry="reload" />
     </div>
 
-    <div v-else-if="loading" class="flex-1 flex items-center justify-center text-text-secondary" data-testid="albums-loading">
-      <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-      Loading albums…
+    <div v-else-if="loading" class="flex-1 min-h-0 border-t border-line" data-testid="albums-loading">
+      <SkeletonRows variant="avatars" :count="8" label="Loading albums…" />
     </div>
 
-    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8 text-center" data-testid="albums-empty">
-      <div>
-        <span class="material-symbols-outlined text-4xl text-gray-300">album</span>
-        <p class="text-sm text-text-secondary mt-2">No albums with live tracks match this filter.</p>
-      </div>
+    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8" data-testid="albums-empty">
+      <EmptyState
+        :kind="text ? 'filtered' : 'empty'"
+        :icon="text ? undefined : ICONS.media.album"
+        title="No albums to show"
+        hint="No albums with live tracks match this filter."
+      />
     </div>
 
     <div
@@ -392,7 +398,7 @@ onMounted(async () => {
             :data-album-id="album.albumId"
             :style="{ height: ROW_HEIGHT + 'px' }"
             class="album-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
-            @click="openAlbum(album.albumId)"
+            @click="openAlbum(album.albumId, $event)"
           >
             <TrackCover
               :src="album.coverArtUrl"

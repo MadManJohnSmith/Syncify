@@ -60,6 +60,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         const wrapper = mount(DownloadFavoritesModal, {
             props: { modelValue: true },
+            global: { stubs: { teleport: true } },
         });
         await flushPromises();
 
@@ -99,6 +100,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         const wrapper = mount(DownloadFavoritesModal, {
             props: { modelValue: true },
+            global: { stubs: { teleport: true } },
         });
         await flushPromises();
 
@@ -120,6 +122,7 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         const wrapper = mount(DownloadFavoritesModal, {
             props: { modelValue: true },
+            global: { stubs: { teleport: true } },
         });
         await flushPromises();
 
@@ -151,6 +154,7 @@ describe('DownloadFavoritesModal — calidad y doble envío (#766, #767)', () =>
         });
         const wrapper = mount(DownloadFavoritesModal, {
             props: { modelValue: true, initialQuality: options.initialQuality },
+            global: { stubs: { teleport: true } },
         });
         await flushPromises();
         await wrapper.find('[data-testid="job-submit"]').trigger('click');

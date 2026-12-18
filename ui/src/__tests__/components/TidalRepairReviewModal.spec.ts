@@ -74,7 +74,7 @@ describe('TidalRepairReviewModal', () => {
       return null;
     });
 
-    const wrapper = mount(TidalRepairReviewModal, {
+    const wrapper = mount(TidalRepairReviewModal, { global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },
@@ -107,7 +107,7 @@ describe('TidalRepairReviewModal', () => {
       },
     });
 
-    const wrapper = mount(TidalRepairReviewModal, {
+    const wrapper = mount(TidalRepairReviewModal, { global: { stubs: { teleport: true } },
       props: {
         modelValue: true,
       },

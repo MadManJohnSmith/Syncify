@@ -2,7 +2,7 @@
 // clases de Tailwind de una plantilla Vue solo pueden usar valores de la
 // escala (ui/src/styles/tokens.css). Detecta lo que el diseno prohibe:
 //   - colores sueltos (`bg-[#123456]`, `text-[rgb(...)]`): van por token;
-//   - pasos de espaciado fuera de 4/8/12/16/20/24/32 (`p-2.5`, `gap-[14px]`);
+//   - pasos de espaciado fuera de 4/8/10/12/14/16/20/24/32 (`p-1.5`, `gap-[6px]`);
 //   - radios fuera de 4/8/12 (`rounded-[6px]`);
 //   - texto clicable de menos de 12px (`text-[11px]` en un boton o enlace);
 //   - objetivos de clic de menos de 32px (`h-7` en un boton);
@@ -11,7 +11,9 @@
 
 const SPACING_PREFIX =
   /^-?(p|px|py|pt|pb|pl|pr|ps|pe|m|mx|my|mt|mb|ml|mr|ms|me|gap|gap-x|gap-y|space-x|space-y)-/
-const OFF_STEP = new Set(['1.5', '2.5', '3.5'])
+const OFF_STEP = new Set(['1.5'])
+/** 10 y 14px: pasos del Master Skeleton (conflicto #2), sueltos o como 2.5/3.5. */
+const EXTRA_PX = new Set([10, 14])
 const RADIUS_OK = new Set([0, 4, 8, 12])
 const COLOR_ARBITRARY = /^-?[a-z][a-z-]*-\[(#|rgba?\(|hsla?\(|oklch\(|color-mix\()/i
 const TEXT_ALPHA = /^text-(?!\[)[a-z][a-z0-9-]*\/(\d+|\[[^\]]+\])$/
@@ -110,7 +112,7 @@ const designScale = {
     schema: [],
     messages: {
       color: '`{{ token }}`: color suelto. Usa un token de color (bg-surface, text-ink-2, border-line...) de main.css / tokens.css.',
-      spacing: '`{{ token }}`: paso de espaciado fuera de la escala (4, 8, 12, 16, 20, 24, 32px). Sin 2.5 ni 3.5.',
+      spacing: '`{{ token }}`: paso de espaciado fuera de la escala (4, 8, 10, 12, 14, 16, 20, 24, 32px). Sin 1.5 (6px).',
       radius: '`{{ token }}`: radio fuera de la escala (4, 8, 12px o full). Usa rounded-sm, rounded-md, rounded-lg o rounded-full.',
       smallText: '`{{ token }}`: texto clicable de menos de 12px. Lo clicable usa text-xs (12px) o mas; text-label-* es solo para metadatos.',
       smallTarget: '`{{ token }}`: objetivo de clic de menos de 32px. Usa h-8 / size-8 o mas, o agrega la clase target-min.',
@@ -144,7 +146,7 @@ const designScale = {
           if (sp) {
             const value = base.slice(sp[0].length)
             const px = arbitraryPx(value)
-            if (OFF_STEP.has(value) || (px !== null && px !== 2 && Math.abs(px) % 4 !== 0)) report('spacing')
+            if (OFF_STEP.has(value) || (px !== null && px !== 2 && !EXTRA_PX.has(Math.abs(px)) && Math.abs(px) % 4 !== 0)) report('spacing')
           }
           const rd = /^rounded(?:-(?:t|r|b|l|s|e|tl|tr|br|bl|ss|se|es|ee))?-(\[[^\]]+\])$/.exec(base)
           if (rd) {

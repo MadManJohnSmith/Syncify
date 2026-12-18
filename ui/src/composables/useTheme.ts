@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import { invokeCommand } from "@/api/tauri";
 
-export type StandardThemeId = "tinta" | "camaleon" | "consola" | "riso";
+export type StandardThemeId = "syncify" | "tinta" | "camaleon" | "consola" | "riso";
 export type ServiceThemeId = "spotify" | "apple_music" | "tidal" | "qobuz" | "deezer" | "soundcloud";
 export type ThemeId = StandardThemeId | ServiceThemeId;
 
@@ -13,6 +13,7 @@ export interface ThemeMeta {
 }
 
 export const STANDARD_THEMES: ThemeMeta[] = [
+  { id: "syncify", name: "Syncify", description: "Violet accent on slate: the default palette." },
   { id: "tinta", name: "Ink", description: "Monochrome: the only color comes from the cover art." },
   { id: "camaleon", name: "Chameleon", description: "The interface takes on the color of the playing album." },
   { id: "consola", name: "Console", description: "Amber on neutral charcoal." },
@@ -33,7 +34,7 @@ export const THEMES: ThemeMeta[] = [...STANDARD_THEMES, ...SERVICE_THEMES];
 export const STORAGE_KEY = "syncify.theme";
 export const DYNAMIC_COVER_KEY = "syncify.dynamic_cover";
 
-export const VALID_STANDARD: StandardThemeId[] = ["tinta", "camaleon", "consola", "riso"];
+export const VALID_STANDARD: StandardThemeId[] = ["syncify", "tinta", "camaleon", "consola", "riso"];
 export const VALID_SERVICE: ServiceThemeId[] = ["spotify", "apple_music", "tidal", "qobuz", "deezer", "soundcloud"];
 export const VALID: ThemeId[] = [...VALID_STANDARD, ...VALID_SERVICE];
 
@@ -54,7 +55,7 @@ function readInitial(): ThemeId {
   } catch {
     /* localStorage unavailable */
   }
-  return "tinta";
+  return "syncify";
 }
 
 function readInitialDynamicCover(): boolean {

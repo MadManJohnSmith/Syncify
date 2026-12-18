@@ -39,7 +39,7 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
 <template>
   <nav
     v-if="props.variant === 'band'"
-    class="library-tabs inline-flex items-center gap-1 p-1 rounded-[12px] bg-surface-2 border border-line shrink-0 max-w-full overflow-x-auto"
+    class="library-tabs view-tabs"
     data-testid="library-tabs"
     aria-label="Library sections"
   >
@@ -49,16 +49,8 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       :to="targetFor(tab)"
       :data-testid="`library-tab-${tab.id}`"
       :aria-current="isCurrent(tab) ? 'page' : undefined"
-      :class="[
-        'h-8 px-3 rounded-[8px] text-sm flex items-center gap-2 whitespace-nowrap transition-colors border',
-        isCurrent(tab)
-          ? 'bg-surface border-accent/40 text-ink font-semibold'
-          : 'border-transparent text-ink-2 hover:text-ink font-medium'
-      ]"
-    >
-      <span v-if="isCurrent(tab)" class="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true"></span>
-      <span>{{ tab.label }}</span>
-    </RouterLink>
+      class="view-tab"
+    >{{ tab.label }}</RouterLink>
   </nav>
   <nav v-else class="library-tabs px-8 flex items-center gap-1 border-b border-gray-200 dark:border-border-dark shrink-0" data-testid="library-tabs" aria-label="Library sections">
     <RouterLink

@@ -1,0 +1,142 @@
+/**
+ * Reproductor de la barra lateral: barra de avance real de la pista (no el
+ * borde de la tarjeta) y letras que emergen encima al pasar el cursor.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { ref } from 'vue'
+
+const positionSec = ref(30)
+const durationSec = ref(120)
+const isPlaying = ref(true)
+const seek = vi.fn()
+
+vi.mock('@/composables/usePlayer', () => ({
+  usePlayer: () => ({
+    positionSec,
+    durationSec,
+    isPlaying,
+    playbackRate: ref(1),
+    playbackStatus: ref('playing'),
+    playbackStatusDetail: ref(null),
+    toggle: vi.fn(),
+    next: vi.fn(),
+    previous: vi.fn(),
+    seek,
+  }),
+}))
+
+const getLyrics = vi.fn()
+vi.mock('@/api/lyrics', () => ({ getLyrics: (id: number) => getLyrics(id) }))
+
+import SidebarPlayerDock from '@/components/shell/SidebarPlayerDock.vue'
+
+const track = { id: 7, title: 'Starboy', artist: 'The Weeknd', album: 'Starboy', coverUrl: null }
+const SYNCED = { content: '[00:10.00]First line\n[00:30.00]Second line\n[00:50.00]Third line', format: 'lrc' }
+
+function mountDock(props: Partial<{ track: typeof track | null; collapsed: boolean }> = {}) {
+  return mount(SidebarPlayerDock, {
+    props: { track, collapsed: false, ...props },
+    attachTo: document.body,
+  })
+}
+
+describe('SidebarPlayerDock', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    positionSec.value = 30
+    durationSec.value = 120
+    seek.mockClear()
+    getLyrics.mockReset()
+    getLyrics.mockResolvedValue(SYNCED)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    document.body.innerHTML = ''
+  })
+
+  it('shows a real progress bar for the song, not a filled card border', () => {
+    const wrapper = mountDock()
+    const bar = wrapper.find('[data-testid="sidebar-player-seek"]')
+    expect(bar.exists()).toBe(true)
+    expect(bar.attributes('max')).toBe('120')
+    expect((bar.element as HTMLInputElement).value).toBe('30')
+    expect(bar.attributes('aria-valuetext')).toBe('0:30 of 2:00')
+    expect(wrapper.find('[data-testid="sidebar-player-dock"]').attributes('style') ?? '').not.toContain('conic-gradient')
+  })
+
+  it('seeks when the bar is moved', async () => {
+    const wrapper = mountDock()
+    const bar = wrapper.find('[data-testid="sidebar-player-seek"]')
+    ;(bar.element as HTMLInputElement).value = '75'
+    await bar.trigger('input')
+    expect(seek).toHaveBeenCalledWith(75)
+  })
+
+  it('has no progress bar when nothing is playing', () => {
+    const wrapper = mountDock({ track: null })
+    expect(wrapper.find('[data-testid="sidebar-player-seek"]').exists()).toBe(false)
+  })
+
+  it('raises the synced lyrics above the player on hover and folds them on leave', async () => {
+    const wrapper = mountDock()
+    const dock = wrapper.find('[data-testid="sidebar-player-dock"]')
+    await dock.trigger('pointerenter', { pointerType: 'mouse' })
+    expect(getLyrics).toHaveBeenCalledWith(7)
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    const peek = wrapper.find('[data-testid="sidebar-lyrics-peek"]')
+    expect(peek.exists()).toBe(true)
+    expect(peek.find('[data-testid="lyrics-pane"]').classes()).toContain('lyrics-pane--compact')
+    expect(peek.find('[data-testid="lyric-line-1"]').attributes('data-state')).toBe('active')
+
+    await dock.trigger('pointerleave')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
+  })
+
+  it('a quick pass of the pointer does not open the lyrics', async () => {
+    const wrapper = mountDock()
+    const dock = wrapper.find('[data-testid="sidebar-player-dock"]')
+    await dock.trigger('pointerenter', { pointerType: 'mouse' })
+    await vi.advanceTimersByTimeAsync(50)
+    await dock.trigger('pointerleave')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
+  })
+
+  it('opens the lyrics for keyboard users when focus enters the player', async () => {
+    const wrapper = mountDock()
+    await wrapper.find('[data-testid="sidebar-player-toggle"]').trigger('focusin')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(true)
+  })
+
+  it('stays closed when the track has no lyrics', async () => {
+    getLyrics.mockResolvedValue(null)
+    const wrapper = mountDock()
+    await wrapper.find('[data-testid="sidebar-player-dock"]').trigger('pointerenter', { pointerType: 'mouse' })
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
+  })
+
+  it('keeps the lyrics out of the collapsed sidebar', async () => {
+    const wrapper = mountDock({ collapsed: true })
+    await wrapper.find('[data-testid="sidebar-player-dock"]').trigger('pointerenter', { pointerType: 'mouse' })
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-player-seek"]').exists()).toBe(true)
+  })
+
+  it('pressing a lyric line seeks the song', async () => {
+    const wrapper = mountDock()
+    await wrapper.find('[data-testid="sidebar-player-toggle"]').trigger('focusin')
+    await flushPromises()
+    await wrapper.find('[data-testid="lyric-line-2"]').trigger('click')
+    expect(seek).toHaveBeenCalledWith(50)
+  })
+})

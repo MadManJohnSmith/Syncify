@@ -107,7 +107,7 @@
                la sonda de navegación mide ambos regímenes.
                El detalle de param por vista (AlbumDetail/ArtistDetail) queda
                excluido del include en keepAliveViews.ts. -->
-          <transition name="fade" mode="out-in">
+          <transition name="view" mode="out-in">
             <KeepAlive :include="KEEP_ALIVE_INCLUDE" :max="KEEP_ALIVE_MAX">
               <component :is="Component" />
             </KeepAlive>
@@ -540,12 +540,28 @@ defineExpose({
 <style>
 .fade-enter-active,
 .fade-leave-active {
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-fast) var(--motion-ease);
 }
 
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* Cambio de vista: fundido, y la que entra sube unos píxeles (con movimiento
+   reducido el token deja solo el fundido). */
+.view-enter-active,
+.view-leave-active {
+  transition: opacity var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
+}
+
+.view-enter-from,
+.view-leave-to {
+  opacity: 0;
+}
+
+.view-enter-from {
+  transform: translateY(var(--view-rise, 6px));
 }
 
 @keyframes loading-bar {

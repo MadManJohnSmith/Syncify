@@ -2,9 +2,7 @@
   <div class="splash-screen fixed inset-0 z-[500] bg-gradient-to-br from-shell via-base to-shell flex flex-col items-center justify-center select-none">
     <!-- Logo -->
     <div class="logo-container mb-8">
-      <div class="w-28 h-28 rounded-3xl bg-gradient-to-br from-primary to-purple-600 flex items-center justify-center shadow-2xl shadow-primary/30">
-        <span class="material-symbols-outlined text-on-accent text-6xl">music_note</span>
-      </div>
+      <BrandMark variant="isotype" :size="112" />
     </div>
 
     <!-- App Name -->
@@ -50,6 +48,7 @@
 </template>
 
 <script setup lang="ts">
+import BrandMark from '@/components/ui/BrandMark.vue'
 import { computed } from 'vue'
 
 const props = withDefaults(defineProps<{

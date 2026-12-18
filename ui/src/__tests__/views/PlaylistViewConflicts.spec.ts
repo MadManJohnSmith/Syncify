@@ -110,7 +110,7 @@ describe('PlaylistView conflict mode (#410)', () => {
         const wrapper = mount(PlaylistView);
         await selectImportedPlaylist(wrapper);
 
-        const nameHeading = wrapper.find('h1');
+        const nameHeading = wrapper.find('[data-testid="playlist-name-heading"]');
         expect(nameHeading.text()).toBe('Imported Mix');
         await nameHeading.trigger('click');
         await flushPromises();
@@ -132,7 +132,7 @@ describe('PlaylistView conflict mode (#410)', () => {
             expect(bodyElement('playlist-conflict-mode-dialog')).toBeNull();
             expect(calls.find(call => call.cmd === 'update_playlist')).toBeUndefined();
             expect(calls.find(call => call.cmd === 'set_playlist_conflict_mode')).toBeUndefined();
-            expect(wrapper.find('h1').text()).toBe('Imported Mix');
+            expect(wrapper.find('[data-testid="playlist-name-heading"]').text()).toBe('Imported Mix');
             return;
         }
 
@@ -143,7 +143,7 @@ describe('PlaylistView conflict mode (#410)', () => {
         expect(bodyElement('playlist-conflict-mode-dialog')).toBeNull();
 
         // The persisted mode stops the warning on the next edit, even in a new mount.
-        await wrapper.find('h1').trigger('click');
+        await wrapper.find('[data-testid="playlist-name-heading"]').trigger('click');
         await flushPromises();
         const secondInput = wrapper.find('input.text-2xl');
         await secondInput.setValue('Otro nombre');

@@ -1,50 +1,54 @@
 <template>
-  <div class="playlist-view flex h-full">
+  <div class="playlist-page h-full flex flex-col overflow-hidden">
+    <div class="px-6 pt-4 pb-3 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.playlists"
+        eyebrow="Collection"
+        title="Playlists"
+        subtitle="Local, smart, and synced service playlists"
+      >
+        <template #badges>
+          <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlists</AppBadge>
+        </template>
+        <template #actions>
+          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.sync.sync" size="sm" :class="{ 'animate-spin': isSyncing }" />
+            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
+          </button>
+          <button @click="showImportModal = true" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.sync.linked" size="sm" />
+            Import URL
+          </button>
+          <button @click="openSmartBuilder()" class="btn btn--compact btn--secondary">
+            <AppIcon :name="ICONS.library.smart" size="sm" />
+            Smart Playlist
+          </button>
+          <button @click="showCreateModal = true" class="btn btn--compact btn--primary">
+            <AppIcon :name="ICONS.action.add" size="sm" />
+            New Playlist
+          </button>
+        </template>
+      </PageHeader>
+    </div>
+    <div class="playlist-view flex flex-1 min-h-0">
     <!-- Playlist Sidebar (30%) -->
     <div class="playlist-sidebar w-80 border-r border-gray-200 dark:border-border-dark flex flex-col bg-gray-50 dark:bg-surface-dark">
       <!-- Sidebar Header -->
       <div class="p-4 border-b border-gray-200 dark:border-border-dark">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Playlists</h2>
-            <p class="text-xs text-gray-500">{{ totalPlaylists }} playlists</p>
-          </div>
-          <button 
-            @click="showCreateModal = true"
-            class="px-3 py-1.5 bg-primary hover:bg-primary-hover text-on-accent text-sm font-medium rounded-lg flex items-center gap-1"
-          >
-            <span class="material-symbols-outlined text-sm">add</span>
-            New
-          </button>
-        </div>
+        <!-- Título, conteo y acciones viven en la cabecera de página. -->
+        <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+        <FilterBar
+          v-model="playlistKind"
+          v-model:query="searchQuery"
+          :options="playlistKindTabs"
+          label="Playlist type"
+          searchable
+          search-placeholder="Search playlists..."
+          search-label="Search playlists by name"
+          search-width="100%"
+          class="w-full"
+        />
         
-        <!-- Search -->
-        <div class="relative">
-          <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-lg">search</span>
-          <input 
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search playlists..."
-            class="w-full pl-10 pr-4 py-2 bg-white dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-          >
-        </div>
-        
-        <!-- Quick Actions -->
-        <div class="flex gap-2 mt-3">
-          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="flex-1 py-1.5 text-xs text-accent bg-primary/10 hover:bg-primary/20 rounded-lg flex items-center justify-center gap-1 disabled:opacity-50 font-medium">
-            <span class="material-symbols-outlined text-sm" :class="{ 'animate-spin': isSyncing }">sync</span>
-            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
-          </button>
-          <button @click="showImportModal = true" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
-            <span class="material-symbols-outlined text-sm">link</span>
-            Import URL
-          </button>
-          <button @click="openSmartBuilder()" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
-            <span class="material-symbols-outlined text-sm">auto_awesome</span>
-            Smart
-          </button>
-        </div>
-
         <!-- #410: conflictos de playlist pendientes de revisión -->
         <button
           v-if="pendingConflictReviews.length"
@@ -61,6 +65,7 @@
       <div class="flex-1 overflow-y-auto custom-scrollbar">
 <!-- Favorites (System) -->
         <div
+          v-if="playlistKind === 'all' || playlistKind === 'local'"
           class="playlist-item p-3 mx-2 mt-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3"
           :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
           @click="selectPlaylist(favoritesPlaylist)"
@@ -75,7 +80,7 @@
         </div>
         
         <!-- My Playlists -->
-        <div class="mt-4">
+        <div v-if="playlistKind === 'all' || playlistKind === 'local'" class="mt-4">
           <button 
             @click="expandedCategories.myPlaylists = !expandedCategories.myPlaylists"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -123,7 +128,7 @@
         </div>
         
         <!-- Imported Playlists (per service) -->
-        <div v-for="service in filteredImportedServices" :key="service.id" class="mt-2">
+        <div v-for="service in (playlistKind === 'all' || playlistKind === 'imported' ? filteredImportedServices : [])" :key="service.id" class="mt-2">
           <button
             @click="expandedCategories[service.id] = !expandedCategories[service.id]"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -178,7 +183,7 @@
         </div>
 
         <!-- Smart Playlists -->
-        <div class="mt-2">
+        <div v-if="playlistKind === 'all' || playlistKind === 'smart'" class="mt-2">
           <button
             @click="expandedCategories.smart = !expandedCategories.smart"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
@@ -267,13 +272,14 @@
                 <p class="text-xs text-gray-500 uppercase tracking-wide mb-1">
                   {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
                 </p>
-                <h1 
+                <h2 
                   v-if="!isEditingName"
+                  data-testid="playlist-name-heading"
                   @click="startEditName"
                   class="text-2xl font-bold text-gray-900 dark:text-white mb-1 cursor-pointer hover:text-primary"
                 >
                   {{ selectedPlaylist.name }}
-                </h1>
+                </h2>
                 <input 
                   v-else
                   ref="nameInput"
@@ -613,39 +619,24 @@
           @scroll="handlePlaylistTracksScroll"
         >
           <!-- Loading: until tracks arrive we cannot claim the list is empty -->
-          <div v-if="isLoading" class="min-h-full flex items-center justify-center py-16" data-testid="playlist-tracks-loading">
-            <div class="text-center">
-              <span class="material-symbols-outlined text-3xl text-gray-400 animate-spin block mb-4">progress_activity</span>
-              <p class="text-gray-500 text-sm">Loading tracks…</p>
-            </div>
+          <div v-if="isLoading" class="py-2" data-testid="playlist-tracks-loading">
+            <SkeletonRows :count="10" label="Loading tracks…" />
           </div>
 
           <!-- Error: a load failure is not an empty playlist -->
           <div v-else-if="tracksError" class="min-h-full flex items-center justify-center py-16 px-6" data-testid="playlist-tracks-error">
-            <div class="text-center">
-              <div class="w-16 h-16 mx-auto rounded-full bg-red-50 dark:bg-surface-highlight flex items-center justify-center mb-4">
-                <span class="material-symbols-outlined text-3xl text-error">error</span>
-              </div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">Could not load tracks</h3>
-              <p class="select-text text-gray-500 text-sm mb-4">{{ tracksError }}</p>
-              <button @click="loadPlaylistTracks" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
-                Try Again
-              </button>
-            </div>
+            <ErrorMessage title="Could not load tracks" :message="tracksError" retry-label="Try Again" @retry="loadPlaylistTracks" />
           </div>
 
           <!-- Empty Playlist -->
           <div v-else-if="!playlistTracks.length" class="min-h-full flex items-center justify-center py-16" data-testid="playlist-tracks-empty">
-            <div class="text-center">
-              <div class="w-16 h-16 mx-auto rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-                <span class="material-symbols-outlined text-3xl text-gray-400">music_note</span>
-              </div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">This playlist is empty</h3>
-              <p class="text-gray-500 text-sm mb-4">Drag tracks here or click Add Tracks</p>
-              <button v-if="canMutateSelectedPlaylist" @click="addTracksById" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
-                Add Tracks
-              </button>
-            </div>
+            <EmptyState
+              :icon="ICONS.media.track"
+              title="This playlist is empty"
+              hint="Drag tracks here or click Add Tracks"
+              :action-label="canMutateSelectedPlaylist ? 'Add Tracks' : undefined"
+              @action="addTracksById"
+            />
           </div>
 
           <template v-else>
@@ -731,181 +722,146 @@
     </div>
     
     <!-- Create Playlist Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showCreateModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-8" @click.self="showCreateModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Create Playlist</h3>
-            </div>
-            <div class="p-6 space-y-4">
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Name</label>
-                <input 
-                  v-model="newPlaylist.name"
-                  type="text"
-                  placeholder="My Playlist"
-                  class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
-                >
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Description (optional)</label>
-                <textarea 
-                  v-model="newPlaylist.description"
-                  rows="3"
-                  placeholder="Add a description..."
-                  class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
-                ></textarea>
-              </div>
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="newPlaylist.public" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                <span class="text-sm text-gray-600 dark:text-gray-400">Make playlist public</span>
-              </label>
-            </div>
-            <div class="px-6 pb-6 flex gap-3">
-              <button @click="showCreateModal = false" class="flex-1 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg">
-                Cancel
-              </button>
-              <button @click="createPlaylist" class="flex-1 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium">
-                Create
-              </button>
-            </div>
-          </div>
+    <BaseModal v-model:open="showCreateModal" title="Create Playlist" size="sm">
+      <div class="space-y-4">
+        <div>
+          <label class="form-label" for="new-playlist-name">Name</label>
+          <input
+            id="new-playlist-name"
+            v-model="newPlaylist.name"
+            type="text"
+            placeholder="My Playlist"
+            class="form-field"
+            data-autofocus
+          >
         </div>
-      </Transition>
-    </Teleport>
-    
-    <!-- Smart Playlist Modal (builder v2, #430) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showSmartModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-4 sm:p-8" @click.self="closeSmartBuilder">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-start justify-between gap-4">
-              <div>
-                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-                  {{ smartEditingPlaylist ? 'Edit Smart Playlist' : 'Create Smart Playlist' }}
-                </h3>
-                <p class="text-xs text-gray-500 mt-1">
-                  Groups combine with AND/OR. The preview evaluates exactly the rules that get saved.
-                </p>
-              </div>
-              <button type="button" class="p-1 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded" aria-label="Close" @click="closeSmartBuilder">
-                <span class="material-symbols-outlined text-gray-500">close</span>
-              </button>
-            </div>
-            <div class="p-6 space-y-4 overflow-y-auto custom-scrollbar">
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Name</label>
-                <input
-                  v-model="smartPlaylistName"
-                  type="text"
-                  placeholder="Smart Playlist"
-                  class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
-                  data-testid="smart-playlist-name"
-                >
-              </div>
+        <div>
+          <label class="form-label" for="new-playlist-description">Description (optional)</label>
+          <textarea
+            id="new-playlist-description"
+            v-model="newPlaylist.description"
+            rows="3"
+            placeholder="Add a description..."
+            class="form-field"
+          ></textarea>
+        </div>
+        <label class="form-check">
+          <input v-model="newPlaylist.public" type="checkbox">
+          <span>Make playlist public</span>
+        </label>
+      </div>
+      <template #footer="{ close }">
+        <button type="button" class="btn btn--secondary" @click="close">Cancel</button>
+        <button type="button" class="btn btn--primary" @click="createPlaylist">Create</button>
+      </template>
+    </BaseModal>
 
-              <SmartPlaylistBuilder v-model="smartRulesDocument" />
-            </div>
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex gap-3">
-              <button @click="closeSmartBuilder" class="flex-1 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg">
-                Cancel
-              </button>
-              <button
-                @click="saveSmartPlaylist"
-                :disabled="isSavingSmartPlaylist"
-                class="flex-1 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium disabled:opacity-50"
-                data-testid="smart-playlist-save"
-              >
-                {{ isSavingSmartPlaylist ? 'Saving…' : smartEditingPlaylist ? 'Save changes' : 'Create' }}
-              </button>
-            </div>
-          </div>
+    <!-- Smart Playlist Modal (builder v2, #430) -->
+    <BaseModal
+      :open="showSmartModal"
+      :title="smartEditingPlaylist ? 'Edit Smart Playlist' : 'Create Smart Playlist'"
+      subtitle="Groups combine with AND/OR. The preview evaluates exactly the rules that get saved."
+      size="xl"
+      close-label="Close"
+      :persistent="isSavingSmartPlaylist"
+      @close="closeSmartBuilder"
+    >
+      <div class="space-y-4">
+        <div>
+          <label class="form-label" for="smart-playlist-name">Name</label>
+          <input
+            id="smart-playlist-name"
+            v-model="smartPlaylistName"
+            type="text"
+            placeholder="Smart Playlist"
+            class="form-field"
+            data-testid="smart-playlist-name"
+            data-autofocus
+          >
         </div>
-      </Transition>
-    </Teleport>
+
+        <SmartPlaylistBuilder v-model="smartRulesDocument" />
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="closeSmartBuilder">Cancel</button>
+        <button
+          type="button"
+          :disabled="isSavingSmartPlaylist"
+          class="btn btn--primary"
+          data-testid="smart-playlist-save"
+          @click="saveSmartPlaylist"
+        >
+          {{ isSavingSmartPlaylist ? 'Saving…' : smartEditingPlaylist ? 'Save changes' : 'Create' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Import Playlist Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showImportModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-8" @click.self="showImportModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Import Playlist</h3>
-            </div>
-            <div class="p-6 space-y-4">
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Playlist URL</label>
-                <input 
-                  v-model="importUrl"
-                  type="url"
-                  placeholder="https://open.spotify.com/playlist/..."
-                  class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
-                >
-              </div>
-              <p class="text-xs text-gray-500">Imports playlists from the Spotify, Qobuz, Tidal, or Deezer account identified by the URL.</p>
-            </div>
-            <div class="px-6 pb-6 flex gap-3">
-              <button @click="showImportModal = false" class="flex-1 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg">
-                Cancel
-              </button>
-              <button @click="importPlaylist" :disabled="isImporting" class="flex-1 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium disabled:opacity-50">
-                {{ isImporting ? 'Importing…' : 'Import' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseModal v-model:open="showImportModal" title="Import Playlist" size="sm" :persistent="isImporting">
+      <div>
+        <label class="form-label" for="import-playlist-url">Playlist URL</label>
+        <input
+          id="import-playlist-url"
+          v-model="importUrl"
+          type="url"
+          placeholder="https://open.spotify.com/playlist/..."
+          class="form-field"
+          data-autofocus
+        >
+        <p class="form-hint">Imports playlists from the Spotify, Qobuz, Tidal, or Deezer account identified by the URL.</p>
+      </div>
+      <template #footer="{ close }">
+        <button type="button" class="btn btn--secondary" :disabled="isImporting" @click="close">Cancel</button>
+        <button type="button" :disabled="isImporting" class="btn btn--primary" @click="importPlaylist">
+          {{ isImporting ? 'Importing…' : 'Import' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- S201: Download Playlist Modal — two modes -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showDownloadModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-8" @click.self="closeDownloadModal">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Download Playlist</h3>
-              <p class="text-xs text-gray-500 truncate">{{ selectedPlaylist?.name }}</p>
-            </div>
-            <div class="p-6 space-y-3">
-              <!-- Mode A -->
-              <button
-                :disabled="isDownloadBusy"
-                @click="downloadExistingAsM3u"
-                class="w-full text-left p-4 rounded-xl border border-gray-200 dark:border-border-dark hover:border-primary hover:bg-primary/5 transition-colors disabled:opacity-50 disabled:pointer-events-none flex gap-3"
-              >
-                <span class="material-symbols-outlined text-primary mt-0.5">save</span>
-                <span>
-                  <span class="block text-sm font-medium text-gray-900 dark:text-white">Only the ones I already have</span>
-                  <span class="block text-xs text-gray-500 mt-1">Exports an .m3u file with only the tracks whose local file exists on your disk. Downloads nothing new.</span>
-                </span>
-              </button>
-              <!-- Mode B -->
-              <button
-                :disabled="isDownloadBusy"
-                @click="downloadMissingTracks"
-                class="w-full text-left p-4 rounded-xl border border-gray-200 dark:border-border-dark hover:border-primary hover:bg-primary/5 transition-colors disabled:opacity-50 disabled:pointer-events-none flex gap-3"
-              >
-                <span class="material-symbols-outlined text-primary mt-0.5">cloud_download</span>
-                <span>
-                  <span class="block text-sm font-medium text-gray-900 dark:text-white">Download missing tracks</span>
-                  <span class="block text-xs text-gray-500 mt-1">Queues only the tracks you don't have yet in the regular download queue. Requires a connection.</span>
-                </span>
-              </button>
-              <p v-if="isDownloadBusy" class="text-xs text-gray-500 flex items-center gap-2">
-                <span class="material-symbols-outlined text-sm animate-spin">progress_activity</span>
-                Processing…
-              </p>
-            </div>
-            <div class="px-6 pb-6">
-              <button @click="closeDownloadModal" class="w-full py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg" :disabled="isDownloadBusy">
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseModal
+      :open="showDownloadModal"
+      title="Download Playlist"
+      :subtitle="selectedPlaylist?.name"
+      :persistent="isDownloadBusy"
+      @close="closeDownloadModal"
+    >
+      <div class="space-y-3">
+        <!-- Mode A -->
+        <button
+          type="button"
+          :disabled="isDownloadBusy"
+          class="choice-card flex gap-3"
+          @click="downloadExistingAsM3u"
+        >
+          <AppIcon :name="ICONS.action.save" class="text-accent mt-1" />
+          <span>
+            <span class="block text-sm font-medium text-ink">Only the ones I already have</span>
+            <span class="block text-xs text-ink-2 mt-1">Exports an .m3u file with only the tracks whose local file exists on your disk. Downloads nothing new.</span>
+          </span>
+        </button>
+        <!-- Mode B -->
+        <button
+          type="button"
+          :disabled="isDownloadBusy"
+          class="choice-card flex gap-3"
+          @click="downloadMissingTracks"
+        >
+          <AppIcon :name="ICONS.action.cloudDownload" class="text-accent mt-1" />
+          <span>
+            <span class="block text-sm font-medium text-ink">Download missing tracks</span>
+            <span class="block text-xs text-ink-2 mt-1">Queues only the tracks you don't have yet in the regular download queue. Requires a connection.</span>
+          </span>
+        </button>
+        <p v-if="isDownloadBusy" class="text-xs text-ink-2 flex items-center gap-2" role="status">
+          <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
+          Processing…
+        </p>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" :disabled="isDownloadBusy" @click="closeDownloadModal">Close</button>
+      </template>
+    </BaseModal>
 
     <!-- Playlist options menu (replaces direct deletion) -->
     <Teleport to="body">
@@ -983,9 +939,19 @@
       @close="showConflictReviewsDialog = false"
     />
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
+import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { ICONS } from '@/design/icons'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -1047,6 +1013,8 @@ const route = useRoute()
 
 // State
 const searchQuery = ref('')
+// Tipo de playlist en el filtro estándar: oculta las secciones de la lista.
+const playlistKind = ref<'all' | 'local' | 'smart' | 'imported'>('all')
 const selectedPlaylist = ref<any>(null)
 const selectedTracks = ref<number[]>([])
 const showCreateModal = ref(false)
@@ -1294,6 +1262,16 @@ const totalPlaylists = computed(() => {
   return 1 + myPlaylists.value.length +
     importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0) +
     smartPlaylists.value.length
+})
+
+const playlistKindTabs = computed<FilterOption[]>(() => {
+  const imported = importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0)
+  return [
+    { value: 'all', label: 'All', icon: ICONS.system.batches, count: myPlaylists.value.length + smartPlaylists.value.length + imported, testid: 'playlist-kind-all' },
+    { value: 'local', label: 'Local', icon: ICONS.nav.playlists, count: myPlaylists.value.length, testid: 'playlist-kind-local' },
+    { value: 'smart', label: 'Smart', icon: ICONS.action.fast, count: smartPlaylists.value.length, testid: 'playlist-kind-smart' },
+    { value: 'imported', label: 'Imported', icon: ICONS.sync.linked, count: imported, testid: 'playlist-kind-imported' },
+  ]
 })
 
 const filteredMyPlaylists = computed(() => {
