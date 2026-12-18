@@ -418,8 +418,10 @@ están en inglés hoy.
 ### Web de producto
 
 La web de marketing vive en [`website/`](website/index.html). Es una página
-estática autocontenida con las mismas diez paletas que la app, y el workflow
-`pages` la publica en GitHub Pages junto con los diagramas.
+estática autocontenida hecha a partir del diseño de homepage de Stitch (el
+isotipo Split Pulse y el logotipo Axis Pivot con su animación al subir), con
+las fuentes y los SVG de marca en `website/assets/`. El workflow `pages` la
+publica en GitHub Pages junto con los diagramas.
 
 
 ## Contribuir

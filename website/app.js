@@ -1,122 +1,78 @@
+// Axis Pivot (scroll-up realignment) and Split Pulse (facet shear) from the
+// Stitch homepage screen. Phase 0 = scattered glyphs, 1 = one upright axis.
 (() => {
   "use strict";
 
-  const THEMES = {
-    tinta: {
-      name: "Ink",
-      description: "Monochrome. The only color comes from the cover art."
-    },
-    camaleon: {
-      name: "Chameleon",
-      description: "Deep violet and mint. The interface shifts with the music."
-    },
-    consola: {
-      name: "Console",
-      description: "Amber on charcoal, like a terminal that learned to sing."
-    },
-    riso: {
-      name: "Riso",
-      description: "Warm paper with blue and pink inks. Bright, printed, alive."
-    },
-    spotify: {
-      name: "Spotify",
-      description: "Vibrant green on jet black."
-    },
-    apple_music: {
-      name: "Apple Music",
-      description: "Crimson red on polished midnight gray."
-    },
-    tidal: {
-      name: "Tidal",
-      description: "High-resolution cyan on pure black."
-    },
-    qobuz: {
-      name: "Qobuz",
-      description: "Deep audiophile blue on dark sapphire."
-    },
-    deezer: {
-      name: "Deezer",
-      description: "Dynamic neon purple on charcoal."
-    },
-    soundcloud: {
-      name: "SoundCloud",
-      description: "Warm orange on matte carbon."
+  const SCATTER = [
+    { dx: -4, dy: -16, deg: -22 },
+    { dx: -6, dy: 34, deg: 26 },
+    { dx: 8, dy: -54, deg: -30 },
+    { dx: 0, dy: 76, deg: 34 },
+    { dx: -10, dy: -98, deg: -38 },
+    { dx: 10, dy: 120, deg: 42 },
+    { dx: 14, dy: -142, deg: -46 }
+  ];
+
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const glyphs = Array.from(document.querySelectorAll(".glyph"));
+  const slider = document.getElementById("phase-slider");
+  const readout = document.getElementById("phase-readout");
+  const axisLine = document.getElementById("axis-line");
+  const chips = Array.from(document.querySelectorAll(".chip[data-phase]"));
+  let phase = 0;
+
+  function apply(p) {
+    phase = Math.min(1, Math.max(0, p));
+    if (slider) slider.value = String(Math.round(phase * 100));
+    if (readout) {
+      readout.textContent = phase <= 0.02
+        ? "State: disordered · scroll up to align"
+        : phase >= 0.98
+          ? "State: unified axis"
+          : `State: converging · ±${Math.round(142 * (1 - phase))}px / ±${Math.round(46 * (1 - phase))}°`;
     }
-  };
-
-  const STORAGE_KEY = "syncify.site.theme";
-  const DEFAULT_THEME = "tinta";
-
-  const root = document.documentElement;
-  const select = document.getElementById("theme-select");
-  const themeName = document.getElementById("theme-name");
-  const themeDescription = document.getElementById("theme-description");
-  const chips = Array.from(document.querySelectorAll(".theme-chip"));
-  const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-
-  function isValidTheme(id) {
-    return Object.prototype.hasOwnProperty.call(THEMES, id);
-  }
-
-  function storedTheme() {
-    try {
-      const value = localStorage.getItem(STORAGE_KEY);
-      return value && isValidTheme(value) ? value : null;
-    } catch (_error) {
-      return null;
-    }
-  }
-
-  function applyTheme(id, persist) {
-    const theme = isValidTheme(id) ? id : DEFAULT_THEME;
-    root.dataset.theme = theme;
-
-    if (select) select.value = theme;
-
-    for (const chip of chips) {
-      const active = chip.dataset.theme === theme;
-      chip.classList.toggle("is-active", active);
-      chip.setAttribute("aria-pressed", String(active));
-    }
-
-    if (themeName) themeName.textContent = THEMES[theme].name;
-    if (themeDescription) themeDescription.textContent = THEMES[theme].description;
-
-    if (metaThemeColor) {
-      const background = getComputedStyle(root).getPropertyValue("--bg").trim();
-      if (background) metaThemeColor.setAttribute("content", background);
-    }
-
-    if (persist) {
-      try {
-        localStorage.setItem(STORAGE_KEY, theme);
-      } catch (_error) {
-        /* Private mode: the theme still applies for this visit. */
-      }
-    }
-  }
-
-  applyTheme(storedTheme() || DEFAULT_THEME, false);
-
-  if (select) {
-    select.addEventListener("change", (event) => {
-      applyTheme(event.target.value, true);
+    if (axisLine) axisLine.setAttribute("opacity", (0.35 + 0.65 * phase).toFixed(2));
+    const t = 1 - Math.pow(phase, 1.35);
+    glyphs.forEach((g, i) => {
+      const s = SCATTER[i];
+      g.style.transform = `translate(${(s.dx * t).toFixed(2)}px, ${(s.dy * t).toFixed(2)}px) rotate(${(s.deg * t).toFixed(2)}deg)`;
     });
+    chips.forEach((c) => c.setAttribute("aria-pressed", String(Math.abs(phase - parseFloat(c.dataset.phase)) < 0.04)));
   }
 
-  for (const chip of chips) {
-    chip.addEventListener("click", () => {
-      applyTheme(chip.dataset.theme, true);
-    });
-  }
+  document.querySelectorAll("[data-phase]").forEach((el) => {
+    el.addEventListener("click", () => apply(parseFloat(el.dataset.phase)));
+  });
+  if (slider) slider.addEventListener("input", () => apply(slider.value / 100));
 
-  const header = document.querySelector(".site-header");
-  if (header) {
-    const updateHeader = () => header.classList.toggle("is-scrolled", window.scrollY > 8);
-    updateHeader();
-    window.addEventListener("scroll", updateHeader, { passive: true });
+  if (!reduceMotion) {
+    window.addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaY) < 1) return;
+      apply(phase - e.deltaY / 420);
+    }, { passive: true });
+    let lastY = window.scrollY;
+    window.addEventListener("scroll", () => {
+      const dy = lastY - window.scrollY;
+      lastY = window.scrollY;
+      if (Math.abs(dy) >= 1) apply(phase + dy / 360);
+    }, { passive: true });
   }
+  apply(reduceMotion ? 1 : 0);
 
-  const year = document.getElementById("year");
-  if (year) year.textContent = String(new Date().getFullYear());
+  const stage = document.getElementById("pulse-stage");
+  const btn = document.getElementById("pulse-btn");
+  const status = document.getElementById("pulse-status");
+  let timer = 0;
+  function pulse() {
+    if (!stage) return;
+    clearTimeout(timer);
+    stage.classList.add("is-pulsing");
+    if (status) status.textContent = "Ignition · ±2.5px facet shear";
+    timer = setTimeout(() => {
+      stage.classList.remove("is-pulsing");
+      if (status) status.textContent = "Rest state · click the mark";
+    }, 420);
+  }
+  if (stage) stage.addEventListener("click", pulse);
+  if (btn) btn.addEventListener("click", pulse);
 })();

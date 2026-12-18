@@ -399,8 +399,10 @@ Everything consultable, grouped by what it answers. The master index is
 ### Product site
 
 The marketing site lives in [`website/`](website/index.html). It is a
-self-contained static page with the same ten palettes as the app, and the
-`pages` workflow publishes it to GitHub Pages together with the diagrams.
+self-contained static page built from the Stitch homepage design (the Split
+Pulse mark and the Axis Pivot wordmark with its scroll-up animation), with
+fonts and brand SVGs in `website/assets/`. The `pages` workflow publishes it
+to GitHub Pages together with the diagrams.
 
 
 ## Contributing
