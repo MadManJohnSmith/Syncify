@@ -420,8 +420,11 @@ están en inglés hoy.
 La web de marketing vive en [`website/`](website/index.html). Es una página
 estática con las mismas once paletas que la app: el selector de tema cambia el
 estilo de la página, del logo y de las pantallas de la app dibujadas en ella,
-que son HTML y no capturas. Debajo de la portada, el logotipo Axis Pivot
-alinea sus letras al hacer scroll.
+que son HTML y no capturas. Cada sección es una escena a pantalla completa que
+se queda fija mientras haces scroll y cambia de estado en cada paso, como el
+logotipo Axis Pivot que alinea sus letras o una descarga que avanza por sus
+fases. Con la reducción de movimiento activada, las secciones muestran su
+estado final en una página normal.
 
 Todos los logos, isotipos, logotipos y fuentes de marca viven en
 [`brand/`](brand/README.es.md), con SVG que siguen los tokens del tema, copias

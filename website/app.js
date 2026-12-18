@@ -24,8 +24,6 @@
 
   const root = document.documentElement;
   const select = document.getElementById("theme-select");
-  const themeName = document.getElementById("theme-name");
-  const themeDescription = document.getElementById("theme-description");
   const chips = Array.from(document.querySelectorAll(".theme-chip"));
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -55,8 +53,6 @@
       chip.setAttribute("aria-pressed", String(active));
     }
 
-    if (themeName) themeName.textContent = THEMES[theme].name;
-    if (themeDescription) themeDescription.textContent = THEMES[theme].description;
 
     if (metaThemeColor) {
       const background = getComputedStyle(root).getPropertyValue("--bg").trim();
@@ -78,6 +74,7 @@
     select.addEventListener("change", (event) => applyTheme(event.target.value, true));
   }
   for (const chip of chips) {
+    if (isValidTheme(chip.dataset.theme)) chip.title = THEMES[chip.dataset.theme].description;
     chip.addEventListener("click", () => applyTheme(chip.dataset.theme, true));
   }
 
@@ -97,12 +94,70 @@
     brand.addEventListener("focus", pulse);
   }
 
-  /* ---------- Axis Pivot ----------
-     Phase 0: letters scattered around their pivots. Phase 1: one axis.
-     The phase follows the stage's place on screen: the letters align as the
-     stage scrolls up to the middle of the window and scatter again when it
-     goes back down. The slider and the buttons set it by hand until the next
-     scroll. */
+  /* ---------- Scenes ----------
+     Every section is a scene: with html.scenes-on (set in the page head when
+     the visitor has no reduced-motion preference) it stays pinned while you
+     scroll through it, and each part of the scroll is one state. A scene has
+     data-steps states; the current one goes to data-step, the progress
+     through the scene to --p and the progress through the current state to
+     --sp. Inside a scene:
+       data-at="k"     is-on at state k, is-done after it
+       data-from="k"   is-in from state k on
+       data-until="k"  is-out after state k
+       data-on="k"     is-lit from state k on (styling only, never hidden)
+     Without pinning, every scene rests in its final state (or data-rest). */
+  const pinned = root.classList.contains("scenes-on");
+  const header = document.querySelector(".site-header");
+
+  const scenes = Array.from(document.querySelectorAll(".scene")).map((el) => ({
+    el,
+    steps: Math.max(1, parseInt(el.dataset.steps, 10) || 1),
+    at: Array.from(el.querySelectorAll("[data-at]")),
+    from: Array.from(el.querySelectorAll("[data-from]")),
+    until: Array.from(el.querySelectorAll("[data-until]")),
+    on: Array.from(el.querySelectorAll("[data-on]")),
+    rail: [],
+    step: -1
+  }));
+
+  const clamp = (value) => Math.min(1, Math.max(0, value));
+
+  function setStep(scene, step) {
+    if (step === scene.step) return;
+    scene.step = step;
+    scene.el.dataset.step = String(step);
+    for (const node of scene.at) {
+      const k = Number(node.dataset.at);
+      node.classList.toggle("is-on", k === step);
+      node.classList.toggle("is-done", k < step);
+    }
+    for (const node of scene.from) node.classList.toggle("is-in", step >= Number(node.dataset.from));
+    for (const node of scene.until) node.classList.toggle("is-out", step > Number(node.dataset.until));
+    for (const node of scene.on) node.classList.toggle("is-lit", step >= Number(node.dataset.on));
+    scene.rail.forEach((button, i) => {
+      button.classList.toggle("is-on", i === step);
+      if (i === step) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    scene.el.dispatchEvent(new CustomEvent("scene:step", { detail: step }));
+  }
+
+  function scrollToStep(scene, step) {
+    const top = window.scrollY + scene.el.getBoundingClientRect().top;
+    const travel = scene.el.offsetHeight - window.innerHeight;
+    const target = step === 0 ? top : top + travel * ((step + 0.5) / scene.steps);
+    window.scrollTo({ top: target, behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
+  function stepLabel(scene, i) {
+    const copy = scene.el.querySelector(`.step-copy[data-at="${i}"] h3`);
+    const name = copy ? copy.textContent.replace(/^\d+/, "").trim() : "";
+    return `Step ${i + 1} of ${scene.steps}${name ? `: ${name}` : ""}`;
+  }
+
+  /* Axis Pivot: phase 0 has the letters scattered around their pivots,
+     phase 1 puts them on one axis. It follows the scroll through its scene
+     and is complete a little before the scene ends. */
   const SCATTER = [
     { dx: -4, dy: -16, deg: -22 },
     { dx: -6, dy: 34, deg: 26 },
@@ -112,71 +167,112 @@
     { dx: 10, dy: 120, deg: 42 },
     { dx: 14, dy: -142, deg: -46 }
   ];
-  const stage = document.getElementById("axis-stage");
   const glyphs = Array.from(document.querySelectorAll(".glyph"));
-  const slider = document.getElementById("phase-slider");
-  const readout = document.getElementById("phase-readout");
   const axisLine = document.getElementById("axis-line");
-  const phaseChips = Array.from(document.querySelectorAll(".phase-chip"));
   let phase = -1;
 
   function setPhase(value) {
-    const p = Math.min(1, Math.max(0, value));
+    const p = clamp(value);
     if (Math.abs(p - phase) < 0.001) return;
     phase = p;
-    if (slider) slider.value = String(Math.round(p * 100));
-    if (readout) {
-      readout.textContent = p <= 0.02
-        ? "State: scattered"
-        : p >= 0.98
-          ? "State: aligned on one axis"
-          : `State: converging · ${Math.round(p * 100)}%`;
-    }
-    if (axisLine) axisLine.style.opacity = (0.35 + 0.65 * p).toFixed(2);
+    if (axisLine) axisLine.style.opacity = (0.3 + 0.7 * p).toFixed(2);
     const t = 1 - Math.pow(p, 1.35);
     glyphs.forEach((glyph, i) => {
       const s = SCATTER[i];
       glyph.style.transform = `translate(${(s.dx * t).toFixed(2)}px, ${(s.dy * t).toFixed(2)}px) rotate(${(s.deg * t).toFixed(2)}deg)`;
     });
-    for (const chip of phaseChips) {
-      chip.setAttribute("aria-pressed", String(Math.abs(p - parseFloat(chip.dataset.phase)) < 0.04));
+  }
+
+  /* Themes scene: the preview window shows the theme named by the current
+     state and goes back to the site's theme on the last one. */
+  const preview = document.getElementById("theme-preview");
+  const themeScene = preview ? preview.closest(".scene") : null;
+  if (themeScene) {
+    themeScene.addEventListener("scene:step", () => {
+      const current = themeScene.querySelector(".step-copy.is-on[data-preview-theme]");
+      if (current) preview.dataset.preview = current.dataset.previewTheme;
+      else delete preview.dataset.preview;
+    });
+  }
+
+  function update() {
+    const vh = window.innerHeight || 1;
+    for (const scene of scenes) {
+      const rect = scene.el.getBoundingClientRect();
+      if (rect.bottom < -vh || rect.top > vh * 2) continue;
+      const travel = rect.height - vh;
+      const p = travel > 0 ? clamp(-rect.top / travel) : rect.top <= 0 ? 1 : 0;
+      const step = Math.min(scene.steps - 1, Math.floor(p * scene.steps));
+      const sp = clamp(p * scene.steps - step);
+      scene.el.style.setProperty("--p", p.toFixed(4));
+      scene.el.style.setProperty("--sp", sp.toFixed(4));
+      setStep(scene, step);
+      if (scene.el.classList.contains("scene-axis")) setPhase(p / 0.8);
     }
   }
 
-  function phaseFromScroll() {
-    if (!stage) return 1;
-    const rect = stage.getBoundingClientRect();
-    const vh = window.innerHeight || 1;
-    const center = rect.top + rect.height / 2;
-    // Scattered while the stage's centre is at the bottom edge of the window,
-    // aligned once it reaches 55% of the window height.
-    return (vh - center) / (vh * 0.45);
-  }
+  if (pinned) {
+    if (header) root.style.setProperty("--header-h", `${header.offsetHeight}px`);
 
-  for (const chip of phaseChips) {
-    chip.addEventListener("click", () => setPhase(parseFloat(chip.dataset.phase)));
-  }
-  if (slider) slider.addEventListener("input", () => setPhase(slider.value / 100));
+    for (const scene of scenes) {
+      if (scene.steps < 2) continue;
+      const rail = document.createElement("ol");
+      rail.className = "scene-rail";
+      rail.setAttribute("aria-label", "States of this section");
+      for (let i = 0; i < scene.steps; i += 1) {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-label", stepLabel(scene, i));
+        button.addEventListener("click", () => scrollToStep(scene, i));
+        item.appendChild(button);
+        rail.appendChild(item);
+        scene.rail.push(button);
+      }
+      scene.el.querySelector(".scene-pin").appendChild(rail);
 
-  if (reduceMotion) {
-    setPhase(1);
-  } else {
+      for (const button of scene.el.querySelectorAll("[data-goto]")) {
+        button.addEventListener("click", () => scrollToStep(scene, Number(button.dataset.goto)));
+      }
+
+      /* Keyboard: focusing a link that belongs to a later state scrolls to
+         that state, so focus never lands on something hidden. */
+      scene.el.addEventListener("focusin", (event) => {
+        const owner = event.target.closest("[data-at], [data-from]");
+        if (!owner || owner.closest(".scene-rail") || owner.matches("[data-goto]")) return;
+        const k = Number(owner.dataset.at ?? owner.dataset.from);
+        const visible = owner.dataset.at !== undefined ? scene.step === k : scene.step >= k;
+        if (!visible) scrollToStep(scene, k);
+      });
+    }
+
     let queued = false;
     const onScroll = () => {
       if (queued) return;
       queued = true;
       requestAnimationFrame(() => {
         queued = false;
-        setPhase(phaseFromScroll());
+        update();
       });
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    setPhase(phaseFromScroll());
+    window.addEventListener("resize", () => {
+      if (header) root.style.setProperty("--header-h", `${header.offsetHeight}px`);
+      onScroll();
+    });
+    update();
+  } else {
+    for (const scene of scenes) {
+      const rest = scene.el.dataset.rest;
+      const step = rest !== undefined && rest !== "all" ? Number(rest) : scene.steps - 1;
+      scene.el.style.setProperty("--p", "1");
+      scene.el.style.setProperty("--sp", "1");
+      setStep(scene, step);
+    }
+    setPhase(1);
   }
 
   /* ---------- Header and footer ---------- */
-  const header = document.querySelector(".site-header");
   if (header) {
     const updateHeader = () => header.classList.toggle("is-scrolled", window.scrollY > 8);
     updateHeader();

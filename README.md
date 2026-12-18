@@ -401,8 +401,11 @@ Everything consultable, grouped by what it answers. The master index is
 The marketing site lives in [`website/`](website/index.html). It is a static
 page with the same eleven palettes as the app: the theme picker restyles the
 page, the logo and the app screens drawn on it, which are plain HTML rather
-than screenshots. Below the hero, the Axis Pivot logotype aligns its letters
-as you scroll.
+than screenshots. Each section is a full-screen scene that stays in place
+while you scroll and changes state at each step, such as the Axis Pivot
+logotype aligning its letters or a download moving through its phases. With
+reduced motion turned on, the sections show their final state in a normal
+page.
 
 Every logo, isotype, logotype and brand font lives in [`brand/`](brand/README.md),
 with SVGs that follow the theme tokens, fixed-colour copies, PNG exports and a
