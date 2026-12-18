@@ -101,7 +101,7 @@
               'service-card group relative rounded-xl border bg-white dark:bg-surface-dark p-6 transition-all hover:shadow-lg',
               service.status === 'connected' ? 'border-gray-200 dark:border-border-dark hover:border-primary/50' :
               service.status === 'expiring' ? 'border-amber-500/50' :
-              'border-gray-200 dark:border-border-dark opacity-70 hover:opacity-100'
+              'border-dashed border-gray-200 dark:border-border-dark'
             ]"
           >
             <!-- Spotify API Key button (C-02) -->
@@ -132,7 +132,7 @@
                     service.status === 'connected' ? 'bg-success/10 text-success' :
                     service.status === 'expiring' ? 'bg-amber-500/10 text-amber-500' :
                     service.status === 'invalid' ? 'bg-error/10 text-error' :
-                    'bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
+                    'bg-elevated text-ink-2'
                   ]">
                     <span v-if="service.status === 'connected'" class="material-symbols-outlined text-[14px]">check_circle</span>
                     <span v-else-if="service.status === 'expiring'" class="material-symbols-outlined text-[14px]">warning</span>
