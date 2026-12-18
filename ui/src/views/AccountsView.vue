@@ -39,15 +39,13 @@
              del backend; cada una ofrece su botón Connect. El titular de la
              sección solo tiene sentido cuando hay algo conectado. -->
         <h2 v-if="rawAccounts.length > 0" class="text-xl font-semibold text-gray-900 dark:text-white mb-4">Connected Services</h2>
-        <div
-          v-if="!isLoading && rawAccounts.length === 0"
-          data-testid="accounts-empty-state"
-          class="mb-4 rounded-xl border border-dashed border-primary/30 bg-primary/5 px-4 py-3"
-        >
-          <p class="text-sm font-medium text-gray-900 dark:text-white">No services connected yet</p>
-          <p class="text-xs text-text-secondary mt-1">
-            Choose one of the six services below to sign in. The login opens inside Syncify; no separate setup is needed.
-          </p>
+        <div v-if="!isLoading && rawAccounts.length === 0" data-testid="accounts-empty-state" class="mb-4">
+          <EmptyState
+            compact
+            :icon="ICONS.nav.accounts"
+            title="No services connected yet"
+            hint="Choose one of the six services below to sign in. The login opens inside Syncify; no separate setup is needed."
+          />
         </div>
 
         <!-- Reconectar sin duplicar (issue #94, ADR-0007 decisión 13): tras un
@@ -1489,6 +1487,7 @@
 import AccountEmail from '@/components/AccountEmail.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'

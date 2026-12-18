@@ -177,22 +177,22 @@
       class="flex-1 overflow-y-auto custom-scrollbar p-6 bg-shell font-mono text-sm"
     >
       <!-- Initial Loading State -->
-      <div v-if="isLoadingLogs" class="flex flex-col items-center justify-center py-20 gap-3 select-none">
-        <div class="relative w-12 h-12">
-          <div class="absolute inset-0 rounded-full border-4 border-primary/20"></div>
-          <div class="absolute inset-0 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
-        </div>
-        <p class="text-sm text-ink-2 font-sans">Loading system logs...</p>
-      </div>
+      <SkeletonRows v-if="isLoadingLogs" :count="10" label="Loading system logs…" />
 
       <!-- Honest Empty State -->
-      <div v-else-if="filteredLogs.length === 0" class="text-ink-3 text-center py-16 flex flex-col items-center justify-center gap-3 select-none">
-        <span class="material-symbols-outlined text-5xl text-ink-3">terminal</span>
-        <p v-if="logs.length === 0" class="text-base text-ink-2 font-sans">No system logs recorded</p>
-        <p v-else class="text-sm text-ink-2 font-sans">No audit logs match the current filter or search criteria.</p>
-        <span v-if="logs.length === 0" class="text-xs text-ink-3 max-w-sm text-center">
-          Native events and operations will appear here in real-time.
-        </span>
+      <div v-else-if="filteredLogs.length === 0" class="py-16 flex items-center justify-center font-sans">
+        <EmptyState
+          v-if="logs.length === 0"
+          :icon="ICONS.nav.logs"
+          title="No system logs recorded"
+          hint="Native events and operations will appear here in real-time."
+        />
+        <EmptyState
+          v-else
+          kind="filtered"
+          title="No logs match these filters"
+          hint="No audit logs match the current filter or search criteria."
+        />
       </div>
 
       <!-- Live Logs List -->
@@ -261,6 +261,8 @@
 <script setup lang="ts">
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { getEnrichmentStatus, pauseEnrichmentWorker, resumeEnrichmentWorker, type EnrichmentStatus } from '../api/library'

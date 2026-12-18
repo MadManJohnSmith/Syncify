@@ -163,17 +163,17 @@
       </div>
       
       <!-- Loading State -->
-      <div v-if="isLoading" class="flex-1 flex items-center justify-center">
-        <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
+      <div v-if="isLoading" class="flex-1 min-h-0">
+        <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- Empty Library -->
       <div v-else-if="tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center p-8">
-          <span class="material-symbols-outlined text-5xl text-gray-400 mb-4">lyrics</span>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">No tracks in library</h3>
-          <p class="text-text-secondary">Import music from streaming services to get started</p>
-        </div>
+        <EmptyState
+          :icon="ICONS.nav.lyrics"
+          title="No tracks in library"
+          hint="Import music from streaming services to get started"
+        />
       </div>
 
       <!-- Track List: same fixed-row virtual window as DownloadsView -->
@@ -184,7 +184,15 @@
         class="flex-1 min-h-0 overflow-y-auto custom-scrollbar relative"
         style="contain: strict;"
       >
-        <p v-if="filteredTracks.length === 0" class="px-4 py-6 text-center text-xs text-text-secondary italic">No results for this filter.</p>
+        <div v-if="filteredTracks.length === 0" class="p-6">
+          <EmptyState
+            kind="filtered"
+            compact
+            title="No results for this filter."
+            action-label="Clear filters"
+            @action="filterType = 'all'; searchQuery = ''"
+          />
+        </div>
         <!-- Spacer keeps the full scroll range; only the visible rows are mounted. -->
         <div v-else :style="{ height: totalTrackHeight + 'px', position: 'relative', width: '100%' }">
           <div :style="{ transform: `translateY(${trackOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
@@ -1298,6 +1306,8 @@
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'

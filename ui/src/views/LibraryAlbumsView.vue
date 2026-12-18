@@ -17,6 +17,9 @@ import AccountsSummary from '@/components/AccountsSummary.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -360,23 +363,20 @@ onMounted(async () => {
     </div>
 
     <div v-if="error" class="px-8 py-6" data-testid="albums-error">
-      <p class="text-sm font-medium text-error">Could not load albums</p>
-      <p class="select-text text-xs text-text-secondary mt-1">{{ error }}</p>
-      <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-        Try again
-      </button>
+      <ErrorMessage title="Could not load albums" :message="error" retry-label="Try again" @retry="reload" />
     </div>
 
-    <div v-else-if="loading" class="flex-1 flex items-center justify-center text-text-secondary" data-testid="albums-loading">
-      <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-      Loading albums…
+    <div v-else-if="loading" class="flex-1 min-h-0 border-t border-line" data-testid="albums-loading">
+      <SkeletonRows variant="avatars" :count="8" label="Loading albums…" />
     </div>
 
-    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8 text-center" data-testid="albums-empty">
-      <div>
-        <span class="material-symbols-outlined text-4xl text-gray-300">album</span>
-        <p class="text-sm text-text-secondary mt-2">No albums with live tracks match this filter.</p>
-      </div>
+    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8" data-testid="albums-empty">
+      <EmptyState
+        :kind="text ? 'filtered' : 'empty'"
+        :icon="text ? undefined : ICONS.media.album"
+        title="No albums to show"
+        hint="No albums with live tracks match this filter."
+      />
     </div>
 
     <div

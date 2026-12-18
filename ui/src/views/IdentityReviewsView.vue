@@ -20,6 +20,9 @@
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, ref } from 'vue'
 import {
@@ -213,14 +216,9 @@ onMounted(load)
     </div>
 
     <div class="flex-1 min-h-0 px-8 pb-8">
-      <p
-        v-if="resolutionError"
-        data-testid="identity-resolution-error"
-        class="select-text mb-3 text-sm text-red-600 dark:text-red-400 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2"
-        role="alert"
-      >
-        {{ resolutionError }}
-      </p>
+      <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
+        <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
+      </div>
       <p
         v-if="notice"
         data-testid="identity-resolution-notice"
@@ -230,48 +228,26 @@ onMounted(load)
         {{ notice }}
       </p>
 
-      <div
-        v-if="loading"
-        data-testid="identity-reviews-loading"
-        class="h-full flex items-center justify-center text-text-secondary"
-        role="status"
-        aria-live="polite"
-      >
-        <span class="material-symbols-outlined animate-spin mr-3">progress_activity</span>
-        Loading identity reviews…
+      <div v-if="loading" data-testid="identity-reviews-loading">
+        <SkeletonRows :count="6" label="Loading identity reviews…" />
       </div>
 
-      <div
-        v-else-if="error"
-        data-testid="identity-reviews-error"
-        class="rounded-xl border border-red-500/30 bg-red-500/10 px-5 py-4"
-        role="alert"
-      >
-        <p class="font-semibold text-red-600 dark:text-red-400">The review queue could not be loaded.</p>
-        <p class="select-text text-sm text-text-secondary mt-1">{{ error }}</p>
-        <button
-          type="button"
-          data-testid="identity-reviews-retry"
-          class="mt-3 px-3 py-1.5 rounded-lg text-sm font-semibold bg-primary text-on-accent"
-          @click="load"
-        >
-          Retry
-        </button>
+      <div v-else-if="error" data-testid="identity-reviews-error">
+        <ErrorMessage
+          title="The review queue could not be loaded."
+          :message="error"
+          retry-label="Retry"
+          retry-testid="identity-reviews-retry"
+          @retry="load"
+        />
       </div>
 
-      <div
-        v-else-if="reviews.length === 0"
-        data-testid="identity-reviews-empty"
-        class="h-full flex items-center justify-center"
-      >
-        <div class="max-w-md text-center space-y-3">
-          <span class="material-symbols-outlined text-5xl text-gray-300 dark:text-gray-600" aria-hidden="true">task_alt</span>
-          <h2 class="text-xl font-bold text-ink">No ambiguous identities</h2>
-          <p class="text-sm text-text-secondary">
-            Every imported track was linked unambiguously. New reviews appear here after a sync
-            finds more than one local track that matches an artist, title and duration.
-          </p>
-        </div>
+      <div v-else-if="reviews.length === 0" data-testid="identity-reviews-empty" class="h-full flex items-center justify-center">
+        <EmptyState
+          :icon="ICONS.status.ready"
+          title="No ambiguous identities"
+          hint="Every imported track was linked unambiguously. New reviews appear here after a sync finds more than one local track that matches an artist, title and duration."
+        />
       </div>
 
       <div v-else class="h-full min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(16rem,22rem)_1fr] gap-5">

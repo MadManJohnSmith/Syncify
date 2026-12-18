@@ -292,12 +292,8 @@
                 <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
 
                 <!-- Preview error -->
-                <div v-else-if="svcPreviewError" data-testid="svc-preview-error" class="rounded-xl border border-error/30 bg-error/5 p-6 text-center">
-                  <span class="material-symbols-outlined text-error text-3xl mb-2">error</span>
-                  <p class="text-sm text-error mb-4">{{ svcPreviewError }}</p>
-                  <button @click="loadServicePreview" data-testid="svc-retry-preview" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-                    Retry
-                  </button>
+                <div v-else-if="svcPreviewError" data-testid="svc-preview-error">
+                  <ErrorMessage title="Could not build the migration preview" :message="svcPreviewError" retry-label="Retry" retry-testid="svc-retry-preview" @retry="loadServicePreview" />
                 </div>
 
                 <template v-else>
@@ -633,12 +629,8 @@
                 <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
 
                 <!-- Preview error -->
-                <div v-else-if="previewError" data-testid="preview-error" class="rounded-xl border border-error/30 bg-error/5 p-6 text-center">
-                  <span class="material-symbols-outlined text-error text-3xl mb-2">error</span>
-                  <p class="text-sm text-error mb-4">{{ previewError }}</p>
-                  <button @click="loadPreview" data-testid="retry-preview" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-                    Retry
-                  </button>
+                <div v-else-if="previewError" data-testid="preview-error">
+                  <ErrorMessage title="Could not build the migration preview" :message="previewError" retry-label="Retry" retry-testid="retry-preview" @retry="loadPreview" />
                 </div>
 
                 <template v-else>
@@ -1304,6 +1296,7 @@
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.

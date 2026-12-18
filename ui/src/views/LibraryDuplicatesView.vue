@@ -36,6 +36,9 @@ import type {
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
 
@@ -317,24 +320,23 @@ onMounted(() => {
         </template>
       </PageHeader>
 
-      <div v-if="error" class="select-text rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="duplicates-error">
-        {{ error }}
+      <div v-if="error" data-testid="duplicates-error">
+        <ErrorMessage title="Something went wrong with duplicates" :message="error" />
       </div>
       <div v-if="notice" class="rounded-lg border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-700" data-testid="duplicates-notice">
         {{ notice }}
       </div>
 
-      <div v-if="loading" class="text-sm text-text-secondary" data-testid="duplicates-loading">
-        Loading duplicate groups…
+      <div v-if="loading" data-testid="duplicates-loading">
+        <SkeletonRows :count="6" label="Loading duplicate groups…" />
       </div>
 
-      <div
-        v-else-if="!clusters.length && !proposals.length"
-        class="rounded-lg border border-gray-200 dark:border-border-dark px-6 py-10 text-center text-sm text-text-secondary"
-        data-testid="duplicates-empty"
-      >
-        No duplicates: no two live tracks share an ISRC or an acoustic fingerprint, and no rows
-        look like the same recording.
+      <div v-else-if="!clusters.length && !proposals.length" data-testid="duplicates-empty">
+        <EmptyState
+          :icon="ICONS.status.ready"
+          title="No duplicates"
+          hint="No two live tracks share an ISRC or an acoustic fingerprint, and no rows look like the same recording."
+        />
       </div>
 
       <section

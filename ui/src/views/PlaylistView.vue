@@ -619,39 +619,24 @@
           @scroll="handlePlaylistTracksScroll"
         >
           <!-- Loading: until tracks arrive we cannot claim the list is empty -->
-          <div v-if="isLoading" class="min-h-full flex items-center justify-center py-16" data-testid="playlist-tracks-loading">
-            <div class="text-center">
-              <span class="material-symbols-outlined text-3xl text-gray-400 animate-spin block mb-4">progress_activity</span>
-              <p class="text-gray-500 text-sm">Loading tracks…</p>
-            </div>
+          <div v-if="isLoading" class="py-2" data-testid="playlist-tracks-loading">
+            <SkeletonRows :count="10" label="Loading tracks…" />
           </div>
 
           <!-- Error: a load failure is not an empty playlist -->
           <div v-else-if="tracksError" class="min-h-full flex items-center justify-center py-16 px-6" data-testid="playlist-tracks-error">
-            <div class="text-center">
-              <div class="w-16 h-16 mx-auto rounded-full bg-red-50 dark:bg-surface-highlight flex items-center justify-center mb-4">
-                <span class="material-symbols-outlined text-3xl text-error">error</span>
-              </div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">Could not load tracks</h3>
-              <p class="select-text text-gray-500 text-sm mb-4">{{ tracksError }}</p>
-              <button @click="loadPlaylistTracks" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
-                Try Again
-              </button>
-            </div>
+            <ErrorMessage title="Could not load tracks" :message="tracksError" retry-label="Try Again" @retry="loadPlaylistTracks" />
           </div>
 
           <!-- Empty Playlist -->
           <div v-else-if="!playlistTracks.length" class="min-h-full flex items-center justify-center py-16" data-testid="playlist-tracks-empty">
-            <div class="text-center">
-              <div class="w-16 h-16 mx-auto rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-                <span class="material-symbols-outlined text-3xl text-gray-400">music_note</span>
-              </div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">This playlist is empty</h3>
-              <p class="text-gray-500 text-sm mb-4">Drag tracks here or click Add Tracks</p>
-              <button v-if="canMutateSelectedPlaylist" @click="addTracksById" class="px-4 py-2 bg-primary text-on-accent rounded-lg text-sm">
-                Add Tracks
-              </button>
-            </div>
+            <EmptyState
+              :icon="ICONS.media.track"
+              title="This playlist is empty"
+              hint="Drag tracks here or click Add Tracks"
+              :action-label="canMutateSelectedPlaylist ? 'Add Tracks' : undefined"
+              @action="addTracksById"
+            />
           </div>
 
           <template v-else>
@@ -997,6 +982,9 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'

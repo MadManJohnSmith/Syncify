@@ -139,20 +139,17 @@
       </div>
 
       <!-- Loading State (initial only) -->
-      <div v-if="isLoading && tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center">
-          <span class="material-symbols-outlined text-4xl text-primary animate-spin">progress_activity</span>
-          <p class="text-text-secondary mt-2">Loading tracks...</p>
-        </div>
+      <div v-if="isLoading && tracks.length === 0" class="flex-1 min-h-0">
+        <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- Empty State -->
       <div v-else-if="!isLoading && tracks.length === 0" class="flex-1 flex items-center justify-center">
-        <div class="text-center p-8">
-          <span class="material-symbols-outlined text-5xl text-gray-400 mb-4">library_music</span>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">No tracks in library</h3>
-          <p class="text-text-secondary">Import music from streaming services to get started</p>
-        </div>
+        <EmptyState
+          :icon="ICONS.nav.library"
+          title="No tracks in library"
+          hint="Import music from streaming services to get started"
+        />
       </div>
 
       <!-- Track List with High-Performance Virtual Scrolling -->
@@ -162,9 +159,14 @@
         @scroll="onTrackScroll"
         class="track-list flex-1 overflow-y-auto custom-scrollbar relative"
       >
-        <div v-if="filteredTracks.length === 0" class="p-8 text-center text-text-secondary text-xs">
-          <span class="material-symbols-outlined text-3xl text-gray-300 dark:text-gray-600 mb-1">search_off</span>
-          <p>No tracks match current filters</p>
+        <div v-if="filteredTracks.length === 0" class="p-6">
+          <EmptyState
+            kind="filtered"
+            compact
+            title="No tracks match current filters"
+            action-label="Clear filters"
+            @action="filterType = 'all'; searchQuery = ''"
+          />
         </div>
         <!-- Virtual scroll spacer -->
         <div v-else :style="{ height: totalVirtualHeight + 'px', position: 'relative', width: '100%' }">
@@ -1486,6 +1488,8 @@
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'

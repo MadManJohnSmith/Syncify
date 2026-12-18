@@ -18,6 +18,9 @@
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -428,22 +431,20 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       >
 
         <div v-if="albumsError" class="py-4" data-testid="favorites-albums-error">
-          <p class="text-sm font-medium text-error">Could not load favorite albums</p>
-          <p class="text-xs text-text-secondary mt-1">{{ albumsError }}</p>
-          <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-            Try again
-          </button>
+          <ErrorMessage title="Could not load favorite albums" :message="albumsError" retry-label="Try again" @retry="reload" />
         </div>
 
-        <div v-else-if="loadingAlbums" class="flex items-center text-text-secondary py-4" data-testid="favorites-albums-loading">
-          <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-          Loading favorite albums…
+        <div v-else-if="loadingAlbums" class="py-4" data-testid="favorites-albums-loading">
+          <SkeletonRows variant="grid" :count="10" label="Loading favorite albums…" />
         </div>
 
-        <div v-else-if="albums.length === 0" class="py-8 text-center" data-testid="favorites-albums-empty">
-          <span class="material-symbols-outlined text-4xl text-gray-300">album</span>
-          <p class="text-sm text-text-secondary mt-2">No favorite albums match this filter.</p>
-          <p class="text-xs text-text-secondary mt-1">Favorite albums from your library or sync them from a service.</p>
+        <div v-else-if="albums.length === 0" class="py-8" data-testid="favorites-albums-empty">
+          <EmptyState
+            :kind="service ? 'filtered' : 'empty'"
+            :icon="service ? undefined : ICONS.media.album"
+            title="No favorite albums match this filter."
+            hint="Favorite albums from your library or sync them from a service."
+          />
         </div>
 
         <template v-else>
@@ -539,21 +540,19 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       >
 
         <div v-if="artistsError" class="py-4" data-testid="favorites-artists-error">
-          <p class="text-sm font-medium text-error">Could not load favorite artists</p>
-          <p class="text-xs text-text-secondary mt-1">{{ artistsError }}</p>
-          <button type="button" class="mt-3 px-3 py-1.5 rounded-lg bg-primary text-on-accent text-sm" @click="reload">
-            Try again
-          </button>
+          <ErrorMessage title="Could not load favorite artists" :message="artistsError" retry-label="Try again" @retry="reload" />
         </div>
 
-        <div v-else-if="loadingArtists" class="flex items-center text-text-secondary py-4" data-testid="favorites-artists-loading">
-          <span class="material-symbols-outlined animate-spin mr-2">progress_activity</span>
-          Loading favorite artists…
+        <div v-else-if="loadingArtists" class="py-4" data-testid="favorites-artists-loading">
+          <SkeletonRows variant="avatars" :count="8" label="Loading favorite artists…" />
         </div>
 
-        <div v-else-if="artists.length === 0" class="py-8 text-center" data-testid="favorites-artists-empty">
-          <span class="material-symbols-outlined text-4xl text-gray-300">person</span>
-          <p class="text-sm text-text-secondary mt-2">No favorite artists match this filter.</p>
+        <div v-else-if="artists.length === 0" class="py-8" data-testid="favorites-artists-empty">
+          <EmptyState
+            :kind="service ? 'filtered' : 'empty'"
+            :icon="service ? undefined : ICONS.media.artist"
+            title="No favorite artists match this filter."
+          />
         </div>
 
         <template v-else>

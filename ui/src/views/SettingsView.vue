@@ -64,13 +64,7 @@
         </div>
 
         <!-- Global Loader -->
-        <div v-if="isLoading" class="flex flex-col items-center justify-center py-20 animate-in fade-in duration-500">
-          <div class="relative w-16 h-16">
-            <div class="absolute inset-0 rounded-full border-4 border-primary/20"></div>
-            <div class="absolute inset-0 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
-          </div>
-          <p class="mt-4 text-gray-600 dark:text-gray-400 font-medium">Loading settings...</p>
-        </div>
+        <SkeletonRows v-if="isLoading" :count="8" label="Loading settings…" />
 
         <!-- Settings Content (v-else) -->
         <template v-else>
@@ -102,6 +96,7 @@
 defineOptions({ name: 'SettingsView' })
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, watch } from 'vue'
