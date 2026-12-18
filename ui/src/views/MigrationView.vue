@@ -2,78 +2,72 @@
   <div class="migrate-page h-full min-w-0 flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
 
     <!-- Page Header -->
-    <div class="px-4 sm:px-8 pt-6 sm:pt-8 pb-6 flex flex-wrap items-center justify-between gap-4 shrink-0">
-      <div class="flex items-center gap-4">
-        <div class="h-12 w-12 rounded-full bg-gradient-to-br from-primary to-blue-400 text-on-accent flex items-center justify-center">
-          <span class="material-symbols-outlined text-[28px]">swap_horiz</span>
-        </div>
-        <div>
-          <h1 class="text-3xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">Migrate</h1>
-          <p class="text-text-secondary">Transfer your music between streaming services</p>
-        </div>
-      </div>
+    <div class="px-4 sm:px-8 pt-6 pb-6 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.migrate"
+        eyebrow="Sync & Transfer"
+        title="Migrate"
+        subtitle="Transfer your music between streaming services"
+      >
+        <template #actions>
+          <div class="relative">
+            <button @click="showRecentDropdown = !showRecentDropdown" class="btn btn--compact btn--secondary">
+              <span class="material-symbols-outlined">history</span>
+              Recent migrations
+              <span class="material-symbols-outlined text-gray-400">expand_more</span>
+            </button>
+            <div v-if="showRecentDropdown" class="absolute top-full right-0 mt-1 w-64 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-2">
+              <div class="px-3 py-2 text-xs font-semibold text-text-secondary uppercase tracking-wide">Recent</div>
+              <template v-if="recentMigrations.length > 0">
+                <button
+                  v-for="item in recentMigrations"
+                  :key="item.id"
+                  @click="openMigrationDetails(item)"
+                  class="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-3"
+                >
+                  <span class="text-gray-700 dark:text-gray-300">{{ item.source }} → {{ item.dest }}</span>
+                  <span class="ml-auto text-xs text-text-secondary">{{ item.date }}</span>
+                </button>
+              </template>
+              <div v-else class="px-4 py-2.5 text-sm text-text-secondary">No migrations yet</div>
+            </div>
+          </div>
 
-      <!-- Quick Actions Bar -->
-      <div class="flex items-center gap-3">
-        <div class="relative">
-          <button @click="showRecentDropdown = !showRecentDropdown" class="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors">
-            <span class="material-symbols-outlined text-[18px]">history</span>
-            Recent migrations
-            <span class="material-symbols-outlined text-[16px] text-gray-400">expand_more</span>
+          <button @click="scrollToTemplates" title="View reusable transfer presets" class="btn btn--compact btn--secondary">
+            <span class="material-symbols-outlined">bookmark</span>
+            Saved presets
           </button>
-          <div v-if="showRecentDropdown" class="absolute top-full right-0 mt-1 w-64 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-2">
-            <div class="px-3 py-2 text-xs font-semibold text-text-secondary uppercase tracking-wide">Recent</div>
-            <template v-if="recentMigrations.length > 0">
-              <button
-                v-for="item in recentMigrations"
-                :key="item.id"
-                @click="openMigrationDetails(item)"
-                class="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-3"
-              >
-                <span class="text-gray-700 dark:text-gray-300">{{ item.source }} → {{ item.dest }}</span>
-                <span class="ml-auto text-xs text-text-secondary">{{ item.date }}</span>
-              </button>
-            </template>
-            <div v-else class="px-4 py-2.5 text-sm text-text-secondary">No migrations yet</div>
-          </div>
-        </div>
 
-        <button @click="scrollToTemplates" title="View reusable transfer presets" class="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors">
-          <span class="material-symbols-outlined text-[18px]">bookmark</span>
-          Saved presets
-        </button>
-
-        <button
-          @click="runSchemaAudit"
-          :disabled="migration.isRunningAudit.value"
-          data-testid="schema-audit-btn"
-          title="Verify database tables and credentials readiness for migration"
-          class="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors disabled:opacity-50"
-        >
-          <span :class="['material-symbols-outlined text-[18px]', migration.isRunningAudit.value && 'animate-spin']">{{ migration.isRunningAudit.value ? 'progress_activity' : 'fact_check' }}</span>
-          Database check
-        </button>
-      </div>
-
-      <!-- Migration database diagnostic result (M-06) -->
+          <button
+            @click="runSchemaAudit"
+            :disabled="migration.isRunningAudit.value"
+            data-testid="schema-audit-btn"
+            title="Verify database tables and credentials readiness for migration"
+            class="btn btn--compact btn--secondary"
+          >
+            <span :class="['material-symbols-outlined', migration.isRunningAudit.value && 'animate-spin']">{{ migration.isRunningAudit.value ? 'progress_activity' : 'fact_check' }}</span>
+            Database check
+          </button>
+        </template>
+      </PageHeader>
       <div v-if="migration.migrationAudit.value" class="mt-4 rounded-xl border p-4 text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-300' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2 font-semibold">
-            <span class="material-symbols-outlined text-[20px]">{{ migration.migrationAudit.value.schema_ok ? 'check_circle' : 'error' }}</span>
-            <span>{{ migration.migrationAudit.value.schema_ok ? 'Database is healthy and ready for migrations' : 'Database issues detected' }}</span>
-          </div>
-          <span class="text-xs opacity-75 font-mono">v{{ migration.migrationAudit.value.schema_version }}</span>
-        </div>
-        <p class="mt-1 text-xs opacity-90">
-          {{ migration.migrationAudit.value.schema_ok ? 'Verified all required database tables (services, accounts, jobs, items, templates) and credentials.' : 'Some required database tables are missing or require migration.' }}
-        </p>
-        <div v-if="migration.migrationAudit.value.missing_tables.length > 0" class="mt-2 text-xs font-medium">
-          Missing tables: {{ migration.migrationAudit.value.missing_tables.join(', ') }}
-        </div>
-        <div v-if="migration.migrationAudit.value.legacy_services_detected.length > 0" class="mt-1 text-xs">
-          Legacy credentials detected: {{ migration.migrationAudit.value.legacy_services_detected.join(', ') }}
-        </div>
-      </div>
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2 font-semibold">
+                  <span class="material-symbols-outlined text-[20px]">{{ migration.migrationAudit.value.schema_ok ? 'check_circle' : 'error' }}</span>
+                  <span>{{ migration.migrationAudit.value.schema_ok ? 'Database is healthy and ready for migrations' : 'Database issues detected' }}</span>
+                </div>
+                <span class="text-xs opacity-75 font-mono">v{{ migration.migrationAudit.value.schema_version }}</span>
+              </div>
+              <p class="mt-1 text-xs opacity-90">
+                {{ migration.migrationAudit.value.schema_ok ? 'Verified all required database tables (services, accounts, jobs, items, templates) and credentials.' : 'Some required database tables are missing or require migration.' }}
+              </p>
+              <div v-if="migration.migrationAudit.value.missing_tables.length > 0" class="mt-2 text-xs font-medium">
+                Missing tables: {{ migration.migrationAudit.value.missing_tables.join(', ') }}
+              </div>
+              <div v-if="migration.migrationAudit.value.legacy_services_detected.length > 0" class="mt-1 text-xs">
+                Legacy credentials detected: {{ migration.migrationAudit.value.legacy_services_detected.join(', ') }}
+              </div>
+            </div>
     </div>
 
     <!-- Scrollable Content -->
@@ -1308,6 +1302,8 @@
 
 <script setup lang="ts">
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import { ICONS } from '@/design/icons'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.

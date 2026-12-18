@@ -2,34 +2,31 @@
   <div class="accounts-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
     
     <!-- Page Header -->
-    <div class="px-8 pt-8 pb-6 flex items-center justify-between shrink-0">
-      <div class="flex items-center gap-4">
-        <div class="h-12 w-12 rounded-full bg-gradient-to-br from-violet-500 to-purple-400 text-white flex items-center justify-center">
-          <span class="material-symbols-outlined text-[28px]">account_circle</span>
-        </div>
-        <div>
-          <h1 class="text-3xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">Import & Connections</h1>
-          <p class="text-text-secondary">Manage your linked services and local library paths</p>
-        </div>
-      </div>
-      
-      <div class="flex items-center gap-3">
-        <button
-          @click="showSpotifyApiModal = true"
-          class="flex items-center gap-2 px-3.5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-surface-highlight dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-medium transition-colors border border-gray-200 dark:border-border-dark"
-          title="Configure Spotify API credentials"
-        >
-          <span class="material-symbols-outlined text-[18px]">key</span>
-          Spotify Credentials
-        </button>
-        <button
-          @click="showServiceModal = true"
-          class="flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-semibold transition-colors shadow-lg shadow-primary/20"
-        >
-          <span class="material-symbols-outlined text-[20px]">add</span>
-          Add Connection
-        </button>
-      </div>
+    <div class="px-8 pt-6 pb-6 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.accounts"
+        eyebrow="Sync & Transfer"
+        title="Accounts"
+        subtitle="Manage your linked services and local library paths"
+      >
+        <template #actions>
+          <button
+            @click="showSpotifyApiModal = true"
+            class="btn btn--compact btn--secondary"
+            title="Configure Spotify API credentials"
+          >
+            <span class="material-symbols-outlined">key</span>
+            Spotify Credentials
+          </button>
+          <button
+            @click="showServiceModal = true"
+            class="btn btn--compact btn--primary"
+          >
+            <span class="material-symbols-outlined">add</span>
+            Add Connection
+          </button>
+        </template>
+      </PageHeader>
     </div>
 
     <!-- Scrollable Content -->
@@ -1490,6 +1487,8 @@
 
 <script setup lang="ts">
 import AccountEmail from '@/components/AccountEmail.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import { ICONS } from '@/design/icons'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'

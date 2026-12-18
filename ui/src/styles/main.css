@@ -9,6 +9,7 @@
    motion, focus. Theme colors stay below. */
 @import './tokens.css';
 @import './filters.css';
+@import './buttons.css';
 
 /* ==========================================================================
    Syncify — runtime theme system

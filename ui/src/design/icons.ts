@@ -163,6 +163,20 @@ export const ICONS = {
     window: 'web_asset',
     drawerOpen: 'menu_open',
   },
+  /** Categorías de Settings (barra lateral de la pantalla). */
+  settings: {
+    general: 'tune',
+    appearance: 'palette',
+    services: 'hub',
+    quality: 'high_quality',
+    metadata: 'tag',
+    lyrics: 'lyrics',
+    processing: 'graphic_eq',
+    folders: 'folder_open',
+    sync: 'sync',
+    backup: 'backup',
+    advanced: 'terminal',
+  },
 } as const
 
 type Leaves<T> = T extends string ? T : { [K in keyof T]: Leaves<T[K]> }[keyof T]

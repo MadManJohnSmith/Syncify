@@ -17,6 +17,10 @@
  * Merge is a two-step action (select a candidate → confirm) because it deletes
  * the imported track row after moving its data.
  */
+import PageHeader from '@/components/ui/PageHeader.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
+import { ICONS } from '@/design/icons'
 import { computed, onMounted, ref } from 'vue'
 import {
   getPendingTrackIdentityReviews,
@@ -183,34 +187,30 @@ onMounted(load)
 
 <template>
   <div class="identity-reviews h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    <header class="px-8 pt-8 pb-5 flex items-start justify-between gap-4 shrink-0">
-      <div class="flex items-center gap-4 min-w-0">
-        <div class="h-12 w-12 rounded-full bg-gradient-to-br from-amber-500 to-orange-400 text-white flex items-center justify-center shrink-0">
-          <span class="material-symbols-outlined text-[26px]" aria-hidden="true">fact_check</span>
-        </div>
-        <div class="min-w-0">
-          <h1 class="text-3xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">Identity reviews</h1>
-          <p class="text-text-secondary">
-            Ambiguous imports the sync did not merge. Choose what each provider item really is.
-          </p>
-        </div>
-      </div>
-      <div class="flex items-center gap-3 shrink-0">
-        <span class="px-3 py-1 rounded-full text-xs font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400">
-          {{ reviews.length }} pending
-        </span>
-        <button
-          type="button"
-          data-testid="identity-reviews-refresh"
-          class="px-3.5 py-2 rounded-lg text-sm font-medium bg-gray-100 hover:bg-gray-200 dark:bg-surface-highlight dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 transition-colors"
-          :disabled="loading || resolving"
-          @click="load"
-        >
-          <span class="material-symbols-outlined text-[18px] align-middle mr-1">refresh</span>
-          Refresh
-        </button>
-      </div>
-    </header>
+    <div class="px-8 pt-6 pb-4 shrink-0">
+      <PageHeader
+        :icon="ICONS.nav.reviews"
+        eyebrow="Collection"
+        title="Reviews"
+        subtitle="Ambiguous imports the sync did not merge. Choose what each provider item really is."
+      >
+        <template #badges>
+          <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ reviews.length }} pending</AppBadge>
+        </template>
+        <template #actions>
+          <button
+            type="button"
+            data-testid="identity-reviews-refresh"
+            class="btn btn--compact btn--secondary"
+            :disabled="loading || resolving"
+            @click="load"
+          >
+            <AppIcon :name="ICONS.sync.retry" size="sm" />
+            Refresh
+          </button>
+        </template>
+      </PageHeader>
+    </div>
 
     <div class="flex-1 min-h-0 px-8 pb-8">
       <p
