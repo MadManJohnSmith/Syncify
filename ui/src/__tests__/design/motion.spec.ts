@@ -3,7 +3,7 @@
  * fantasma que nunca deja identificadores repetidos ni se queda en pantalla.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { morphSharedElements, motionMs, rememberSharedOrigin, landSharedElement } from '@/design/motion'
+import { morphSharedElements, motionMs, rememberSharedOrigin, landSharedElement, rememberCoverOrigin } from '@/design/motion'
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
   return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect
@@ -123,6 +123,35 @@ describe('morphSharedElements', () => {
     await done
     // Un segundo aterrizaje no tiene origen guardado.
     await landSharedElement('album-cover-5', cover)
+    expect(animate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('rememberCoverOrigin', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+    document.documentElement.style.removeProperty('--motion-shared')
+    delete (Element.prototype as Partial<Element>).animate
+  })
+
+  it('takes the cover inside the pressed card', async () => {
+    document.documentElement.style.setProperty('--motion-shared', '420ms')
+    const animate = vi.fn(() => ({ finished: Promise.resolve() }))
+    Element.prototype.animate = animate as unknown as Element['animate']
+    const card = document.createElement('button')
+    const cover = document.createElement('div')
+    cover.setAttribute('data-shared-cover', '')
+    place(cover, rect(10, 10, 100, 100))
+    card.appendChild(cover)
+    document.body.appendChild(card)
+    const event = new MouseEvent('click')
+    Object.defineProperty(event, 'currentTarget', { value: card })
+    rememberCoverOrigin('album-cover-9', event)
+
+    const header = document.createElement('div')
+    place(header, rect(300, 40, 200, 200))
+    document.body.appendChild(header)
+    await landSharedElement('album-cover-9', header)
     expect(animate).toHaveBeenCalledTimes(1)
   })
 })

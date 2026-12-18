@@ -14,6 +14,7 @@
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
 import AccountsSummary from '@/components/AccountsSummary.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -240,7 +241,8 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
-function openAlbum(albumId: number): void {
+function openAlbum(albumId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
 }
 
@@ -396,7 +398,7 @@ onMounted(async () => {
             :data-album-id="album.albumId"
             :style="{ height: ROW_HEIGHT + 'px' }"
             class="album-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
-            @click="openAlbum(album.albumId)"
+            @click="openAlbum(album.albumId, $event)"
           >
             <TrackCover
               :src="album.coverArtUrl"

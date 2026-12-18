@@ -9,6 +9,7 @@
  * cargan todos los artistas ni se filtra en el cliente.
  */
 import AppIcon from '@/components/ui/AppIcon.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -224,7 +225,8 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && artists.value.length === 0)
 
-function openArtist(artistId: number): void {
+function openArtist(artistId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.artist(artistId), event)
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
 }
 
@@ -359,7 +361,7 @@ onMounted(async () => {
             :data-artist-id="artist.artistId"
             :style="{ height: ROW_HEIGHT + 'px' }"
             class="artist-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
-            @click="openArtist(artist.artistId)"
+            @click="openArtist(artist.artistId, $event)"
           >
             <TrackCover
               :src="artist.imageUrl"

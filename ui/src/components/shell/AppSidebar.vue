@@ -12,7 +12,7 @@
     aria-label="Main navigation"
     :data-collapsed="collapsed ? 'true' : 'false'"
     :class="[
-      'bg-shell border-r border-line flex flex-col shrink-0 min-h-0',
+      'bg-shell border-r border-line flex flex-col shrink-0 min-h-0 transition-[width] duration-(--motion-standard) ease-(--motion-ease)',
       'fixed lg:static top-[68px] bottom-0 left-0 z-[180] lg:z-auto',
       collapsed ? 'w-[72px]' : 'w-64 max-w-[85vw]',
       overlay && 'shadow-2xl',

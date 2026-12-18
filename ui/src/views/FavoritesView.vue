@@ -16,6 +16,7 @@
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -309,11 +310,13 @@ function openDownloads(): void {
   void router.push({ name: 'Downloads' })
 }
 
-function openAlbum(albumId: number): void {
+function openAlbum(albumId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
 }
 
-function openArtist(artistId: number): void {
+function openArtist(artistId: number, event?: Event): void {
+  rememberCoverOrigin(sharedCoverName.artist(artistId), event)
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
 }
 
@@ -455,7 +458,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-album-card"
               :data-album-id="album.id"
               class="group cursor-pointer"
-              @click="openAlbum(album.id)"
+              @click="openAlbum(album.id, $event)"
             >
               <TrackCover
                 :src="album.cover_art_url"
@@ -563,7 +566,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
               class="group cursor-pointer text-center"
-              @click="openArtist(artist.id)"
+              @click="openArtist(artist.id, $event)"
             >
               <TrackCover
                 :src="artist.image_url"

@@ -349,9 +349,9 @@
                     type="button"
                     class="tp-media-row"
                     data-testid="top-artist"
-                    @click="router.push(`/artist/${artist.artist_id}`)"
+                    @click="openArtist(artist.artist_id, $event)"
                   >
-                    <div class="w-10 h-10 shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center">
+                    <div class="w-10 h-10 shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.image_url" :src="artist.image_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                       <span v-else class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">person</span>
                     </div>
@@ -504,9 +504,9 @@
                   type="button"
                   class="tp-tile"
                   data-testid="recent-album"
-                  @click="router.push(`/album/${album.albumId}`)"
+                  @click="openAlbum(album.albumId, $event)"
                 >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                     <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
                   <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
@@ -587,9 +587,9 @@
                   type="button"
                   class="tp-tile"
                   data-testid="random-artist"
-                  @click="router.push(`/artist/${artist.artistId}`)"
+                  @click="openArtist(artist.artistId, $event)"
                 >
-                  <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center">
+                  <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                     <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                     <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
                   </div>
@@ -621,9 +621,9 @@
                   type="button"
                   class="tp-tile"
                   data-testid="random-album"
-                  @click="router.push(`/album/${album.albumId}`)"
+                  @click="openAlbum(album.albumId, $event)"
                 >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
                     <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                   </div>
                   <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
@@ -662,6 +662,7 @@ import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
+import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import type {
   LibraryStats, QueueStats, ServiceStatus, MetadataStats, LibrarySnapshot,
   Account, Service, LibraryQueryCounts, LibraryAlbumRow, LibraryArtistRow, LibraryQuery,
@@ -669,6 +670,17 @@ import type {
 } from '@/api/types'
 
 const router = useRouter()
+
+// La portada de la tarjeta viaja hasta la cabecera del detalle.
+function openAlbum(albumId: number, event: Event) {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
+  void router.push(`/album/${albumId}`)
+}
+
+function openArtist(artistId: number, event: Event) {
+  rememberCoverOrigin(sharedCoverName.artist(artistId), event)
+  void router.push(`/artist/${artistId}`)
+}
 const toast = useToast()
 const player = usePlayer()
 const isPlaying = player.isPlaying

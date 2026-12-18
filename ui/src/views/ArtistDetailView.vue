@@ -40,7 +40,7 @@
       <div v-else-if="artist" class="flex-1 min-h-0 flex flex-col">
         <div class="p-6 pb-0 space-y-8 shrink-0">
           <!-- Artist header -->
-          <div class="flex gap-6">
+          <div ref="headerEl" class="flex gap-6">
             <TrackCover
               :src="artist.image_url"
               :item-id="artist.id"
@@ -142,7 +142,7 @@
             <div 
               v-for="album in artist.albums" 
               :key="album.id"
-              @click="navigateToAlbum(album.id)"
+              @click="navigateToAlbum(album.id, $event)"
               class="group cursor-pointer"
             >
               <TrackCover
@@ -243,7 +243,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, nextTick, watch } from 'vue'
+import { landSharedElement, rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
 import { getArtist, queryLibraryArtistTracks, toggleArtistFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -520,7 +521,8 @@ function formatTrackDuration(ms: number | null): string {
   return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
-function navigateToAlbum(albumId: number) {
+function navigateToAlbum(albumId: number, event?: Event) {
+  rememberCoverOrigin(sharedCoverName.album(albumId), event)
   router.push({
     name: 'AlbumDetail',
     params: { id: albumId.toString() }
@@ -569,6 +571,14 @@ async function loadArtist() {
  * resto de páginas no llegaría a pedirse nunca. Al abrir la pestaña se pide
  * UNA página más; el scroll sigue paginando el resto (no se cargan todas).
  */
+// La imagen de la tarjeta pulsada aterriza en la cabecera al cargar.
+const headerEl = ref<HTMLElement | null>(null)
+watch(artist, async (value, previous) => {
+  if (!value || previous?.id === value.id) return
+  await nextTick()
+  void landSharedElement(sharedCoverName.artist(value.id), headerEl.value?.querySelector<HTMLElement>('.track-cover'))
+})
+
 watch(activeTab, () => {
   ensureExtraTracksPage()
 })
