@@ -660,42 +660,34 @@
     </div>
     
     <!-- Service Settings Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showSettingsModal" class="service-settings-overlay fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showSettingsModal = false">
-          <div class="service-settings-modal bg-white dark:bg-surface-dark rounded-2xl w-full max-w-xl max-h-[90vh] overflow-hidden shadow-2xl">
-            <!-- Modal Header -->
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <div class="flex items-center gap-3">
-                <div :class="['h-10 w-10 rounded-xl flex items-center justify-center shrink-0', selectedService?.bgClass]">
-                  <span class="material-symbols-outlined text-[22px]">{{ selectedService?.icon }}</span>
-                </div>
-                <h3 class="font-semibold text-gray-900 dark:text-white text-lg">{{ selectedService?.name }} Settings</h3>
-              </div>
-              <button @click="showSettingsModal = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            
-            <!-- Tab Navigation -->
-            <div class="modal-tabs flex border-b border-gray-200 dark:border-border-dark px-6">
-              <button 
-                v-for="tab in settingsTabs" 
-                :key="tab.id"
-                @click="activeSettingsTab = tab.id"
-                :class="[
-                  'px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-colors',
-                  activeSettingsTab === tab.id 
-                    ? 'text-primary border-primary' 
-                    : 'text-text-secondary border-transparent hover:text-gray-700 dark:hover:text-gray-300'
-                ]"
-              >
-                {{ tab.label }}
-              </button>
-            </div>
-            
+    <BaseModal
+      :open="showSettingsModal"
+      class="service-settings-overlay"
+      card-class="service-settings-modal"
+      :title="`${selectedService?.name ?? ''} Settings`"
+      size="md"
+      @close="showSettingsModal = false"
+    >
+      <template #icon>
+        <div :class="['h-10 w-10 rounded-xl flex items-center justify-center shrink-0', selectedService?.bgClass]">
+          <span class="material-symbols-outlined text-[22px]" aria-hidden="true">{{ selectedService?.icon }}</span>
+        </div>
+      </template>
+      <div>
+        <div class="modal-tabs view-tabs" role="tablist" aria-label="Service settings sections">
+          <button
+            v-for="tab in settingsTabs"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            class="view-tab"
+            :aria-selected="activeSettingsTab === tab.id"
+            @click="activeSettingsTab = tab.id"
+          >{{ tab.label }}</button>
+        </div>
+
             <!-- Tab Content -->
-            <div class="p-6 overflow-y-auto max-h-[50vh]">
+            <div class="pt-5">
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
               <div v-if="activeSettingsTab === 'general'" class="space-y-6">
                 <div>
@@ -1082,119 +1074,92 @@
                    para decidir el recorrido del sync (siempre recorrido
                    completo). -->
             </div>
-            
-            <!-- Modal Footer -->
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end gap-3">
-              <button @click="showSettingsModal = false" class="px-5 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg text-sm font-medium transition-colors">
+      </div>
+      <template #footer>
+              <button @click="showSettingsModal = false" class="btn btn--secondary">
                 Cancel
               </button>
               <button 
                 @click="saveServicePreferences" 
                 :disabled="savingServicePreferences"
-                class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                class="btn btn--primary"
               >
-                <span v-if="savingServicePreferences" class="material-symbols-outlined text-[16px] animate-spin">sync</span>
+                <AppIcon v-if="savingServicePreferences" :name="ICONS.status.loading" size="sm" class="animate-spin" />
                 {{ savingServicePreferences ? 'Saving...' : 'Save Changes' }}
               </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
-    
+      </template>
+    </BaseModal>
+
     <!-- Add Connection Wizard Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showServiceModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showServiceModal = false">
-          <div class="add-connection-wizard bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-2xl">
-            <!-- Modal Header -->
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <h3 class="font-semibold text-gray-900 dark:text-white text-lg">Add New Service</h3>
-              <button @click="showServiceModal = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            
-            <!-- Service Grid -->
-            <div class="p-6">
-              <p class="text-sm text-text-secondary mb-4">Select a streaming service to connect:</p>
-              <div class="grid grid-cols-3 gap-4">
-                <button
-                  v-for="service in services"
-                  :key="service.id"
-                  @click="connectService(service)"
-                  :disabled="authLoading !== null"
-                  class="disabled:opacity-50 disabled:cursor-not-allowed p-4 rounded-xl border border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-primary/5 text-center transition-all cursor-pointer group"
-                >
-                  <div :class="['h-12 w-12 mx-auto rounded-xl flex items-center justify-center mb-2 transition-transform group-hover:scale-105', service.bgClass]">
-                    <span class="material-symbols-outlined text-[24px]" aria-hidden="true">{{ service.icon }}</span>
-                  </div>
-                  <p class="font-medium text-gray-900 dark:text-white text-sm">{{ service.name }}</p>
-                  <p v-if="service.status !== 'disconnected'" class="text-xs text-primary mt-1 font-medium">Add another account</p>
-                  <p v-else class="text-xs text-text-secondary mt-1">Connect</p>
-                </button>
-              </div>
-            </div>
+    <BaseModal
+      :open="showServiceModal"
+      title="Add New Service"
+      subtitle="Select a streaming service to connect"
+      :icon="ICONS.action.add"
+      size="lg"
+      @close="showServiceModal = false"
+    >
+      <div class="add-connection-wizard grid grid-cols-3 gap-3">
+        <button
+          v-for="service in services"
+          :key="service.id"
+          type="button"
+          class="choice-card text-center group"
+          :disabled="authLoading !== null"
+          @click="connectService(service)"
+        >
+          <div :class="['h-12 w-12 mx-auto rounded-xl flex items-center justify-center mb-2 transition-transform group-hover:scale-105', service.bgClass]">
+            <span class="material-symbols-outlined text-[24px]" aria-hidden="true">{{ service.icon }}</span>
           </div>
-        </div>
-      </Transition>
-    </Teleport>
-    
+          <p class="font-medium text-ink text-sm">{{ service.name }}</p>
+          <p v-if="service.status !== 'disconnected'" class="text-xs text-accent mt-1 font-medium">Add another account</p>
+          <p v-else class="text-xs text-ink-2 mt-1">Connect</p>
+        </button>
+      </div>
+    </BaseModal>
+
     <!-- Add Library Path Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showScanDialog" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showScanDialog = false">
-          <div class="scan-dialog bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Add Local Library Path</h3>
-            </div>
-            
-            <div class="p-6 space-y-4">
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Folder Path</label>
-                <div class="flex gap-2">
-                  <input v-model="newLibraryPath" type="text" placeholder="C:/Music/Library" class="flex-1 px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50 text-sm font-mono">
-                  <button @click="browseFolder" class="px-4 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
-                    Browse...
-                  </button>
-                </div>
-              </div>
-              
-              <div class="space-y-3">
-                <label class="flex items-center gap-3 cursor-pointer">
-                  <input type="checkbox" v-model="scanOptions.includeSubfolders" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Include subfolders</span>
-                </label>
-                <label class="flex items-center gap-3 cursor-pointer">
-                  <input type="checkbox" v-model="scanOptions.watchForChanges" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Watch for changes (auto-rescan)</span>
-                </label>
-                <label class="flex items-center gap-3 cursor-pointer">
-                  <input type="checkbox" v-model="scanOptions.skipSmallFiles" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Skip files under 1 MB</span>
-                </label>
-              </div>
-            </div>
-            
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end gap-3">
-              <button @click="showScanDialog = false" class="px-5 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg text-sm font-medium transition-colors">
-                Cancel
-              </button>
-              <button
-                @click="startScan"
-                :disabled="isScanning"
-                :class="[
-                  'px-5 py-2 rounded-lg text-sm font-medium transition-colors',
-                  isScanning ? 'bg-primary/50 text-on-accent cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-on-accent'
-                ]"
-              >
-                {{ isScanning ? 'Scanning…' : 'Start Scan' }}
-              </button>
-            </div>
+    <BaseModal
+      :open="showScanDialog"
+      title="Add Local Library Path"
+      :icon="ICONS.system.storage"
+      size="sm"
+      @close="showScanDialog = false"
+    >
+      <div class="space-y-4">
+        <div>
+          <label class="form-label" for="accounts-library-path">Folder Path</label>
+          <div class="flex gap-2">
+            <input id="accounts-library-path" v-model="newLibraryPath" type="text" placeholder="C:/Music/Library" class="form-field font-mono">
+            <button type="button" class="btn btn--secondary shrink-0" @click="browseFolder">
+              Browse...
+            </button>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+        <div class="space-y-1">
+          <label class="form-check cursor-pointer">
+            <input type="checkbox" v-model="scanOptions.includeSubfolders">
+            <span class="text-sm text-ink">Include subfolders</span>
+          </label>
+          <label class="form-check cursor-pointer">
+            <input type="checkbox" v-model="scanOptions.watchForChanges">
+            <span class="text-sm text-ink">Watch for changes (auto-rescan)</span>
+          </label>
+          <label class="form-check cursor-pointer">
+            <input type="checkbox" v-model="scanOptions.skipSmallFiles">
+            <span class="text-sm text-ink">Skip files under 1 MB</span>
+          </label>
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="showScanDialog = false">
+          Cancel
+        </button>
+        <button type="button" class="btn btn--primary" :disabled="isScanning" @click="startScan">
+          {{ isScanning ? 'Scanning…' : 'Start Scan' }}
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Import local files without presenting the folder as a remote service. -->
     <LocalLibrarySyncModal
@@ -1205,286 +1170,248 @@
     <!-- Diálogo de baja de cuenta (issue #85, ADR-0007 decisión 3): explica
          qué se borra y qué se conserva ANTES de ejecutarlo, y el audio solo se
          borra con la casilla aparte, nunca implícito. -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div
-          v-if="deleteDialogAccount"
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          data-testid="delete-account-dialog"
-        >
-          <div class="bg-surface rounded-xl shadow-xl max-w-md w-full p-5 text-sm">
-            <h3 class="text-base font-semibold text-gray-900 dark:text-white mb-2">
-              Remove “{{ deleteDialogAccount.label }}”?
-            </h3>
-            <div class="space-y-1.5 text-text-secondary mb-4">
-              <p><span class="text-error font-medium">Deleted:</span> the account, its credentials, its imported library entries, favorites, playlists and sync history.</p>
-              <p><span class="text-success font-medium">Kept:</span> canonical tracks, track sources and your downloaded files, so nothing shared is lost.</p>
-              <p>This action cannot be undone.</p>
-            </div>
-            <label class="flex items-start gap-2 mb-4 rounded-lg bg-warning/5 border border-warning/30 p-2.5 cursor-pointer">
-              <input
-                v-model="deleteAudioChecked"
-                type="checkbox"
-                class="mt-0.5"
-                data-testid="delete-audio-checkbox"
-              />
-              <span class="text-text-secondary">
-                Also delete the audio files this account downloaded.
-                <span class="block text-xs">Unchecked: the files stay on disk and in your library.</span>
-              </span>
-            </label>
-            <div class="flex justify-end gap-2">
-              <button
-                type="button"
-                @click="cancelDeleteDialog"
-                class="px-4 py-2 rounded-lg text-text-secondary hover:bg-surface-highlight"
-              >Cancel</button>
-              <button
-                type="button"
-                @click="confirmDeleteAccount"
-                :disabled="deletingAccount"
-                class="px-4 py-2 rounded-lg bg-error text-white hover:opacity-90 disabled:opacity-50"
-                data-testid="confirm-delete-account"
-              >{{ deletingAccount ? 'Deleting…' : 'Delete account' }}</button>
-            </div>
-          </div>
+    <BaseModal
+      :open="!!deleteDialogAccount"
+      :title="`Remove “${deleteDialogAccount?.label ?? ''}”?`"
+      role="alertdialog"
+      size="sm"
+      :persistent="deletingAccount"
+      data-testid="delete-account-dialog"
+      @close="cancelDeleteDialog"
+    >
+      <div class="space-y-4 text-sm">
+        <div class="space-y-1.5 text-ink-2">
+          <p><span class="font-medium text-error">Deleted:</span> the account, its credentials, its imported library entries, favorites, playlists and sync history.</p>
+          <p><span class="font-medium text-success">Kept:</span> canonical tracks, track sources and your downloaded files, so nothing shared is lost.</p>
+          <p>This action cannot be undone.</p>
         </div>
-      </Transition>
-    </Teleport>
+        <label class="notice-banner is-warn cursor-pointer">
+          <input
+            v-model="deleteAudioChecked"
+            type="checkbox"
+            class="mt-0.5"
+            data-testid="delete-audio-checkbox"
+          />
+          <span class="text-ink-2">
+            Also delete the audio files this account downloaded.
+            <span class="block text-xs">Unchecked: the files stay on disk and in your library.</span>
+          </span>
+        </label>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="cancelDeleteDialog">Cancel</button>
+        <button
+          type="button"
+          class="btn btn--danger-solid"
+          :disabled="deletingAccount"
+          data-testid="confirm-delete-account"
+          @click="confirmDeleteAccount"
+        >{{ deletingAccount ? 'Deleting…' : 'Delete account' }}</button>
+      </template>
+    </BaseModal>
 
     <!-- Detalles de una cuenta (#801): cifras, fechas, avisos y acciones que la
          fila compacta no muestra. -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div
-          v-if="detailsContext"
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          data-testid="account-details-dialog"
-          @click.self="closeAccountDetails"
-        >
+    <BaseModal
+      :open="!!detailsContext"
+      :title="detailsContext ? formatAccountLabel(detailsContext.account) : ''"
+      :subtitle="detailsContext ? `${detailsContext.service.name}${detailsContext.account.is_active ? ' · Active account' : ''}` : undefined"
+      size="sm"
+      close-label="Close details"
+      close-testid="account-details-close"
+      data-testid="account-details-dialog"
+      @close="closeAccountDetails"
+    >
+      <template v-if="detailsContext" #title>
+        <AccountEmail :text="formatAccountLabel(detailsContext.account)" :account="detailsContext.account" />
+      </template>
+      <div
+        v-if="detailsContext"
+        class="text-sm"
+        :data-testid="`account-details-${detailsContext.account.id}-panel`"
+        :data-active="detailsContext.account.is_active ? 'true' : 'false'"
+        :data-state="accountState(detailsContext.account)"
+      >
+        <div class="space-y-1.5 text-xs">
+          <div v-if="accountCount(detailsContext.service, detailsContext.account.id)" class="text-text-secondary" :data-testid="`account-count-${detailsContext.account.id}`">
+            Reported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.reported }} · Imported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.imported }}
+            · {{ accountCount(detailsContext.service, detailsContext.account.id)?.completeness }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · stale</span>
+            · {{ accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt || 'no time' }}
+          </div>
+          <div v-if="formatPauseRetry(detailsContext.account.last_synced ?? null)" class="text-text-secondary" :data-testid="`account-last-synced-${detailsContext.account.id}`">
+            Last synced: {{ formatPauseRetry(detailsContext.account.last_synced ?? null) }}
+          </div>
+          <!-- Secondary email, only rendered when it differs from the label's email -->
+          <div v-if="accountRowEmail(detailsContext.account)" class="text-text-secondary truncate">
+            <AccountEmail :text="accountRowEmail(detailsContext.account) ?? ''" :account="detailsContext.account" />
+          </div>
+          <!-- Masked stored-credential state. Only booleans + a kind name from
+               the backend: no password, cookie or token is ever rendered. -->
           <div
-            ref="detailsDialogEl"
-            role="dialog"
-            aria-modal="true"
-            :aria-labelledby="`account-details-title-${detailsContext.account.id}`"
-            tabindex="-1"
-            class="bg-white dark:bg-surface-dark rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto custom-scrollbar p-5 text-sm focus:outline-none"
-            :data-testid="`account-details-${detailsContext.account.id}-panel`"
-            :data-active="detailsContext.account.is_active ? 'true' : 'false'"
-            :data-state="accountState(detailsContext.account)"
+            v-if="storedCredentialState(detailsContext.account).has_credential"
+            class="flex items-center gap-1 text-text-secondary"
+            :data-testid="`account-credential-state-${detailsContext.account.id}`"
           >
-            <div class="flex items-start justify-between gap-3 mb-3">
-              <div class="min-w-0">
-                <h3
-                  :id="`account-details-title-${detailsContext.account.id}`"
-                  class="text-base font-semibold text-gray-900 dark:text-white truncate"
-                >
-                  <AccountEmail :text="formatAccountLabel(detailsContext.account)" :account="detailsContext.account" />
-                </h3>
-                <p class="text-xs text-text-secondary">
-                  {{ detailsContext.service.name }}<template v-if="detailsContext.account.is_active"> · Active account</template>
-                </p>
-              </div>
-              <button
-                type="button"
-                class="p-1.5 shrink-0 rounded-lg text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight"
-                aria-label="Close details"
-                data-testid="account-details-close"
-                @click="closeAccountDetails"
-              >
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
-              </button>
-            </div>
-
-            <div class="space-y-1.5 text-xs">
-              <div v-if="accountCount(detailsContext.service, detailsContext.account.id)" class="text-text-secondary" :data-testid="`account-count-${detailsContext.account.id}`">
-                Reported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.reported }} · Imported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.imported }}
-                · {{ accountCount(detailsContext.service, detailsContext.account.id)?.completeness }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · stale</span>
-                · {{ accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt || 'no time' }}
-              </div>
-              <div v-if="formatPauseRetry(detailsContext.account.last_synced ?? null)" class="text-text-secondary" :data-testid="`account-last-synced-${detailsContext.account.id}`">
-                Last synced: {{ formatPauseRetry(detailsContext.account.last_synced ?? null) }}
-              </div>
-              <!-- Secondary email, only rendered when it differs from the label's email -->
-              <div v-if="accountRowEmail(detailsContext.account)" class="text-text-secondary truncate">
-                <AccountEmail :text="accountRowEmail(detailsContext.account) ?? ''" :account="detailsContext.account" />
-              </div>
-              <!-- Masked stored-credential state. Only booleans + a kind name from
-                   the backend: no password, cookie or token is ever rendered. -->
-              <div
-                v-if="storedCredentialState(detailsContext.account).has_credential"
-                class="flex items-center gap-1 text-text-secondary"
-                :data-testid="`account-credential-state-${detailsContext.account.id}`"
-              >
-                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(detailsContext.account) }}</span>
-                <span class="truncate">{{ describeCredentialState(detailsContext.account) }}</span>
-              </div>
-              <!-- Qobuz servers give an account without streaming only a 30-second preview. -->
-              <div
-                v-if="detailsContext.account.streaming_entitled === false"
-                class="flex items-center gap-1 text-amber-500"
-                :data-testid="`account-no-streaming-${detailsContext.account.id}`"
-              >
-                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
-                <span>No streaming on this plan — downloads may be 30-second previews</span>
-              </div>
-              <!-- Vigencia de suscripción (90c, #445): sin fecha, lo dice en vez de inventar una. -->
-              <template v-if="subscriptionDisplay(detailsContext.account.id)">
-                <div
-                  class="flex items-center gap-1"
-                  :class="subscriptionDisplay(detailsContext.account.id)?.expired
-                    ? 'text-error'
-                    : subscriptionDisplay(detailsContext.account.id)?.status === 'active'
-                      ? 'text-success'
-                      : 'text-text-secondary'"
-                  :data-testid="`account-subscription-${detailsContext.account.id}`"
-                  :data-status="subscriptionDisplay(detailsContext.account.id)?.status"
-                  :data-valid-until="subscriptionFor(detailsContext.account.id)?.valid_until ?? ''"
-                  :data-checked-at="subscriptionFor(detailsContext.account.id)?.checked_at ?? ''"
-                  :data-plan="subscriptionFor(detailsContext.account.id)?.plan ?? ''"
-                  :data-routes-downloads="subscriptionFor(detailsContext.account.id)?.routes_downloads ? 'true' : 'false'"
-                >
-                  <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
-                    {{ subscriptionDisplay(detailsContext.account.id)?.expired ? 'error' : subscriptionDisplay(detailsContext.account.id)?.status === 'active' ? 'verified' : 'help' }}
-                  </span>
-                  <span>
-                    {{ subscriptionDisplay(detailsContext.account.id)?.label }}<template v-if="subscriptionDisplay(detailsContext.account.id)?.detail"> · {{ subscriptionDisplay(detailsContext.account.id)?.detail }}</template>
-                  </span>
-                </div>
-                <div
-                  v-if="subscriptionDisplay(detailsContext.account.id)?.warning"
-                  class="flex items-start gap-1 text-error"
-                  role="alert"
-                  :data-testid="`account-subscription-warning-${detailsContext.account.id}`"
-                >
-                  <span class="material-symbols-outlined text-[12px] shrink-0" aria-hidden="true">warning</span>
-                  <span class="flex-1">{{ subscriptionDisplay(detailsContext.account.id)?.warning }}</span>
-                  <button
-                    type="button"
-                    class="shrink-0 rounded bg-error/10 px-1.5 py-0.5 font-medium text-error hover:bg-error/20"
-                    :data-testid="`account-subscription-reauth-${detailsContext.account.id}`"
-                    @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
-                  >Reconnect</button>
-                </div>
-              </template>
-              <!-- Pausa/backoff de ESTA cuenta (87b, #449). El aviso distingue
-                   credencial rechazada (acción de reautenticar) de proveedor/red
-                   no disponibles (solo espera backoff). -->
-              <div
-                v-if="accountPauseNotice(detailsContext.account.id)"
-                class="flex items-start gap-1 rounded px-1.5 py-1"
-                :class="accountPauseNotice(detailsContext.account.id)?.tone === 'error'
-                  ? 'bg-error/10 text-error'
-                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'"
-                role="alert"
-                :data-testid="`account-pause-${detailsContext.account.id}`"
-                :data-pause-reason="accountPauseFor(detailsContext.account.id)?.reason ?? ''"
-                :data-paused="accountPauseFor(detailsContext.account.id)?.paused ? 'true' : 'false'"
-                :data-failure="accountPauseFor(detailsContext.account.id)?.failure ?? ''"
-                :data-retry-at="accountPauseFor(detailsContext.account.id)?.retry_at ?? ''"
-              >
-                <span class="material-symbols-outlined text-[13px] shrink-0 mt-0.5" aria-hidden="true">{{ accountPauseNotice(detailsContext.account.id)?.icon }}</span>
-                <div class="min-w-0 flex-1">
-                  <p class="font-medium">{{ accountPauseNotice(detailsContext.account.id)?.title }}</p>
-                  <p class="opacity-90">
-                    {{ accountPauseNotice(detailsContext.account.id)?.detail }}<template v-if="accountPauseNotice(detailsContext.account.id)?.retryAt"> Retry {{ accountPauseNotice(detailsContext.account.id)?.retryAt }}.</template>
-                  </p>
-                </div>
-                <button
-                  v-if="accountPauseFor(detailsContext.account.id)?.reason === 'invalid_credentials' || accountPauseFor(detailsContext.account.id)?.paused"
-                  type="button"
-                  :data-testid="`account-pause-reauth-${detailsContext.account.id}`"
-                  :disabled="authLoading !== null"
-                  class="shrink-0 rounded bg-error/15 px-1.5 py-0.5 font-medium text-error hover:bg-error/25 disabled:opacity-50"
-                  @click="reauthenticateAccount(detailsContext.account); closeAccountDetails()"
-                >Reconnect</button>
-              </div>
-            </div>
-
-            <!-- Acciones de la cuenta -->
+            <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(detailsContext.account) }}</span>
+            <span class="truncate">{{ describeCredentialState(detailsContext.account) }}</span>
+          </div>
+          <!-- Qobuz servers give an account without streaming only a 30-second preview. -->
+          <div
+            v-if="detailsContext.account.streaming_entitled === false"
+            class="flex items-center gap-1 text-amber-500"
+            :data-testid="`account-no-streaming-${detailsContext.account.id}`"
+          >
+            <span class="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
+            <span>No streaming on this plan — downloads may be 30-second previews</span>
+          </div>
+          <!-- Vigencia de suscripción (90c, #445): sin fecha, lo dice en vez de inventar una. -->
+          <template v-if="subscriptionDisplay(detailsContext.account.id)">
             <div
-              class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200 dark:border-border-dark pt-3"
-              :class="{ 'opacity-50 pointer-events-none': isAccountBusy(detailsContext.account.id) }"
-              :aria-busy="isAccountBusy(detailsContext.account.id)"
-              data-testid="account-details-actions"
+              class="flex items-center gap-1"
+              :class="subscriptionDisplay(detailsContext.account.id)?.expired
+                ? 'text-error'
+                : subscriptionDisplay(detailsContext.account.id)?.status === 'active'
+                  ? 'text-success'
+                  : 'text-text-secondary'"
+              :data-testid="`account-subscription-${detailsContext.account.id}`"
+              :data-status="subscriptionDisplay(detailsContext.account.id)?.status"
+              :data-valid-until="subscriptionFor(detailsContext.account.id)?.valid_until ?? ''"
+              :data-checked-at="subscriptionFor(detailsContext.account.id)?.checked_at ?? ''"
+              :data-plan="subscriptionFor(detailsContext.account.id)?.plan ?? ''"
+              :data-routes-downloads="subscriptionFor(detailsContext.account.id)?.routes_downloads ? 'true' : 'false'"
             >
-              <span v-if="isAccountBusy(detailsContext.account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${detailsContext.account.id}`">Working…</span>
+              <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
+                {{ subscriptionDisplay(detailsContext.account.id)?.expired ? 'error' : subscriptionDisplay(detailsContext.account.id)?.status === 'active' ? 'verified' : 'help' }}
+              </span>
+              <span>
+                {{ subscriptionDisplay(detailsContext.account.id)?.label }}<template v-if="subscriptionDisplay(detailsContext.account.id)?.detail"> · {{ subscriptionDisplay(detailsContext.account.id)?.detail }}</template>
+              </span>
+            </div>
+            <div
+              v-if="subscriptionDisplay(detailsContext.account.id)?.warning"
+              class="flex items-start gap-1 text-error"
+              role="alert"
+              :data-testid="`account-subscription-warning-${detailsContext.account.id}`"
+            >
+              <span class="material-symbols-outlined text-[12px] shrink-0" aria-hidden="true">warning</span>
+              <span class="flex-1">{{ subscriptionDisplay(detailsContext.account.id)?.warning }}</span>
               <button
-                v-if="accountState(detailsContext.account) !== 'enabled'"
                 type="button"
-                class="text-xs text-primary hover:underline font-medium"
-                data-testid="account-enable"
-                @click="setAccountLifecycle(detailsContext.account.id, 'enabled')"
-              >Enable</button>
-              <button
-                v-else-if="!detailsContext.account.is_active"
-                type="button"
-                class="text-xs text-primary hover:underline font-medium"
-                @click="activateAccount(detailsContext.account.id)"
-              >Use this account</button>
-              <button
-                type="button"
-                class="text-xs text-text-secondary hover:text-primary"
+                class="shrink-0 rounded bg-error/10 px-1.5 py-0.5 font-medium text-error hover:bg-error/20"
+                :data-testid="`account-subscription-reauth-${detailsContext.account.id}`"
                 @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
               >Reconnect</button>
-              <button
-                v-if="accountState(detailsContext.account) === 'enabled'"
-                type="button"
-                class="text-xs text-text-secondary hover:text-warning"
-                data-testid="account-disable"
-                @click="setAccountLifecycle(detailsContext.account.id, 'disabled')"
-              >Disable</button>
-              <button
-                v-if="accountState(detailsContext.account) !== 'archived'"
-                type="button"
-                class="text-xs text-text-secondary hover:text-text-secondary"
-                data-testid="account-archive"
-                @click="setAccountLifecycle(detailsContext.account.id, 'archived')"
-              >Archive</button>
-              <button
-                v-if="!detailsContext.account.is_active"
-                type="button"
-                class="text-xs text-text-secondary hover:text-error"
-                @click="disconnectService(detailsContext.service.id, detailsContext.account.id)"
-              >Disconnect</button>
-              <button
-                v-if="!detailsContext.account.is_active"
-                type="button"
-                class="text-xs text-text-secondary hover:text-error"
-                @click="openDeleteDialog(detailsContext.account); closeAccountDetails()"
-              >Remove</button>
             </div>
+          </template>
+          <!-- Pausa/backoff de ESTA cuenta (87b, #449). El aviso distingue
+               credencial rechazada (acción de reautenticar) de proveedor/red
+               no disponibles (solo espera backoff). -->
+          <div
+            v-if="accountPauseNotice(detailsContext.account.id)"
+            class="flex items-start gap-1 rounded px-1.5 py-1"
+            :class="accountPauseNotice(detailsContext.account.id)?.tone === 'error'
+              ? 'bg-error/10 text-error'
+              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'"
+            role="alert"
+            :data-testid="`account-pause-${detailsContext.account.id}`"
+            :data-pause-reason="accountPauseFor(detailsContext.account.id)?.reason ?? ''"
+            :data-paused="accountPauseFor(detailsContext.account.id)?.paused ? 'true' : 'false'"
+            :data-failure="accountPauseFor(detailsContext.account.id)?.failure ?? ''"
+            :data-retry-at="accountPauseFor(detailsContext.account.id)?.retry_at ?? ''"
+          >
+            <span class="material-symbols-outlined text-[13px] shrink-0 mt-0.5" aria-hidden="true">{{ accountPauseNotice(detailsContext.account.id)?.icon }}</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-medium">{{ accountPauseNotice(detailsContext.account.id)?.title }}</p>
+              <p class="opacity-90">
+                {{ accountPauseNotice(detailsContext.account.id)?.detail }}<template v-if="accountPauseNotice(detailsContext.account.id)?.retryAt"> Retry {{ accountPauseNotice(detailsContext.account.id)?.retryAt }}.</template>
+              </p>
+            </div>
+            <button
+              v-if="accountPauseFor(detailsContext.account.id)?.reason === 'invalid_credentials' || accountPauseFor(detailsContext.account.id)?.paused"
+              type="button"
+              :data-testid="`account-pause-reauth-${detailsContext.account.id}`"
+              :disabled="authLoading !== null"
+              class="shrink-0 rounded bg-error/15 px-1.5 py-0.5 font-medium text-error hover:bg-error/25 disabled:opacity-50"
+              @click="reauthenticateAccount(detailsContext.account); closeAccountDetails()"
+            >Reconnect</button>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Acciones de la cuenta -->
+        <div
+          class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200 dark:border-border-dark pt-3"
+          :class="{ 'opacity-50 pointer-events-none': isAccountBusy(detailsContext.account.id) }"
+          :aria-busy="isAccountBusy(detailsContext.account.id)"
+          data-testid="account-details-actions"
+        >
+          <span v-if="isAccountBusy(detailsContext.account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${detailsContext.account.id}`">Working…</span>
+          <button
+            v-if="accountState(detailsContext.account) !== 'enabled'"
+            type="button"
+            class="text-xs text-primary hover:underline font-medium"
+            data-testid="account-enable"
+            @click="setAccountLifecycle(detailsContext.account.id, 'enabled')"
+          >Enable</button>
+          <button
+            v-else-if="!detailsContext.account.is_active"
+            type="button"
+            class="text-xs text-primary hover:underline font-medium"
+            @click="activateAccount(detailsContext.account.id)"
+          >Use this account</button>
+          <button
+            type="button"
+            class="text-xs text-text-secondary hover:text-primary"
+            @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
+          >Reconnect</button>
+          <button
+            v-if="accountState(detailsContext.account) === 'enabled'"
+            type="button"
+            class="text-xs text-text-secondary hover:text-warning"
+            data-testid="account-disable"
+            @click="setAccountLifecycle(detailsContext.account.id, 'disabled')"
+          >Disable</button>
+          <button
+            v-if="accountState(detailsContext.account) !== 'archived'"
+            type="button"
+            class="text-xs text-text-secondary hover:text-text-secondary"
+            data-testid="account-archive"
+            @click="setAccountLifecycle(detailsContext.account.id, 'archived')"
+          >Archive</button>
+          <button
+            v-if="!detailsContext.account.is_active"
+            type="button"
+            class="text-xs text-text-secondary hover:text-error"
+            @click="disconnectService(detailsContext.service.id, detailsContext.account.id)"
+          >Disconnect</button>
+          <button
+            v-if="!detailsContext.account.is_active"
+            type="button"
+            class="text-xs text-text-secondary hover:text-error"
+            @click="openDeleteDialog(detailsContext.account); closeAccountDetails()"
+          >Remove</button>
+        </div>
+
+      </div>
+    </BaseModal>
 
     <!-- Spotify API Credentials Modal (C-01 / C-02: Hidden in modal unless deliberately opened) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showSpotifyApiModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showSpotifyApiModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-xl max-h-[90vh] overflow-hidden shadow-2xl flex flex-col" data-testid="spotify-api-section" id="spotify-api-config">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <div class="flex items-center gap-2">
-                <span class="material-symbols-outlined text-primary">key</span>
-                <h3 class="font-semibold text-gray-900 dark:text-white text-lg">Spotify API Credentials</h3>
-              </div>
-              <button @click="showSpotifyApiModal = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
-            <div class="p-6 overflow-y-auto">
-              <SpotifyApiConfigCard ref="spotifyApiCard" @saved="onSpotifyApiSaved" />
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <BaseModal
+      :open="showSpotifyApiModal"
+      title="Spotify API Credentials"
+      :icon="ICONS.system.key"
+      @close="showSpotifyApiModal = false"
+    >
+      <div id="spotify-api-config" data-testid="spotify-api-section">
+        <SpotifyApiConfigCard ref="spotifyApiCard" @saved="onSpotifyApiSaved" />
+      </div>
+    </BaseModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import AccountEmail from '@/components/AccountEmail.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -2154,7 +2081,6 @@ function accountLabelCollision(accounts: { id: number; display_name?: string | n
 // ── Detalles de cuenta (#801) ────────────────────────────────────────────
 /** Cuenta cuyo modal de detalles está abierto, con el servicio al que pertenece. */
 const detailsTarget = ref<{ serviceId: string; accountId: number } | null>(null)
-const detailsDialogEl = ref<HTMLElement | null>(null)
 
 /** Siempre sale del estado vivo: si la cuenta desaparece, el modal se cierra solo. */
 const detailsContext = computed(() => {
@@ -2167,7 +2093,6 @@ const detailsContext = computed(() => {
 
 function openAccountDetails(serviceId: string, accountId: number) {
   detailsTarget.value = { serviceId, accountId }
-  void nextTick(() => detailsDialogEl.value?.focus())
 }
 
 function closeAccountDetails() {

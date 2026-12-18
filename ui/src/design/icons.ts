@@ -76,6 +76,7 @@ export const ICONS = {
     pdf: 'picture_as_pdf',
     zoom: 'zoom_in',
     artist: 'person',
+    image: 'image',
   },
   library: {
     addToPlaylist: 'playlist_add',
@@ -155,10 +156,13 @@ export const ICONS = {
     edit: 'edit',
     feedback: 'chat',
     download: 'download_for_offline',
+    hide: 'visibility_off',
+    print: 'print',
   },
   system: {
     fingerprint: 'fingerprint',
     storage: 'hard_drive',
+    key: 'key',
     engine: 'memory',
     endpoints: 'dns',
     quality: 'analytics',
@@ -173,6 +177,7 @@ export const ICONS = {
   },
   /** Categorías de Settings (barra lateral de la pantalla). */
   settings: {
+    shortcuts: 'keyboard',
     general: 'tune',
     appearance: 'palette',
     services: 'hub',

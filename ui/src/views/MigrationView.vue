@@ -1028,273 +1028,258 @@
     </div>
 
     <!-- Migration Details Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showDetailsModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showDetailsModal = false">
-          <div class="details-modal bg-white dark:bg-surface-dark rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-2xl">
-            <!-- Modal Header -->
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-2xl" aria-hidden="true">{{ selectedMigration ? getServiceIcon(selectedMigration.source) : '' }}</span>
-                <span class="material-symbols-outlined text-gray-400">arrow_forward</span>
-                <span class="material-symbols-outlined text-2xl" aria-hidden="true">{{ selectedMigration ? getServiceIcon(selectedMigration.dest) : '' }}</span>
-                <div class="ml-2">
-                  <h3 class="font-semibold text-gray-900 dark:text-white">{{ selectedMigration?.source }} → {{ selectedMigration?.dest }}</h3>
-                  <p class="text-xs text-text-secondary">{{ selectedMigration?.date }}</p>
-                </div>
-              </div>
-              <button @click="showDetailsModal = false" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
-            </div>
+    <BaseModal
+      :open="showDetailsModal"
+      :title="`${selectedMigration?.source ?? ''} → ${selectedMigration?.dest ?? ''}`"
+      :subtitle="selectedMigration?.date"
+      size="lg"
+      @close="showDetailsModal = false"
+    >
+      <template #icon>
+        <span class="flex shrink-0 items-center gap-1 text-accent" aria-hidden="true">
+          <span class="material-symbols-outlined">{{ selectedMigration ? getServiceIcon(selectedMigration.source) : '' }}</span>
+          <AppIcon :name="ICONS.nav.next" size="sm" class="text-ink-3" />
+          <span class="material-symbols-outlined">{{ selectedMigration ? getServiceIcon(selectedMigration.dest) : '' }}</span>
+        </span>
+      </template>
+      <div>
+        <!-- Summary Stats -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+          <div class="rounded-xl bg-elevated p-4 text-center">
+            <p class="text-2xl font-bold text-ink">{{ selectedMigration?.totalCount }}</p>
+            <p class="form-hint">Total Items</p>
+          </div>
+          <div class="text-center p-4 bg-success/5 rounded-xl">
+            <p class="text-2xl font-bold text-success">{{ selectedMigration?.successCount }}</p>
+            <p class="form-hint">Successful</p>
+          </div>
+          <div class="text-center p-4 bg-error/5 rounded-xl">
+            <p class="text-2xl font-bold text-error">{{ selectedMigration?.failedCount }}</p>
+            <p class="form-hint">Failed</p>
+          </div>
+          <div class="rounded-xl bg-elevated p-4 text-center">
+            <p class="text-2xl font-bold text-ink-2">{{ selectedMigration?.skippedCount }}</p>
+            <p class="form-hint">Skipped</p>
+          </div>
+        </div>
 
-            <!-- Modal Content -->
-            <div class="p-6 overflow-y-auto max-h-[60vh]">
-              <!-- Summary Stats -->
-              <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-                <div class="text-center p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-xl">
-                  <p class="text-2xl font-bold text-gray-900 dark:text-white">{{ selectedMigration?.totalCount }}</p>
-                  <p class="text-xs text-text-secondary">Total Items</p>
-                </div>
-                <div class="text-center p-4 bg-success/5 rounded-xl">
-                  <p class="text-2xl font-bold text-success">{{ selectedMigration?.successCount }}</p>
-                  <p class="text-xs text-text-secondary">Successful</p>
-                </div>
-                <div class="text-center p-4 bg-error/5 rounded-xl">
-                  <p class="text-2xl font-bold text-error">{{ selectedMigration?.failedCount }}</p>
-                  <p class="text-xs text-text-secondary">Failed</p>
-                </div>
-                <div class="text-center p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-xl">
-                  <p class="text-2xl font-bold text-gray-500">{{ selectedMigration?.skippedCount }}</p>
-                  <p class="text-xs text-text-secondary">Skipped</p>
-                </div>
+        <!-- Failed Tracks (real items of the job) -->
+        <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracks.length > 0" class="mb-4">
+          <button @click="showFailedTracks = !showFailedTracks" class="flex w-full items-center justify-between rounded-lg border border-error/20 bg-error/5 px-4 py-3 transition-colors hover:bg-error/10">
+            <span class="font-medium text-error">Failed Tracks ({{ failedTracks.length }})</span>
+            <span :class="['material-symbols-outlined text-error transition-transform', showFailedTracks ? 'rotate-180' : '']">expand_more</span>
+          </button>
+          <div v-if="showFailedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
+            <div v-for="track in failedTracks" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
+              <div class="min-w-0">
+                <p class="text-sm font-medium text-ink">
+                  {{ track.source_track_title }}
+                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                </p>
+                <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
+                <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
               </div>
-
-              <!-- Failed Tracks (real items of the job) -->
-              <div v-if="(selectedMigration?.failedCount ?? 0) > 0 || failedTracks.length > 0" class="mb-4">
-                <button @click="showFailedTracks = !showFailedTracks" class="w-full flex items-center justify-between px-4 py-3 bg-error/5 border border-error/20 rounded-lg hover:bg-error/10 transition-colors">
-                  <span class="font-medium text-error">Failed Tracks ({{ failedTracks.length }})</span>
-                  <span :class="['material-symbols-outlined text-error transition-transform', showFailedTracks ? 'rotate-180' : '']">expand_more</span>
-                </button>
-                <div v-if="showFailedTracks" class="mt-2 border border-gray-200 dark:border-border-dark rounded-lg overflow-hidden">
-                  <div v-for="track in failedTracks" :key="track.id" class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 flex items-center justify-between">
-                    <div class="min-w-0">
-                      <p class="text-sm font-medium text-gray-900 dark:text-white">
-                        {{ track.source_track_title }}
-                        <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
-                      </p>
-                      <p v-if="track.kind !== 'artist'" class="text-xs text-text-secondary">{{ track.source_track_artist }}</p>
-                      <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
-                    </div>
-                    <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="shrink-0 ml-3 px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors">
-                      Search Manually
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Skipped Tracks (real items of the job) -->
-              <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracks.length > 0">
-                <button @click="showSkippedTracks = !showSkippedTracks" class="w-full flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
-                  <span class="font-medium text-gray-700 dark:text-gray-300">Skipped Tracks ({{ skippedTracks.length }})</span>
-                  <span :class="['material-symbols-outlined text-gray-400 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
-                </button>
-                <div v-if="showSkippedTracks" class="mt-2 border border-gray-200 dark:border-border-dark rounded-lg overflow-hidden">
-                  <div v-for="track in skippedTracks" :key="track.id" class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 flex items-center justify-between">
-                    <div class="min-w-0">
-                      <p class="text-sm font-medium text-gray-900 dark:text-white">
-                        {{ track.source_track_title }}
-                        <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
-                      </p>
-                      <p v-if="track.kind !== 'artist'" class="text-xs text-text-secondary">{{ track.source_track_artist }}</p>
-                      <p class="text-xs text-amber-500 mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
-                    </div>
-                    <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="shrink-0 ml-3 px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors">
-                      Search Manually
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Journal and best-effort undo (M07b #426) -->
-              <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
-                <div class="flex items-start justify-between gap-3 mb-2">
-                  <div>
-                    <h4 class="font-medium text-gray-900 dark:text-white">Created on the destination</h4>
-                    <p class="text-xs text-text-secondary mt-0.5">What this job wrote, with its destination account. Undo only removes objects this job created; anything that already existed stays.</p>
-                    <p v-if="journalLoading" class="text-xs text-text-secondary mt-1">Loading journal…</p>
-                  </div>
-                  <button
-                    data-testid="undo-migration-btn"
-                    :disabled="undoBusy || undoableJournal.length === 0"
-                    @click="handleUndoMigration"
-                    class="shrink-0 px-3 py-1.5 bg-error/10 text-error hover:bg-error/20 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs font-medium transition-colors"
-                  >
-                    {{ undoBusy ? 'Undoing…' : `Undo created (${undoableJournal.length})` }}
-                  </button>
-                </div>
-                <div v-if="undoReport" class="mb-2 px-4 py-3 rounded-lg text-xs" :class="undoReport.failed + undoReport.unsupported > 0 ? 'bg-amber-500/10 text-amber-600' : 'bg-success/10 text-success'" data-testid="undo-report">
-                  <p class="font-medium">Undo result: {{ undoReport.undone }} removed · {{ undoReport.failed }} not removed · {{ undoReport.unsupported }} not supported by the provider · {{ undoReport.skipped_preexisting + undoReport.skipped_unknown }} kept because they already existed.</p>
-                </div>
-                <div class="border border-gray-200 dark:border-border-dark rounded-lg overflow-hidden">
-                  <div v-for="entry in migrationJournal" :key="entry.id" class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 flex items-center justify-between" :data-testid="`journal-entry-${entry.id}`">
-                    <div class="min-w-0">
-                      <p class="text-sm font-medium text-gray-900 dark:text-white">
-                        {{ journalCollectionLabel(entry.collection) }}
-                        <span class="font-mono text-xs text-text-secondary ml-1">{{ entry.destination_id }}</span>
-                        <span v-if="entry.container_id" class="text-xs text-text-secondary ml-1">· playlist {{ entry.container_id }}</span>
-                      </p>
-                      <p class="text-xs text-text-secondary mt-0.5">{{ getServiceName(entry.destination_service) }} · {{ journalAccountLabel(entry) }}</p>
-                      <p v-if="entry.undo_error" class="text-xs text-error mt-1">{{ entry.undo_error }}</p>
-                    </div>
-                    <span :class="['shrink-0 ml-3 px-2 py-1 rounded-full text-[10px] font-bold', journalStateClass(entry)]" data-testid="journal-state">
-                      {{ journalStateLabel(entry) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Modal Footer -->
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-end">
-              <button @click="showDetailsModal = false" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-                Close
+              <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
+                Search Manually
               </button>
             </div>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Skipped Tracks (real items of the job) -->
+        <div v-if="(selectedMigration?.skippedCount ?? 0) > 0 || skippedTracks.length > 0">
+          <button @click="showSkippedTracks = !showSkippedTracks" class="flex w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 py-3 transition-colors hover:bg-accent-tint">
+            <span class="font-medium text-ink">Skipped Tracks ({{ skippedTracks.length }})</span>
+            <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
+          </button>
+          <div v-if="showSkippedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
+            <div v-for="track in skippedTracks" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
+              <div class="min-w-0">
+                <p class="text-sm font-medium text-ink">
+                  {{ track.source_track_title }}
+                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                </p>
+                <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
+                <p class="text-xs text-amber-500 mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
+              </div>
+              <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
+                Search Manually
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Journal and best-effort undo (M07b #426) -->
+        <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
+          <div class="flex items-start justify-between gap-3 mb-2">
+            <div>
+              <h4 class="font-medium text-ink">Created on the destination</h4>
+              <p class="text-xs text-ink-2 mt-1">What this job wrote, with its destination account. Undo only removes objects this job created; anything that already existed stays.</p>
+              <p v-if="journalLoading" class="text-xs text-ink-2 mt-1">Loading journal…</p>
+            </div>
+            <button
+              data-testid="undo-migration-btn"
+              :disabled="undoBusy || undoableJournal.length === 0"
+              @click="handleUndoMigration"
+              class="btn btn--danger btn--compact shrink-0"
+            >
+              {{ undoBusy ? 'Undoing…' : `Undo created (${undoableJournal.length})` }}
+            </button>
+          </div>
+          <div v-if="undoReport" class="mb-2 px-4 py-3 rounded-lg text-xs" :class="undoReport.failed + undoReport.unsupported > 0 ? 'bg-amber-500/10 text-amber-600' : 'bg-success/10 text-success'" data-testid="undo-report">
+            <p class="font-medium">Undo result: {{ undoReport.undone }} removed · {{ undoReport.failed }} not removed · {{ undoReport.unsupported }} not supported by the provider · {{ undoReport.skipped_preexisting + undoReport.skipped_unknown }} kept because they already existed.</p>
+          </div>
+          <div class="border border-line rounded-lg overflow-hidden">
+            <div v-for="entry in migrationJournal" :key="entry.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between" :data-testid="`journal-entry-${entry.id}`">
+              <div class="min-w-0">
+                <p class="text-sm font-medium text-ink">
+                  {{ journalCollectionLabel(entry.collection) }}
+                  <span class="font-mono text-xs text-ink-2 ml-1">{{ entry.destination_id }}</span>
+                  <span v-if="entry.container_id" class="text-xs text-ink-2 ml-1">· playlist {{ entry.container_id }}</span>
+                </p>
+                <p class="text-xs text-ink-2 mt-1">{{ getServiceName(entry.destination_service) }} · {{ journalAccountLabel(entry) }}</p>
+                <p v-if="entry.undo_error" class="text-xs text-error mt-1">{{ entry.undo_error }}</p>
+              </div>
+              <span :class="['shrink-0 ml-3 px-2 py-1 rounded-full text-[10px] font-bold', journalStateClass(entry)]" data-testid="journal-state">
+                {{ journalStateLabel(entry) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <button @click="showDetailsModal = false" class="btn btn--primary">
+          Close
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Manual Match Modal (real search + match against the destination service) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showManualMatchModal && manualMatchTarget" data-testid="manual-match-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="closeManualMatch">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-xl max-h-[90vh] overflow-hidden shadow-2xl">
-            <!-- Modal Header -->
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
-              <div>
-                <h3 class="font-semibold text-gray-900 dark:text-white">Find a match for "{{ manualMatchTarget.source_track_title }}"</h3>
-                <p class="text-xs text-text-secondary mt-0.5">{{ manualMatchTarget.source_track_artist }} · searching {{ manualMatchService }}</p>
-              </div>
-              <button @click="closeManualMatch" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors">
-                <span class="material-symbols-outlined text-gray-400">close</span>
-              </button>
+    <BaseModal
+      :open="showManualMatchModal && !!manualMatchTarget"
+      :title="`Find a match for &quot;${manualMatchTarget?.source_track_title ?? ''}&quot;`"
+      :subtitle="`${manualMatchTarget?.source_track_artist ?? ''} · searching ${manualMatchService}`"
+      :icon="ICONS.library.findMatch"
+      data-testid="manual-match-modal"
+      @close="closeManualMatch"
+    >
+      <div>
+        <div class="mb-4 flex items-center gap-2">
+          <input
+            v-model="manualSearchQuery"
+            type="text"
+            data-testid="manual-match-search-input"
+            :placeholder="`Search ${manualMatchService} for this track...`"
+            class="form-field"
+            @keyup.enter="runManualSearch"
+          >
+          <button
+            @click="runManualSearch"
+            :disabled="!manualSearchQuery.trim() || migration.isSearching.value"
+            data-testid="manual-match-search-btn"
+            class="btn btn--primary"
+          >
+            {{ migration.isSearching.value ? 'Searching...' : 'Search' }}
+          </button>
+        </div>
+
+        <!-- Manual match feedback -->
+        <p v-if="manualMatchMessage" class="mb-3 text-sm" :class="manualMatchOk ? 'text-success' : 'text-error'">{{ manualMatchMessage }}</p>
+
+        <!-- Loading -->
+        <div v-if="migration.isSearching.value" class="flex items-center justify-center gap-2 py-8 text-ink-2">
+          <AppIcon :name="ICONS.sync.sync" size="sm" class="animate-spin text-accent" />
+          Searching {{ manualMatchService }}...
+        </div>
+
+        <!-- Results -->
+        <div v-else-if="migration.searchResults.value.length > 0" class="max-h-[320px] overflow-y-auto rounded-xl border border-line">
+          <div
+            v-for="result in migration.searchResults.value"
+            :key="result.track_id"
+            data-testid="manual-match-result"
+            class="flex items-center gap-3 border-b border-line px-4 py-3 last:border-0 hover:bg-elevated"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium text-ink truncate">{{ result.title }}</p>
+              <p class="truncate text-xs text-ink-2">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></p>
             </div>
-
-            <!-- Search -->
-            <div class="p-6">
-              <div class="flex items-center gap-2 mb-4">
-                <input
-                  v-model="manualSearchQuery"
-                  type="text"
-                  data-testid="manual-match-search-input"
-                  :placeholder="`Search ${manualMatchService} for this track...`"
-                  class="flex-1 px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                  @keyup.enter="runManualSearch"
-                >
-                <button
-                  @click="runManualSearch"
-                  :disabled="!manualSearchQuery.trim() || migration.isSearching.value"
-                  data-testid="manual-match-search-btn"
-                  class="px-4 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {{ migration.isSearching.value ? 'Searching...' : 'Search' }}
-                </button>
-              </div>
-
-              <!-- Manual match feedback -->
-              <p v-if="manualMatchMessage" class="mb-3 text-sm" :class="manualMatchOk ? 'text-success' : 'text-error'">{{ manualMatchMessage }}</p>
-
-              <!-- Loading -->
-              <div v-if="migration.isSearching.value" class="flex items-center justify-center gap-2 py-8 text-text-secondary">
-                <span class="material-symbols-outlined animate-spin text-primary">sync</span>
-                Searching {{ manualMatchService }}...
-              </div>
-
-              <!-- Results -->
-              <div v-else-if="migration.searchResults.value.length > 0" class="border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden max-h-[320px] overflow-y-auto custom-scrollbar">
-                <div
-                  v-for="result in migration.searchResults.value"
-                  :key="result.track_id"
-                  data-testid="manual-match-result"
-                  class="flex items-center gap-3 px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
-                >
-                  <div class="min-w-0 flex-1">
-                    <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ result.title }}</p>
-                    <p class="text-xs text-text-secondary truncate">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></p>
-                  </div>
-                  <span v-if="result.quality" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-quality-gold/10 text-quality-gold shrink-0">{{ result.quality }}</span>
-                  <span class="text-xs text-text-secondary shrink-0">{{ Math.round(result.confidence * 100) }}%</span>
-                  <button
-                    @click="applyManualMatch(result)"
-                    :disabled="manualMatchBusy"
-                    data-testid="manual-match-apply"
-                    class="shrink-0 px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-                  >
-                    Use this match
-                  </button>
-                </div>
-              </div>
-
-              <!-- Honest empty state -->
-              <div v-else-if="manualSearchPerformed" class="py-8 text-center">
-                <span class="material-symbols-outlined text-4xl text-gray-300 dark:text-gray-600 mb-2">search_off</span>
-                <p class="text-sm text-text-secondary">No results for "{{ manualSearchQuery }}" on {{ manualMatchService }}. Try a different query.</p>
-              </div>
-
-              <!-- Initial hint -->
-              <div v-else class="py-8 text-center">
-                <span class="material-symbols-outlined text-4xl text-gray-300 dark:text-gray-600 mb-2">manage_search</span>
-                <p class="text-sm text-text-secondary">Search the destination service and pick the right track to attach to this item.</p>
-              </div>
-            </div>
-
-            <!-- Modal Footer -->
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex items-center justify-end">
-              <button @click="closeManualMatch" class="px-5 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
-                Close
-              </button>
-            </div>
+            <span v-if="result.quality" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-quality-gold/10 text-quality-gold shrink-0">{{ result.quality }}</span>
+            <span class="shrink-0 text-xs text-ink-2">{{ Math.round(result.confidence * 100) }}%</span>
+            <button
+              @click="applyManualMatch(result)"
+              :disabled="manualMatchBusy"
+              data-testid="manual-match-apply"
+              class="btn btn--secondary btn--compact shrink-0"
+            >
+              Use this match
+            </button>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <!-- Honest empty state -->
+        <EmptyState
+          v-else-if="manualSearchPerformed"
+          kind="filtered"
+          compact
+          :icon="ICONS.library.noResults"
+          :title="`No results for &quot;${manualSearchQuery}&quot; on ${manualMatchService}.`"
+          hint="Try a different query."
+        />
+
+        <!-- Initial hint -->
+        <EmptyState
+          v-else
+          compact
+          :icon="ICONS.library.findMatch"
+          title="Search the destination service"
+          hint="Search the destination service and pick the right track to attach to this item."
+        />
+      </div>
+      <template #footer>
+        <button @click="closeManualMatch" class="btn btn--secondary">
+          Close
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Save Template Modal -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showSaveTemplateModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-8" @click.self="showSaveTemplateModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-md shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Save as Preset</h3>
-              <p v-if="!sourceService || destinationServices.length === 0" class="text-xs text-amber-500 mt-1">Select a source and at least one destination service in the wizard first — the preset stores the current selection.</p>
-            </div>
-            <div class="p-6 space-y-4">
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Preset Name</label>
-                <input v-model="newTemplateName" type="text" placeholder="My Migration Preset" class="w-full px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50">
-              </div>
-              <p class="text-xs text-text-secondary">Saves the current wizard selection: source {{ sourceService || 'not selected' }}, destination {{ destinationServices[0] || 'not selected' }}, content {{ selectedContent.join(', ') || 'none' }}. Saving with an existing name updates that preset.</p>
-            </div>
-            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex justify-end gap-3">
-              <button @click="showSaveTemplateModal = false" class="px-5 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg text-sm font-medium transition-colors">
-                Cancel
-              </button>
-              <button @click="saveTemplate" :disabled="!sourceService || destinationServices.length === 0 || !newTemplateName.trim() || isSavingTemplate" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                {{ isSavingTemplate ? 'Saving...' : 'Save Preset' }}
-              </button>
-            </div>
-          </div>
+    <BaseModal
+      :open="showSaveTemplateModal"
+      title="Save as Preset"
+      :icon="ICONS.action.save"
+      size="sm"
+      @close="showSaveTemplateModal = false"
+    >
+      <div class="space-y-4">
+        <div v-if="!sourceService || destinationServices.length === 0" class="notice-banner is-warn">
+          <AppIcon :name="ICONS.status.warning" size="sm" />
+          <p>Select a source and at least one destination service in the wizard first — the preset stores the current selection.</p>
         </div>
-      </Transition>
-    </Teleport>
+        <div>
+          <label class="form-label" for="migration-preset-name">Preset Name</label>
+          <input id="migration-preset-name" v-model="newTemplateName" type="text" placeholder="My Migration Preset" class="form-field">
+        </div>
+        <p class="form-hint">Saves the current wizard selection: source {{ sourceService || 'not selected' }}, destination {{ destinationServices[0] || 'not selected' }}, content {{ selectedContent.join(', ') || 'none' }}. Saving with an existing name updates that preset.</p>
+      </div>
+      <template #footer>
+        <button @click="showSaveTemplateModal = false" class="btn btn--secondary">
+          Cancel
+        </button>
+        <button @click="saveTemplate" :disabled="!sourceService || destinationServices.length === 0 || !newTemplateName.trim() || isSavingTemplate" class="btn btn--primary">
+          {{ isSavingTemplate ? 'Saving...' : 'Save Preset' }}
+        </button>
+      </template>
+    </BaseModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'

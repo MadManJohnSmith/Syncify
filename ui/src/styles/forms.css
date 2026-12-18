@@ -6,6 +6,7 @@
    .form-field   input, select or textarea, full width, 40px (textarea grows)
    .form-hint    12px secondary line under a field
    .form-check   checkbox or radio with its label, 32px target
+   .keyboard-key   a key cap (shortcut lists); .keyboard-key-sm in running text
    .notice-banner  one-line notice at the top of a modal or form
                    (.is-info, .is-warn, .is-error, .is-ok carry the tone)
    ========================================================================== */
@@ -64,4 +65,29 @@
   .notice-banner.is-warn { --notice-tone: var(--warn); }
   .notice-banner.is-error { --notice-tone: var(--error); }
   .notice-banner.is-ok { --notice-tone: var(--ok); }
+
+  .keyboard-key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 8px;
+    background: linear-gradient(180deg, var(--surface-1) 0%, var(--surface-2) 100%);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    box-shadow: 0 2px 0 var(--border-strong), inset 0 -1px 0 var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-2);
+    text-transform: capitalize;
+  }
+
+  .keyboard-key-sm {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10px;
+  }
 }

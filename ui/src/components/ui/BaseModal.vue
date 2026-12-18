@@ -32,11 +32,15 @@ const props = withDefaults(
     hideClose?: boolean
     /** Accessible name of the × button, when "Close modal" isn't specific enough. */
     closeLabel?: string
+    /** data-testid of the × button, for screens whose tests already name it. */
+    closeTestid?: string
+    /** Extra class on the card itself, for screens whose tests already name it. */
+    cardClass?: string
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
   }>(),
-  { size: 'md', persistent: false, hideClose: false, closeLabel: 'Close modal', role: 'dialog', layer: 'modal' },
+  { size: 'md', persistent: false, hideClose: false, closeLabel: 'Close modal', closeTestid: 'modal-close', role: 'dialog', layer: 'modal' },
 )
 
 const open = defineModel<boolean>('open', { default: false })
@@ -91,7 +95,7 @@ function onKeydown(event: KeyboardEvent) {
         <div
           ref="card"
           class="modal-card"
-          :class="`is-${size}`"
+          :class="[`is-${size}`, cardClass]"
           :role="role"
           aria-modal="true"
           :aria-labelledby="titleId"
@@ -103,10 +107,10 @@ function onKeydown(event: KeyboardEvent) {
               <span v-if="icon" class="modal-tile" aria-hidden="true"><AppIcon :name="icon" size="md" /></span>
             </slot>
             <div class="modal-heading">
-              <h2 :id="titleId" class="modal-title">{{ title }}</h2>
+              <h2 :id="titleId" class="modal-title"><slot name="title">{{ title }}</slot></h2>
               <p v-if="subtitle" :id="subtitleId" class="modal-subtitle">{{ subtitle }}</p>
             </div>
-            <button v-if="!hideClose" type="button" class="modal-close" data-testid="modal-close" :aria-label="closeLabel" @click="close">
+            <button v-if="!hideClose" type="button" class="modal-close" :data-testid="closeTestid" :aria-label="closeLabel" @click="close">
               <AppIcon :name="ICONS.nav.close" size="sm" />
             </button>
           </header>
