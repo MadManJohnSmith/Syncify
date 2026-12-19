@@ -21,7 +21,7 @@
         @click="emit('retry')"
         type="button"
         data-testid="splash-retry-btn"
-        class="px-5 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-xl text-sm font-semibold transition-all shadow-lg shadow-primary/20 flex items-center gap-2 cursor-pointer"
+        class="px-5 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-xl text-sm font-semibold transition-all shadow-lg shadow-accent/20 flex items-center gap-2 cursor-pointer"
       >
         <span class="material-symbols-outlined text-lg">refresh</span>
         <span>Retry Initialization</span>
@@ -31,7 +31,7 @@
     <!-- Normal Loading Indicator -->
     <div v-else class="mt-12 w-64 text-center" data-testid="splash-loading">
       <!-- Progress Bar -->
-      <div class="h-1.5 bg-elevated rounded-full overflow-hidden mb-3">
+      <div class="h-2 bg-elevated rounded-full overflow-hidden mb-3">
         <div
           class="h-full bg-accent rounded-full transition-all duration-300 ease-out"
           :style="{ width: displayProgress + '%' }"

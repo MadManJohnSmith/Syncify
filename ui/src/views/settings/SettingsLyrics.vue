@@ -1,9 +1,9 @@
 <template>
   <div class="space-y-8">
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Lyrics Sources (Priority Order)</h3>
-      <p class="text-sm text-text-secondary">Manual search and automatic fetch try enabled sources in this order, subject to minimum sync level and language. Drag a row, or use its arrow buttons, to reorder.</p>
-      <div v-if="lyricsSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary">
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Sources (Priority Order)</h3>
+      <p class="text-sm text-ink-2">Manual search and automatic fetch try enabled sources in this order, subject to minimum sync level and language. Drag a row, or use its arrow buttons, to reorder.</p>
+      <div v-if="lyricsSettings.isLoading.value" class="flex items-center gap-2 text-ink-2">
         <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
         <span class="text-sm">Loading lyrics providers...</span>
       </div>
@@ -22,11 +22,12 @@
         >
           <template #actions>
             <button
+              type="button"
               :aria-label="provider.enabled ? `Disable ${provider.provider_name}` : `Enable ${provider.provider_name}`"
               @click.stop="lyricsSettings.toggleProvider(provider.provider_id)"
-              class="p-1 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded transition-colors"
+              class="inline-flex h-8 w-8 items-center justify-center rounded hover:bg-elevated transition-colors"
             >
-              <span class="material-symbols-outlined text-[18px]" :class="provider.enabled ? 'text-emerald-500' : 'text-gray-400'">
+              <span class="material-symbols-outlined text-[18px]" :class="provider.enabled ? 'text-ok' : 'text-ink-3'">
                 {{ provider.enabled ? 'toggle_on' : 'toggle_off' }}
               </span>
             </button>
@@ -36,24 +37,24 @@
     </section>
 
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Lyrics Preferences</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Preferences</h3>
       <div class="space-y-4">
         <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Minimum sync level</label>
+          <label class="block text-sm font-medium text-ink mb-2">Minimum sync level</label>
           <select 
             :value="lyricsSettings.config.min_sync_level"
             @change="lyricsSettings.updateConfigField('min_sync_level', getEventValue($event))"
-            class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
           >
             <option v-for="opt in lyricsSettings.syncLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </div>
         <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Preferred language</label>
+          <label class="block text-sm font-medium text-ink mb-2">Preferred language</label>
           <select 
             :value="lyricsSettings.config.preferred_language"
             @change="lyricsSettings.updateConfigField('preferred_language', getEventValue($event))"
-            class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
           >
             <option v-for="opt in lyricsSettings.languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
@@ -62,10 +63,10 @@
     </section>
     
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Lyrics Storage</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Storage</h3>
       <div>
-        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Storage format</label>
-        <p class="text-xs text-text-secondary mb-2" data-testid="storage-format-help">
+        <label class="block text-sm font-medium text-ink mb-2">Storage format</label>
+        <p class="text-xs text-ink-2 mb-2" data-testid="storage-format-help">
           What is written to the audio files when lyrics are downloaded, fetched or saved.
           With LRC, downloads write the .lrc file and the tags; fetching or saving writes the .lrc file.
           The database always keeps a copy. The Embed and Import actions are not affected.
@@ -73,7 +74,7 @@
         <select 
           :value="lyricsSettings.config.storage_format"
           @change="lyricsSettings.updateConfigField('storage_format', getEventValue($event))"
-          class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
+          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
         >
           <option v-for="opt in lyricsSettings.storageFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
@@ -89,7 +90,7 @@
     </section>
 
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Tidal</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Tidal</h3>
       <BaseToggle
         title="Use Tidal's own lyrics when downloading from Tidal"
         subtitle="Asks Tidal for the track's lyrics with the connected Tidal account. They compete with the sources above and win only with a finer sync level (Tidal documents line-level sync). Not a prioritised source: it has no place in the list."
@@ -100,7 +101,7 @@
     </section>
 
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Retry Behavior</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Retry Behavior</h3>
       <BaseToggle
         title="Retry failed lookups"
         subtitle="Retries tracks with no lyrics once their last failed lookup is older than the retry frequency, in the background while the app is open."
@@ -110,11 +111,11 @@
       />
       
       <div v-if="lyricsSettings.config.retry_failed">
-        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Retry frequency</label>
+        <label class="block text-sm font-medium text-ink mb-2">Retry frequency</label>
         <select 
           :value="lyricsSettings.config.retry_frequency"
           @change="lyricsSettings.updateConfigField('retry_frequency', getEventValue($event))"
-          class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
+          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm"
         >
           <option v-for="opt in lyricsSettings.retryFrequencyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>

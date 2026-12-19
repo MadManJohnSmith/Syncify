@@ -22,7 +22,7 @@
           :class="[
             'p-4 rounded-xl bg-surface border transition-shadow cursor-pointer',
             selected === option.id ? 'border-transparent ring-2 ring-accent' : 'border-line',
-            saving ? 'opacity-60 cursor-not-allowed' : ''
+            saving ? 'cursor-not-allowed bg-shell text-ink-2' : ''
           ]"
         >
           <span class="flex items-start justify-between gap-3">
@@ -47,11 +47,11 @@
 
       <div
         v-if="restartRequired"
-        class="flex items-start gap-2 p-3 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200"
+        class="flex items-start gap-2 p-3 rounded-lg bg-warn/10 border border-warn/30 text-ink"
         role="status"
         data-testid="composition-restart-notice"
       >
-        <span class="material-symbols-outlined text-[18px]">restart_alt</span>
+        <span class="material-symbols-outlined text-[18px] text-warn">restart_alt</span>
         <p class="text-sm">
           Restart Syncify to apply the new composition mode. Until then the previous
           mode keeps running.
@@ -74,7 +74,7 @@
 
       <p
         v-if="error"
-        class="text-sm text-red-600 dark:text-red-400"
+        class="text-sm text-error"
         role="alert"
         data-testid="composition-error"
       >

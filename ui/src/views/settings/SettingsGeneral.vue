@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
 <section class="space-y-4">
-       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Application Behavior</h3>
+       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Application Behavior</h3>
        <BaseToggle
          title="Start on system boot"
          subtitle="Launch Syncify when you log in (registers an entry in your OS startup configuration)"
@@ -23,8 +23,8 @@
     </section>
 
     <section class="space-y-4" data-testid="notification-preferences">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Notifications</h3>
-      <p class="text-sm text-text-secondary">Choose which events create in-app and tray notifications; downloads continue to update the task list and logs.</p>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Notifications</h3>
+      <p class="text-sm text-ink-2">Choose which events create in-app and tray notifications; downloads continue to update the task list and logs.</p>
       <BaseToggle title="Enable notifications" :checked="trayNotifications.notificationsEnabled" @click="setNotificationPreference('notificationsEnabled')" />
       <BaseToggle title="Download completion" :checked="trayNotifications.notifyDownloadComplete" @click="setNotificationPreference('notifyDownloadComplete')" />
       <BaseToggle title="Sync completion" :checked="trayNotifications.notifySyncComplete" @click="setNotificationPreference('notifySyncComplete')" />
@@ -33,7 +33,7 @@
     </section>
 
     <section class="space-y-4">
-       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Storage & Database</h3>
+       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Storage & Database</h3>
        <!-- #197 (SB02): la KV `db_location` se oculta — el motor gestiona la
             ubicación de la BD él mismo y la KV no tenía lector (AJ-01). -->
        <PathSelector 
@@ -54,18 +54,18 @@
        />
        
        <!-- Reset Database Button -->
-       <div class="pt-4 border-t border-gray-200 dark:border-border-dark">
-         <div class="flex items-center justify-between">
+       <div class="pt-4 border-t border-line">
+         <div class="flex items-center justify-between gap-4">
            <div>
-<h4 class="text-sm font-medium text-gray-900 dark:text-white">Reset Database</h4>
-            <p class="text-xs text-text-secondary mt-0.5">Delete all library data (tracks, albums, artists, playlists). Your service accounts and every settings value are kept. This cannot be undone.</p>
+<h4 class="text-sm font-medium text-ink">Reset Database</h4>
+            <p class="text-xs text-ink-2 mt-0.5">Delete all library data (tracks, albums, artists, playlists). Your service accounts and every settings value are kept. This cannot be undone.</p>
            </div>
            <button 
              @click="confirmResetDatabase"
              :disabled="resettingDatabase"
              :aria-busy="resettingDatabase"
              data-testid="reset-database"
-             class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 disabled:opacity-70 disabled:cursor-progress"
+             class="btn btn--danger-solid shrink-0 disabled:cursor-progress"
            >
              <span v-if="resettingDatabase" class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
              {{ resettingDatabase ? 'Resetting…' : 'Reset Database' }}

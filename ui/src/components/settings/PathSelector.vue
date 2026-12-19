@@ -1,12 +1,12 @@
 <template>
-  <div class="space-y-1.5">
+  <div class="space-y-2">
     <div class="flex items-center justify-between">
-      <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ label }}</label>
-      <span v-if="isValidating" class="text-xs text-text-secondary flex items-center gap-1" data-testid="path-validating">
+      <label class="block text-sm font-medium text-ink">{{ label }}</label>
+      <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
         <span class="material-symbols-outlined text-[14px] animate-spin">sync</span>
         Validating...
       </span>
-      <span v-else-if="validationStatus" :class="['text-xs flex items-center gap-1', validationStatus.valid ? 'text-emerald-500' : 'text-amber-500']" data-testid="path-status">
+      <span v-else-if="validationStatus" :class="['text-xs flex items-center gap-1', validationStatus.valid ? 'text-ok' : 'text-warn']" data-testid="path-status">
         <span class="material-symbols-outlined text-[14px]">{{ validationStatus.valid ? 'check_circle' : 'warning' }}</span>
         {{ validationStatus.message }}
       </span>
@@ -22,10 +22,10 @@
           :placeholder="placeholder || 'Select directory...'"
           :disabled="disabled"
           :class="[
-            'w-full px-3 py-2 bg-gray-50 dark:bg-shell/50 border rounded-lg text-sm text-gray-900 dark:text-white font-mono placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 outline-none transition-all disabled:opacity-60 disabled:cursor-not-allowed',
+            'w-full px-3 py-2 bg-shell border rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 outline-none transition-all disabled:opacity-60 disabled:cursor-not-allowed',
             validationStatus && !validationStatus.valid 
-              ? 'border-amber-500 dark:border-amber-500 focus:ring-amber-500 focus:border-amber-500' 
-              : 'border-gray-300 dark:border-gray-600 focus:ring-primary focus:border-primary'
+              ? 'border-warn focus:ring-warn focus:border-warn' 
+              : 'border-line focus:ring-accent focus:border-accent'
           ]"
         />
       </div>
@@ -34,7 +34,7 @@
         type="button"
         @click="handleBrowse"
         :disabled="disabled || isBrowsing"
-        class="px-4 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 shrink-0"
+        class="min-h-8 px-4 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
       >
         <span class="material-symbols-outlined text-[18px]">folder_open</span>
         <span>{{ isBrowsing ? 'Selecting...' : 'Browse...' }}</span>
@@ -45,7 +45,7 @@
         type="button"
         @click="handleReset"
         :disabled="disabled"
-        class="px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
+        class="min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
         title="Reset to Default Path"
       >
         <span class="material-symbols-outlined text-[20px]">restart_alt</span>
@@ -53,11 +53,11 @@
     </div>
 
     <!-- Error / validation feedback message -->
-    <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-amber-500 flex items-center gap-1" data-testid="path-error-msg">
+    <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
       <span class="material-symbols-outlined text-[14px]">error</span>
       {{ validationStatus.message }}
     </p>
-    <p v-else-if="subtitle" class="text-xs text-text-secondary">{{ subtitle }}</p>
+    <p v-else-if="subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
   </div>
 </template>
 

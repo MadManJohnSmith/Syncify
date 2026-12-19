@@ -1,20 +1,20 @@
 <template>
   <section class="space-y-4" data-testid="download-concurrency-section">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
       <div>
-        <h4 class="font-medium text-gray-900 dark:text-white">Download concurrency</h4>
-        <p class="text-xs text-text-secondary mt-0.5">Parallel tracks downloading at once (1 - 10). Current: {{ currentThreads }}</p>
+        <h4 class="font-medium text-ink">Download concurrency</h4>
+        <p class="text-xs text-ink-2 mt-0.5">Parallel tracks downloading at once (1 - 10). Current: {{ currentThreads }}</p>
       </div>
-      <div class="flex items-center gap-1.5 p-1 bg-gray-100 dark:bg-surface-highlight/70 rounded-lg border border-gray-200 dark:border-gray-700">
+      <div class="flex flex-wrap items-center gap-2 p-1 bg-elevated rounded-lg border border-line">
         <button
           v-for="threads in THREAD_OPTIONS"
           :key="threads"
           type="button"
           :class="[
-            'px-3.5 py-1.5 text-xs font-semibold rounded-md transition-all cursor-pointer',
+            'min-h-8 px-3 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer',
             currentThreads === threads
-              ? 'bg-primary text-on-accent shadow-sm'
-              : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-white/10'
+              ? 'bg-accent text-on-accent shadow-sm'
+              : 'text-ink-2 hover:text-ink hover:bg-surface'
           ]"
           :title="`Set ${threads} concurrent download thread${threads > 1 ? 's' : ''}`"
           @click="downloadSettings.setMaxConcurrent(threads)"

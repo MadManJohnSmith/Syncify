@@ -1,14 +1,14 @@
 <template>
   <Transition name="fade">
-    <div v-if="isVisible" class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-gray-900 via-gray-900 to-primary-900/20 flex items-center justify-center overflow-hidden">
+    <div v-if="isVisible" class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-shell via-base to-shell flex items-center justify-center overflow-hidden">
       
       <!-- Step Indicator (not on welcome) -->
       <div v-if="currentStep > 0 && currentStep < 5" class="step-indicator absolute top-8 left-1/2 -translate-x-1/2 flex items-center gap-2">
         <div v-for="step in 4" :key="step" :class="[
           'w-2.5 h-2.5 rounded-full transition-all',
-          currentStep === step ? 'w-8 bg-primary' : currentStep > step ? 'bg-primary' : 'bg-gray-600'
+          currentStep === step ? 'w-8 bg-accent' : currentStep > step ? 'bg-accent' : 'bg-elevated border border-line'
         ]"></div>
-        <span class="ml-3 text-sm text-gray-400">Step {{ currentStep }} of 4</span>
+        <span class="ml-3 text-sm text-ink-2">Step {{ currentStep }} of 4</span>
       </div>
       
       <!-- Content Container -->
@@ -23,37 +23,37 @@
             </div>
             
             <!-- Heading -->
-            <h1 class="text-4xl font-bold text-white mb-3 animate-fade-in-up" style="animation-delay: 100ms">Welcome to Syncify</h1>
-            <p class="text-xl text-gray-400 mb-12 animate-fade-in-up" style="animation-delay: 200ms">Your unified music library orchestrator</p>
+            <h1 class="text-4xl font-bold text-ink mb-3 animate-fade-in-up" style="animation-delay: 100ms">Welcome to Syncify</h1>
+            <p class="text-xl text-ink-2 mb-12 animate-fade-in-up" style="animation-delay: 200ms">Your unified music library orchestrator</p>
             
             <!-- Feature Cards -->
             <div class="grid grid-cols-3 gap-4 mb-12 animate-fade-in-up" style="animation-delay: 300ms">
-              <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10">
-                <div class="h-12 w-12 mx-auto rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center mb-3">
+              <div class="p-6 bg-surface rounded-2xl border border-line">
+                <div class="h-12 w-12 mx-auto rounded-xl bg-info/15 text-info flex items-center justify-center mb-3">
                   <span class="material-symbols-outlined text-2xl">cloud_download</span>
                 </div>
-                <p class="text-white font-medium">Import from any service</p>
+                <p class="text-ink font-medium">Import from any service</p>
               </div>
-              <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10">
-                <div class="h-12 w-12 mx-auto rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center mb-3">
+              <div class="p-6 bg-surface rounded-2xl border border-line">
+                <div class="h-12 w-12 mx-auto rounded-xl bg-accent-soft text-accent-ink flex items-center justify-center mb-3">
                   <span class="material-symbols-outlined text-2xl">high_quality</span>
                 </div>
-                <p class="text-white font-medium">Download in best quality</p>
+                <p class="text-ink font-medium">Download in best quality</p>
               </div>
-              <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10">
-                <div class="h-12 w-12 mx-auto rounded-xl bg-green-500/20 text-green-400 flex items-center justify-center mb-3">
+              <div class="p-6 bg-surface rounded-2xl border border-line">
+                <div class="h-12 w-12 mx-auto rounded-xl bg-ok/15 text-ok flex items-center justify-center mb-3">
                   <span class="material-symbols-outlined text-2xl">sync</span>
                 </div>
-                <p class="text-white font-medium">Sync across platforms</p>
+                <p class="text-ink font-medium">Sync across platforms</p>
               </div>
             </div>
             
             <!-- Buttons -->
             <div class="flex flex-col items-center gap-4 animate-fade-in-up" style="animation-delay: 400ms">
-              <button @click="nextStep" class="px-8 py-4 bg-primary hover:bg-primary-hover text-white text-lg font-semibold rounded-xl transition-colors shadow-lg shadow-primary/30">
+              <button type="button" @click="nextStep" class="min-h-8 px-8 py-4 bg-accent hover:bg-accent-hover text-on-accent text-lg font-semibold rounded-xl transition-colors shadow-lg shadow-accent/30">
                 Get Started
               </button>
-              <button @click="skipSetup" class="text-gray-500 hover:text-gray-400 text-sm transition-colors">
+              <button type="button" @click="skipSetup" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm transition-colors">
                 Skip Setup
               </button>
             </div>
@@ -63,27 +63,28 @@
         <!-- Step 1: Download Location -->
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 1" key="location" class="wizard-step">
-            <h2 class="text-3xl font-bold text-white text-center mb-2">Where should we save your music?</h2>
-            <p class="text-gray-400 text-center mb-10">Choose a folder with plenty of space</p>
+            <h2 class="text-3xl font-bold text-ink text-center mb-2">Where should we save your music?</h2>
+            <p class="text-ink-2 text-center mb-10">Choose a folder with plenty of space</p>
             
             <!-- Folder Selector -->
-            <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10 mb-6">
+            <div class="p-6 bg-surface rounded-2xl border border-line mb-6">
               <div class="flex items-center gap-4">
-                <div class="h-16 w-16 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                <div class="h-16 w-16 rounded-xl bg-warn/15 text-warn flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-3xl">folder</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <p class="font-medium truncate" :class="downloadPath ? 'text-white' : 'text-gray-400'">
+                  <p class="font-medium truncate" :class="downloadPath ? 'text-ink' : 'text-ink-2'">
                     {{ downloadPath || 'No folder selected yet — choose one to enable downloads' }}
                   </p>
-                  <p v-if="availableSpaceLabel" class="text-sm text-gray-400 mt-1">
-                    Available space: <span class="text-green-400">{{ availableSpaceLabel }}</span>
+                  <p v-if="availableSpaceLabel" class="text-sm text-ink-2 mt-1">
+                    Available space: <span class="text-ok">{{ availableSpaceLabel }}</span>
                   </p>
                 </div>
                 <button
+                  type="button"
                   @click="chooseDifferentFolder"
                   :disabled="isChoosingFolder"
-                  class="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
+                  class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
                 >
                   {{ isChoosingFolder ? 'Opening...' : 'Choose Different Folder' }}
                 </button>
@@ -91,26 +92,26 @@
             </div>
             
             <!-- Organization Preview -->
-            <div class="p-6 bg-white/5 backdrop-blur rounded-2xl border border-white/10">
-              <p class="text-sm text-gray-400 mb-3">Your music will be organized like this:</p>
+            <div class="p-6 bg-surface rounded-2xl border border-line">
+              <p class="text-sm text-ink-2 mb-3">Your music will be organized like this:</p>
               <div class="font-mono text-sm space-y-1">
-                <p class="text-gray-300"><span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Syncify</p>
-                <p class="text-gray-300 ml-4">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Queen</p>
-                <p class="text-gray-300 ml-8">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> A Night at the Opera</p>
-                <p class="text-gray-400 ml-12">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">music_note</span> 01 - Bohemian Rhapsody.flac</p>
+                <p class="text-ink"><span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Syncify</p>
+                <p class="text-ink ml-4">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> Queen</p>
+                <p class="text-ink ml-8">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">folder</span> A Night at the Opera</p>
+                <p class="text-ink-2 ml-12">└── <span class="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">music_note</span> 01 - Bohemian Rhapsody.flac</p>
               </div>
-              <p class="text-xs text-gray-500 mt-4">You can customize this later in Settings</p>
+              <p class="text-xs text-ink-2 mt-4">You can customize this later in Settings</p>
             </div>
             
             <!-- Navigation -->
             <div class="flex items-center justify-between mt-10">
-              <button @click="prevStep" class="px-6 py-3 text-gray-400 hover:text-white transition-colors">
+              <button type="button" @click="prevStep" class="min-h-8 px-6 py-3 text-ink-2 hover:text-ink transition-colors">
                 Back
               </button>
-              <button @click="skipSetup" class="text-gray-500 hover:text-gray-400 text-sm transition-colors">
+              <button type="button" @click="skipSetup" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm transition-colors">
                 Skip Setup
               </button>
-              <button @click="nextStep" class="px-8 py-3 bg-primary hover:bg-primary-hover text-white font-semibold rounded-xl transition-colors">
+              <button type="button" @click="nextStep" class="min-h-8 px-8 py-3 bg-accent hover:bg-accent-hover text-on-accent font-semibold rounded-xl transition-colors">
                 Next
               </button>
             </div>
@@ -120,65 +121,65 @@
         <!-- Step 2: Connect Service -->
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 2" key="service" class="wizard-step">
-            <h2 class="text-3xl font-bold text-white text-center mb-2">Connect a streaming service</h2>
-            <p class="text-gray-400 text-center mb-10">Start by linking your favorite music platform</p>
+            <h2 class="text-3xl font-bold text-ink text-center mb-2">Connect a streaming service</h2>
+            <p class="text-ink-2 text-center mb-10">Start by linking your favorite music platform</p>
             
             <!-- Service Grid -->
             <div class="service-selection grid grid-cols-3 gap-4 mb-6">
               <button 
                 v-for="service in services" 
                 :key="service.id"
+                type="button"
                 @click="connectService(service)"
                 :disabled="service.loading"
                 :class="[
-                  'p-6 rounded-2xl border transition-all text-center relative',
+                  'p-6 rounded-2xl border transition-all text-center relative disabled:opacity-70 disabled:cursor-wait',
                   service.connected 
-                    ? 'bg-green-500/10 border-green-500/50' 
-                    : 'bg-white/5 border-white/10 hover:border-primary/50 hover:bg-white/10',
-                  service.loading ? 'opacity-70 cursor-wait' : ''
+                    ? 'bg-ok/10 border-ok/40' 
+                    : 'bg-surface border-line hover:border-accent/50 hover:bg-elevated'
                 ]"
               >
                 <div :class="[
                   'h-16 w-16 mx-auto rounded-xl flex items-center justify-center mb-3',
-                  service.connected ? 'bg-green-500/20' : 'bg-white/10'
-                ]" :style="{ background: service.connected ? '' : service.bgColor }">
-                  <span v-if="service.loading" class="material-symbols-outlined text-2xl animate-spin text-white">progress_activity</span>
-                  <span v-else class="text-2xl font-bold text-white">{{ service.letter }}</span>
+                  service.connected ? 'bg-ok/15 text-ok' : service.bgClass
+                ]">
+                  <span v-if="service.loading" class="material-symbols-outlined text-2xl animate-spin text-current">progress_activity</span>
+                  <span v-else class="text-2xl font-bold text-current">{{ service.letter }}</span>
                 </div>
-                <p class="text-white font-medium mb-1">{{ service.name }}</p>
-                <p v-if="service.loading" class="text-sm text-primary flex items-center justify-center gap-1">
+                <p class="text-ink font-medium mb-1">{{ service.name }}</p>
+                <p v-if="service.loading" class="text-sm text-accent-ink flex items-center justify-center gap-1">
                   Connecting...
                 </p>
-                <p v-else-if="service.connected" class="text-sm text-green-400 flex items-center justify-center gap-1">
+                <p v-else-if="service.connected" class="text-sm text-ok flex items-center justify-center gap-1">
                   <span class="material-symbols-outlined text-[16px]">check_circle</span>
                   Connected
                 </p>
-                <p v-else class="text-sm text-gray-500">Click to connect</p>
-                <p v-if="service.tracks" class="text-xs text-gray-400 mt-1">Found {{ service.tracks.toLocaleString() }} tracks</p>
-                <p v-if="service.error" class="text-xs text-red-400 mt-1 truncate" :title="service.error">{{ service.error }}</p>
+                <p v-else class="text-sm text-ink-2">Click to connect</p>
+                <p v-if="service.tracks" class="text-xs text-ink-2 mt-1">Found {{ service.tracks.toLocaleString() }} tracks</p>
+                <p v-if="service.error" class="text-xs text-error mt-1 truncate" :title="service.error">{{ service.error }}</p>
               </button>
             </div>
             
             <!-- Info Box -->
-            <div class="p-4 bg-blue-500/10 border border-blue-500/20 rounded-xl flex items-start gap-3">
-              <span class="material-symbols-outlined text-blue-400 mt-0.5">info</span>
+            <div class="p-4 bg-info/10 border border-info/20 rounded-xl flex items-start gap-3">
+              <span class="material-symbols-outlined text-info mt-0.5">info</span>
               <div>
-                <p class="text-sm text-gray-300">Don't worry, you can add more services later</p>
-                <p class="text-xs text-gray-500 mt-1">Your credentials are encrypted and stored locally</p>
+                <p class="text-sm text-ink">Don't worry, you can add more services later</p>
+                <p class="text-xs text-ink-2 mt-1">Your credentials are encrypted and stored locally</p>
               </div>
             </div>
             
             <!-- Navigation -->
             <div class="flex items-center justify-between mt-10">
-              <button @click="prevStep" class="px-6 py-3 text-gray-400 hover:text-white transition-colors">
+              <button type="button" @click="prevStep" class="min-h-8 px-6 py-3 text-ink-2 hover:text-ink transition-colors">
                 Back
               </button>
-              <button @click="nextStep" class="text-gray-500 hover:text-gray-400 text-sm transition-colors">
+              <button type="button" @click="nextStep" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm transition-colors">
                 Skip for Now
               </button>
-              <button @click="nextStep" :disabled="!hasConnectedService" :class="[
-                'px-8 py-3 font-semibold rounded-xl transition-colors',
-                hasConnectedService ? 'bg-primary hover:bg-primary-hover text-white' : 'bg-gray-700 text-gray-500 cursor-not-allowed'
+              <button type="button" @click="nextStep" :disabled="!hasConnectedService" :class="[
+                'min-h-8 px-8 py-3 font-semibold rounded-xl transition-colors',
+                hasConnectedService ? 'bg-accent hover:bg-accent-hover text-on-accent' : 'bg-elevated text-ink-2 border border-line cursor-not-allowed'
               ]">
                 Next
               </button>
@@ -189,58 +190,58 @@
         <!-- Step 3: Quality Preferences -->
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 3" key="quality" class="wizard-step">
-            <h2 class="text-3xl font-bold text-white text-center mb-2">Choose your audio quality</h2>
-            <p class="text-gray-400 text-center mb-10">Balance quality and storage space</p>
+            <h2 class="text-3xl font-bold text-ink text-center mb-2">Choose your audio quality</h2>
+            <p class="text-ink-2 text-center mb-10">Balance quality and storage space</p>
             
             <!-- Quality Presets -->
             <div class="space-y-4 mb-6">
               <button 
                 v-for="preset in qualityPresets" 
                 :key="preset.id"
+                type="button"
                 @click="selectedQuality = preset.id"
                 :class="[
                   'quality-preset w-full p-5 rounded-2xl border transition-all text-left flex items-center gap-4',
                   selectedQuality === preset.id 
-                    ? 'bg-primary/10 border-primary/50' 
-                    : 'bg-white/5 border-white/10 hover:border-white/30'
+                    ? 'bg-accent-soft border-accent/50' 
+                    : 'bg-surface border-line hover:border-line-strong'
                 ]"
               >
                 <div :class="[
                   'h-12 w-12 rounded-xl flex items-center justify-center shrink-0',
-                  preset.id === 'audiophile' ? 'bg-amber-500/20 text-amber-400' :
-                  preset.id === 'balanced' ? 'bg-gray-400/20 text-gray-300' :
-                  'bg-gray-600/20 text-gray-500'
+                  preset.id === 'audiophile' ? 'bg-warn/15 text-warn' :
+                  'bg-elevated text-ink-2'
                 ]">
                   <span class="material-symbols-outlined text-2xl">{{ preset.icon }}</span>
                 </div>
                 <div class="flex-1">
                   <div class="flex items-center gap-2">
-                    <p class="text-white font-medium">{{ preset.name }}</p>
-                    <span v-if="preset.recommended" class="px-2 py-0.5 bg-green-500/20 text-green-400 text-[10px] font-medium rounded">RECOMMENDED</span>
+                    <p class="text-ink font-medium">{{ preset.name }}</p>
+                    <span v-if="preset.recommended" class="px-2 py-0.5 bg-ok/15 text-ok text-[10px] font-medium rounded">RECOMMENDED</span>
                   </div>
-                  <p class="text-sm text-gray-400 mt-0.5">{{ preset.description }}</p>
-                  <p class="text-xs text-gray-500 mt-1">~{{ preset.storage }} per album</p>
+                  <p class="text-sm text-ink-2 mt-0.5">{{ preset.description }}</p>
+                  <p class="text-xs text-ink-2 mt-1">~{{ preset.storage }} per album</p>
                 </div>
                 <div :class="[
                   'w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0',
-                  selectedQuality === preset.id ? 'border-primary bg-primary' : 'border-gray-600'
+                  selectedQuality === preset.id ? 'border-accent bg-accent' : 'border-line-strong'
                 ]">
-                  <span v-if="selectedQuality === preset.id" class="w-2 h-2 bg-white rounded-full"></span>
+                  <span v-if="selectedQuality === preset.id" class="w-2 h-2 bg-on-accent rounded-full"></span>
                 </div>
               </button>
             </div>
 
-            <p class="text-center text-sm text-gray-500 mt-6">You can change this anytime in Settings</p>
+            <p class="text-center text-sm text-ink-2 mt-6">You can change this anytime in Settings</p>
             
             <!-- Navigation -->
             <div class="flex items-center justify-between mt-10">
-              <button @click="prevStep" class="px-6 py-3 text-gray-400 hover:text-white transition-colors">
+              <button type="button" @click="prevStep" class="min-h-8 px-6 py-3 text-ink-2 hover:text-ink transition-colors">
                 Back
               </button>
-              <button @click="skipSetup" class="text-gray-500 hover:text-gray-400 text-sm transition-colors">
+              <button type="button" @click="skipSetup" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm transition-colors">
                 Skip Setup
               </button>
-              <button @click="nextStep" class="px-8 py-3 bg-primary hover:bg-primary-hover text-white font-semibold rounded-xl transition-colors">
+              <button type="button" @click="nextStep" class="min-h-8 px-8 py-3 bg-accent hover:bg-accent-hover text-on-accent font-semibold rounded-xl transition-colors">
                 Next
               </button>
             </div>
@@ -250,21 +251,21 @@
         <!-- Step 4: Import Content -->
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 4" key="import" class="wizard-step">
-            <h2 class="text-3xl font-bold text-white text-center mb-2">What would you like to import?</h2>
-            <p class="text-gray-400 text-center mb-10">We'll add these to your library</p>
+            <h2 class="text-3xl font-bold text-ink text-center mb-2">What would you like to import?</h2>
+            <p class="text-ink-2 text-center mb-10">We'll add these to your library</p>
             
             <template v-if="hasConnectedService">
               <!-- Import Options -->
               <div class="import-options space-y-3 mb-6">
                 <label v-for="option in importOptions" :key="option.id" :class="[
                   'flex items-center gap-4 p-4 rounded-xl border cursor-pointer transition-all',
-                  option.selected ? 'bg-primary/10 border-primary/50' : 'bg-white/5 border-white/10 hover:border-white/30'
+                  option.selected ? 'bg-accent-soft border-accent/50' : 'bg-surface border-line hover:border-line-strong'
                 ]">
-                  <input type="checkbox" v-model="option.selected" class="w-5 h-5 rounded border-gray-600 text-primary focus:ring-primary">
+                  <input type="checkbox" v-model="option.selected" class="w-5 h-5 rounded border-line text-accent accent-accent focus:ring-accent">
                   <div class="flex-1">
-                    <p class="text-white font-medium">{{ option.name }}</p>
+                    <p class="text-ink font-medium">{{ option.name }}</p>
                   </div>
-                  <span class="material-symbols-outlined text-gray-400">{{ option.icon }}</span>
+                  <span class="material-symbols-outlined text-ink-2">{{ option.icon }}</span>
                 </label>
               </div>
 
@@ -276,57 +277,59 @@
             <template v-else>
               <!-- No service connected options -->
               <div class="space-y-4">
-                <div class="p-6 bg-white/5 border border-white/10 rounded-2xl">
-                  <p class="text-white font-medium mb-3">Scan local music folder</p>
+                <div class="p-6 bg-surface border border-line rounded-2xl">
+                  <p class="text-ink font-medium mb-3">Scan local music folder</p>
                   <div class="flex gap-3">
                     <input
                       type="text"
                       v-model="localFolderPath"
                       placeholder="/home/username/Music"
-                      class="flex-1 px-4 py-2 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500"
+                      class="flex-1 px-4 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3"
                     >
                     <button
+                      type="button"
                       @click="browseAndScanLocalFolder"
                       :disabled="isScanning"
-                      class="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-60"
+                      class="min-h-8 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg font-medium disabled:opacity-60"
                     >
                       {{ isScanning ? 'Scanning...' : 'Browse' }}
                     </button>
                   </div>
-                  <p v-if="scanStatus" class="text-sm mt-2" :class="scanFailed ? 'text-red-400' : 'text-green-400'">{{ scanStatus }}</p>
+                  <p v-if="scanStatus" class="text-sm mt-2" :class="scanFailed ? 'text-error' : 'text-ok'">{{ scanStatus }}</p>
                 </div>
 
-                <div class="p-6 bg-white/5 border border-white/10 rounded-2xl">
-                  <p class="text-white font-medium mb-3">Import from URL</p>
+                <div class="p-6 bg-surface border border-line rounded-2xl">
+                  <p class="text-ink font-medium mb-3">Import from URL</p>
                   <div class="flex gap-3">
                     <input
                       type="text"
                       v-model="importUrl"
                       placeholder="https://open.spotify.com/playlist/..."
-                      class="flex-1 px-4 py-2 bg-white/5 border border-white/10 rounded-lg text-white placeholder-gray-500"
+                      class="flex-1 px-4 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3"
                     >
                     <button
+                      type="button"
                       @click="importFromUrlInput"
                       :disabled="isImportingUrl || !importUrl.trim()"
-                      class="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-60"
+                      class="min-h-8 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg font-medium disabled:opacity-60"
                     >
                       {{ isImportingUrl ? 'Importing...' : 'Import' }}
                     </button>
                   </div>
-                  <p v-if="urlImportStatus" class="text-sm mt-2" :class="urlImportFailed ? 'text-red-400' : 'text-green-400'">{{ urlImportStatus }}</p>
+                  <p v-if="urlImportStatus" class="text-sm mt-2" :class="urlImportFailed ? 'text-error' : 'text-ok'">{{ urlImportStatus }}</p>
                 </div>
               </div>
             </template>
             
             <!-- Navigation -->
             <div class="flex items-center justify-between mt-10">
-              <button @click="prevStep" class="px-6 py-3 text-gray-400 hover:text-white transition-colors">
+              <button type="button" @click="prevStep" class="min-h-8 px-6 py-3 text-ink-2 hover:text-ink transition-colors">
                 Back
               </button>
-              <button @click="skipSetup" class="text-gray-500 hover:text-gray-400 text-sm transition-colors">
+              <button type="button" @click="skipSetup" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm transition-colors">
                 Skip Setup
               </button>
-              <button @click="nextStep" class="px-8 py-3 bg-primary hover:bg-primary-hover text-white font-semibold rounded-xl transition-colors">
+              <button type="button" @click="nextStep" class="min-h-8 px-8 py-3 bg-accent hover:bg-accent-hover text-on-accent font-semibold rounded-xl transition-colors">
                 Next
               </button>
             </div>
@@ -337,39 +340,39 @@
         <Transition name="slide" mode="out-in">
           <div v-if="currentStep === 5" key="complete" class="wizard-step setup-complete text-center">
             <!-- Celebration -->
-            <div class="mb-6 animate-bounce"><span class="material-symbols-outlined text-[60px] text-primary" aria-hidden="true">celebration</span></div>
+            <div class="mb-6 animate-bounce"><span class="material-symbols-outlined text-[60px] text-accent-ink" aria-hidden="true">celebration</span></div>
             
-            <h2 class="text-3xl font-bold text-white mb-2">You're all set!</h2>
-            <p class="text-gray-400 mb-10">Syncify is ready to go</p>
+            <h2 class="text-3xl font-bold text-ink mb-2">You're all set!</h2>
+            <p class="text-ink-2 mb-10">Syncify is ready to go</p>
             
             <!-- Summary Cards -->
             <div class="grid grid-cols-2 gap-4 mb-8">
-              <div class="p-4 bg-white/5 border border-white/10 rounded-xl flex items-center gap-3 text-left">
-                <span class="material-symbols-outlined text-green-400">check_circle</span>
+              <div class="p-4 bg-surface border border-line rounded-xl flex items-center gap-3 text-left">
+                <span class="material-symbols-outlined text-ok">check_circle</span>
                 <div>
-                  <p class="text-sm text-gray-400">Connected</p>
-                  <p class="text-white font-medium">{{ connectedServiceName || 'No service' }}</p>
+                  <p class="text-sm text-ink-2">Connected</p>
+                  <p class="text-ink font-medium">{{ connectedServiceName || 'No service' }}</p>
                 </div>
               </div>
-              <div class="p-4 bg-white/5 border border-white/10 rounded-xl flex items-center gap-3 text-left">
-                <span class="material-symbols-outlined text-amber-400">folder</span>
+              <div class="p-4 bg-surface border border-line rounded-xl flex items-center gap-3 text-left">
+                <span class="material-symbols-outlined text-warn">folder</span>
                 <div>
-                  <p class="text-sm text-gray-400">Download location</p>
-                  <p class="text-white font-medium truncate text-sm">{{ downloadPath || 'Not set' }}</p>
+                  <p class="text-sm text-ink-2">Download location</p>
+                  <p class="text-ink font-medium truncate text-sm">{{ downloadPath || 'Not set' }}</p>
                 </div>
               </div>
-              <div class="p-4 bg-white/5 border border-white/10 rounded-xl flex items-center gap-3 text-left">
-                <span class="material-symbols-outlined text-purple-400">high_quality</span>
+              <div class="p-4 bg-surface border border-line rounded-xl flex items-center gap-3 text-left">
+                <span class="material-symbols-outlined text-accent-ink">high_quality</span>
                 <div>
-                  <p class="text-sm text-gray-400">Quality</p>
-                  <p class="text-white font-medium">{{ qualityLabel }}</p>
+                  <p class="text-sm text-ink-2">Quality</p>
+                  <p class="text-ink font-medium">{{ qualityLabel }}</p>
                 </div>
               </div>
-              <div class="p-4 bg-white/5 border border-white/10 rounded-xl flex items-center gap-3 text-left">
-                <span class="material-symbols-outlined text-blue-400">library_music</span>
+              <div class="p-4 bg-surface border border-line rounded-xl flex items-center gap-3 text-left">
+                <span class="material-symbols-outlined text-info">library_music</span>
                 <div>
-                  <p class="text-sm text-gray-400">Import on first sync</p>
-                  <p class="text-white font-medium">{{ importPlanLabel }}</p>
+                  <p class="text-sm text-ink-2">Import on first sync</p>
+                  <p class="text-ink font-medium">{{ importPlanLabel }}</p>
                 </div>
               </div>
             </div>
@@ -380,36 +383,37 @@
                  as completed until the retry confirms. -->
             <div
               v-if="setupSaveErrors.length > 0"
-              class="save-errors mb-6 max-w-md mx-auto p-4 bg-red-500/10 border border-red-500/30 rounded-xl text-left"
+              class="save-errors mb-6 max-w-md mx-auto p-4 bg-error/10 border border-error/30 rounded-xl text-left"
               data-testid="onboarding-save-errors"
             >
-              <p class="text-sm text-red-400 font-medium flex items-center gap-2">
+              <p class="text-sm text-error font-medium flex items-center gap-2">
                 <span class="material-symbols-outlined text-[16px]">error</span>
                 Some settings could not be saved
               </p>
               <ul class="mt-2 space-y-1">
-                <li v-for="failure in setupSaveErrors" :key="failure" class="text-xs text-gray-400 break-words">• {{ failure }}</li>
+                <li v-for="failure in setupSaveErrors" :key="failure" class="text-xs text-ink-2 break-words">• {{ failure }}</li>
               </ul>
-              <p class="text-xs text-gray-500 mt-2">Press "Start Using Syncify" again to retry.</p>
+              <p class="text-xs text-ink-2 mt-2">Press "Start Using Syncify" again to retry.</p>
             </div>
 
             <!-- Optional Features -->
             <div class="space-y-3 mb-10 text-left max-w-md mx-auto">
               <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="takeTour" class="w-4 h-4 rounded border-gray-600 text-primary focus:ring-primary">
-                <span class="text-gray-300">Take a quick tour</span>
+                <input type="checkbox" v-model="takeTour" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
+                <span class="text-ink">Take a quick tour</span>
               </label>
               <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="autoUpdate" class="w-4 h-4 rounded border-gray-600 text-primary focus:ring-primary">
-                <span class="text-gray-300">Check for updates automatically</span>
+                <input type="checkbox" v-model="autoUpdate" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
+                <span class="text-ink">Check for updates automatically</span>
               </label>
             </div>
 
             <!-- Start Button -->
             <button
+              type="button"
               @click="completeSetup"
               :disabled="isSavingSetup"
-              class="px-10 py-4 bg-primary hover:bg-primary-hover text-white text-lg font-semibold rounded-xl transition-colors shadow-lg shadow-primary/30 disabled:opacity-60 disabled:cursor-wait"
+              class="min-h-8 px-10 py-4 bg-accent hover:bg-accent-hover text-on-accent text-lg font-semibold rounded-xl transition-colors shadow-lg shadow-accent/30 disabled:opacity-60 disabled:cursor-wait"
             >
               <span v-if="isSavingSetup" class="material-symbols-outlined align-middle text-base animate-spin mr-1">progress_activity</span>
               {{ isSavingSetup ? 'Saving...' : 'Start Using Syncify' }}
@@ -429,14 +433,14 @@
         <div class="spotlight-effect" :style="spotlightStyle"></div>
 
         <!-- Tour Tooltip -->
-        <div class="tour-tooltip absolute bg-white dark:bg-surface-dark rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
-          <p class="text-gray-900 dark:text-white font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
-          <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">{{ tourSteps[tourIndex].description }}</p>
+        <div class="tour-tooltip absolute bg-surface border border-line rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
+          <p class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
+          <p class="text-sm text-ink-2 mb-4">{{ tourSteps[tourIndex].description }}</p>
           <div class="flex items-center justify-between">
-            <span class="text-xs text-gray-400">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
+            <span class="text-xs text-ink-2">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
             <div class="flex gap-2">
-              <button @click="skipTour" class="px-3 py-1.5 text-gray-500 hover:text-gray-700 text-sm">Skip Tour</button>
-              <button @click="nextTourStep" class="px-4 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-sm font-medium">
+              <button type="button" @click="skipTour" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm">Skip Tour</button>
+              <button type="button" @click="nextTourStep" class="min-h-8 px-4 py-1 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium">
                 {{ tourIndex === tourSteps.length - 1 ? 'Got it!' : 'Next' }}
               </button>
             </div>
@@ -463,7 +467,8 @@ export interface OnboardingService {
   id: string
   name: string
   letter: string
-  bgColor: string
+  bgClass: string
+  bgColor?: string
   connected: boolean
   tracks: number
   loading?: boolean
@@ -490,12 +495,12 @@ const isChoosingFolder = ref(false)
 
 // Step 2: Services
 const services = ref<OnboardingService[]>([
-  { id: 'spotify', name: 'Spotify', letter: 'S', bgColor: 'linear-gradient(135deg, #1DB954, #1ed760)', connected: false, tracks: 0 },
-  { id: 'apple', name: 'Apple Music', letter: 'A', bgColor: 'linear-gradient(135deg, #fc3c44, #fa2d55)', connected: false, tracks: 0 },
-  { id: 'qobuz', name: 'Qobuz', letter: 'Q', bgColor: 'linear-gradient(135deg, #0170ef, #003366)', connected: false, tracks: 0 },
-  { id: 'tidal', name: 'Tidal', letter: 'T', bgColor: 'linear-gradient(135deg, #000000, #333333)', connected: false, tracks: 0 },
-  { id: 'deezer', name: 'Deezer', letter: 'D', bgColor: 'linear-gradient(135deg, #ff0092, #a100ff)', connected: false, tracks: 0 },
-  { id: 'soundcloud', name: 'SoundCloud', letter: 'S', bgColor: 'linear-gradient(135deg, #ff7700, #ff5500)', connected: false, tracks: 0 },
+  { id: 'spotify', name: 'Spotify', letter: 'S', bgClass: 'bg-provider-spotify/15 text-provider-spotify', connected: false, tracks: 0 },
+  { id: 'apple', name: 'Apple Music', letter: 'A', bgClass: 'bg-provider-apple/15 text-provider-apple', connected: false, tracks: 0 },
+  { id: 'qobuz', name: 'Qobuz', letter: 'Q', bgClass: 'bg-provider-qobuz/15 text-provider-qobuz', connected: false, tracks: 0 },
+  { id: 'tidal', name: 'Tidal', letter: 'T', bgClass: 'bg-provider-tidal/15 text-provider-tidal', connected: false, tracks: 0 },
+  { id: 'deezer', name: 'Deezer', letter: 'D', bgClass: 'bg-provider-deezer/15 text-provider-deezer', connected: false, tracks: 0 },
+  { id: 'soundcloud', name: 'SoundCloud', letter: 'S', bgClass: 'bg-provider-soundcloud/15 text-provider-soundcloud', connected: false, tracks: 0 },
 ])
 
 const hasConnectedService = computed(() => services.value.some(s => s.connected))

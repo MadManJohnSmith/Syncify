@@ -27,6 +27,7 @@ export const CURRENT_SCREENS = [
   'src/components/DownloadJobStatusList.vue',
   'src/components/DownloadsEmptyState.vue',
   'src/components/EdicionesDePista.vue',
+  'src/components/KeyboardShortcuts.vue',
   'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
   'src/components/LocalLibrarySyncModal.vue',
@@ -37,6 +38,7 @@ export const CURRENT_SCREENS = [
   'src/components/MigrationReviewPanel.vue',
   'src/components/MigrationTransferPanel.vue',
   'src/components/MusicBrainzMatchModal.vue',
+  'src/components/OnboardingWizard.vue',
   'src/components/PlaylistConflictModeDialog.vue',
   'src/components/PlaylistConflictReviewsDialog.vue',
   'src/components/PlaylistCover.vue',
@@ -44,6 +46,7 @@ export const CURRENT_SCREENS = [
   'src/components/QualitySplitButton.vue',
   'src/components/RepairHistoryModal.vue',
   'src/components/ServiceConnectionModal.vue',
+  'src/components/SplashScreen.vue',
   'src/components/SpotifyApiConfigCard.vue',
   'src/components/StatusBar.vue',
   'src/components/StatusPill.vue',
@@ -53,7 +56,7 @@ export const CURRENT_SCREENS = [
   'src/components/TrackCover.vue',
   'src/components/UserReportsModal.vue',
   'src/components/UuidRenameRevertModal.vue',
-  'src/components/settings/ServiceCard.vue',
+  'src/components/settings/**/*.vue',
   'src/views/AccountsView.vue',
   'src/views/AlbumDetailView.vue',
   'src/views/ArtistDetailView.vue',
@@ -71,24 +74,10 @@ export const CURRENT_SCREENS = [
   'src/views/MigrationView.vue',
   'src/views/PlaylistView.vue',
   'src/views/SearchView.vue',
-]
-
-export const LEGACY_VIEWS = [
   'src/views/SettingsView.vue',
-  'src/views/settings/SettingsAdvanced.vue',
-  'src/views/settings/SettingsAppearance.vue',
-  'src/views/settings/SettingsBackup.vue',
-  'src/views/settings/SettingsComposition.vue',
-  'src/views/settings/SettingsDownloads.vue',
-  'src/views/settings/SettingsGeneral.vue',
-  'src/views/settings/SettingsLyrics.vue',
-  'src/views/settings/SettingsLyricsCredentials.vue',
-  'src/views/settings/SettingsMetadata.vue',
-  'src/views/settings/SettingsProcessing.vue',
-  'src/views/settings/SettingsQuality.vue',
-  'src/views/settings/SettingsServices.vue',
-  'src/views/settings/SettingsSync.vue',
-  'src/views/settings/SliderInput.vue',
+  'src/views/settings/**/*.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 15
+export const LEGACY_VIEWS = []
+
+export const MAX_LEGACY_VIEWS = 0

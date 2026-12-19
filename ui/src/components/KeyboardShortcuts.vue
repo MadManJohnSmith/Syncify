@@ -42,7 +42,12 @@
                 :key="shortcut.action"
                 class="shortcut-row flex items-center justify-between py-2.5 px-3 rounded-lg hover:bg-elevated transition-colors"
               >
-                <span class="text-sm text-ink-2" v-html="highlightMatch(shortcut.action)"></span>
+                <span class="text-sm text-ink-2">
+                  <template v-for="(seg, segIdx) in highlightSegments(shortcut.action)" :key="segIdx">
+                    <mark v-if="seg.match" class="rounded bg-accent-soft px-0.5 text-accent-ink">{{ seg.text }}</mark>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </span>
                 <div class="flex items-center gap-1">
                   <template v-for="(key, index) in shortcut.keys" :key="index">
                     <span v-if="index > 0" class="text-ink-3 text-xs">+</span>
@@ -83,11 +88,11 @@
         class="fixed right-6 z-50 bg-accent text-on-accent px-4 py-3 rounded-xl shadow-xl max-w-xs"
         style="bottom: calc(var(--status-bar-h, 48px) + 16px)"
       >
-        <button @click="dismissHint" class="absolute -top-2 -right-2 w-6 h-6 bg-surface text-ink-2 rounded-full shadow flex items-center justify-center hover:bg-elevated">
+        <button type="button" aria-label="Dismiss keyboard shortcuts hint" @click="dismissHint" class="absolute -top-2 -right-2 h-8 w-8 bg-surface text-ink-2 rounded-full shadow flex items-center justify-center hover:bg-elevated">
           <span class="material-symbols-outlined text-[14px]">close</span>
         </button>
         <p class="text-sm font-medium mb-1">Pro tip</p>
-        <p class="text-xs text-on-accent/80">Press <kbd class="keyboard-key keyboard-key-sm">?</kbd> anytime to see all keyboard shortcuts</p>
+        <p class="text-xs text-on-accent">Press <kbd class="keyboard-key keyboard-key-sm">?</kbd> anytime to see all keyboard shortcuts</p>
         <div class="absolute -bottom-2 right-8 w-4 h-4 bg-accent transform rotate-45"></div>
       </div>
     </Transition>
@@ -101,7 +106,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
-import { escapeHtml, escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
+import { escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
 import { useKeyboardShortcuts, registerShortcut } from '@/composables/useKeyboardShortcuts'
 
 const router = useRouter()
@@ -254,6 +259,16 @@ function toggleSection(name: string) {
   } else {
     collapsedSections.value.splice(index, 1)
   }
+}
+
+function highlightSegments(text: string): Array<{ text: string; match: boolean }> {
+  const query = searchQuery.value.trim()
+  if (!query) return [{ text, match: false }]
+  const regex = new RegExp(`(${escapeRegExp(query)})`, 'gi')
+  return text
+    .split(regex)
+    .map((part, idx) => ({ text: part, match: idx % 2 === 1 }))
+    .filter(seg => seg.text.length > 0)
 }
 
 function highlightMatch(text: string): string {

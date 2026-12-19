@@ -2,34 +2,34 @@
   <div class="space-y-8 animate-in fade-in duration-300">
     <!-- Global download ceiling (AQ-01, FS-02) -->
     <section class="space-y-4">
-      <div class="pb-2 border-b border-gray-200 dark:border-border-dark">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-          <span class="material-symbols-outlined text-primary text-[22px]">vertical_align_top</span>
+      <div class="pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
+          <span class="material-symbols-outlined text-accent-ink text-[22px]">vertical_align_top</span>
           Global maximum quality
         </h3>
-        <p class="text-xs text-text-secondary mt-0.5">Strict limit for every download: effective quality is min(global ceiling, service limit)</p>
+        <p class="text-xs text-ink-2 mt-0.5">Strict limit for every download: effective quality is min(global ceiling, service limit)</p>
       </div>
 
-      <div class="p-5 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark space-y-4">
+      <div class="p-5 rounded-xl border border-line bg-surface space-y-4">
         <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Effective download ceiling</label>
+          <label class="block text-sm font-medium text-ink mb-2">Effective download ceiling</label>
           <div class="relative sm:max-w-md">
             <select
               v-model="globalCeiling"
               @change="handleGlobalCeilingChange"
               data-testid="global-max-quality-select"
-              class="w-full px-3 py-2.5 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none appearance-none cursor-pointer"
+              class="w-full px-3 py-2.5 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
             >
               <option value="any">No ceiling (default)</option>
               <option value="hires">Hi-Res max. (24-bit / up to 192kHz FLAC)</option>
               <option value="lossless">Lossless max. (16-bit / 44.1kHz FLAC)</option>
               <option value="high">High max. (320 kbps MP3 / AAC)</option>
             </select>
-            <div class="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-gray-500">
+            <div class="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-ink-3">
               <span class="material-symbols-outlined text-[18px]">expand_more</span>
             </div>
           </div>
-          <p class="text-xs text-text-secondary mt-2">
+          <p class="text-xs text-ink-2 mt-2">
             Applies a strict limit to all downloads: no track will request a higher quality than selected here, regardless of per-service settings or account tier.
           </p>
         </div>
@@ -38,8 +38,8 @@
           :class="[
             'p-3 rounded-lg border text-xs',
             globalCeiling !== 'any'
-              ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200'
-              : 'bg-gray-50/70 dark:bg-surface-highlight/30 border-gray-200/80 dark:border-gray-700/60 text-text-secondary'
+              ? 'bg-warn/10 border-warn/30 text-ink'
+              : 'bg-shell border-line text-ink-2'
           ]"
         >
           <span v-if="globalCeiling === 'lossless'" data-testid="effective-ceiling-text">
@@ -61,27 +61,27 @@
     <QualityPresetSection />
 
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Quality Caps (Per Service)</h3>
-      <p class="text-sm text-text-secondary">Set the maximum quality each streaming service may request. The delivered format is decided by the provider and the file itself, never by a preference the worker ignores.</p>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Quality Caps (Per Service)</h3>
+      <p class="text-sm text-ink-2">Set the maximum quality each streaming service may request. The delivered format is decided by the provider and the file itself, never by a preference the worker ignores.</p>
       
-      <div v-if="downloadSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary py-4">
+      <div v-if="downloadSettings.isLoading.value" class="flex items-center gap-2 text-ink-2 py-4">
         <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
         <span class="text-sm">Loading quality preferences...</span>
       </div>
       
       <div v-else class="space-y-4">
-        <div v-for="pref in downloadSettings.qualityPreferences.value" :key="pref.service_name" class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark">
+        <div v-for="pref in downloadSettings.qualityPreferences.value" :key="pref.service_name" class="p-4 bg-surface rounded-xl border border-line">
           <div class="flex items-center justify-between mb-3">
-            <h4 class="font-medium text-gray-900 dark:text-white">{{ formatServiceName(pref.service_name) }}</h4>
-            <span class="text-xs text-text-secondary px-2 py-1 bg-gray-100 dark:bg-surface-highlight rounded">{{ normalizeServiceQuality(pref.max_quality) }}</span>
+            <h4 class="font-medium text-ink">{{ formatServiceName(pref.service_name) }}</h4>
+            <span class="text-xs text-ink-2 px-2 py-1 bg-elevated rounded">{{ normalizeServiceQuality(pref.max_quality) }}</span>
           </div>
           <div class="grid grid-cols-1 gap-4">
             <div>
-              <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max Quality</label>
+              <label class="block text-xs font-medium text-ink-2 mb-1">Max Quality</label>
               <select 
                 :value="normalizeServiceQuality(pref.max_quality)"
                 @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format)"
-                class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary outline-none transition-all"
+                class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
               >
                 <!-- AQ-05: options come from services.max_quality via
                      get_available_qualities_for_service, not from a fixed list:

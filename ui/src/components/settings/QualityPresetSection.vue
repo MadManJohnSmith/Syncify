@@ -1,19 +1,19 @@
 <template>
   <section class="space-y-4" data-testid="quality-preset-section">
-    <div class="pb-2 border-b border-gray-200 dark:border-border-dark">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Per-service quality presets</h3>
-      <p class="text-xs text-text-secondary mt-0.5">Apply one quality ceiling to every connected service at once. The per-service caps below stay editable one by one.</p>
+    <div class="pb-2 border-b border-line">
+      <h3 class="text-lg font-semibold text-ink">Per-service quality presets</h3>
+      <p class="text-xs text-ink-2 mt-0.5">Apply one quality ceiling to every connected service at once. The per-service caps below stay editable one by one.</p>
     </div>
 
-    <div class="p-5 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark space-y-4">
+    <div class="p-5 rounded-xl border border-line bg-surface space-y-4">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
-          <label for="quality-preset-select" class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Max Quality Target</label>
+          <label for="quality-preset-select" class="block text-xs font-medium text-ink-2 mb-2">Max Quality Target</label>
           <select
             id="quality-preset-select"
             v-model="selectedQuality"
             data-testid="quality-preset-select"
-            class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none cursor-pointer"
+            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none cursor-pointer"
           >
             <option value="inherit">Inherit the global ceiling</option>
             <option value="hires">Hi-Res Lossless (24-bit / 96kHz+ FLAC)</option>
@@ -23,12 +23,12 @@
         </div>
       </div>
       <div class="flex items-center justify-between">
-        <p class="text-xs text-text-secondary">
+        <p class="text-xs text-ink-2">
           Respects each service's capabilities. For a hard cap on the entire download queue, use the global ceiling above.
         </p>
         <button
           type="button"
-          class="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-xs font-medium shadow-sm flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ml-4"
+          class="min-h-8 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium shadow-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ml-4"
           @click="applyPreset"
         >
           <span class="material-symbols-outlined text-[16px]">done_all</span>

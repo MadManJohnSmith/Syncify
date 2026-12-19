@@ -2,17 +2,17 @@
   <div class="space-y-8">
     <!-- Loading State -->
     <div v-if="advancedSettings.isLoading.value" class="flex items-center justify-center py-12">
-      <div class="animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent"></div>
+      <div class="animate-spin rounded-full h-8 w-8 border-2 border-accent border-t-transparent"></div>
     </div>
     <template v-else>
       <!-- Logging Section -->
       <section class="space-y-4">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark flex items-center gap-2">
-          <span class="material-symbols-outlined text-primary">description</span> Logging
+        <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
+          <span class="material-symbols-outlined text-accent-ink">description</span> Logging
         </h3>
-        <div class="flex items-center justify-between p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-          <label for="advanced-log-level" class="font-medium text-gray-900 dark:text-white">Log Level</label>
-          <select id="advanced-log-level" :value="advancedSettings.settings.log_level" @change="advancedSettings.updateField('log_level', getEventValue($event))" class="px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm">
+        <div class="flex items-center justify-between p-4 bg-shell border border-line rounded-lg">
+          <label for="advanced-log-level" class="font-medium text-ink">Log Level</label>
+          <select id="advanced-log-level" :value="advancedSettings.settings.log_level" @change="advancedSettings.updateField('log_level', getEventValue($event))" class="px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink">
             <option v-for="opt in advancedSettings.logLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </div>
@@ -30,30 +30,30 @@
 
       <!-- Network Section -->
       <section class="space-y-4">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark flex items-center gap-2">
-          <span class="material-symbols-outlined text-primary">wifi</span> Network
+        <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
+          <span class="material-symbols-outlined text-accent-ink">wifi</span> Network
         </h3>
         <!-- #197 (SB02): el timeout de red se oculta — sin lector operativo. -->
         <div class="grid grid-cols-2 gap-4">
-          <div class="p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-            <label class="text-sm font-medium text-gray-900 dark:text-white block mb-2" for="advanced-max-retries">Retries</label>
-            <input type="number" min="0" max="10" id="advanced-max-retries" :value="advancedSettings.settings.max_retries" @change="updateClamped('max_retries', getEventValue($event), 0, 10)" class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm"/>
+          <div class="p-4 bg-shell border border-line rounded-lg">
+            <label class="text-sm font-medium text-ink block mb-2" for="advanced-max-retries">Retries</label>
+            <input type="number" min="0" max="10" id="advanced-max-retries" :value="advancedSettings.settings.max_retries" @change="updateClamped('max_retries', getEventValue($event), 0, 10)" class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink"/>
           </div>
-          <div class="p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-            <label class="text-sm font-medium text-gray-900 dark:text-white block mb-2" for="advanced-retry-delay">Delay</label>
-            <input type="number" min="1" max="60" id="advanced-retry-delay" :value="advancedSettings.settings.retry_delay_seconds" @change="updateClamped('retry_delay_seconds', getEventValue($event), 1, 60)" class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm"/>
+          <div class="p-4 bg-shell border border-line rounded-lg">
+            <label class="text-sm font-medium text-ink block mb-2" for="advanced-retry-delay">Delay</label>
+            <input type="number" min="1" max="60" id="advanced-retry-delay" :value="advancedSettings.settings.retry_delay_seconds" @change="updateClamped('retry_delay_seconds', getEventValue($event), 1, 60)" class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink"/>
           </div>
         </div>
       </section>
 
        <!-- Debug Section -->
        <section class="space-y-4">
-         <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark flex items-center gap-2">
-           <span class="material-symbols-outlined text-primary">bug_report</span> Debug
+         <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
+           <span class="material-symbols-outlined text-accent-ink">bug_report</span> Debug
          </h3>
          <div v-if="isDevBuild" class="p-4 space-y-2">
-           <button class="px-4 py-2 bg-primary text-on-accent rounded" @click="runDeezerCookieProbe">Run Deezer cookie probe</button>
-           <pre v-if="deezerProbeReport" class="whitespace-pre-wrap text-xs">{{ deezerProbeReport }}</pre>
+           <button type="button" class="btn btn--primary" @click="runDeezerCookieProbe">Run Deezer cookie probe</button>
+           <pre v-if="deezerProbeReport" class="whitespace-pre-wrap text-xs text-ink-2">{{ deezerProbeReport }}</pre>
          </div>
          
          <!-- #197 (SB02): los toggles de debug y de logs verbosos se ocultan
@@ -62,22 +62,22 @@
 
          <!-- Diagnostic Results -->
          <div v-if="advancedSettings.diagnostics.value.length > 0" class="space-y-2 mt-4">
-           <div v-for="diag in advancedSettings.diagnostics.value" :key="diag.check_name" class="p-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg flex items-center justify-between text-sm">
+           <div v-for="diag in advancedSettings.diagnostics.value" :key="diag.check_name" class="p-3 bg-surface border border-line rounded-lg flex items-center justify-between text-sm">
              <div class="flex items-center gap-3">
-               <span class="material-symbols-outlined text-lg" :class="diag.status === 'ok' ? 'text-green-500' : 'text-red-500'">
+               <span class="material-symbols-outlined text-lg" :class="diag.status === 'ok' ? 'text-ok' : 'text-error'">
                  {{ diag.status === 'ok' ? 'check_circle' : 'error' }}
                </span>
-               <span class="text-gray-900 dark:text-white">{{ diag.check_name }}</span>
+               <span class="text-ink">{{ diag.check_name }}</span>
              </div>
-             <span class="text-text-secondary text-xs">{{ diag.message }} ({{ diag.duration_ms }}ms)</span>
+             <span class="text-ink-2 text-xs">{{ diag.message }} ({{ diag.duration_ms }}ms)</span>
            </div>
          </div>
 
-         <div class="flex gap-3 mt-4">
-           <button @click="advancedSettings.runDiagnostics()" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors">Run Diagnostics</button>
-           <button @click="runBatchHealthCheck" :disabled="advancedSettings.isRunningBatchHealthCheck.value" class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-200 dark:hover:bg-surface-highlight/80 transition-colors disabled:opacity-50">Batch Health Check</button>
-           <button @click="confirmVacuum" class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-200 dark:hover:bg-surface-highlight/80 transition-colors disabled:opacity-50">Vacuum Database</button>
-           <button @click="confirmResetAdvanced" class="px-4 py-2 border border-error/50 bg-error/5 text-error rounded-lg text-sm font-medium hover:bg-error/10 transition-colors">Reset Defaults</button>
+         <div class="flex flex-wrap gap-3 mt-4">
+           <button type="button" @click="advancedSettings.runDiagnostics()" class="btn btn--primary">Run Diagnostics</button>
+           <button type="button" @click="runBatchHealthCheck" :disabled="advancedSettings.isRunningBatchHealthCheck.value" class="btn btn--secondary">Batch Health Check</button>
+           <button type="button" @click="confirmVacuum" class="btn btn--secondary">Vacuum Database</button>
+           <button type="button" @click="confirmResetAdvanced" class="btn btn--danger">Reset Defaults</button>
          </div>
        </section>
 
@@ -85,44 +85,46 @@
             the help panel is gone. Reports land next to the logs configured
             above, as local files; nothing is uploaded. -->
        <section class="space-y-4" data-testid="advanced-user-reports">
-         <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark flex items-center gap-2">
-           <span class="material-symbols-outlined text-primary">bug_report</span> Reports &amp; Feedback
+         <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2">
+           <span class="material-symbols-outlined text-accent-ink">bug_report</span> Reports &amp; Feedback
          </h3>
          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-           <div class="p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg flex flex-col items-start gap-3">
+           <div class="p-4 bg-shell border border-line rounded-lg flex flex-col items-start gap-3">
              <div class="flex items-center gap-2">
                <span class="material-symbols-outlined text-error">bug_report</span>
-               <p class="text-sm font-medium text-gray-900 dark:text-white">Report a bug</p>
+               <p class="text-sm font-medium text-ink">Report a bug</p>
              </div>
-             <p class="text-xs text-text-secondary">
+             <p class="text-xs text-ink-2">
                Describe what happened, optionally with the steps to reproduce and the system log. Saved locally.
              </p>
              <button
+               type="button"
                data-testid="advanced-open-bug-report"
-               class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors"
+               class="btn btn--primary"
                @click="openReportsModal('bug')"
              >
                Report a bug
              </button>
            </div>
-           <div class="p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg flex flex-col items-start gap-3">
+           <div class="p-4 bg-shell border border-line rounded-lg flex flex-col items-start gap-3">
              <div class="flex items-center gap-2">
                <span class="material-symbols-outlined text-info">chat</span>
-               <p class="text-sm font-medium text-gray-900 dark:text-white">Send feedback</p>
+               <p class="text-sm font-medium text-ink">Send feedback</p>
              </div>
-             <p class="text-xs text-text-secondary">
+             <p class="text-xs text-ink-2">
                Tell us what to improve, or request a feature. Saved locally, never uploaded.
              </p>
              <button
+               type="button"
                data-testid="advanced-open-feedback"
-               class="px-4 py-2 bg-gray-100 dark:bg-surface-dark text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-200 dark:hover:bg-white/5 transition-colors"
+               class="btn btn--secondary"
                @click="openReportsModal('feedback')"
              >
                Send feedback
              </button>
            </div>
          </div>
-         <p class="text-xs text-text-secondary" data-testid="advanced-reports-destination">
+         <p class="text-xs text-ink-2" data-testid="advanced-reports-destination">
            Reports and feedback are written as files under your Syncify reports folder, next to the app
            logs. They are never sent to a server.
          </p>
