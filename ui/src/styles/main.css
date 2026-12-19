@@ -283,6 +283,7 @@
   --color-provider-deezer: var(--provider-deezer);
   --color-provider-apple: var(--provider-apple);
   --color-provider-soundcloud: var(--provider-soundcloud);
+  --color-provider-musixmatch: var(--provider-musixmatch);
   /* alias legacy: los usos existentes siguen vivos y ahora teman */
   --color-primary: var(--accent);
   --color-primary-hover: var(--accent-hover);

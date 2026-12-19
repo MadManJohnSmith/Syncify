@@ -172,6 +172,8 @@ const PROVIDER_ICON_CLASSES: Record<string, string> = {
   tidal: 'bg-provider-tidal/10 text-provider-tidal',
   deezer: 'bg-provider-deezer/10 text-provider-deezer',
   soundcloud: 'bg-provider-soundcloud/10 text-provider-soundcloud',
+  musix: 'bg-provider-musixmatch/10 text-provider-musixmatch',
+  musixmatch: 'bg-provider-musixmatch/10 text-provider-musixmatch',
 }
 
 const providerIconClass = computed<string>(() => {

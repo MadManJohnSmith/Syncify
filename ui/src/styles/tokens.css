@@ -97,6 +97,7 @@
   --provider-deezer: #ff0092;
   --provider-apple: #fa243c;
   --provider-soundcloud: #ff5500;
+  --provider-musixmatch: #ff5a00;
 
   /* Minimum interactive target: 32px, 44px on touch. */
   --target-min: 32px;
