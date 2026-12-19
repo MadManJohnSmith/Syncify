@@ -1,7 +1,7 @@
 <template>
   <section class="space-y-4" data-testid="lyrics-source-credentials">
-    <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Source Credentials</h3>
-    <p class="text-sm text-text-secondary">
+    <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Source Credentials</h3>
+    <p class="text-sm text-ink-2">
       Credentials are stored encrypted and never sent back to the interface: only the mask is shown.
       The probe reports whether the source answers, is missing its credential, or is unavailable.
     </p>
@@ -9,19 +9,19 @@
     <div
       v-for="source in sources"
       :key="source.providerId"
-      class="rounded-lg border border-gray-200 dark:border-border-dark p-4 space-y-3"
+      class="rounded-lg border border-line bg-surface p-4 space-y-3"
       :data-testid="`lyrics-credential-${source.providerId}`"
     >
       <div class="flex items-center justify-between gap-3">
         <div>
-          <div class="font-medium text-gray-900 dark:text-white">{{ source.label }}</div>
-          <div class="text-xs text-text-secondary">{{ source.hint }}</div>
+          <div class="font-medium text-ink">{{ source.label }}</div>
+          <div class="text-xs text-ink-2">{{ source.hint }}</div>
         </div>
         <span
           class="text-xs px-2 py-1 rounded-full"
           :class="source.requiresCredential
-            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
-            : 'bg-gray-100 text-gray-600 dark:bg-white/5 dark:text-gray-400'"
+            ? 'bg-warn/10 text-warn border border-warn/20'
+            : 'bg-elevated text-ink-2'"
         >
           {{ source.requiresCredential ? 'Required' : 'Optional' }}
         </span>
@@ -31,7 +31,7 @@
         <span class="material-symbols-outlined text-[18px]" :class="statusIconClass(source.providerId)">
           {{ statusIcon(source.providerId) }}
         </span>
-        <span class="text-text-secondary" :data-testid="`credential-status-${source.providerId}`">
+        <span class="text-ink-2" :data-testid="`credential-status-${source.providerId}`">
           {{ statusLabel(source.providerId) }}
         </span>
       </div>
@@ -45,14 +45,14 @@
           spellcheck="false"
           :placeholder="source.requiresCredential ? 'Paste credential' : 'Paste optional token'"
           :data-testid="`credential-input-${source.providerId}`"
-          class="flex-1 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm"
+          class="flex-1 min-h-8 px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm placeholder:text-ink-3"
           @change="save(source.providerId)"
         />
         <button
           type="button"
           :disabled="busy[source.providerId] !== undefined || statuses[source.providerId]?.source !== 'settings'"
           :data-testid="`clear-credential-${source.providerId}`"
-          class="px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          class="btn btn--secondary"
           @click="clear(source.providerId)"
         >
           Clear
@@ -61,7 +61,7 @@
           type="button"
           :disabled="busy[source.providerId] !== undefined && busy[source.providerId] !== 'save'"
           :data-testid="`test-source-${source.providerId}`"
-          class="px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          class="btn btn--secondary"
           @click="test(source.providerId)"
         >
           Test source
@@ -70,7 +70,7 @@
 
       <p
         v-if="errors[source.providerId]"
-        class="text-sm text-red-600 dark:text-red-400"
+        class="text-sm text-error"
         role="alert"
         :data-testid="`credential-error-${source.providerId}`"
       >
@@ -143,8 +143,8 @@ function statusIcon(providerId: string): string {
 
 function statusIconClass(providerId: string): string {
   const status = statuses.value[providerId]
-  if (!status) return 'text-gray-400'
-  return status.configured ? 'text-emerald-500' : 'text-amber-500'
+  if (!status) return 'text-ink-3'
+  return status.configured ? 'text-ok' : 'text-warn'
 }
 
 function probeLabel(probe: LyricsSourceProbe): string {
@@ -158,9 +158,9 @@ function probeLabel(probe: LyricsSourceProbe): string {
 }
 
 function probeClass(status: LyricsSourceProbe['status']): string {
-  if (status === 'ok') return 'text-emerald-600 dark:text-emerald-400'
-  if (status === 'missing_credential') return 'text-amber-600 dark:text-amber-400'
-  return 'text-red-600 dark:text-red-400'
+  if (status === 'ok') return 'text-ok'
+  if (status === 'missing_credential') return 'text-warn'
+  return 'text-error'
 }
 
 function save(providerId: string): Promise<void> {

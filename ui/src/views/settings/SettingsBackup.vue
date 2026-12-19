@@ -1,53 +1,54 @@
 <template>
   <div class="space-y-6">
     <!-- Export Card -->
-    <div class="p-6 rounded-2xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-sm space-y-4">
+    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
       <div class="flex items-center gap-3">
-        <div class="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+        <div class="h-10 w-10 rounded-xl bg-accent-soft text-accent-ink flex items-center justify-center shrink-0">
           <span class="material-symbols-outlined text-[24px]">file_upload</span>
         </div>
         <div>
-          <h3 class="text-lg font-bold text-gray-900 dark:text-white">Export Library Backup</h3>
-          <p class="text-sm text-text-secondary">Export your complete library, favorites, playlists, settings, and account metadata to a portable JSON backup file.</p>
+          <h3 class="text-lg font-bold text-ink">Export Library Backup</h3>
+          <p class="text-sm text-ink-2">Export your complete library, favorites, playlists, settings, and account metadata to a portable JSON backup file.</p>
         </div>
       </div>
 
       <div class="pt-2 flex items-center gap-3">
         <button 
+          type="button"
           @click="handleExport"
           :disabled="isExporting"
-          class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium shadow-md shadow-primary/20 transition-all disabled:opacity-50 flex items-center gap-2"
+          class="min-h-8 px-5 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium shadow-md shadow-accent/20 transition-all disabled:opacity-50 flex items-center gap-2"
         >
           <span class="material-symbols-outlined text-[18px]" :class="{ 'animate-spin': isExporting }">upload</span>
           {{ isExporting ? 'Exporting...' : 'Export Backup File' }}
         </button>
       </div>
 
-      <p class="text-xs text-text-secondary" data-testid="backup-secrets-note">
+      <p class="text-xs text-ink-2" data-testid="backup-secrets-note">
         The backup never contains credentials or webview profiles. Restoring it on another machine keeps your accounts, but you must reconnect each service to start a new session.
       </p>
 
-      <div v-if="lastExportResult" class="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-1">
-        <p class="text-sm font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
+      <div v-if="lastExportResult" class="p-4 bg-ok/10 border border-ok/30 rounded-xl space-y-1">
+        <p class="text-sm font-semibold text-ok flex items-center gap-2">
           <span class="material-symbols-outlined text-[18px]">check_circle</span>
           Backup Exported Successfully
         </p>
-        <p class="text-xs text-text-secondary font-mono truncate">Path: {{ lastExportResult.file_path }}</p>
-        <p class="text-xs text-text-secondary">
+        <p class="text-xs text-ink-2 font-mono truncate">Path: {{ lastExportResult.file_path }}</p>
+        <p class="text-xs text-ink-2">
           {{ lastExportResult.tracks_count }} tracks, {{ lastExportResult.albums_count }} albums, {{ lastExportResult.artists_count }} artists, {{ lastExportResult.playlists_count }} playlists ({{ (lastExportResult.file_size_bytes / 1024).toFixed(1) }} KB)
         </p>
       </div>
     </div>
 
     <!-- Import Card -->
-    <div class="p-6 rounded-2xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-sm space-y-4">
+    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
       <div class="flex items-center gap-3">
-        <div class="h-10 w-10 rounded-xl bg-sky-500/10 text-sky-500 flex items-center justify-center">
+        <div class="h-10 w-10 rounded-xl bg-info/10 text-info flex items-center justify-center shrink-0">
           <span class="material-symbols-outlined text-[24px]">file_download</span>
         </div>
         <div>
-          <h3 class="text-lg font-bold text-gray-900 dark:text-white">Import Library Backup</h3>
-          <p class="text-sm text-text-secondary">Restore your library, settings, and accounts from a previous Syncify backup file (.json) with integrity verification and atomic rollback. Credentials and profiles are never restored: reconnect each account afterwards.</p>
+          <h3 class="text-lg font-bold text-ink">Import Library Backup</h3>
+          <p class="text-sm text-ink-2">Restore your library, settings, and accounts from a previous Syncify backup file (.json) with integrity verification and atomic rollback. Credentials and profiles are never restored: reconnect each account afterwards.</p>
         </div>
       </div>
 
@@ -56,13 +57,14 @@
           type="text"
           v-model="importFilePath"
           placeholder="Enter or paste absolute backup file path..."
-          class="flex-1 px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+          class="flex-1 px-4 py-2.5 bg-shell border border-line rounded-lg text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
         />
         <button
           v-if="!showImportConfirm"
+          type="button"
           @click="showImportConfirm = true"
           :disabled="isImporting || !importFilePath.trim()"
-          class="px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-sm font-medium transition-all disabled:opacity-50 flex items-center gap-2"
+          class="min-h-8 px-5 py-2.5 bg-info hover:bg-info/90 text-on-accent rounded-lg text-sm font-medium transition-all disabled:opacity-50 flex items-center gap-2"
         >
           <span class="material-symbols-outlined text-[18px]" :class="{ 'animate-spin': isImporting }">download</span>
           {{ isImporting ? 'Importing...' : 'Restore Backup' }}
@@ -70,39 +72,41 @@
       </div>
 
       <!-- Confirmation prompt before restoring backup (BR-02) -->
-      <div v-if="showImportConfirm" class="p-4 bg-sky-500/10 border border-sky-500/30 rounded-xl space-y-3">
-        <div class="flex items-center gap-2 text-sky-600 dark:text-sky-400 font-semibold text-sm">
+      <div v-if="showImportConfirm" class="p-4 bg-info/10 border border-info/30 rounded-xl space-y-3">
+        <div class="flex items-center gap-2 text-info font-semibold text-sm">
           <span class="material-symbols-outlined text-[20px]">help</span>
           <span>Restore the library from this backup?</span>
         </div>
-        <p class="text-xs text-text-secondary">
-          Tracks, albums, favorites, and playlists will be imported from <code class="font-mono text-gray-800 dark:text-gray-200">{{ importFilePath }}</code>. Existing data will not be duplicated, and the operation is atomic.
+        <p class="text-xs text-ink">
+          Tracks, albums, favorites, and playlists will be imported from <code class="font-mono text-ink">{{ importFilePath }}</code>. Existing data will not be duplicated, and the operation is atomic.
         </p>
         <div class="flex items-center gap-3">
           <button
+            type="button"
             @click="handleImport"
             :disabled="isImporting"
-            class="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            class="min-h-8 px-4 py-2 bg-info hover:bg-info/90 text-on-accent rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors"
           >
             <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isImporting }">check</span>
             {{ isImporting ? 'Restoring...' : 'Yes, Restore Now' }}
           </button>
           <button
+            type="button"
             @click="showImportConfirm = false"
             :disabled="isImporting"
-            class="px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-surface-highlight dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-semibold transition-colors"
+            class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-semibold transition-colors"
           >
             Cancel
           </button>
         </div>
       </div>
 
-      <div v-if="lastImportResult" class="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-1">
-        <p class="text-sm font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
+      <div v-if="lastImportResult" class="p-4 bg-ok/10 border border-ok/30 rounded-xl space-y-1">
+        <p class="text-sm font-semibold text-ok flex items-center gap-2">
           <span class="material-symbols-outlined text-[18px]">check_circle</span>
           {{ lastImportResult.message }}
         </p>
-        <p v-if="lastImportResult.settings_rows_restored > 0 || lastImportResult.accounts_restored > 0" class="text-xs text-text-secondary">
+        <p v-if="lastImportResult.settings_rows_restored > 0 || lastImportResult.accounts_restored > 0" class="text-xs text-ink-2">
           Restored {{ lastImportResult.accounts_restored }} account(s) and {{ lastImportResult.settings_rows_restored }} settings row(s).
         </p>
 
@@ -110,15 +114,15 @@
              perfiles; tras restaurar hay que reautenticar. -->
         <div
           v-if="accountsAwaitingReauth.length > 0"
-          class="mt-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1.5"
+          class="mt-2 p-3 rounded-lg bg-warn/10 border border-warn/30 space-y-2"
           data-testid="backup-awaiting-reauth"
           role="status"
         >
-          <p class="text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+          <p class="text-xs font-semibold text-warn flex items-center gap-2">
             <span class="material-symbols-outlined text-[16px]">key_off</span>
             {{ accountsAwaitingReauth.length }} account(s) are without session
           </p>
-          <p class="text-xs text-text-secondary">
+          <p class="text-xs text-ink">
             No credentials or profiles were restored for
             <span class="font-medium">{{ accountsAwaitingReauth.join(', ') }}</span>.
             Your library is intact; reconnect each account to start a new session.
@@ -126,7 +130,7 @@
           <RouterLink
             to="/accounts"
             data-testid="backup-reauth-link"
-            class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+            class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-accent-ink hover:underline"
           >
             Re-authenticate accounts
             <span class="material-symbols-outlined text-[14px]">arrow_forward</span>
@@ -136,58 +140,60 @@
     </div>
 
     <!-- S152A: Physical Library Integrity & Reconciliation Safety Gate (BR-03: friendly explanation) -->
-    <div class="p-6 rounded-2xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-sm space-y-6">
-      <div class="flex items-center justify-between">
+    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-6">
+      <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
-          <div class="h-10 w-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center">
+          <div class="h-10 w-10 rounded-xl bg-warn/10 text-warn flex items-center justify-center shrink-0">
             <span class="material-symbols-outlined text-[24px]">verified_user</span>
           </div>
           <div>
-            <h3 class="text-lg font-bold text-gray-900 dark:text-white">On-Disk File Integrity and Synchronization (Physical Library)</h3>
-            <p class="text-sm text-text-secondary">Check that audio files on disk match your Syncify library. Recover orphaned tracks, detect moved files, and clean up temporary files.</p>
+            <h3 class="text-lg font-bold text-ink">On-Disk File Integrity and Synchronization (Physical Library)</h3>
+            <p class="text-sm text-ink-2">Check that audio files on disk match your Syncify library. Recover orphaned tracks, detect moved files, and clean up temporary files.</p>
           </div>
         </div>
-        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+        <span class="shrink-0 px-3 py-1 text-xs font-semibold rounded-full bg-warn/10 text-warn border border-warn/20">
           S152A Safety Gate
         </span>
       </div>
 
       <!-- Contextual help for the user (BR-03) -->
-      <div class="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-text-secondary space-y-2">
-        <div class="flex items-center gap-1.5 font-bold text-gray-900 dark:text-white">
-          <span class="material-symbols-outlined text-[16px] text-amber-500">help</span>
+      <div class="p-4 rounded-xl bg-warn/10 border border-warn/20 text-xs text-ink space-y-2">
+        <div class="flex items-center gap-2 font-bold text-ink">
+          <span class="material-symbols-outlined text-[16px] text-warn">help</span>
           <span>How does physical file synchronization work?</span>
         </div>
-        <p class="leading-relaxed">
+        <p class="leading-relaxed text-ink-2">
           This feature compares your downloads folder with Syncify records to keep both safely synchronized:
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
-          <div class="p-2 rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-            <strong class="text-gray-900 dark:text-white block mb-0.5">Audit mode (DryRun):</strong>
+          <div class="p-2 rounded-lg bg-surface border border-line text-ink-2">
+            <strong class="text-ink block mb-0.5">Audit mode (DryRun):</strong>
             Scans your disk and previews necessary changes <em>without modifying or deleting anything</em>.
           </div>
-          <div class="p-2 rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-            <strong class="text-gray-900 dark:text-white block mb-0.5">Apply mode (Execute):</strong>
+          <div class="p-2 rounded-lg bg-surface border border-line text-ink-2">
+            <strong class="text-ink block mb-0.5">Apply mode (Execute):</strong>
             Applies corrections: relinks orphaned tracks found by ISRC or removes broken records if you authorize it.
           </div>
         </div>
       </div>
 
       <!-- Controls Grid -->
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-xl">
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-shell border border-line rounded-xl">
         <!-- Execution Mode -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Mode</label>
-          <div class="flex rounded-lg bg-gray-200 dark:bg-surface-dark p-1">
+        <div class="space-y-2">
+          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Mode</label>
+          <div class="flex rounded-lg bg-elevated p-1">
             <button
+              type="button"
               @click="reconcileOptions.dryRun = true"
-              :class="['flex-1 py-1.5 text-xs font-medium rounded-md transition-all', reconcileOptions.dryRun ? 'bg-white dark:bg-surface-highlight text-primary shadow-xs' : 'text-text-secondary hover:text-white']"
+              :class="['flex-1 min-h-8 py-1 text-xs font-medium rounded-md transition-all', reconcileOptions.dryRun ? 'bg-surface text-accent-ink shadow-xs' : 'text-ink-2 hover:text-ink']"
             >
               DryRun (Audit)
             </button>
             <button
+              type="button"
               @click="reconcileOptions.dryRun = false"
-              :class="['flex-1 py-1.5 text-xs font-medium rounded-md transition-all', !reconcileOptions.dryRun ? 'bg-amber-600 text-white shadow-xs' : 'text-text-secondary hover:text-ink']"
+              :class="['flex-1 min-h-8 py-1 text-xs font-medium rounded-md transition-all', !reconcileOptions.dryRun ? 'bg-warn text-on-accent shadow-xs' : 'text-ink-2 hover:text-ink']"
             >
               Apply (Execute)
             </button>
@@ -195,11 +201,11 @@
         </div>
 
         <!-- Missing File Policy -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Missing File Policy</label>
+        <div class="space-y-2">
+          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Missing File Policy</label>
           <select
             v-model="reconcileOptions.missingFilePolicy"
-            class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
             <option value="report_only">Report Only (Safe)</option>
             <option value="mark_missing">Mark Missing</option>
@@ -208,11 +214,11 @@
         </div>
 
         <!-- Orphan Policy -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Orphan Policy</label>
+        <div class="space-y-2">
+          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Orphan Policy</label>
           <select
             v-model="reconcileOptions.orphanPolicy"
-            class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
             <option value="report_only">Report Only</option>
             <option value="relink_if_exact_identity">Relink Exact Identity (ISRC / ID)</option>
@@ -221,11 +227,11 @@
         </div>
 
         <!-- Staging Policy -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold uppercase tracking-wider text-text-secondary">Staging Policy</label>
+        <div class="space-y-2">
+          <label class="text-xs font-semibold uppercase tracking-wider text-ink-2">Staging Policy</label>
           <select
             v-model="reconcileOptions.stagingPolicy"
-            class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
             <option value="report_only">Report Only</option>
             <option value="purge_safe_residuals">Purge Safe Residuals</option>
@@ -234,19 +240,19 @@
       </div>
 
       <!-- Destructive Action Warning & Confirmation Gate -->
-      <div v-if="!reconcileOptions.dryRun && reconcileOptions.missingFilePolicy === 'delete_record'" class="p-4 bg-red-500/10 border border-red-500/30 rounded-xl space-y-3">
-        <div class="flex items-center gap-2 text-red-600 dark:text-red-400 font-semibold text-sm">
+      <div v-if="!reconcileOptions.dryRun && reconcileOptions.missingFilePolicy === 'delete_record'" class="p-4 bg-error/10 border border-error/30 rounded-xl space-y-3">
+        <div class="flex items-center gap-2 text-error font-semibold text-sm">
           <span class="material-symbols-outlined text-[20px]">warning</span>
           <span>Explicit Authorization Required for DeleteRecord</span>
         </div>
-        <p class="text-xs text-text-secondary">
+        <p class="text-xs text-ink">
           Permanently deleting download database records cannot be undone without restoring from a backup. An automatic transactional backup will be recorded prior to mutation.
         </p>
-        <label class="flex items-center gap-2 text-xs font-medium text-gray-900 dark:text-white cursor-pointer select-none">
+        <label class="flex items-center gap-2 text-xs font-medium text-ink cursor-pointer select-none">
           <input
             type="checkbox"
             v-model="reconcileOptions.confirmDelete"
-            class="rounded border-gray-300 text-red-600 focus:ring-red-500"
+            class="rounded border-line text-error accent-error focus:ring-error"
           />
           <span>I explicitly authorize deleting orphaned/missing download records</span>
         </label>
@@ -255,13 +261,14 @@
       <!-- Trigger Action Button -->
       <div class="flex items-center justify-between pt-2">
         <button
+          type="button"
           @click="handleReconciliation"
           :disabled="isReconciling || (!reconcileOptions.dryRun && reconcileOptions.missingFilePolicy === 'delete_record' && !reconcileOptions.confirmDelete)"
           :class="[
-            'px-5 py-2.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50 flex items-center gap-2 shadow-sm',
+            'min-h-8 px-5 py-2.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50 flex items-center gap-2 shadow-sm',
             reconcileOptions.dryRun 
-              ? 'bg-primary hover:bg-primary-hover text-on-accent shadow-primary/20'
-              : 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-600/20'
+              ? 'bg-accent hover:bg-accent-hover text-on-accent shadow-accent/20'
+              : 'bg-warn hover:bg-warn/90 text-on-accent shadow-warn/20'
           ]"
         >
           <span class="material-symbols-outlined text-[18px]" :class="{ 'animate-spin': isReconciling }">
@@ -272,16 +279,18 @@
 
         <div v-if="lastReconcileReport" class="flex items-center gap-2">
           <button
+            type="button"
             @click="copyReportJson"
-            class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-surface-highlight/80 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Copy full JSON report to clipboard"
           >
             <span class="material-symbols-outlined text-[16px]">content_copy</span>
             Copy JSON
           </button>
           <button
+            type="button"
             @click="exportReportJson"
-            class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-surface-highlight/80 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5"
+            class="min-h-8 px-3 py-2 bg-elevated hover:bg-highest text-ink border border-line rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
             title="Download JSON report"
           >
             <span class="material-symbols-outlined text-[16px]">download</span>
@@ -291,62 +300,62 @@
       </div>
 
       <!-- Report View -->
-      <div v-if="lastReconcileReport" class="p-5 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark rounded-xl space-y-4">
-        <div class="flex items-center justify-between border-b border-gray-200 dark:border-border-dark pb-3">
+      <div v-if="lastReconcileReport" class="p-5 bg-shell border border-line rounded-xl space-y-4">
+        <div class="flex items-center justify-between border-b border-line pb-3">
           <div class="flex items-center gap-2">
-            <span :class="['px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider', lastReconcileReport.dryRun ? 'bg-sky-500/10 text-sky-500 border border-sky-500/20' : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20']">
+            <span :class="['px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider', lastReconcileReport.dryRun ? 'bg-info/10 text-info border border-info/20' : 'bg-ok/10 text-ok border border-ok/20']">
               {{ lastReconcileReport.dryRun ? 'DryRun Report' : 'Applied Report' }}
             </span>
-            <span class="text-xs text-text-secondary font-mono">{{ lastReconcileReport.timestamp }}</span>
+            <span class="text-xs text-ink-2 font-mono">{{ lastReconcileReport.timestamp }}</span>
           </div>
-          <span v-if="lastReconcileReport.backupId" class="text-xs text-text-secondary font-mono">
-            Backup ID: <strong class="text-gray-900 dark:text-white">{{ lastReconcileReport.backupId }}</strong>
+          <span v-if="lastReconcileReport.backupId" class="text-xs text-ink-2 font-mono">
+            Backup ID: <strong class="text-ink">{{ lastReconcileReport.backupId }}</strong>
           </span>
         </div>
 
         <!-- Metrics Strip -->
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div class="p-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-center">
-            <span class="text-[10px] uppercase font-bold text-text-secondary block">Verified Total</span>
-            <span class="text-lg font-bold text-emerald-500">{{ lastReconcileReport.verifiedTotal }}</span>
+          <div class="p-3 bg-surface border border-line rounded-lg text-center">
+            <span class="text-[10px] uppercase font-bold text-ink-2 block">Verified Total</span>
+            <span class="text-lg font-bold text-ok">{{ lastReconcileReport.verifiedTotal }}</span>
           </div>
-          <div class="p-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-center">
-            <span class="text-[10px] uppercase font-bold text-text-secondary block">Missing Files</span>
-            <span class="text-lg font-bold" :class="lastReconcileReport.missingFiles.length > 0 ? 'text-amber-500' : 'text-gray-500'">{{ lastReconcileReport.missingFiles.length }}</span>
+          <div class="p-3 bg-surface border border-line rounded-lg text-center">
+            <span class="text-[10px] uppercase font-bold text-ink-2 block">Missing Files</span>
+            <span class="text-lg font-bold" :class="lastReconcileReport.missingFiles.length > 0 ? 'text-warn' : 'text-ink-2'">{{ lastReconcileReport.missingFiles.length }}</span>
           </div>
-          <div class="p-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-center">
-            <span class="text-[10px] uppercase font-bold text-text-secondary block">Exact Relinked</span>
-            <span class="text-lg font-bold" :class="lastReconcileReport.relinkedOrphans > 0 ? 'text-primary' : 'text-gray-500'">{{ lastReconcileReport.relinkedOrphans }}</span>
+          <div class="p-3 bg-surface border border-line rounded-lg text-center">
+            <span class="text-[10px] uppercase font-bold text-ink-2 block">Exact Relinked</span>
+            <span class="text-lg font-bold" :class="lastReconcileReport.relinkedOrphans > 0 ? 'text-accent-ink' : 'text-ink-2'">{{ lastReconcileReport.relinkedOrphans }}</span>
           </div>
-          <div class="p-3 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-center">
-            <span class="text-[10px] uppercase font-bold text-text-secondary block">Ambiguous Orphans</span>
-            <span class="text-lg font-bold" :class="lastReconcileReport.ambiguousOrphans.length > 0 ? 'text-purple-500' : 'text-gray-500'">{{ lastReconcileReport.ambiguousOrphans.length }}</span>
+          <div class="p-3 bg-surface border border-line rounded-lg text-center">
+            <span class="text-[10px] uppercase font-bold text-ink-2 block">Ambiguous Orphans</span>
+            <span class="text-lg font-bold" :class="lastReconcileReport.ambiguousOrphans.length > 0 ? 'text-accent-ink' : 'text-ink-2'">{{ lastReconcileReport.ambiguousOrphans.length }}</span>
           </div>
         </div>
 
         <!-- Action Items Preview / Details -->
         <div v-if="lastReconcileReport.plannedActions && lastReconcileReport.plannedActions.length > 0" class="space-y-2">
-          <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-ink-2">
             {{ lastReconcileReport.dryRun ? 'Proposed Actions Preview' : 'Executed Actions' }} ({{ lastReconcileReport.plannedActions.length }})
           </h4>
-          <div class="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+          <div class="max-h-48 overflow-y-auto space-y-2 pr-1">
             <div
               v-for="(action, idx) in (lastReconcileReport.dryRun ? lastReconcileReport.plannedActions : lastReconcileReport.executedActions)"
               :key="idx"
-              class="p-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg flex items-center justify-between text-xs gap-2"
+              class="p-2.5 bg-surface border border-line rounded-lg flex items-center justify-between text-xs gap-2"
             >
               <div class="flex items-center gap-2 min-w-0">
                 <span :class="['px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase shrink-0', 
-                  action.actionType.includes('delete') ? 'bg-red-500/10 text-red-500' :
-                  action.actionType.includes('relink') ? 'bg-emerald-500/10 text-emerald-500' :
-                  action.actionType.includes('ambiguous') ? 'bg-purple-500/10 text-purple-500' :
-                  'bg-gray-500/10 text-gray-400'
+                  action.actionType.includes('delete') ? 'bg-error/10 text-error' :
+                  action.actionType.includes('relink') ? 'bg-ok/10 text-ok' :
+                  action.actionType.includes('ambiguous') ? 'bg-accent-soft text-accent-ink' :
+                  'bg-elevated text-ink-2'
                 ]">
                   {{ action.actionType }}
                 </span>
-                <span class="font-mono text-text-secondary truncate text-[11px]" :title="action.target">{{ action.target }}</span>
+                <span class="font-mono text-ink-2 truncate text-[11px]" :title="action.target">{{ action.target }}</span>
               </div>
-              <span class="text-[11px] text-text-secondary shrink-0">{{ action.details }}</span>
+              <span class="text-[11px] text-ink-2 shrink-0">{{ action.details }}</span>
             </div>
           </div>
         </div>

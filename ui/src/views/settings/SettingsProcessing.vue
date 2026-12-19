@@ -1,13 +1,13 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
     <section class="space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
           <span>Audio Processing & Formatting</span>
         </h3>
       </div>
 
-      <div v-if="downloadSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary py-4">
+      <div v-if="downloadSettings.isLoading.value" class="flex items-center gap-2 text-ink-2 py-4">
         <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
         <span class="text-sm">Loading audio settings...</span>
       </div>
@@ -17,10 +17,10 @@
              matriz. -->
 
         <!-- Embed Settings -->
-        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
-          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
-            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">Embedding & Tags</h4>
-            <span class="text-[11px] text-text-secondary">Physical metadata inside the audio</span>
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-line">
+            <h4 class="text-sm font-semibold text-ink">Embedding & Tags</h4>
+            <span class="text-[11px] text-ink-2">Physical metadata inside the audio</span>
           </div>
 
           <BaseToggle
@@ -44,27 +44,27 @@
         </div>
 
         <!-- ReplayGain Settings -->
-        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
-          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span>ReplayGain & Normalization</span>
-                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-warn/10 text-warn border border-warn/20">
                   Post-Processing
                 </span>
               </h4>
-              <p class="text-xs text-text-secondary mt-0.5">Calculates gain metadata to avoid abrupt volume jumps between songs without altering audio quality.</p>
+              <p class="text-xs text-ink-2 mt-0.5">Calculates gain metadata to avoid abrupt volume jumps between songs without altering audio quality.</p>
             </div>
           </div>
 
           <div>
-            <div class="flex items-center gap-1.5 mb-1">
-              <label class="block text-xs font-medium text-gray-600 dark:text-gray-400">ReplayGain mode</label>
+            <div class="flex items-center gap-2 mb-1">
+              <label class="block text-xs font-medium text-ink-2">ReplayGain mode</label>
               <span
                 class="relative group/rg-tip inline-flex items-center"
               >
-                <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-                <span id="rg-mode-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/rg-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+                <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
+                <span id="rg-mode-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/rg-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
                   Off: no normalization. Track: normalizes each track individually. Album: preserves the original dynamics of the full album. Both: writes both tags.
                 </span>
               </span>
@@ -73,7 +73,7 @@
               aria-describedby="rg-mode-tip"
               :value="audioProcessing.replay_gain_mode"
               @change="setReplayGainMode(getEventValue($event))"
-              class="w-full px-3 py-1.5 bg-gray-50 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-gray-900 dark:text-white"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink"
             >
               <option value="off">Off (disabled)</option>
               <option value="track">Track gain</option>
@@ -82,20 +82,20 @@
             </select>
           </div>
 
-          <div v-if="audioProcessing.replay_gain_mode !== 'off'" class="pt-3 border-t border-gray-100 dark:border-gray-700">
+          <div v-if="audioProcessing.replay_gain_mode !== 'off'" class="pt-3 border-t border-line">
             <div class="flex justify-between items-center text-xs mb-1">
-              <div class="flex items-center gap-1.5">
-                <label class="font-medium text-gray-700 dark:text-gray-300">Target loudness</label>
+              <div class="flex items-center gap-2">
+                <label class="font-medium text-ink">Target loudness</label>
                 <span
                   class="relative group/lufs-tip inline-flex items-center"
                 >
-                  <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-                  <span id="rg-lufs-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+                  <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
+                  <span id="rg-lufs-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
                     The EBU R128 standard value is -18 or -14 LUFS. Values closer to 0 are louder but reduce dynamic range.
                   </span>
                 </span>
               </div>
-              <span class="text-primary font-bold">{{ audioProcessing.target_loudness_lufs }} LUFS</span>
+              <span class="text-accent-ink font-bold">{{ audioProcessing.target_loudness_lufs }} LUFS</span>
             </div>
             <input
               type="range"
@@ -103,7 +103,7 @@
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
               @input="setTargetLoudness(Number(getEventValue($event)))"
-              class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+              class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
           </div>
         </div>
@@ -113,42 +113,42 @@
              aplica las columnas replaygain_* de tracks; el motor AGC (#139)
              nivela midiendo el audio. El modo es único: AGC y ReplayGain son
              excluyentes. -->
-        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
-          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span>Playback gain</span>
-                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">
                   Playback
                 </span>
               </h4>
-              <p class="text-xs text-text-secondary mt-0.5">Levels what you hear with the library ReplayGain tags or dynamic AGC. ReplayGain and AGC are mutually exclusive and never rewrite files.</p>
+              <p class="text-xs text-ink-2 mt-0.5">Levels what you hear with the library ReplayGain tags or dynamic AGC. ReplayGain and AGC are mutually exclusive and never rewrite files.</p>
             </div>
           </div>
 
           <div>
-            <label for="playback-gain-mode" class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Playback gain mode</label>
+            <label for="playback-gain-mode" class="block text-xs font-medium text-ink-2 mb-1">Playback gain mode</label>
             <select
               id="playback-gain-mode"
               data-testid="playback-gain-mode"
               :value="playbackGain.mode"
               @change="setPlaybackGainMode(getEventValue($event))"
-              class="w-full px-3 py-1.5 bg-gray-50 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-gray-900 dark:text-white"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink"
             >
               <option value="off">Off (disabled)</option>
               <option value="track">Track gain</option>
               <option value="album">Album gain</option>
               <option value="agc">AGC (dynamic leveling)</option>
             </select>
-            <p data-testid="playback-gain-exclusive-hint" class="mt-1 text-[11px] text-text-secondary">
+            <p data-testid="playback-gain-exclusive-hint" class="mt-1 text-[11px] text-ink-2">
               AGC and ReplayGain are alternatives: only the selected mode is applied.
             </p>
           </div>
 
-          <div v-if="playbackGain.mode !== 'off'" class="pt-3 border-t border-gray-100 dark:border-gray-700">
+          <div v-if="playbackGain.mode !== 'off'" class="pt-3 border-t border-line">
             <div class="flex justify-between items-center text-xs mb-1">
-              <label for="playback-gain-target" class="font-medium text-gray-700 dark:text-gray-300">Playback target loudness</label>
-              <span data-testid="playback-gain-target" class="text-primary font-bold">{{ playbackGain.target_lufs }} LUFS</span>
+              <label for="playback-gain-target" class="font-medium text-ink">Playback target loudness</label>
+              <span data-testid="playback-gain-target" class="text-accent-ink font-bold">{{ playbackGain.target_lufs }} LUFS</span>
             </div>
             <input
               id="playback-gain-target"
@@ -160,9 +160,9 @@
               :value="playbackGain.target_lufs"
               aria-label="Playback gain target loudness"
               @input="setPlaybackGainTarget(Number(getEventValue($event)))"
-              class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+              class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
-            <div class="flex justify-between text-[10px] text-text-secondary mt-0.5">
+            <div class="flex justify-between text-[10px] text-ink-2 mt-0.5">
               <span>{{ PLAYBACK_GAIN_TARGET_MIN_LUFS }} LUFS</span>
               <span>{{ PLAYBACK_GAIN_TARGET_MAX_LUFS }} LUFS</span>
             </div>
@@ -172,37 +172,37 @@
         <!-- P09b (#428): EQ paramétrico. El motor de #427 aplica la cascada
              a local y stream; aquí solo se editan las bandas y se persisten
              a través del composable (la vista nunca llama a `invoke`). -->
-        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
-          <div class="flex items-start justify-between gap-3 pb-2 border-b border-gray-100 dark:border-border-dark">
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-start justify-between gap-3 pb-2 border-b border-line">
             <div>
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span>Equalizer</span>
-                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">
                   Playback
                 </span>
               </h4>
-              <p class="text-xs text-text-secondary mt-0.5">Shapes what you hear with up to {{ EQ_MAX_BANDS }} parametric bands. An empty curve is flat and leaves the audio untouched.</p>
+              <p class="text-xs text-ink-2 mt-0.5">Shapes what you hear with up to {{ EQ_MAX_BANDS }} parametric bands. An empty curve is flat and leaves the audio untouched.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <span data-testid="eq-state" class="text-xs font-semibold text-primary">{{ eqStateLabel }}</span>
+              <span data-testid="eq-state" class="text-xs font-semibold text-accent-ink">{{ eqStateLabel }}</span>
               <button
                 type="button"
                 data-testid="eq-flatten"
-                class="px-2.5 py-1 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-50 dark:hover:bg-surface-highlight"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink disabled:opacity-40 disabled:cursor-not-allowed hover:bg-elevated"
                 :disabled="eqBands.length === 0"
                 @click="flattenEq"
               >Flatten</button>
               <button
                 type="button"
                 data-testid="eq-add-band"
-                class="px-2.5 py-1 text-xs font-medium rounded-lg bg-primary text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent hover:bg-accent-hover text-on-accent disabled:opacity-40 disabled:cursor-not-allowed"
                 :disabled="eqBands.length >= EQ_MAX_BANDS"
                 @click="addEqBand"
               >Add band</button>
             </div>
           </div>
 
-          <p v-if="eqBands.length === 0" data-testid="eq-flat" class="text-xs text-text-secondary py-2">
+          <p v-if="eqBands.length === 0" data-testid="eq-flat" class="text-xs text-ink-2 py-2">
             Flat response: no band is filtering the audio.
           </p>
 
@@ -211,10 +211,10 @@
               v-for="(band, index) in eqBands"
               :key="index"
               data-testid="eq-band-row"
-              class="grid grid-cols-1 sm:grid-cols-[auto_1fr_1fr_1fr_auto] items-end gap-2 p-3 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-100 dark:border-border-dark"
+              class="grid grid-cols-1 sm:grid-cols-[auto_1fr_1fr_1fr_auto] items-end gap-2 p-3 rounded-lg bg-shell border border-line"
             >
-              <div class="text-xs font-semibold text-gray-700 dark:text-gray-200 sm:pb-1.5">Band {{ index + 1 }}</div>
-              <label class="block text-[11px] text-text-secondary">
+              <div class="text-xs font-semibold text-ink sm:pb-2">Band {{ index + 1 }}</div>
+              <label class="block text-[11px] text-ink-2">
                 Frequency (Hz)
                 <input
                   type="number"
@@ -224,11 +224,11 @@
                   :value="band.frequency_hz"
                   :aria-label="`EQ band ${index + 1} frequency`"
                   :data-testid="`eq-band-${index}-frequency`"
-                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  class="mt-0.5 w-full px-2 py-1 bg-surface border border-line rounded-md text-xs text-ink"
                   @change="setEqBandNumber(index, 'frequency_hz', $event)"
                 >
               </label>
-              <label class="block text-[11px] text-text-secondary">
+              <label class="block text-[11px] text-ink-2">
                 Q
                 <input
                   type="number"
@@ -238,11 +238,11 @@
                   :value="band.q"
                   :aria-label="`EQ band ${index + 1} Q`"
                   :data-testid="`eq-band-${index}-q`"
-                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  class="mt-0.5 w-full px-2 py-1 bg-surface border border-line rounded-md text-xs text-ink"
                   @change="setEqBandNumber(index, 'q', $event)"
                 >
               </label>
-              <label class="block text-[11px] text-text-secondary">
+              <label class="block text-[11px] text-ink-2">
                 Gain (dB)
                 <input
                   type="number"
@@ -252,7 +252,7 @@
                   :value="band.gain_db"
                   :aria-label="`EQ band ${index + 1} gain`"
                   :data-testid="`eq-band-${index}-gain`"
-                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  class="mt-0.5 w-full px-2 py-1 bg-surface border border-line rounded-md text-xs text-ink"
                   @change="setEqBandNumber(index, 'gain_db', $event)"
                 >
               </label>
@@ -260,7 +260,7 @@
                 type="button"
                 :aria-label="`Remove EQ band ${index + 1}`"
                 :data-testid="`eq-band-${index}-remove`"
-                class="px-2 py-1 text-xs font-medium rounded-md border border-red-300/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+                class="min-h-8 px-3 py-1 text-xs font-medium rounded-md border border-error/30 text-error hover:bg-error/10"
                 @click="removeEqBand(index)"
               >Remove</button>
             </div>
@@ -269,25 +269,25 @@
 
         <!-- P06b (#414): crossfade entre pistas. El motor (#407) solo conoce
              la duración de la mezcla; 0 s deja la reproducción gapless. -->
-        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
-          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
+        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span>Crossfade</span>
-                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">
                   Playback
                 </span>
               </h4>
-              <p class="text-xs text-text-secondary mt-0.5">Blends the end of one track into the next. 0 s keeps gapless playback.</p>
+              <p class="text-xs text-ink-2 mt-0.5">Blends the end of one track into the next. 0 s keeps gapless playback.</p>
               <p
                 v-if="crossfadeEngineStateLabel"
                 data-testid="crossfade-engine-state"
-                class="text-[11px] text-text-secondary mt-1"
+                class="text-[11px] text-ink-2 mt-1"
               >Now playing: {{ crossfadeEngineStateLabel }}</p>
             </div>
             <span
               data-testid="crossfade-state"
-              class="text-xs font-semibold text-primary"
+              class="text-xs font-semibold text-accent-ink"
             >{{ crossfadeStateLabel }}</span>
           </div>
 
@@ -300,10 +300,10 @@
             @click="toggleCrossfade"
           />
 
-          <div v-if="crossfadeSeconds > 0" class="pt-3 border-t border-gray-100 dark:border-gray-700">
+          <div v-if="crossfadeSeconds > 0" class="pt-3 border-t border-line">
             <div class="flex justify-between items-center text-xs mb-1">
-              <label for="crossfade-duration" class="font-medium text-gray-700 dark:text-gray-300">Duration</label>
-              <span class="text-primary font-bold">{{ crossfadeSeconds.toFixed(1) }} s</span>
+              <label for="crossfade-duration" class="font-medium text-ink">Duration</label>
+              <span class="text-accent-ink font-bold">{{ crossfadeSeconds.toFixed(1) }} s</span>
             </div>
             <input
               id="crossfade-duration"
@@ -314,9 +314,9 @@
               :value="crossfadeSeconds"
               aria-label="Crossfade duration"
               @input="setCrossfade(Number(getEventValue($event)))"
-              class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+              class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
             >
-            <div class="flex justify-between text-[10px] text-text-secondary mt-0.5">
+            <div class="flex justify-between text-[10px] text-ink-2 mt-0.5">
               <span>Off (0 s)</span>
               <span>{{ CROSSFADE_MAX_SECONDS }} s</span>
             </div>

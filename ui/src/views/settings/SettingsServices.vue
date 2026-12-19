@@ -1,17 +1,18 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
     <section class="space-y-4">
-       <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
-         <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Service Accounts</h3>
+       <div class="flex items-center justify-between pb-2 border-b border-line">
+         <h3 class="text-lg font-semibold text-ink">Service Accounts</h3>
          <button 
+           type="button"
            @click="showServiceModal = true"
-           class="flex items-center gap-2 px-3 py-1.5 bg-primary hover:bg-primary-hover text-on-accent text-sm font-medium rounded-lg transition-colors"
+           class="min-h-8 flex items-center gap-2 px-3 py-2 bg-accent hover:bg-accent-hover text-on-accent text-sm font-medium rounded-lg transition-colors"
          >
            <span class="material-symbols-outlined text-[18px]">add</span>
            Add Service
          </button>
        </div>
-       <div v-if="loadingAccounts" class="flex items-center gap-2 text-text-secondary py-4">
+       <div v-if="loadingAccounts" class="flex items-center gap-2 text-ink-2 py-4">
          <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
          <span class="text-sm">Loading services...</span>
        </div>
@@ -19,16 +20,16 @@
          <!-- #800: login PKCE de Tidal en el navegador del sistema; se termina pegando la dirección final. -->
          <div
            v-if="activeLogin"
-           class="rounded-xl border border-primary/30 bg-primary/5 p-4"
+           class="rounded-xl border border-accent/30 bg-accent-soft p-4"
            data-testid="settings-login-panel"
          >
            <div class="flex items-center justify-between gap-3">
-             <p class="text-sm font-medium text-gray-900 dark:text-white">
+             <p class="text-sm font-medium text-ink">
                Signing in to {{ getServiceConfig(activeLogin.service).displayName }}…
              </p>
              <button
                type="button"
-               class="shrink-0 rounded px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
+               class="shrink-0 min-h-8 rounded px-3 py-1 text-xs font-medium text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
                data-testid="settings-login-cancel"
                @click="cancelActiveLogin"
              >
@@ -71,29 +72,29 @@
              <template #accounts>
                <ul
                  v-if="getAccountsForService(service.name).length"
-                 class="mb-3 space-y-1.5"
+                 class="mb-3 space-y-2"
                  :aria-label="`${getServiceConfig(service.name).displayName} accounts`"
                >
                  <li
                    v-for="acct in orderedAccounts(getAccountsForService(service.name))"
                    :key="acct.id"
-                   class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                   :class="acct.is_active ? 'border-primary/40 bg-primary/5' : 'border-gray-200 dark:border-border-dark'"
+                   class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs"
+                   :class="acct.is_active ? 'border-accent/40 bg-accent-soft' : 'border-line'"
                    :data-testid="`settings-account-row-${acct.id}`"
                    :data-active="acct.is_active ? 'true' : 'false'"
                  >
                    <div class="min-w-0 flex-1">
-                     <div class="flex min-w-0 items-center gap-1.5">
-                       <span class="truncate font-medium text-gray-900 dark:text-white">{{ formatAccountLabel(acct) }}</span>
-                       <span v-if="acct.is_active" class="shrink-0 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide">Active</span>
-                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
+                     <div class="flex min-w-0 items-center gap-2">
+                       <span class="truncate font-medium text-ink">{{ formatAccountLabel(acct) }}</span>
+                       <span v-if="acct.is_active" class="shrink-0 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide">Active</span>
+                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
                      </div>
-                     <div v-if="accountRowEmail(acct)" class="truncate text-text-secondary">{{ accountRowEmail(acct) }}</div>
+                     <div v-if="accountRowEmail(acct)" class="truncate text-ink-2">{{ accountRowEmail(acct) }}</div>
                      <!-- Masked stored-credential state (kind + booleans from the
                           backend): what the account has on file, never its value. -->
                      <div
                        v-if="storedCredentialState(acct).has_credential"
-                       class="flex items-center gap-1 truncate text-text-secondary"
+                       class="flex items-center gap-1 truncate text-ink-2"
                        :data-testid="`settings-account-credential-state-${acct.id}`"
                      >
                        <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(acct) }}</span>
@@ -109,7 +110,7 @@
                        type="button"
                        title="Use this account"
                        aria-label="Use this account"
-                       class="flex h-7 w-7 items-center justify-center rounded text-primary hover:bg-primary/10 transition-colors"
+                       class="flex h-8 w-8 items-center justify-center rounded text-accent-ink hover:bg-accent-soft transition-colors"
                        :data-testid="`settings-account-use-${acct.id}`"
                        @click="activateAccount(acct.id)"
                      >
@@ -119,7 +120,7 @@
                        type="button"
                        title="Disconnect"
                        aria-label="Disconnect"
-                       class="flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-gray-100 hover:text-error dark:hover:bg-surface-highlight transition-colors"
+                       class="flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:bg-elevated hover:text-error transition-colors"
                        :data-testid="`settings-account-disconnect-${acct.id}`"
                        @click="handleDisconnect(service.id, acct.id)"
                      >
@@ -129,7 +130,7 @@
                        type="button"
                        title="Remove account"
                        aria-label="Remove account"
-                       class="flex h-7 w-7 items-center justify-center rounded text-error hover:bg-error/10 transition-colors"
+                       class="flex h-8 w-8 items-center justify-center rounded text-error hover:bg-error/10 transition-colors"
                        :data-testid="`settings-account-remove-${acct.id}`"
                        @click="deleteAccount(acct.id)"
                      >
@@ -149,13 +150,13 @@
                >
                  <label
                    :for="`preferred-account-${service.name}`"
-                   class="shrink-0 text-text-secondary"
+                   class="shrink-0 text-ink-2"
                  >Preferred download account</label>
                  <select
                    :id="`preferred-account-${service.name}`"
                    :data-testid="`preferred-account-${service.name}`"
                    :value="preferredAccountValue(service.name)"
-                   class="min-w-0 grow px-2 py-1 rounded border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-text-secondary"
+                   class="min-w-0 grow px-2 py-1 rounded border border-line bg-surface text-ink"
                    @change="handlePreferredAccountChange(service.name, $event)"
                  >
                    <option value="">Automatic (evidence and entitlement)</option>
@@ -175,7 +176,7 @@
                  v-if="isServiceConnected(service.name)"
                  type="button"
                  @click="handleConnect(service.name)"
-                 class="flex items-center gap-1 text-xs text-primary hover:text-primary-hover font-medium py-1 px-1.5 rounded hover:bg-primary/5 transition-colors"
+                 class="min-h-8 flex items-center gap-1 text-xs text-accent-ink hover:text-accent font-medium py-1 px-2 rounded hover:bg-accent-soft transition-colors"
                  :data-testid="`add-account-${service.name}`"
                >
                  <span class="material-symbols-outlined text-[15px]">person_add</span>
@@ -187,7 +188,7 @@
 
          <!-- #790: los servicios sin conectar ni cuentas van aparte, en tarjetas compactas. -->
          <div v-if="availableServices.length" data-testid="settings-available-services">
-           <h4 class="mb-2 text-sm font-semibold text-gray-900 dark:text-white">Available services</h4>
+           <h4 class="mb-2 text-sm font-semibold text-ink">Available services</h4>
            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
              <ServiceCard
                v-for="service in availableServices"
@@ -207,9 +208,9 @@
     </section>
 
     <section class="space-y-4">
-       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Download Priority</h3>
-       <p class="text-sm text-text-secondary">Syncify will try services in this order when downloading tracks. Drag a row, or use its arrow buttons, to reorder.</p>
-       <div v-if="syncSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary">
+       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Download Priority</h3>
+       <p class="text-sm text-ink-2">Syncify will try services in this order when downloading tracks. Drag a row, or use its arrow buttons, to reorder.</p>
+       <div v-if="syncSettings.isLoading.value" class="flex items-center gap-2 text-ink-2">
          <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
          <span class="text-sm">Loading service preferences...</span>
        </div>

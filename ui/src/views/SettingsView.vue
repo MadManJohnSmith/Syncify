@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="h-full flex flex-col bg-base overflow-hidden">
     <div class="px-8 pt-6 pb-4 shrink-0">
       <PageHeader
         :icon="ICONS.nav.settings"
@@ -43,8 +43,8 @@
         :class="[
           'w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer',
           activeCategory === item.id
-            ? 'bg-accent-soft text-accent'
-            : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+            ? 'bg-accent-soft text-accent-ink'
+            : 'text-ink-2 hover:bg-elevated hover:text-ink'
         ]"
       >
         <AppIcon :name="item.icon" size="md" :active="activeCategory === item.id" />
@@ -59,8 +59,8 @@
         
         <!-- Headers for Active Category -->
         <div>
-          <h2 class="text-2xl font-bold text-gray-900 dark:text-white">{{ activeCategoryName }}</h2>
-          <p class="text-text-secondary mt-1">{{ activeCategoryDescription }}</p>
+          <h2 class="text-2xl font-bold text-ink">{{ activeCategoryName }}</h2>
+          <p class="text-ink-2 mt-1">{{ activeCategoryDescription }}</p>
         </div>
 
         <!-- Global Loader -->

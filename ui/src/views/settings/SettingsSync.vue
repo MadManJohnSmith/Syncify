@@ -2,27 +2,27 @@
   <div class="space-y-8 animate-in fade-in duration-300">
     <!-- SB00 (#196): los valores iniciales del composable son esqueleto de
          carga; nada se renderiza hasta que el backend responde. -->
-    <div v-if="syncSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary py-4">
-      <span class="animate-spin rounded-full h-4 w-4 border-2 border-gray-400 border-t-transparent"></span>
+    <div v-if="syncSettings.isLoading.value" class="flex items-center gap-2 text-ink-2 py-4">
+      <span class="animate-spin rounded-full h-4 w-4 border-2 border-accent border-t-transparent"></span>
       Loading sync settings…
     </div>
     <template v-else>
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Per-Service Sync Settings</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Per-Service Sync Settings</h3>
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-         <div v-for="service in syncServicesList" :key="service.key" class="p-4 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark">
-            <h4 class="font-medium text-gray-900 dark:text-white mb-3">{{ service.label }}</h4>
+         <div v-for="service in syncServicesList" :key="service.key" class="p-4 rounded-xl border border-line bg-surface">
+            <h4 class="font-medium text-ink mb-3">{{ service.label }}</h4>
             <div class="space-y-2">
-               <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncFavorites" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent">
+               <label class="flex items-center gap-2 text-xs text-ink-2">
+                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncFavorites" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync favorites
                </label>
-               <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncPlaylists" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent">
+               <label class="flex items-center gap-2 text-xs text-ink-2">
+                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncPlaylists" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync playlists
                </label>
-               <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncSavedAlbums" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent">
+               <label class="flex items-center gap-2 text-xs text-ink-2">
+                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncSavedAlbums" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync saved albums
                </label>
             </div>
@@ -31,33 +31,33 @@
     </section>
 
 <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Download Scheduling</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Download Scheduling</h3>
 
       <DownloadConcurrencySection />
 
-      <div class="flex items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-        <label for="rate-limit-delay" class="font-medium text-gray-900 dark:text-white">Delay between downloads (ms)</label>
+      <div class="flex items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
+        <label for="rate-limit-delay" class="font-medium text-ink">Delay between downloads (ms)</label>
         <input
           id="rate-limit-delay"
           type="number"
           v-model.number="syncSettings.globalSettings.rateLimitDelayMs"
           @change="saveRateLimitDelay"
           min="0" max="5000" step="100"
-          class="w-20 px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-white"
+          class="w-20 px-2 py-1 bg-surface border border-line rounded text-sm text-ink"
         >
       </div>
-      <p v-if="delayError" data-testid="rate-limit-delay-error" role="alert" class="text-xs text-red-500">{{ delayError }}</p>
+      <p v-if="delayError" data-testid="rate-limit-delay-error" role="alert" class="text-xs text-error">{{ delayError }}</p>
     </section>
 
     <!-- #464: estado del scheduler de #455. Solo lectura + pausa manual; el
          toggle global de auto-sync y el intervalo siguen fuera de esta vista. -->
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Automatic Sync</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Automatic Sync</h3>
 
-      <div class="flex items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
+      <div class="flex items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
         <div>
-          <p class="font-medium text-gray-900 dark:text-white">Scheduler status</p>
-          <p data-testid="scheduler-status" class="text-xs text-gray-600 dark:text-gray-300">
+          <p class="font-medium text-ink">Scheduler status</p>
+          <p data-testid="scheduler-status" class="text-xs text-ink-2">
             {{ schedulerStatusLabel }}
           </p>
         </div>
@@ -65,7 +65,7 @@
           type="button"
           data-testid="scheduler-toggle"
           :disabled="schedulerLoading || schedulerPending || !scheduler"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-surface-dark disabled:opacity-50 disabled:cursor-not-allowed"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line bg-surface text-ink hover:bg-elevated disabled:opacity-50 disabled:cursor-not-allowed"
           @click="toggleSchedulerPause"
         >
           {{ schedulerUserPaused ? 'Resume automatic sync' : 'Pause automatic sync' }}
@@ -76,13 +76,13 @@
         v-if="schedulerError"
         data-testid="scheduler-error"
         role="alert"
-        class="text-xs text-red-600 dark:text-red-400"
+        class="text-xs text-error"
       >
         {{ schedulerError }}
       </p>
 
-      <div v-if="schedulerLoading && !scheduler" class="flex items-center gap-2 text-text-secondary py-2 text-xs">
-        <span class="animate-spin rounded-full h-4 w-4 border-2 border-gray-400 border-t-transparent"></span>
+      <div v-if="schedulerLoading && !scheduler" class="flex items-center gap-2 text-ink-2 py-2 text-xs">
+        <span class="animate-spin rounded-full h-4 w-4 border-2 border-accent border-t-transparent"></span>
         Loading scheduler state…
       </div>
       <ul v-else-if="scheduler && scheduler.accounts.length" class="space-y-2">
@@ -90,31 +90,31 @@
           v-for="account in scheduler.accounts"
           :key="account.account_id"
           data-testid="scheduler-account"
-          class="flex items-center justify-between gap-4 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+          class="flex items-center justify-between gap-4 p-3 rounded-lg border border-line bg-surface"
         >
           <div>
-            <p class="text-sm font-medium text-gray-900 dark:text-white">
+            <p class="text-sm font-medium text-ink">
               {{ account.display_name || account.service }}
             </p>
-            <p class="text-xs text-gray-600 dark:text-gray-300">
+            <p class="text-xs text-ink-2">
               {{ account.service }} · account {{ account.account_id }}
               <span v-if="account.consecutive_failures > 0"> · retry {{ account.consecutive_failures }}</span>
             </p>
           </div>
           <div class="text-right">
-            <p class="text-xs text-gray-600 dark:text-gray-300">Next turn</p>
+            <p class="text-xs text-ink-2">Next turn</p>
             <time
               data-testid="scheduler-next-run"
               :datetime="account.next_run ?? undefined"
               :title="account.next_run ?? undefined"
-              class="text-sm font-medium text-gray-900 dark:text-white"
+              class="text-sm font-medium text-ink"
             >
               {{ formatNextRun(account.next_run) }}
             </time>
           </div>
         </li>
       </ul>
-      <p v-else class="text-xs text-gray-600 dark:text-gray-300">
+      <p v-else class="text-xs text-ink-2">
         No accounts are scheduled yet.
       </p>
     </section>

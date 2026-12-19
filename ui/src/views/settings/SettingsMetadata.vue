@@ -1,13 +1,13 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
     <section class="space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink">
           Metadata Sources
         </h3>
-        <span class="text-xs text-text-secondary">Library enrichment</span>
+        <span class="text-xs text-ink-2">Library enrichment</span>
       </div>
-      <div class="p-3 bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl text-xs text-text-secondary">
+      <div class="p-3 bg-surface border border-line rounded-xl text-xs text-ink-2">
         <p>Canonical metadata sources for enriching your library. Direct streaming downloads get their metadata from the provider (Tidal/Qobuz); these settings govern cataloging and later enrichment.</p>
       </div>
       <BaseToggle
@@ -28,7 +28,7 @@
 
     <!-- Cat B: Tagging Behavior -->
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Tagging Behavior</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Tagging Behavior</h3>
       <BaseToggle
         title="Overwrite existing tags on re-import"
         subtitle="Overwrite local tags when tracks are re-imported"
@@ -60,13 +60,13 @@
       />
 
       <div class="max-w-md">
-        <div class="flex items-center gap-1.5 mb-2">
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Multi-value separator</label>
+        <div class="flex items-center gap-2 mb-2">
+          <label class="block text-sm font-medium text-ink">Multi-value separator</label>
           <span
             class="relative group/sep-tip inline-flex items-center"
           >
-            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-            <span id="multi-value-separator-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
+            <span id="multi-value-separator-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
               Separator character used when writing multi-value tags (for example, multiple artists or genres) into audio files.
             </span>
           </span>
@@ -75,7 +75,7 @@
           aria-describedby="multi-value-separator-tip"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
-          class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
+          class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none"
         >
           <option value=";">Semicolon (;)</option>
           <option value="/">Forward slash (/)</option>
@@ -87,13 +87,13 @@
 
     <!-- Cat B: Symfonium-Specific Tags -->
     <section class="space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Symfonium-Specific Tags</h3>
-        <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink">Symfonium-Specific Tags</h3>
+        <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-ok/10 text-ok border border-ok/20">
           Vorbis FLAC Standard
         </span>
       </div>
-      <p class="text-xs text-text-secondary">Standard tags for compatibility with players such as Symfonium. The FLAC engine includes them automatically when available.</p>
+      <p class="text-xs text-ink-2">Standard tags for compatibility with players such as Symfonium. The FLAC engine includes them automatically when available.</p>
       <BaseToggle
         title="Write RELEASETYPE tag"
         subtitle="Album / Single / EP / Compilation / Live"
@@ -126,13 +126,13 @@
 
     <!-- Cat B: Custom App Tags -->
     <section class="space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
-        <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Custom App Tags</h3>
-        <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink">Custom App Tags</h3>
+        <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-accent-soft text-accent-ink border border-accent/20">
           Internal Audit
         </span>
       </div>
-      <p class="text-xs text-text-secondary">Syncify's extended cataloging tags. Applied during export and library maintenance operations.</p>
+      <p class="text-xs text-ink-2">Syncify's extended cataloging tags. Applied during export and library maintenance operations.</p>
       <BaseToggle
         title="Write DOWNLOAD_SOURCE tag"
         subtitle="Which service the file was downloaded from (e.g. tidal, qobuz)"
@@ -179,29 +179,29 @@
 
     <!-- Metadata Quality Scoring (SC-01, SC-02, SC-03, SC-04) -->
     <section class="space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-border-dark">
+      <div class="flex items-center justify-between pb-2 border-b border-line">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Metadata Quality Scoring</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-primary/10 text-primary border border-primary/20">
+            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-accent-soft text-accent-ink border border-accent/20">
               Local &amp; Streaming Parity (SC-03)
             </span>
           </h3>
-          <p class="text-xs text-text-secondary mt-0.5">Weights used to score metadata completeness (0-100%). Applies the same formula to downloads and to the local library.</p>
+          <p class="text-xs text-ink-2 mt-0.5">Weights used to score metadata completeness (0-100%). Applies the same formula to downloads and to the local library.</p>
         </div>
       </div>
 
-      <div v-if="metadataSettings.isLoading.value" class="flex items-center gap-2 text-text-secondary py-4">
+      <div v-if="metadataSettings.isLoading.value" class="flex items-center gap-2 text-ink-2 py-4">
         <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
         <span class="text-sm">Loading scoring settings...</span>
       </div>
       <div v-else class="space-y-4">
-        <div class="flex items-center justify-between text-xs text-text-secondary pb-1">
+        <div class="flex items-center justify-between text-xs text-ink-2 pb-1">
           <span>Adjust the relative importance of each field (0 to 10).</span>
-          <span v-if="metadataSettings.isSaving.value" class="text-primary font-medium flex items-center gap-1 animate-pulse">
+          <span v-if="metadataSettings.isSaving.value" class="text-accent-ink font-medium flex items-center gap-1 animate-pulse">
             <span class="material-symbols-outlined text-[14px]">sync</span> Saving...
           </span>
-          <span v-else class="text-emerald-500 font-medium flex items-center gap-1">
+          <span v-else class="text-ok font-medium flex items-center gap-1">
             <span class="material-symbols-outlined text-[14px]">check</span> Changes saved
           </span>
         </div>
@@ -250,12 +250,12 @@
         />
 
         <!-- Live Score Simulation Card (SC-02, SC-03) -->
-        <div class="p-3 bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl flex items-center justify-between text-xs">
+        <div class="p-3 bg-surface border border-line rounded-xl flex items-center justify-between text-xs">
           <div>
-            <span class="font-medium text-gray-900 dark:text-white block">Sample track simulation (Title + Artist + Album + Year + Cover + Genre)</span>
-            <span class="text-text-secondary text-[11px]">Resulting score: <strong>{{ simulatedScore }}%</strong> · Applies symmetrically to the local library and streaming (SC-03)</span>
+            <span class="font-medium text-ink block">Sample track simulation (Title + Artist + Album + Year + Cover + Genre)</span>
+            <span class="text-ink-2 text-[11px]">Resulting score: <strong>{{ simulatedScore }}%</strong> · Applies symmetrically to the local library and streaming (SC-03)</span>
           </div>
-          <div class="text-base font-bold text-primary px-3 py-1 bg-primary/10 rounded-lg">
+          <div class="text-base font-bold text-accent-ink px-3 py-1 bg-accent-soft rounded-lg">
             {{ simulatedScore }}%
           </div>
         </div>
@@ -263,21 +263,22 @@
     </section>
 
     <!-- S144: Incremental Library Enrichment Section -->
-    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+    <section class="space-y-4 pt-4 border-t border-line">
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-            <span class="material-symbols-outlined text-primary text-[22px]">auto_fix_high</span>
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
+            <span class="material-symbols-outlined text-accent-ink text-[22px]">auto_fix_high</span>
             Enrich Existing Library
           </h3>
-          <p class="text-xs text-text-secondary mt-0.5">
+          <p class="text-xs text-ink-2 mt-0.5">
             Process existing tracks to resolve missing metadata without renames, data degradation, or audio downloads.
           </p>
         </div>
         <button
           v-if="enrichment.isRunning.value"
+          type="button"
           @click="enrichment.cancelEnrichment"
-          class="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5"
+          class="btn btn--compact btn--danger"
         >
           <span class="material-symbols-outlined text-[16px]">cancel</span>
           Cancel Job
@@ -285,15 +286,15 @@
       </div>
 
       <!-- Mode Selector -->
-      <div class="flex items-center gap-2 p-1 bg-gray-100 dark:bg-surface-dark rounded-xl max-w-lg border border-gray-200 dark:border-border-dark">
+      <div class="flex items-center gap-2 p-1 bg-surface rounded-xl max-w-lg border border-line">
         <button
           type="button"
           @click="changeEnrichmentMode('incomplete_only')"
           :class="[
-            'flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all text-center',
+            'flex-1 min-h-8 py-1 px-3 rounded-lg text-xs font-medium transition-all text-center',
             enrichment.selectedMode.value === 'incomplete_only'
-              ? 'bg-primary text-on-accent shadow-sm'
-              : 'text-text-secondary hover:text-gray-900 dark:hover:text-white'
+              ? 'bg-accent text-on-accent shadow-sm'
+              : 'text-ink-2 hover:text-ink'
           ]"
         >
           Only Incomplete
@@ -302,10 +303,10 @@
           type="button"
           @click="changeEnrichmentMode('revalidate_all')"
           :class="[
-            'flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all text-center',
+            'flex-1 min-h-8 py-1 px-3 rounded-lg text-xs font-medium transition-all text-center',
             enrichment.selectedMode.value === 'revalidate_all'
-              ? 'bg-primary text-on-accent shadow-sm'
-              : 'text-text-secondary hover:text-gray-900 dark:hover:text-white'
+              ? 'bg-accent text-on-accent shadow-sm'
+              : 'text-ink-2 hover:text-ink'
           ]"
         >
           Revalidate All
@@ -314,10 +315,10 @@
           type="button"
           @click="changeEnrichmentMode('selection')"
           :class="[
-            'flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all text-center',
+            'flex-1 min-h-8 py-1 px-3 rounded-lg text-xs font-medium transition-all text-center',
             enrichment.selectedMode.value === 'selection'
-              ? 'bg-primary text-on-accent shadow-sm'
-              : 'text-text-secondary hover:text-gray-900 dark:hover:text-white'
+              ? 'bg-accent text-on-accent shadow-sm'
+              : 'text-ink-2 hover:text-ink'
           ]"
         >
           Current Selection
@@ -326,51 +327,51 @@
 
       <!-- Preview Breakdown Card -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div class="p-3.5 rounded-xl bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-          <span class="text-[11px] font-medium text-text-secondary block">Eligible Tracks</span>
-          <span class="text-xl font-bold text-primary mt-1 block">
+        <div class="p-3.5 rounded-xl bg-surface border border-line">
+          <span class="text-[11px] font-medium text-ink-2 block">Eligible Tracks</span>
+          <span class="text-xl font-bold text-accent-ink mt-1 block">
             {{ enrichment.preview.value?.totalEligible ?? '—' }}
           </span>
         </div>
-        <div class="p-3.5 rounded-xl bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-          <span class="text-[11px] font-medium text-text-secondary block">Complete (Skipped)</span>
-          <span class="text-xl font-bold text-emerald-500 mt-1 block">
+        <div class="p-3.5 rounded-xl bg-surface border border-line">
+          <span class="text-[11px] font-medium text-ink-2 block">Complete (Skipped)</span>
+          <span class="text-xl font-bold text-ok mt-1 block">
             {{ enrichment.preview.value?.totalComplete ?? '—' }}
           </span>
         </div>
-        <div class="p-3.5 rounded-xl bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-          <span class="text-[11px] font-medium text-text-secondary block">Precedence Protected</span>
-          <span class="text-xl font-bold text-amber-500 mt-1 block">
+        <div class="p-3.5 rounded-xl bg-surface border border-line">
+          <span class="text-[11px] font-medium text-ink-2 block">Precedence Protected</span>
+          <span class="text-xl font-bold text-warn mt-1 block">
             {{ enrichment.preview.value?.totalSkippedPrecedence ?? '—' }}
           </span>
         </div>
-        <div class="p-3.5 rounded-xl bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-          <span class="text-[11px] font-medium text-text-secondary block">Available Sources</span>
-          <span class="text-xs font-medium text-text-primary mt-1 block truncate">
+        <div class="p-3.5 rounded-xl bg-surface border border-line">
+          <span class="text-[11px] font-medium text-ink-2 block">Available Sources</span>
+          <span class="text-xs font-medium text-ink mt-1 block truncate">
             {{ (enrichment.preview.value?.availableSources ?? ['MusicBrainz', 'Qobuz', 'Spotify']).join(', ') }}
           </span>
         </div>
       </div>
 
       <!-- Progress Section (when running) -->
-      <div v-if="enrichment.isRunning.value" class="p-4 rounded-xl bg-primary/5 border border-primary/20 space-y-3">
-        <div class="flex items-center justify-between text-xs font-medium text-gray-900 dark:text-white">
+      <div v-if="enrichment.isRunning.value" class="p-4 rounded-xl bg-accent-soft border border-accent/20 space-y-3">
+        <div class="flex items-center justify-between text-xs font-medium text-ink">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined animate-spin text-primary text-[18px]">progress_activity</span>
-            <span>Phase: <strong class="text-primary">{{ enrichment.jobSummary.value?.currentPhase || 'Resolving' }}</strong></span>
+            <span class="material-symbols-outlined animate-spin text-accent-ink text-[18px]">progress_activity</span>
+            <span>Phase: <strong class="text-accent-ink">{{ enrichment.jobSummary.value?.currentPhase || 'Resolving' }}</strong></span>
           </div>
-          <span class="text-primary font-bold">{{ enrichment.progressPercent.value }}%</span>
+          <span class="text-accent-ink font-bold">{{ enrichment.progressPercent.value }}%</span>
         </div>
         
         <!-- Progress Bar -->
-        <div class="w-full h-2 bg-gray-200 dark:bg-border-dark rounded-full overflow-hidden">
+        <div class="w-full h-2 bg-elevated rounded-full overflow-hidden">
           <div 
-            class="h-full bg-primary transition-all duration-300 rounded-full"
+            class="h-full bg-accent transition-all duration-300 rounded-full"
             :style="{ width: `${enrichment.progressPercent.value}%` }"
           />
         </div>
 
-        <div class="flex items-center justify-between text-[11px] text-text-secondary">
+        <div class="flex items-center justify-between text-[11px] text-ink-2">
           <span class="truncate max-w-[280px]">
             {{ enrichment.jobSummary.value?.currentTrack || 'Processing tracks...' }}
           </span>
@@ -386,7 +387,7 @@
           type="button"
           @click="enrichment.startEnrichment()"
           :disabled="enrichment.isRunning.value || enrichment.isPreviewLoading.value"
-          class="px-4 py-2 bg-primary hover:bg-primary/90 text-on-accent rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          class="btn btn--compact btn--primary"
         >
           <span :class="['material-symbols-outlined text-[16px]', enrichment.isRunning.value && 'animate-spin']">
             {{ enrichment.isRunning.value ? 'progress_activity' : 'play_arrow' }}
@@ -394,7 +395,7 @@
           {{ enrichment.isRunning.value ? 'Enriching...' : 'Start Incremental Enrichment' }}
         </button>
 
-        <span v-if="enrichment.jobSummary.value?.status === 'completed'" class="text-xs text-emerald-500 font-medium flex items-center gap-1">
+        <span v-if="enrichment.jobSummary.value?.status === 'completed'" class="text-xs text-ok font-medium flex items-center gap-1">
           <span class="material-symbols-outlined text-[16px]">check_circle</span>
           Enriched {{ enrichment.jobSummary.value.modifiedTracks }} tracks ({{ enrichment.jobSummary.value.skippedCompleteTracks }} skipped)
         </span>
@@ -403,40 +404,40 @@
       <!-- Detailed Report Breakdown Modal / Expandable -->
       <div 
         v-if="enrichment.jobSummary.value && enrichment.jobSummary.value.items.length > 0 && !enrichment.isRunning.value" 
-        class="p-4 rounded-xl bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark space-y-3"
+        class="p-4 rounded-xl bg-surface border border-line space-y-3"
       >
         <div class="flex items-center justify-between">
-          <h4 class="text-xs font-semibold text-gray-900 dark:text-white flex items-center gap-1.5">
-            <span class="material-symbols-outlined text-[16px] text-primary">analytics</span>
+          <h4 class="text-xs font-semibold text-ink flex items-center gap-2">
+            <span class="material-symbols-outlined text-[16px] text-accent-ink">analytics</span>
             Last Execution Summary (Job {{ enrichment.jobSummary.value.jobId.slice(0, 8) }})
           </h4>
-          <span class="text-[11px] text-text-secondary">
-            Status: <strong class="text-emerald-500 uppercase">{{ enrichment.jobSummary.value.status }}</strong>
+          <span class="text-[11px] text-ink-2">
+            Status: <strong class="text-ok uppercase">{{ enrichment.jobSummary.value.status }}</strong>
           </span>
         </div>
 
-        <div class="max-h-48 overflow-y-auto space-y-1.5 pr-1 divide-y divide-gray-100 dark:divide-border-dark">
+        <div class="max-h-48 overflow-y-auto space-y-2 pr-1 divide-y divide-line">
           <div 
             v-for="item in enrichment.jobSummary.value.items.slice(0, 20)" 
             :key="item.trackId"
-            class="pt-1.5 flex items-center justify-between text-xs"
+            class="pt-2 flex items-center justify-between text-xs"
           >
             <div class="flex items-center gap-2 truncate max-w-[280px]">
               <span 
                 :class="[
-                  'w-2 h-2 rounded-full',
-                  item.status === 'persisted' || item.status === 'partial' ? 'bg-emerald-500' :
-                  item.status === 'skipped_complete' ? 'bg-blue-400' :
-                  item.status === 'skipped_precedence' ? 'bg-amber-400' : 'bg-red-400'
+                  'w-2 h-2 rounded-full shrink-0',
+                  item.status === 'persisted' || item.status === 'partial' ? 'bg-ok' :
+                  item.status === 'skipped_complete' ? 'bg-info' :
+                  item.status === 'skipped_precedence' ? 'bg-warn' : 'bg-error'
                 ]"
               />
-              <span class="truncate text-gray-800 dark:text-gray-200">{{ item.artistName }} - {{ item.trackTitle }}</span>
+              <span class="truncate text-ink">{{ item.artistName }} - {{ item.trackTitle }}</span>
             </div>
             <div class="flex items-center gap-2 text-[11px]">
-              <span v-if="item.modifiedFields.length > 0" class="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-500 rounded text-[10px]">
+              <span v-if="item.modifiedFields.length > 0" class="px-2 py-0.5 bg-ok/10 text-ok rounded text-[10px]">
                 +{{ item.modifiedFields.join(', ') }}
               </span>
-              <span v-else class="text-text-secondary text-[10px]">
+              <span v-else class="text-ink-2 text-[10px]">
                 {{ item.status }}
               </span>
             </div>
@@ -446,26 +447,28 @@
     </section>
 
     <!-- S158: Tidal Metadata & Path Repair Dry-Run Section -->
-    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
-      <div class="flex items-center justify-between">
+    <section class="space-y-4 pt-4 border-t border-line">
+      <div class="flex items-center justify-between gap-4">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Tidal Metadata & Path Repair</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">Dry-Run</span>
+            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run</span>
           </h3>
-          <p class="text-xs text-text-secondary">Inspect planned non-mutating fixes for incomplete Tidal downloads, tag corrections, and ghost track cleanups.</p>
+          <p class="text-xs text-ink-2">Inspect planned non-mutating fixes for incomplete Tidal downloads, tag corrections, and ghost track cleanups.</p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <button
+            type="button"
             @click="showRepairHistoryModal = true"
-            class="px-3.5 py-2 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 border border-purple-500/20"
+            class="btn btn--compact btn--secondary"
           >
             <span class="material-symbols-outlined text-[16px]">history_edu</span>
             Repair History
           </button>
           <button
+            type="button"
             @click="showTidalRepairModal = true"
-            class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+            class="btn btn--compact btn--primary"
           >
             <span class="material-symbols-outlined text-[16px]">build_circle</span>
             Review Repair Plan
@@ -475,18 +478,19 @@
     </section>
 
     <!-- S143B/S159: Retroactive Track Version Disambiguation Repair -->
-    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
-      <div class="flex items-center justify-between">
+    <section class="space-y-4 pt-4 border-t border-line">
+      <div class="flex items-center justify-between gap-4">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Track Version Disambiguation Repair</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">Dry-Run Plan</span>
+            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-info/10 text-info border border-info/20">Dry-Run Plan</span>
           </h3>
-          <p class="text-xs text-text-secondary">Detect duplicate album titles saved under identical filenames, then rename audio + LRC sidecars with SHA-256 verification and automatic rollback.</p>
+          <p class="text-xs text-ink-2">Detect duplicate album titles saved under identical filenames, then rename audio + LRC sidecars with SHA-256 verification and automatic rollback.</p>
         </div>
         <button
+          type="button"
           @click="showDisambiguationRepairModal = true"
-          class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shrink-0 shadow-xs"
+          class="btn btn--compact btn--primary shrink-0"
         >
           <span class="material-symbols-outlined text-[16px]">drive_file_rename_outline</span>
           Review Renames
@@ -495,17 +499,18 @@
     </section>
 
     <!-- #716: files renamed to `NN - Title [<uuid>].ext` by the #712 bug -->
-    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
-      <div class="flex items-center justify-between">
+    <section class="space-y-4 pt-4 border-t border-line">
+      <div class="flex items-center justify-between gap-4">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Files Renamed With a MusicBrainz ID</span>
           </h3>
-          <p class="text-xs text-text-secondary">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
+          <p class="text-xs text-ink-2">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
         </div>
         <button
+          type="button"
           @click="showUuidRenameRevertModal = true"
-          class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shrink-0 shadow-xs"
+          class="btn btn--compact btn--primary shrink-0"
         >
           <span class="material-symbols-outlined text-[16px]">undo</span>
           Find Renamed Files
@@ -514,18 +519,18 @@
     </section>
 
     <!-- S173: Local BPM & TEMPO Analysis -->
-    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+    <section class="space-y-4 pt-4 border-t border-line">
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+          <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Local BPM & TEMPO Analysis</span>
-            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">Symfonium Parity</span>
+            <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-ok/10 text-ok border border-ok/20">Symfonium Parity</span>
           </h3>
-          <p class="text-xs text-text-secondary">Accurately extract BPM and harmonic tempo from local audio without redownloading or altering audio payload.</p>
+          <p class="text-xs text-ink-2">Accurately extract BPM and harmonic tempo from local audio without redownloading or altering audio payload.</p>
         </div>
       </div>
 
-      <div class="p-4 bg-gray-50 dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl space-y-4">
+      <div class="p-4 bg-surface border border-line rounded-xl space-y-4">
         <AnalyzeBpmOnDownloadToggle />
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <BaseToggle 
@@ -551,31 +556,31 @@
         />
 
         <!-- Progress Box -->
-        <div v-if="tempo.isAnalyzing.value && tempo.currentProgress.value" class="space-y-2 p-3 bg-white dark:bg-card-dark rounded-lg border border-gray-200 dark:border-border-dark">
-          <div class="flex justify-between text-xs text-gray-700 dark:text-gray-300">
+        <div v-if="tempo.isAnalyzing.value && tempo.currentProgress.value" class="space-y-2 p-3 bg-shell rounded-lg border border-line">
+          <div class="flex justify-between text-xs text-ink">
             <span class="font-medium truncate max-w-xs">Analyzing: {{ tempo.currentProgress.value.track_title }}</span>
             <span>{{ tempo.currentProgress.value.current_index }} / {{ tempo.currentProgress.value.total }}</span>
           </div>
-          <div class="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
+          <div class="w-full bg-elevated h-2 rounded-full overflow-hidden">
             <div 
-              class="bg-emerald-500 h-full transition-all duration-300 rounded-full"
+              class="bg-ok h-full transition-all duration-300 rounded-full"
               :style="{ width: `${(tempo.currentProgress.value.current_index / tempo.currentProgress.value.total) * 100}%` }"
             ></div>
           </div>
         </div>
 
         <!-- Summary Banner -->
-        <div v-if="tempo.lastSummary.value" class="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+        <div v-if="tempo.lastSummary.value" class="p-3 bg-ok/10 border border-ok/30 rounded-lg text-xs text-ink flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px]">check_circle</span>
+            <span class="material-symbols-outlined text-[18px] text-ok">check_circle</span>
             <span>Analysis complete: <strong>{{ tempo.lastSummary.value.analyzed }}</strong> tagged, <strong>{{ tempo.lastSummary.value.low_confidence }}</strong> low confidence, <strong>{{ tempo.lastSummary.value.skipped }}</strong> skipped.</span>
           </div>
         </div>
 
         <!-- Error Banner -->
-        <div v-if="tempo.errorMessage.value" class="p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-800 dark:text-red-300 flex items-center justify-between">
+        <div v-if="tempo.errorMessage.value" class="p-3 bg-error/10 border border-error/30 rounded-lg text-xs text-ink flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px]">error</span>
+            <span class="material-symbols-outlined text-[18px] text-error">error</span>
             <span>{{ tempo.errorMessage.value }}</span>
           </div>
         </div>
@@ -584,16 +589,18 @@
         <div class="flex items-center justify-end gap-3 pt-2">
           <button
             v-if="tempo.isAnalyzing.value"
+            type="button"
             @click="tempo.cancel()"
-            class="px-4 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 border border-red-500/20"
+            class="btn btn--compact btn--danger"
           >
             <span class="material-symbols-outlined text-[16px]">cancel</span>
             Cancel
           </button>
           <button
             v-else
+            type="button"
             @click="tempo.startAnalysis()"
-            class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+            class="btn btn--compact btn--primary"
           >
             <span class="material-symbols-outlined text-[16px]">graphic_eq</span>
             Analyze Library BPM

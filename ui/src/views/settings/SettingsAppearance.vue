@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
-    <p class="text-sm text-text-secondary">
+    <p class="text-sm text-ink-2">
       The theme applies immediately and is saved for future sessions.
     </p>
 
@@ -23,14 +23,14 @@
           </div>
           <span
             v-if="current === theme.id"
-            class="material-symbols-outlined text-accent text-[20px] shrink-0"
+            class="material-symbols-outlined text-accent-ink text-[20px] shrink-0"
             title="Active theme"
           >check_circle</span>
         </div>
 
         <!-- Mini palette: chips read each theme's real tokens because
              the card itself carries its data-theme (zero duplicated hex here). -->
-        <div class="flex gap-1.5 mt-3" aria-hidden="true">
+        <div class="flex gap-2 mt-3" aria-hidden="true">
           <span
             v-for="token in PALETTE_TOKENS"
             :key="token"
@@ -41,9 +41,9 @@
 
         <button
           type="button"
-          class="mt-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:cursor-default"
+          class="mt-3 min-h-8 px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:cursor-default"
           :class="current === theme.id
-            ? 'bg-accent-soft text-accent'
+            ? 'bg-accent-soft text-accent-ink'
             : 'bg-accent text-on-accent hover:bg-accent-hover'"
           :disabled="current === theme.id"
           :aria-pressed="current === theme.id"
@@ -65,7 +65,7 @@
             max="100"
             step="1"
             :value="tintPercent"
-            class="w-full mt-1 h-1 accent-primary cursor-pointer"
+            class="w-full mt-1 h-1 accent-accent cursor-pointer"
             aria-label="Chameleon tint intensity"
             @input="onTintInput"
           >
@@ -86,7 +86,7 @@
       <div class="flex items-center justify-between p-4 rounded-xl bg-surface border border-line">
         <div class="space-y-0.5 pr-4">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined text-accent text-[20px]">palette</span>
+            <span class="material-symbols-outlined text-accent-ink text-[20px]">palette</span>
             <span class="text-sm font-medium text-ink">Dynamic cover color</span>
           </div>
           <p class="text-xs text-ink-2">
@@ -98,18 +98,23 @@
           role="switch"
           data-testid="toggle-dynamic-cover"
           :aria-checked="dynamicCoverEnabled"
-          :class="[
-            'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2',
-            dynamicCoverEnabled ? 'bg-accent' : 'bg-surface-2 border-line'
-          ]"
+          class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           @click="setDynamicCover(!dynamicCoverEnabled)"
         >
           <span
+            aria-hidden="true"
             :class="[
-              'pointer-events-none inline-block h-5 w-5 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out',
-              dynamicCoverEnabled ? 'translate-x-5 bg-on-accent' : 'translate-x-0 bg-ink-2'
+              'relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 transition-colors duration-200 ease-in-out',
+              dynamicCoverEnabled ? 'bg-accent border-transparent' : 'bg-elevated border-line'
             ]"
-          />
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out',
+                dynamicCoverEnabled ? 'translate-x-5 bg-on-accent' : 'translate-x-0 bg-ink-2'
+              ]"
+            />
+          </span>
         </button>
       </div>
 
@@ -132,13 +137,13 @@
             </div>
             <span
               v-if="current === theme.id"
-              class="material-symbols-outlined text-accent text-[20px] shrink-0"
+              class="material-symbols-outlined text-accent-ink text-[20px] shrink-0"
               title="Active theme"
             >check_circle</span>
           </div>
 
           <!-- Service mini palette -->
-          <div class="flex gap-1.5 mt-3" aria-hidden="true">
+          <div class="flex gap-2 mt-3" aria-hidden="true">
             <span
               v-for="token in PALETTE_TOKENS"
               :key="token"
@@ -149,9 +154,9 @@
 
           <button
             type="button"
-            class="mt-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:cursor-default"
+            class="mt-3 min-h-8 px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:cursor-default"
             :class="current === theme.id
-              ? 'bg-accent-soft text-accent'
+              ? 'bg-accent-soft text-accent-ink'
               : 'bg-accent text-on-accent hover:bg-accent-hover'"
             :disabled="current === theme.id"
             :aria-pressed="current === theme.id"
