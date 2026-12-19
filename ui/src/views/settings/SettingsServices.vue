@@ -176,7 +176,7 @@
                  v-if="isServiceConnected(service.name)"
                  type="button"
                  @click="handleConnect(service.name)"
-                 class="min-h-8 flex items-center gap-1 text-xs text-accent-ink hover:text-accent font-medium py-1 px-2 rounded hover:bg-accent-soft transition-colors"
+                 class="min-h-8 flex items-center gap-1 text-xs text-accent-ink font-medium py-1 px-2 rounded hover:bg-accent-soft transition-colors"
                  :data-testid="`add-account-${service.name}`"
                >
                  <span class="material-symbols-outlined text-[15px]">person_add</span>

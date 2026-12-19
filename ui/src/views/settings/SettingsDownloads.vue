@@ -99,7 +99,7 @@
           <button 
             type="button"
             @click="showVariables = !showVariables" 
-            class="min-h-8 flex items-center gap-2 text-sm text-accent-ink hover:text-accent font-medium cursor-pointer"
+            class="min-h-8 flex items-center gap-2 text-sm text-accent-ink hover:underline font-medium cursor-pointer"
           >
             <span class="material-symbols-outlined text-[18px]">{{ showVariables ? 'expand_less' : 'expand_more' }}</span>
             {{ showVariables ? 'Hide available variables' : 'Show available variables' }}

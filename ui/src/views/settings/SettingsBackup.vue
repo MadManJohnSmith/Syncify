@@ -118,8 +118,8 @@
           data-testid="backup-awaiting-reauth"
           role="status"
         >
-          <p class="text-xs font-semibold text-warn flex items-center gap-2">
-            <span class="material-symbols-outlined text-[16px]">key_off</span>
+          <p class="text-xs font-semibold text-ink flex items-center gap-2">
+            <span class="material-symbols-outlined text-[16px] text-warn">key_off</span>
             {{ accountsAwaitingReauth.length }} account(s) are without session
           </p>
           <p class="text-xs text-ink">
@@ -151,7 +151,7 @@
             <p class="text-sm text-ink-2">Check that audio files on disk match your Syncify library. Recover orphaned tracks, detect moved files, and clean up temporary files.</p>
           </div>
         </div>
-        <span class="shrink-0 px-3 py-1 text-xs font-semibold rounded-full bg-warn/10 text-warn border border-warn/20">
+        <span class="shrink-0 px-3 py-1 text-xs font-semibold rounded-full bg-warn/10 text-ink border border-warn/30">
           S152A Safety Gate
         </span>
       </div>

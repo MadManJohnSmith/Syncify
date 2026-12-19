@@ -49,7 +49,7 @@
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span>ReplayGain & Normalization</span>
-                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-warn/10 text-warn border border-warn/20">
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-warn/10 text-ink border border-warn/30">
                   Post-Processing
                 </span>
               </h4>

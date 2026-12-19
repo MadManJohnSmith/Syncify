@@ -20,7 +20,7 @@
         <span
           class="text-xs px-2 py-1 rounded-full"
           :class="source.requiresCredential
-            ? 'bg-warn/10 text-warn border border-warn/20'
+            ? 'bg-warn/10 text-ink border border-warn/30'
             : 'bg-elevated text-ink-2'"
         >
           {{ source.requiresCredential ? 'Required' : 'Optional' }}
