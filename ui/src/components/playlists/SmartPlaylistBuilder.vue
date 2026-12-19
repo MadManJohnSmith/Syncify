@@ -7,12 +7,12 @@
     />
 
     <div class="grid gap-3 sm:grid-cols-2">
-      <div class="rounded-xl border border-gray-200 dark:border-border-dark p-3">
-        <label class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+      <div class="rounded-xl border border-line bg-surface p-3">
+        <label class="flex items-center gap-2 text-sm font-medium text-ink mb-2">
           <input
             type="checkbox"
             :checked="sortEnabled"
-            class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary"
+            class="w-4 h-4 rounded border-line text-accent focus:ring-accent"
             data-testid="smart-sort-toggle"
             @change="onSortToggle"
           >
@@ -21,7 +21,7 @@
         <div v-if="sortEnabled" class="flex items-center gap-2">
           <select
             :value="modelValue.sort?.field ?? 'title'"
-            class="flex-1 px-2 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="filter-field flex-1 target-min"
             data-testid="smart-sort-field"
             @change="onSortFieldChange"
           >
@@ -31,7 +31,7 @@
           </select>
           <select
             :value="modelValue.sort?.direction ?? 'asc'"
-            class="px-2 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="filter-field target-min"
             data-testid="smart-sort-direction"
             @change="onSortDirectionChange"
           >
@@ -39,15 +39,15 @@
             <option value="desc">Descending</option>
           </select>
         </div>
-        <p v-else class="text-xs text-gray-500">Stable order by track id.</p>
+        <p v-else class="text-xs text-ink-2">Stable order by track id.</p>
       </div>
 
-      <div class="rounded-xl border border-gray-200 dark:border-border-dark p-3">
-        <label class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+      <div class="rounded-xl border border-line bg-surface p-3">
+        <label class="flex items-center gap-2 text-sm font-medium text-ink mb-2">
           <input
             type="checkbox"
             :checked="limitEnabled"
-            class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary"
+            class="w-4 h-4 rounded border-line text-accent focus:ring-accent"
             data-testid="smart-limit-toggle"
             @change="onLimitToggle"
           >
@@ -60,24 +60,24 @@
             :min="SMART_PLAYLIST_MIN_LIMIT"
             :max="SMART_PLAYLIST_MAX_LIMIT"
             step="1"
-            class="w-28 px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="form-field w-28 target-min"
             data-testid="smart-limit-input"
             @change="commitLimitDraft"
           >
-          <span class="text-xs text-gray-500">
+          <span class="text-xs text-ink-2">
             {{ SMART_PLAYLIST_MIN_LIMIT.toLocaleString() }}–{{ SMART_PLAYLIST_MAX_LIMIT.toLocaleString() }}
           </span>
         </div>
-        <p v-else class="text-xs text-gray-500">No cap.</p>
+        <p v-else class="text-xs text-ink-2">No cap.</p>
       </div>
     </div>
 
-    <div class="rounded-xl border border-gray-200 dark:border-border-dark p-3" data-testid="smart-preview">
+    <div class="rounded-xl border border-line bg-surface p-3" data-testid="smart-preview">
       <div class="flex flex-wrap items-center gap-2">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-          <span class="font-medium text-gray-900 dark:text-white">Preview:</span>
+        <p class="text-sm text-ink-2">
+          <span class="font-medium text-ink">Preview:</span>
           <span v-if="isPreviewing" class="inline-flex items-center gap-1 ml-1">
-            <span class="material-symbols-outlined text-sm animate-spin">progress_activity</span>
+            <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
             evaluating…
           </span>
           <span v-else-if="previewCancelled" class="ml-1" data-testid="smart-preview-cancelled">cancelled</span>
@@ -87,7 +87,7 @@
           <button
             v-if="isPreviewing"
             type="button"
-            class="px-2 py-1 text-xs rounded-lg border border-gray-300 dark:border-border-dark text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight"
+            class="btn btn--secondary btn--compact target-min text-xs"
             data-testid="smart-preview-cancel"
             @click="cancelPreview"
           >
@@ -96,7 +96,7 @@
           <button
             type="button"
             :disabled="isPreviewing"
-            class="px-2 py-1 text-xs rounded-lg bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-50"
+            class="btn btn--secondary btn--compact target-min text-xs text-accent-ink"
             data-testid="smart-preview-refresh"
             @click="requestPreview"
           >
@@ -109,26 +109,26 @@
 
       <ul
         v-else-if="preview && preview.tracks.length"
-        class="mt-2 max-h-40 overflow-y-auto custom-scrollbar divide-y divide-gray-100 dark:divide-border-dark"
+        class="mt-2 max-h-40 overflow-y-auto custom-scrollbar divide-y divide-line"
         data-testid="smart-preview-tracks"
       >
         <li
           v-for="track in preview.tracks"
           :key="track.id"
-          class="py-1.5 flex items-center justify-between gap-3 text-xs"
+          class="py-2 flex items-center justify-between gap-3 text-xs"
         >
-          <span class="truncate text-gray-700 dark:text-gray-300">
+          <span class="truncate text-ink">
             {{ track.title }}<template v-if="track.artistName"> — {{ track.artistName }}</template>
           </span>
-          <span class="shrink-0 text-gray-400">{{ track.playCount }} plays</span>
+          <span class="shrink-0 text-ink-3">{{ track.playCount }} plays</span>
         </li>
       </ul>
 
-      <p v-else-if="preview" class="mt-2 text-xs text-gray-500" data-testid="smart-preview-empty">
+      <p v-else-if="preview" class="mt-2 text-xs text-ink-2" data-testid="smart-preview-empty">
         No tracks match these rules.
       </p>
 
-      <p v-if="preview && preview.count > preview.tracks.length" class="mt-2 text-xs text-gray-500">
+      <p v-if="preview && preview.count > preview.tracks.length" class="mt-2 text-xs text-ink-2">
         Showing the first {{ preview.tracks.length }} of {{ preview.count }}.
       </p>
     </div>
@@ -137,6 +137,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { AppIcon } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import type {
   SmartPlaylistPreview,
   SmartPlaylistRuleGroup,

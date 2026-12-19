@@ -2,56 +2,49 @@
   <section class="space-y-2" data-testid="ediciones-de-pista">
     <button
       type="button"
-      class="flex w-full items-center justify-between gap-3 text-left"
+      class="flex w-full items-center justify-between gap-3 text-left target-min"
       :aria-expanded="abierto"
       data-testid="ediciones-toggle"
       @click="abierto = !abierto"
     >
-      <span class="text-sm font-semibold text-gray-900 dark:text-white">Ediciones</span>
+      <span class="text-sm font-semibold text-ink">Ediciones</span>
       <span class="flex items-center gap-2">
-        <span class="text-xs text-gray-500 dark:text-gray-400" data-testid="ediciones-resumen">
+        <span class="text-xs text-ink-2" data-testid="ediciones-resumen">
           {{ resumen }}
         </span>
-        <svg
-          class="h-4 w-4 text-gray-400 transition-transform"
+        <AppIcon
+          :name="ICONS.nav.expand"
+          size="sm"
+          class="text-ink-3 transition-transform"
           :class="{ 'rotate-180': abierto }"
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          aria-hidden="true"
-        >
-          <path
-            fill-rule="evenodd"
-            d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
-            clip-rule="evenodd"
-          />
-        </svg>
+        />
       </span>
     </button>
 
     <div v-if="abierto" class="space-y-2" data-testid="ediciones-lista">
-      <p class="text-xs text-gray-500 dark:text-gray-400">
+      <p class="text-xs text-ink-2">
         Tu biblioteca conserva una sola versión de esta grabación: su álbum no cambia.
         <strong>Confirmar</strong> la marca como comprobada para que deje de contar como
         pendiente; <strong>Descartar</strong> la olvida, y si el servicio la vuelve a traer,
         aparecerá de nuevo.
       </p>
 
-      <p v-if="loading" class="text-sm text-gray-500 dark:text-gray-400">Cargando…</p>
+      <p v-if="loading" class="text-sm text-ink-2">Cargando…</p>
       <p
         v-else-if="error"
-        class="select-text text-sm text-red-600 dark:text-red-400"
+        class="select-text text-sm text-error"
         data-testid="ediciones-error"
       >
         {{ error }}
       </p>
       <p
         v-else-if="ediciones.length === 0"
-        class="text-sm text-gray-500 dark:text-gray-400"
+        class="text-sm text-ink-2"
         data-testid="ediciones-vacio"
       >
         Sin otras apariciones registradas.
       </p>
-      <ul v-else class="divide-y divide-gray-100 dark:divide-border-dark">
+      <ul v-else class="divide-y divide-line">
         <li
           v-for="edicion in ediciones"
           :key="`${edicion.service}:${edicion.service_track_id}`"
@@ -61,10 +54,10 @@
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <p class="truncate text-sm text-gray-900 dark:text-white" data-testid="edicion-album">
+              <p class="truncate text-sm text-ink" data-testid="edicion-album">
                 {{ edicion.album ?? 'Sin datos de álbum (aparición antigua)' }}
               </p>
-              <p class="text-xs text-gray-500 dark:text-gray-400">
+              <p class="text-xs text-ink-2">
                 {{ nombreDelServicio(edicion.service) }} ·
                 <span :data-testid="`edicion-estado-${edicion.validation_status}`">
                   {{ edicion.validation_status === 'verified' ? 'Comprobada' : 'Por revisar' }}
@@ -76,7 +69,7 @@
                 v-if="edicion.validation_status !== 'verified'"
                 type="button"
                 :disabled="resolviendo === edicion.item_id"
-                class="text-xs font-medium text-emerald-600 hover:text-emerald-700 disabled:opacity-50"
+                class="btn btn--ghost btn--compact target-min text-xs font-medium text-ok"
                 data-testid="edicion-confirmar"
                 @click="resolver(edicion, true)"
               >
@@ -85,7 +78,7 @@
               <button
                 type="button"
                 :disabled="resolviendo === edicion.item_id"
-                class="text-xs font-medium text-gray-500 hover:text-red-600 disabled:opacity-50"
+                class="btn btn--ghost btn--compact target-min text-xs font-medium text-ink-2 hover:text-error"
                 data-testid="edicion-descartar"
                 @click="resolver(edicion, false)"
               >
@@ -101,6 +94,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { AppIcon } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import { getEdicionesDePista, resolverAparicion, type EdicionDePista } from '../api/editions'
 
 const props = defineProps<{ trackId: number | null }>()

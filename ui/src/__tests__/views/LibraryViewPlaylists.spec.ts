@@ -12,7 +12,7 @@
  *   y no el comando directo `add_to_playlist`.
  */
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, DOMWrapper } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
 import { mockInvoke, resetMocks } from '../setup'
@@ -175,9 +175,12 @@ describe('LibraryView playlists (#108)', () => {
         await flushPromises()
         await flushPromises()
 
-        const select = wrapper.find('[data-testid="track-detail-playlist-select"]')
-        await select.setValue('7')
-        await wrapper.find('[data-testid="track-detail-playlist-add"]').trigger('click')
+        const selectEl = document.body.querySelector('[data-testid="track-detail-playlist-select"]') as HTMLSelectElement | null
+        expect(selectEl).not.toBeNull()
+        await new DOMWrapper(selectEl!).setValue('7')
+        const addEl = document.body.querySelector('[data-testid="track-detail-playlist-add"]') as HTMLButtonElement | null
+        expect(addEl).not.toBeNull()
+        await new DOMWrapper(addEl!).trigger('click')
         await flushPromises()
         await flushPromises()
 

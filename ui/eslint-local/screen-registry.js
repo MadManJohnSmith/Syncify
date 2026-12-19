@@ -13,12 +13,19 @@ export const CURRENT_SCREENS = [
   'src/components/shell/**/*.vue',
   'src/components/ui/**/*.vue',
   'src/components/player/**/*.vue',
+  'src/components/playlists/**/*.vue',
   'src/components/search/**/*.vue',
   'src/components/AccountsSummary.vue',
   'src/components/CommandPalette.vue',
+  'src/components/DownloadFavoritesModal.vue',
   'src/components/DownloadJobStatusList.vue',
+  'src/components/EdicionesDePista.vue',
   'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
+  'src/components/PlaylistConflictModeDialog.vue',
+  'src/components/PlaylistConflictReviewsDialog.vue',
+  'src/components/PlaylistCover.vue',
+  'src/components/PlaylistDuplicatesDialog.vue',
   'src/components/QualitySplitButton.vue',
   'src/components/StatusBar.vue',
   'src/components/ToastNotifications.vue',
@@ -30,6 +37,8 @@ export const CURRENT_SCREENS = [
   'src/views/LibraryAlbumsView.vue',
   'src/views/LibraryArtistsView.vue',
   'src/views/LibraryDuplicatesView.vue',
+  'src/views/LibraryView.vue',
+  'src/views/PlaylistView.vue',
   'src/views/SearchView.vue',
 ]
 
@@ -37,12 +46,10 @@ export const LEGACY_VIEWS = [
   'src/views/AccountsView.vue',
   'src/views/DownloadsView.vue',
   'src/views/IdentityReviewsView.vue',
-  'src/views/LibraryView.vue',
   'src/views/LogsView.vue',
   'src/views/LyricsView.vue',
   'src/views/MetadataView.vue',
   'src/views/MigrationView.vue',
-  'src/views/PlaylistView.vue',
   'src/views/SettingsView.vue',
   'src/views/settings/SettingsAdvanced.vue',
   'src/views/settings/SettingsAppearance.vue',
@@ -60,4 +67,4 @@ export const LEGACY_VIEWS = [
   'src/views/settings/SliderInput.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 24
+export const MAX_LEGACY_VIEWS = 22

@@ -26,36 +26,36 @@
             <AppIcon :name="ICONS.status.verified" size="md" />
             <div class="flex-1">
               <p class="font-semibold text-ink">Confirm this large download</p>
-              <p class="text-xs opacity-90 mt-1">
+              <p class="text-xs text-ink-2 mt-1">
                 This job requests {{ confirmation.estimate.total.toLocaleString() }} tracks
                 (~{{ formatSizeMb(confirmation.estimate.estimatedSizeMb) }}). Confirm to create it.
               </p>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-current/10 text-xs" data-testid="job-estimate-summary">
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-line text-xs" data-testid="job-estimate-summary">
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
               <div class="font-bold text-sm text-ink">{{ confirmation.estimate.total.toLocaleString() }}</div>
               <div class="text-ink-2">Tracks</div>
             </div>
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
-              <div class="font-bold text-sm text-accent">{{ confirmation.estimate.byCapacity.hires.toLocaleString() }}</div>
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
+              <div class="font-bold text-sm text-accent-ink">{{ confirmation.estimate.byCapacity.hires.toLocaleString() }}</div>
               <div class="text-ink-2">Hi-Res</div>
             </div>
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
-              <div class="font-bold text-sm text-emerald-600 dark:text-emerald-400">{{ confirmation.estimate.byCapacity.lossless.toLocaleString() }}</div>
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
+              <div class="font-bold text-sm text-ok">{{ confirmation.estimate.byCapacity.lossless.toLocaleString() }}</div>
               <div class="text-ink-2">Lossless</div>
             </div>
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
-              <div class="font-bold text-sm text-amber-500">{{ confirmation.estimate.byCapacity.high.toLocaleString() }}</div>
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
+              <div class="font-bold text-sm text-warn">{{ confirmation.estimate.byCapacity.high.toLocaleString() }}</div>
               <div class="text-ink-2">High</div>
             </div>
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
               <div class="font-bold text-sm text-ink-2">{{ confirmation.estimate.byCapacity.lossy.toLocaleString() }}</div>
               <div class="text-ink-2">Lossy</div>
             </div>
-            <div class="bg-black/5 dark:bg-white/5 rounded-lg p-2 text-center">
-              <div class="font-bold text-sm text-purple-600 dark:text-purple-400">{{ confirmation.estimate.byCapacity.unknown.toLocaleString() }}</div>
+            <div class="bg-elevated border border-line rounded-lg p-2 text-center">
+              <div class="font-bold text-sm text-info">{{ confirmation.estimate.byCapacity.unknown.toLocaleString() }}</div>
               <div class="text-ink-2">No source</div>
             </div>
           </div>
@@ -162,9 +162,9 @@
             >
               <div class="flex items-center justify-between">
                 <span class="font-semibold text-xs text-ink">{{ q.label }}</span>
-                <span v-if="q.badge" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-accent-soft text-accent">{{ q.badge }}</span>
+                <AppBadge v-if="q.badge" tone="accent">{{ q.badge }}</AppBadge>
               </div>
-              <span class="text-[11px] text-ink-2 leading-tight">{{ q.desc }}</span>
+              <span class="text-xs text-ink-2 leading-tight">{{ q.desc }}</span>
             </button>
           </div>
         </div>
@@ -184,7 +184,7 @@
               class="choice-card flex flex-col items-center justify-center gap-0.5 p-2 text-xs font-medium"
             >
               <span>{{ lim.label }}</span>
-              <span class="text-[10px] text-ink-2">{{ lim.sub }}</span>
+              <span class="text-xs text-ink-2">{{ lim.sub }}</span>
             </button>
           </div>
           <p class="form-hint">
@@ -269,6 +269,7 @@
 
 <script setup lang="ts">
 import BaseModal from '@/components/ui/BaseModal.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ICONS } from '@/design/icons'

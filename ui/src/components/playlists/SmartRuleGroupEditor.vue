@@ -1,30 +1,30 @@
 <template>
-  <div class="smart-rule-group rounded-xl border border-gray-200 dark:border-border-dark p-3" data-testid="smart-rule-group">
+  <div class="smart-rule-group rounded-xl border border-line bg-surface p-3" data-testid="smart-rule-group">
     <div class="flex flex-wrap items-center gap-2 mb-3">
-      <span class="text-xs font-medium text-gray-500">Match</span>
+      <span class="text-xs font-medium text-ink-2">Match</span>
       <select
         :value="modelValue.match"
-        class="px-2 py-1 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+        class="filter-field target-min"
         data-testid="smart-group-match"
         @change="onMatchChange"
       >
         <option value="all">all</option>
         <option value="any">any</option>
       </select>
-      <span class="text-xs text-gray-500">of these {{ nodes.length === 1 ? 'condition' : 'conditions' }}</span>
+      <span class="text-xs text-ink-2">of these {{ nodes.length === 1 ? 'condition' : 'conditions' }}</span>
       <button
         v-if="removable"
         type="button"
-        class="ml-auto p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 rounded"
+        class="btn btn--ghost btn--compact target-min ml-auto p-1 text-error"
         aria-label="Remove group"
         data-testid="smart-remove-group"
         @click="emit('remove')"
       >
-        <span class="material-symbols-outlined text-lg">delete</span>
+        <AppIcon :name="ICONS.action.delete" size="md" />
       </button>
     </div>
 
-    <p v-if="!nodes.length" class="text-xs text-gray-500 mb-3">This group has no conditions yet.</p>
+    <p v-if="!nodes.length" class="text-xs text-ink-2 mb-3">This group has no conditions yet.</p>
 
     <div class="space-y-2">
       <template v-for="node in nodes" :key="node.key">
@@ -43,7 +43,7 @@
         >
           <select
             :value="node.rule.field"
-            class="px-2 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="filter-field target-min"
             data-testid="smart-rule-field"
             @change="onFieldChange(node.index, $event)"
           >
@@ -54,7 +54,7 @@
 
           <select
             :value="node.rule.operator"
-            class="px-2 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="filter-field target-min"
             data-testid="smart-rule-operator"
             @change="onOperatorChange(node.index, $event)"
           >
@@ -70,7 +70,7 @@
           <select
             v-if="smartFieldOption(node.rule.field).input === 'boolean'"
             :value="node.rule.value === 'true' ? 'true' : 'false'"
-            class="px-2 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="filter-field target-min"
             data-testid="smart-rule-value"
             @change="onValueChange(node.index, $event)"
           >
@@ -83,19 +83,19 @@
             :value="node.rule.value"
             :type="inputType(node.rule.field)"
             :step="smartFieldOption(node.rule.field).input === 'number' ? '1' : undefined"
-            class="flex-1 min-w-32 px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
+            class="form-field flex-1 min-w-32 target-min"
             data-testid="smart-rule-value"
             @input="onValueChange(node.index, $event)"
           >
 
           <button
             type="button"
-            class="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 rounded"
+            class="btn btn--ghost btn--compact target-min p-1 text-error"
             aria-label="Remove condition"
             data-testid="smart-remove-rule"
             @click="removeNode(node.index)"
           >
-            <span class="material-symbols-outlined text-lg">close</span>
+            <AppIcon :name="ICONS.nav.close" size="md" />
           </button>
         </div>
       </template>
@@ -104,20 +104,20 @@
     <div class="flex flex-wrap gap-2 mt-3">
       <button
         type="button"
-        class="text-sm text-primary hover:underline flex items-center gap-1"
+        class="btn btn--ghost btn--compact target-min text-sm text-accent-ink flex items-center gap-1"
         data-testid="smart-add-rule"
         @click="addRule"
       >
-        <span class="material-symbols-outlined text-sm">add</span>
+        <AppIcon :name="ICONS.action.add" size="sm" />
         Add condition
       </button>
       <button
         type="button"
-        class="text-sm text-gray-500 hover:text-primary flex items-center gap-1"
+        class="btn btn--ghost btn--compact target-min text-sm text-ink-2 hover:text-accent-ink flex items-center gap-1"
         data-testid="smart-add-group"
         @click="addGroup"
       >
-        <span class="material-symbols-outlined text-sm">account_tree</span>
+        <AppIcon :name="ICONS.sync.sourceTree" size="sm" />
         Add group
       </button>
     </div>
@@ -126,6 +126,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { AppIcon } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import type {
   SmartPlaylistRule,
   SmartPlaylistRuleGroup,

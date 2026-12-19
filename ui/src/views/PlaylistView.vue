@@ -32,9 +32,9 @@
     </div>
     <div class="playlist-view flex flex-1 min-h-0">
     <!-- Playlist Sidebar (30%) -->
-    <div class="playlist-sidebar w-80 border-r border-gray-200 dark:border-border-dark flex flex-col bg-gray-50 dark:bg-surface-dark">
+    <div class="playlist-sidebar w-80 border-r border-line flex flex-col bg-shell">
       <!-- Sidebar Header -->
-      <div class="p-4 border-b border-gray-200 dark:border-border-dark">
+      <div class="p-4 border-b border-line">
         <!-- Título, conteo y acciones viven en la cabecera de página. -->
         <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
         <FilterBar
@@ -52,41 +52,43 @@
         <!-- #410: conflictos de playlist pendientes de revisión -->
         <button
           v-if="pendingConflictReviews.length"
+          type="button"
           data-testid="playlist-conflicts-button"
+          class="btn btn--secondary btn--compact target-min w-full mt-3 text-xs text-warn border-warn/30 hover:bg-warn/10 flex items-center justify-center gap-1 font-medium"
           @click="showConflictReviewsDialog = true"
-          class="w-full mt-3 py-1.5 text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 rounded-lg flex items-center justify-center gap-1 font-medium"
         >
-          <span class="material-symbols-outlined text-sm">report</span>
+          <AppIcon :name="ICONS.status.warning" size="sm" />
           Playlist conflicts ({{ pendingConflictReviews.length }})
         </button>
       </div>
       
       <!-- Playlist Categories -->
       <div class="flex-1 overflow-y-auto custom-scrollbar">
-<!-- Favorites (System) -->
+        <!-- Favorites (System) -->
         <div
           v-if="playlistKind === 'all' || playlistKind === 'local'"
-          class="playlist-item p-3 mx-2 mt-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3"
-          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
+          class="playlist-item p-3 mx-2 mt-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 border"
+          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
           @click="selectPlaylist(favoritesPlaylist)"
         >
-          <div class="w-10 h-10 rounded-lg bg-gradient-to-br from-red-500 to-pink-500 flex items-center justify-center shrink-0">
-            <span class="material-symbols-outlined text-white text-lg">favorite</span>
+          <div class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0">
+            <AppIcon :name="ICONS.nav.favorites" size="md" active class="text-on-accent" />
           </div>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-gray-900 dark:text-white truncate">Favorites</p>
-            <p class="text-xs text-gray-500">{{ favoritesPlaylist.track_count }} tracks</p>
+            <p class="text-sm font-medium text-ink truncate">Favorites</p>
+            <p class="text-xs text-ink-2">{{ favoritesPlaylist.track_count }} tracks</p>
           </div>
         </div>
         
         <!-- My Playlists -->
         <div v-if="playlistKind === 'all' || playlistKind === 'local'" class="mt-4">
-          <button 
+          <button
+            type="button"
+            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
             @click="expandedCategories.myPlaylists = !expandedCategories.myPlaylists"
-            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
           >
             My Playlists ({{ myPlaylists.length }})
-            <span class="material-symbols-outlined text-sm">{{ expandedCategories.myPlaylists ? 'expand_less' : 'expand_more' }}</span>
+            <AppIcon :name="expandedCategories.myPlaylists ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
             <div v-if="expandedCategories.myPlaylists" class="px-2 space-y-1">
@@ -94,8 +96,8 @@
                 v-for="playlist in filteredMyPlaylists" 
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
+                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
                 draggable="true"
@@ -111,15 +113,15 @@
                   icon="queue_music"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ playlist.name }}</p>
-                  <p class="text-xs text-gray-500">{{ playlist.track_count }} tracks</p>
+                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks</p>
                 </div>
-                <div class="opacity-60 group-hover:opacity-100 transition-opacity flex items-center gap-1">
-                  <button @click.stop="playPlaylist(playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">play_arrow</span>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
+                    <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
-                  <button @click.stop="openPlaylistMenu($event, playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">more_vert</span>
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
+                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
                   </button>
                 </div>
               </div>
@@ -130,14 +132,15 @@
         <!-- Imported Playlists (per service) -->
         <div v-for="service in (playlistKind === 'all' || playlistKind === 'imported' ? filteredImportedServices : [])" :key="service.id" class="mt-2">
           <button
+            type="button"
+            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
             @click="expandedCategories[service.id] = !expandedCategories[service.id]"
-            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
           >
             <span class="flex items-center gap-2">
               <span :class="['w-3 h-3 rounded-full', getServiceColor(service.id)]"></span>
               Imported from {{ service.name }} ({{ service.playlists.length }})
             </span>
-            <span class="material-symbols-outlined text-sm">{{ expandedCategories[service.id] ? 'expand_less' : 'expand_more' }}</span>
+            <AppIcon :name="expandedCategories[service.id] ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
             <div v-if="expandedCategories[service.id]" class="px-2 space-y-1">
@@ -145,8 +148,8 @@
                 v-for="playlist in service.playlists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
+                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
@@ -160,21 +163,21 @@
                   icon="queue_music"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ playlist.name }}</p>
-                  <div class="flex items-center gap-2 text-xs text-gray-500">
+                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <div class="flex items-center gap-2 text-xs text-ink-2">
                     <span>{{ playlist.track_count }} tracks</span>
-                    <span v-if="playlist.last_synced" class="flex items-center gap-1 text-green-500">
-                      <span class="material-symbols-outlined text-xs">sync</span>
+                    <span v-if="playlist.last_synced" class="flex items-center gap-1 text-ok">
+                      <AppIcon :name="ICONS.sync.sync" size="xs" />
                       Synced
                     </span>
                   </div>
                 </div>
-                <div class="opacity-60 group-hover:opacity-100 transition-opacity flex items-center gap-1">
-                  <button @click.stop="playPlaylist(playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">play_arrow</span>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
+                    <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
-                  <button @click.stop="openPlaylistMenu($event, playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">more_vert</span>
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
+                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
                   </button>
                 </div>
               </div>
@@ -185,14 +188,15 @@
         <!-- Smart Playlists -->
         <div v-if="playlistKind === 'all' || playlistKind === 'smart'" class="mt-2">
           <button
+            type="button"
+            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
             @click="expandedCategories.smart = !expandedCategories.smart"
-            class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wide hover:bg-gray-100 dark:hover:bg-surface-highlight"
           >
             <span class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-sm text-amber-500">auto_awesome</span>
+              <AppIcon :name="ICONS.library.smart" size="sm" class="text-warn" />
               Smart Playlists ({{ smartPlaylists.length }})
             </span>
-            <span class="material-symbols-outlined text-sm">{{ expandedCategories.smart ? 'expand_less' : 'expand_more' }}</span>
+            <AppIcon :name="expandedCategories.smart ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
             <div v-if="expandedCategories.smart" class="px-2 space-y-1">
@@ -200,8 +204,8 @@
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
+                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
@@ -214,15 +218,15 @@
                   icon="auto_awesome"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ playlist.name }}</p>
-                  <p class="text-xs text-gray-500">{{ playlist.track_count }} tracks · Auto-updates</p>
+                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks · Auto-updates</p>
                 </div>
-                <div class="opacity-60 group-hover:opacity-100 transition-opacity flex items-center gap-1">
-                  <button @click.stop="playPlaylist(playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">play_arrow</span>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
+                    <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
-                  <button @click.stop="openPlaylistMenu($event, playlist)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded">
-                    <span class="material-symbols-outlined text-sm">more_vert</span>
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Playlist options" @click.stop="openPlaylistMenu($event, playlist)">
+                    <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
                   </button>
                 </div>
               </div>
@@ -233,23 +237,20 @@
     </div>
     
     <!-- Playlist Contents (70%) -->
-    <div class="playlist-contents flex-1 flex flex-col bg-white dark:bg-surface-light overflow-hidden">
+    <div class="playlist-contents flex-1 flex flex-col bg-base overflow-hidden">
       <!-- Empty State -->
-      <div v-if="!selectedPlaylist" class="flex-1 flex items-center justify-center">
-        <div class="text-center">
-          <div class="w-20 h-20 mx-auto rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-            <span class="material-symbols-outlined text-4xl text-gray-400">queue_music</span>
-          </div>
-          <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">Select a Playlist</h3>
-          <p class="text-gray-500 mb-4">Choose a playlist from the sidebar to view its contents</p>
-          <button @click="showCreateModal = true" class="px-4 py-2 bg-primary text-on-accent rounded-lg">
-            Create Playlist
-          </button>
-        </div>
+      <div v-if="!selectedPlaylist" class="flex-1 flex items-center justify-center p-6">
+        <EmptyState
+          :icon="ICONS.nav.playlists"
+          title="Select a Playlist"
+          hint="Choose a playlist from the sidebar to view its contents"
+          action-label="Create Playlist"
+          @action="showCreateModal = true"
+        />
       </div>
       
       <!-- Playlist Header -->
-      <div v-else class="playlist-header p-6 border-b border-gray-200 dark:border-border-dark">
+      <div v-else class="playlist-header p-6 border-b border-line bg-surface">
         <div class="flex gap-6">
           <!-- Cover Art -->
           <div class="relative group shrink-0">
@@ -266,17 +267,17 @@
           </div>
           
           <!-- Playlist Info -->
-          <div class="flex-1">
+          <div class="flex-1 min-w-0">
             <div class="flex items-start justify-between">
-              <div>
-                <p class="text-xs text-gray-500 uppercase tracking-wide mb-1">
+              <div class="min-w-0">
+                <p class="text-xs text-ink-2 uppercase tracking-wide mb-1">
                   {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
                 </p>
                 <h2 
                   v-if="!isEditingName"
                   data-testid="playlist-name-heading"
+                  class="text-2xl font-bold text-ink mb-1 cursor-pointer hover:text-accent-ink"
                   @click="startEditName"
-                  class="text-2xl font-bold text-gray-900 dark:text-white mb-1 cursor-pointer hover:text-primary"
                 >
                   {{ selectedPlaylist.name }}
                 </h2>
@@ -284,15 +285,15 @@
                   v-else
                   ref="nameInput"
                   v-model="editingName"
+                  class="text-2xl font-bold bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1"
                   @blur="saveName"
                   @keyup.enter="saveName"
                   @keyup.escape="cancelEditName"
-                  class="text-2xl font-bold bg-transparent text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50 rounded px-1"
                 >
                 <p
                   v-if="!isEditingDescription"
+                  class="text-sm text-ink-2 mb-2 cursor-pointer hover:text-accent-ink"
                   @click="startEditDescription"
-                  class="text-sm text-gray-500 mb-2 cursor-pointer hover:text-primary"
                 >
                   {{ selectedPlaylist.description || 'Add description...' }}
                 </p>
@@ -300,10 +301,10 @@
                   v-else
                   ref="descriptionInput"
                   v-model="editingDescription"
+                  rows="2"
+                  class="w-full text-sm bg-transparent text-ink mb-2 focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
                   @blur="saveDescription"
                   @keyup.escape="cancelEditDescription"
-                  rows="2"
-                  class="w-full text-sm bg-transparent text-gray-700 dark:text-gray-300 mb-2 focus:outline-none focus:ring-2 focus:ring-primary/50 rounded px-1 resize-none"
                 ></textarea>
               </div>
               
@@ -315,30 +316,30 @@
                   :class="['w-6 h-6 rounded-full flex items-center justify-center', getServiceColor(service)]"
                   :title="`Synced with ${service}`"
                 >
-                  <span class="text-xs text-white font-bold">{{ service[0] }}</span>
+                  <span class="text-xs text-on-accent font-bold">{{ service[0] }}</span>
                 </div>
               </div>
             </div>
             
             <!-- Stats -->
-            <div class="flex items-center gap-4 text-sm text-gray-500 mb-4">
+            <div class="flex flex-wrap items-center gap-4 text-sm text-ink-2 mb-4">
               <span>{{ selectedPlaylist.track_count }} tracks</span>
               <span>{{ (selectedPlaylist as any).duration || '0m' }}</span>
               <span>{{ (selectedPlaylist as any).size || '0 MB' }}</span>
               <span v-if="selectedPlaylist.last_synced" class="flex items-center gap-1">
-                <span class="material-symbols-outlined text-xs">sync</span>
+                <AppIcon :name="ICONS.sync.sync" size="xs" />
                 {{ selectedPlaylist.last_synced }}
               </span>
             </div>
 
             <!-- #410: modo de conflicto persistido de una playlist remota -->
-            <div v-if="selectedConflictState?.is_remote" class="flex items-center gap-2 text-xs text-gray-500 mb-4" data-testid="playlist-conflict-mode">
-              <span class="material-symbols-outlined text-sm">sync_problem</span>
+            <div v-if="selectedConflictState?.is_remote" class="flex items-center gap-2 text-xs text-ink-2 mb-4" data-testid="playlist-conflict-mode">
+              <AppIcon :name="ICONS.sync.conflict" size="sm" />
               <span>Conflict mode</span>
               <select
                 data-testid="playlist-conflict-mode-select"
                 :value="selectedConflictState.conflict_mode"
-                class="px-2 py-1 rounded-lg border border-gray-300 dark:border-border-dark bg-transparent text-gray-700 dark:text-gray-300"
+                class="filter-field target-min"
                 @change="onConflictModeSelected"
               >
                 <option value="gana_proveedor">Provider wins</option>
@@ -348,128 +349,124 @@
             </div>
             
             <!-- Actions -->
-            <div class="flex items-center gap-3">
-              <button @click="playAll" :disabled="isPlaylistPlaybackBusy" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent font-medium rounded-full flex items-center gap-2 disabled:opacity-50">
-                <span class="material-symbols-outlined">{{ isPlaylistPlaybackBusy ? 'progress_activity' : 'play_arrow' }}</span>
+            <div class="flex flex-wrap items-center gap-3">
+              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary target-min rounded-full px-5 flex items-center gap-2" @click="playAll">
+                <AppIcon :name="isPlaylistPlaybackBusy ? ICONS.status.loading : ICONS.media.play" size="md" :class="{ 'animate-spin': isPlaylistPlaybackBusy }" />
                 {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
               </button>
               <button
                 v-if="isSelectedSmartPlaylist"
-                @click="openSmartBuilder(selectedPlaylist)"
-                class="px-5 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-full flex items-center gap-2"
+                type="button"
+                class="btn btn--secondary target-min rounded-full px-5 flex items-center gap-2"
                 data-testid="smart-playlist-edit"
+                @click="openSmartBuilder(selectedPlaylist)"
               >
-                <span class="material-symbols-outlined">tune</span>
+                <AppIcon :name="ICONS.action.tune" size="md" />
                 Edit rules
               </button>
-              <button @click="openDownloadModal" class="px-5 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-full flex items-center gap-2">
-                <span class="material-symbols-outlined">download</span>
+              <button type="button" class="btn btn--secondary target-min rounded-full px-5 flex items-center gap-2" @click="openDownloadModal">
+                <AppIcon :name="ICONS.nav.downloads" size="md" />
                 Download Playlist
               </button>
-              <button @click="shufflePlay" :disabled="isPlaylistPlaybackBusy" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-full disabled:opacity-50">
-                <span class="material-symbols-outlined">shuffle</span>
+              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-2 rounded-full" aria-label="Shuffle play" @click="shufflePlay">
+                <AppIcon :name="ICONS.media.shuffle" size="md" />
               </button>
               <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
                    desde su proveedor, sin barrer la cuenta. -->
               <button
                 v-if="selectedConflictState?.is_remote"
-                @click="refreshSelectedPlaylist"
+                type="button"
                 :disabled="isRefreshingPlaylist"
-                class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-full disabled:opacity-50"
+                class="btn btn--ghost btn--compact target-min p-2 rounded-full"
                 aria-label="Refresh from provider"
                 title="Refresh this playlist from its provider"
                 data-testid="playlist-refresh-button"
+                @click="refreshSelectedPlaylist"
               >
-                <span class="material-symbols-outlined" :class="{ 'animate-spin': isRefreshingPlaylist }">sync</span>
+                <AppIcon :name="ICONS.sync.sync" size="md" :class="{ 'animate-spin': isRefreshingPlaylist }" />
               </button>
-              <button v-if="canDeleteSelectedPlaylist" @click="deleteSelectedPlaylist" class="p-2 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-full text-red-500" aria-label="Delete playlist" title="Delete playlist">
-                <span class="material-symbols-outlined">delete</span>
+              <button v-if="canDeleteSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min p-2 rounded-full text-error hover:bg-error/10" aria-label="Delete playlist" title="Delete playlist" @click="deleteSelectedPlaylist">
+                <AppIcon :name="ICONS.action.delete" size="md" />
               </button>
             </div>
 
             <!-- #410: conflictos pendientes de esta playlist; nada se pisó -->
-            <div
-              v-if="selectedConflictReviews.length"
-              data-testid="playlist-conflict-banner"
-              class="mt-3 p-3 rounded-lg border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 text-sm flex items-center justify-between gap-3"
-            >
-              <span class="text-amber-800 dark:text-amber-300">
+            <div v-if="selectedConflictReviews.length" class="mt-3" data-testid="playlist-conflict-banner">
+              <ShellBanner tone="warn">
                 {{ selectedConflictReviews.length }} conflict{{ selectedConflictReviews.length === 1 ? '' : 's' }} need review.
                 Your local values were preserved.
-              </span>
-              <button
-                type="button"
-                class="px-3 py-1.5 text-xs rounded-lg bg-amber-500 text-white hover:bg-amber-600 shrink-0"
-                @click="showConflictReviewsDialog = true"
-              >
-                Review conflicts
-              </button>
+                <template #actions>
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--compact target-min text-xs"
+                    @click="showConflictReviewsDialog = true"
+                  >
+                    Review conflicts
+                  </button>
+                </template>
+              </ShellBanner>
             </div>
 
             <!-- #75: casi duplicados; solo se fusionan con una decisión manual -->
-            <div
-              v-if="pendingDuplicates.length"
-              data-testid="playlist-duplicate-banner"
-              class="mt-3 p-3 rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 text-sm flex items-center justify-between gap-3"
-            >
-              <span class="text-sky-800 dark:text-sky-300">
+            <div v-if="pendingDuplicates.length" class="mt-3" data-testid="playlist-duplicate-banner">
+              <ShellBanner tone="info">
                 {{ pendingDuplicates.length === 1
                   ? `Possible duplicate of “${pendingDuplicates[0].other_playlist_name}”.`
                   : `${pendingDuplicates.length} possible duplicates.` }}
                 Nothing was merged.
-              </span>
-              <button
-                type="button"
-                data-testid="playlist-duplicate-review-button"
-                class="px-3 py-1.5 text-xs rounded-lg bg-sky-600 text-white hover:bg-sky-700 shrink-0"
-                @click="showDuplicatesDialog = true"
-              >
-                Review and merge
-              </button>
+                <template #actions>
+                  <button
+                    type="button"
+                    data-testid="playlist-duplicate-review-button"
+                    class="btn btn--secondary btn--compact target-min text-xs"
+                    @click="showDuplicatesDialog = true"
+                  >
+                    Review and merge
+                  </button>
+                </template>
+              </ShellBanner>
             </div>
             <button
               v-else-if="playlistDuplicates.length"
               type="button"
               data-testid="playlist-merged-duplicates-button"
-              class="mt-3 text-xs text-gray-500 hover:underline flex items-center gap-1"
+              class="btn btn--ghost btn--compact target-min mt-3 text-xs text-ink-2 flex items-center gap-1"
               @click="showDuplicatesDialog = true"
             >
-              <span class="material-symbols-outlined text-sm">merge</span>
+              <AppIcon :name="ICONS.sync.route" size="sm" />
               Merged with {{ playlistDuplicates.length }} near-duplicate{{ playlistDuplicates.length === 1 ? '' : 's' }}
             </button>
 
             <!-- S201: Download Playlist result banner -->
-            <div v-if="downloadResult" class="mt-3 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight text-sm">
+            <div v-if="downloadResult" class="mt-3 p-3 rounded-lg border border-line bg-elevated text-sm">
               <!-- Mode A: M3U export -->
               <template v-if="downloadResult.mode === 'm3u'">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="select-text text-gray-700 dark:text-gray-300">
+                  <span class="select-text text-ink">
                     M3U exported · {{ downloadResult.verified }}/{{ downloadResult.total }} tracks verified<template v-if="downloadResult.filePath"> → {{ downloadResult.filePath }}</template>
                   </span>
                   <span class="flex items-center gap-1 shrink-0">
                     <button
                       v-if="downloadResult.missing.length"
+                      type="button"
+                      class="btn btn--secondary btn--compact target-min text-xs text-accent-ink flex items-center gap-1"
                       @click="showMissingDetails = !showMissingDetails"
-                      class="px-2 py-1 text-xs rounded-lg bg-primary/10 text-primary hover:bg-primary/20 flex items-center gap-1"
                     >
-                      <span class="material-symbols-outlined text-sm">{{ showMissingDetails ? 'expand_less' : 'expand_more' }}</span>
+                      <AppIcon :name="showMissingDetails ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
                       Missing ({{ downloadResult.missing.length }})
                     </button>
-                    <button @click="downloadResult = null" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded" aria-label="Close">
-                      <span class="material-symbols-outlined text-base text-gray-500">close</span>
+                    <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2" aria-label="Close" @click="downloadResult = null">
+                      <AppIcon :name="ICONS.nav.close" size="sm" />
                     </button>
                   </span>
                 </div>
-                <div v-if="showMissingDetails && downloadResult.missing.length" class="mt-2 pt-2 border-t border-gray-200 dark:border-border-dark max-h-40 overflow-y-auto custom-scrollbar">
+                <div v-if="showMissingDetails && downloadResult.missing.length" class="mt-2 pt-2 border-t border-line max-h-40 overflow-y-auto custom-scrollbar">
                   <ul class="space-y-1">
                     <li v-for="m in downloadResult.missing" :key="m.track_id" class="flex items-center justify-between gap-2 text-xs">
-                      <span class="truncate text-gray-700 dark:text-gray-300">{{ m.title }}<template v-if="m.artist_name"> — {{ m.artist_name }}</template></span>
-                      <span
-                        class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-medium"
-                        :class="m.reason === 'sin_archivo_local' ? 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400' : 'bg-amber-100 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400'"
-                      >
+                      <span class="truncate text-ink-2">{{ m.title }}<template v-if="m.artist_name"> — {{ m.artist_name }}</template></span>
+                      <AppBadge :tone="m.reason === 'sin_archivo_local' ? 'neutral' : 'warn'" class="shrink-0">
                         {{ missingReasonLabel(m.reason) }}
-                      </span>
+                      </AppBadge>
                     </li>
                   </ul>
                 </div>
@@ -477,11 +474,11 @@
               <!-- Mode B: queue engine summary -->
               <template v-else>
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-gray-700 dark:text-gray-300">
+                  <span class="text-ink">
                     Download queue: {{ downloadResult.enqueued }} queued<template v-if="downloadResult.deduplicated !== undefined"> · {{ downloadResult.deduplicated }} already downloaded or queued</template><template v-if="downloadResult.skipped > 0"> · {{ downloadResult.skipped }} skipped</template>.
                   </span>
-                  <button @click="downloadResult = null" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded shrink-0" aria-label="Close">
-                    <span class="material-symbols-outlined text-base text-gray-500">close</span>
+                  <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 shrink-0" aria-label="Close" @click="downloadResult = null">
+                    <AppIcon :name="ICONS.nav.close" size="sm" />
                   </button>
                 </div>
               </template>
@@ -491,26 +488,26 @@
             <section
               v-if="selectedPushState?.is_remote"
               data-testid="playlist-push-panel"
-              class="mt-4 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight"
+              class="mt-4 p-3 rounded-lg border border-line bg-elevated"
             >
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
-                  <p class="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-1">
-                    <span class="material-symbols-outlined text-base">cloud_upload</span>
+                  <p class="text-sm font-medium text-ink flex items-center gap-1">
+                    <AppIcon :name="ICONS.sync.export" size="sm" />
                     Push to provider
                   </p>
-                  <p class="text-xs text-gray-500">
+                  <p class="text-xs text-ink-2">
                     Write local changes back to the provider. The playlist and each source must both be on.
                   </p>
                 </div>
                 <label
                   v-if="!selectedPushState.read_only"
-                  class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 shrink-0 cursor-pointer"
+                  class="flex items-center gap-2 text-xs text-ink shrink-0 cursor-pointer"
                 >
                   <input
                     type="checkbox"
                     data-testid="playlist-push-toggle"
-                    class="h-4 w-4 accent-primary"
+                    class="h-4 w-4 accent-accent"
                     :checked="selectedPushState.playlist_mode === 'push'"
                     :disabled="isSavingPush"
                     @change="onPlaylistPushToggle"
@@ -522,13 +519,12 @@
               <div
                 v-if="selectedPushState.read_only"
                 data-testid="playlist-push-readonly"
-                class="mt-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300"
+                class="mt-3"
               >
-                <span class="material-symbols-outlined text-base">lock</span>
-                <span>
+                <ShellBanner tone="warn">
                   Provider wins is read-only: this playlist follows the provider, so Syncify will
                   not write to it. Change Conflict mode to Editable or Local wins to enable push.
-                </span>
+                </ShellBanner>
               </div>
 
               <div v-else class="mt-3 space-y-2">
@@ -536,27 +532,27 @@
                   v-for="source in selectedPushState.sources"
                   :key="source.account_id"
                   :data-testid="`playlist-push-source-${source.account_id}`"
-                  class="flex items-start justify-between gap-3 rounded-lg bg-white dark:bg-surface-dark px-3 py-2"
+                  class="flex items-start justify-between gap-3 rounded-lg bg-surface border border-line px-3 py-2"
                 >
                   <div class="min-w-0">
-                    <p class="text-xs font-medium text-gray-900 dark:text-white truncate">
+                    <p class="text-xs font-medium text-ink truncate">
                       {{ source.service_name }} · {{ source.account_label }}
                     </p>
                     <p class="text-xs mt-0.5">
                       <span :class="pushStatusClass(source.status)" :data-testid="`playlist-push-source-status-${source.account_id}`">
                         {{ pushStatusLabel(source.status) }}
                       </span>
-                      <span v-if="source.last_synced_at" class="text-gray-500">
+                      <span v-if="source.last_synced_at" class="text-ink-2">
                         · last sync {{ source.last_synced_at }}
                       </span>
-                      <span v-else-if="source.status === 'pending' || source.status === 'in_progress'" class="text-gray-500">
+                      <span v-else-if="source.status === 'pending' || source.status === 'in_progress'" class="text-ink-2">
                         · waiting for the sync worker
                       </span>
                     </p>
                     <p
                       v-if="source.last_error"
                       :data-testid="`playlist-push-source-error-${source.account_id}`"
-                      class="text-xs mt-1 text-red-600 dark:text-red-400 break-words"
+                      class="text-xs mt-1 text-error break-words"
                     >
                       {{ source.last_error }}
                     </p>
@@ -566,17 +562,17 @@
                       v-if="source.can_retry"
                       type="button"
                       :data-testid="`playlist-push-retry-${source.account_id}`"
-                      class="px-2 py-1 text-xs rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+                      class="btn btn--secondary btn--compact target-min text-xs text-error border-error/40 hover:bg-error/10"
                       :disabled="isRetryingPush"
                       @click="retrySourcePush(source)"
                     >
                       Retry
                     </button>
-                    <label class="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400 cursor-pointer">
+                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
                       <input
                         type="checkbox"
                         :data-testid="`playlist-push-source-toggle-${source.account_id}`"
-                        class="h-4 w-4 accent-primary"
+                        class="h-4 w-4 accent-accent"
                         :checked="source.push_mode === 'push'"
                         :disabled="isSavingPush"
                         @change="onSourcePushToggle(source, $event)"
@@ -588,7 +584,7 @@
                 <p
                   v-if="selectedPushState.playlist_mode !== 'push'"
                   data-testid="playlist-push-off-hint"
-                  class="text-xs text-gray-500"
+                  class="text-xs text-ink-2"
                 >
                   Turn playlist push on to start writing local changes.
                 </p>
@@ -601,7 +597,7 @@
       <!-- Track List -->
       <div v-if="selectedPlaylist" class="flex-1 min-h-0 flex flex-col">
         <!-- Track Table Header -->
-        <div class="shrink-0 bg-white dark:bg-surface-light border-b border-gray-200 dark:border-border-dark px-4 py-2 flex items-center text-xs font-semibold text-gray-500 uppercase">
+        <div class="shrink-0 bg-surface border-b border-line px-4 py-2 flex items-center text-xs font-semibold text-ink-2 uppercase">
           <div class="w-10">#</div>
           <div class="w-12"></div>
           <div class="flex-1">Title</div>
@@ -647,18 +643,18 @@
                   :key="track.rowKey"
                   :data-track-id="track.id"
                   :style="{ height: PLAYLIST_ROW_HEIGHT + 'px' }"
-                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border"
-                  :class="selectedTracks.includes(track.id) ? 'bg-primary/10' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight'"
+                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border border-b border-line"
+                  :class="selectedTracks.includes(track.id) ? 'bg-accent-tint' : 'hover:bg-surface'"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
                   @drop="onTrackDrop($event, virtualStartIndex + index)"
                 >
                   <!-- Index / Play -->
-                  <div class="w-10 text-sm text-gray-500 group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
+                  <div class="w-10 text-sm text-ink-2 group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
                   <div class="w-10 hidden group-hover:block">
-                    <button @click.stop="playTrack(track)" :disabled="isPlaylistPlaybackBusy" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-600 rounded disabled:opacity-50">
-                      <span class="material-symbols-outlined text-primary">play_arrow</span>
+                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playTrack(track)">
+                      <AppIcon :name="ICONS.media.play" size="sm" />
                     </button>
                   </div>
 
@@ -674,23 +670,23 @@
 
                   <!-- Title & Artist -->
                   <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ track.title }}</p>
-                    <p class="text-xs text-gray-500 truncate">{{ track.artist }}</p>
+                    <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.artist }}</p>
                   </div>
 
                   <!-- Album -->
-                  <div class="w-40 text-sm text-gray-500 truncate">{{ track.album }}</div>
+                  <div class="w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
 
                   <!-- Added Date -->
-                  <div class="w-32 text-sm text-gray-500">{{ track.addedDate }}</div>
+                  <div class="w-32 text-sm text-ink-2">{{ track.addedDate }}</div>
 
                   <!-- Duration -->
-                  <div class="w-20 text-right text-sm text-gray-500">{{ track.duration }}</div>
+                  <div class="w-20 text-right text-sm text-ink-2 tabular-nums">{{ track.duration }}</div>
 
                   <!-- Actions (S194: fixed, always visible) -->
                   <div class="w-10 flex justify-end">
-                    <button v-if="canMutateSelectedPlaylist" @click.stop="removeTrack(track)" class="p-1 hover:bg-red-50 dark:hover:bg-red-500/10 rounded" :aria-label="`Remove ${track.title} from playlist`" title="Remove from playlist">
-                      <span class="material-symbols-outlined text-red-400 text-lg">remove_circle</span>
+                    <button v-if="canMutateSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min p-1 text-error hover:bg-error/10" :aria-label="`Remove ${track.title} from playlist`" title="Remove from playlist" @click.stop="removeTrack(track)">
+                      <AppIcon :name="ICONS.action.remove" size="md" />
                     </button>
                   </div>
                 </div>
@@ -698,16 +694,16 @@
 
               <div
                 v-if="playlistFooterHeight > 0"
-                class="absolute left-0 right-0 flex items-center justify-center gap-2 px-4 text-sm text-gray-500"
+                class="absolute left-0 right-0 flex items-center justify-center gap-2 px-4 text-sm text-ink-2"
                 :style="{ top: playlistTracks.length * PLAYLIST_ROW_HEIGHT + 'px', height: PLAYLIST_FOOTER_HEIGHT + 'px' }"
               >
                 <div v-if="isLoadingMore" class="flex items-center gap-2" data-testid="playlist-tracks-loading-more">
-                  <span class="material-symbols-outlined text-lg animate-spin">progress_activity</span>
+                  <AppIcon :name="ICONS.status.loading" size="md" class="animate-spin" />
                   Loading more tracks…
                 </div>
                 <div v-else-if="tracksLoadMoreError" class="flex items-center gap-2 min-w-0" data-testid="playlist-tracks-load-more-error">
                   <span class="select-text truncate">{{ tracksLoadMoreError }}</span>
-                  <button @click="loadMorePlaylistTracks" class="shrink-0 px-3 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20">
+                  <button type="button" class="btn btn--secondary btn--compact target-min shrink-0 text-xs text-accent-ink" @click="loadMorePlaylistTracks">
                     Retry
                   </button>
                 </div>
@@ -867,45 +863,46 @@
     <Teleport to="body">
       <div
         v-if="playlistMenu"
-        class="fixed z-[300] w-50 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-highlight py-1 shadow-xl"
+        class="fixed z-[300] w-50 rounded-xl border border-line bg-elevated py-1 shadow-xl"
         :style="{ left: `${playlistMenu.x}px`, top: `${playlistMenu.y}px` }"
         data-testid="playlist-options-menu"
         @click.stop
       >
-        <button class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark" @click="menuPlayPlaylist">
-          <span class="material-symbols-outlined text-base">play_arrow</span>
+        <button type="button" class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min" @click="menuPlayPlaylist">
+          <AppIcon :name="ICONS.media.play" size="sm" />
           <span>Play</span>
         </button>
-        <button class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark" @click="menuSelectPlaylist">
-          <span class="material-symbols-outlined text-base">open_in_new</span>
+        <button type="button" class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min" @click="menuSelectPlaylist">
+          <AppIcon :name="ICONS.nav.external" size="sm" />
           <span>Open</span>
         </button>
         <button
           v-if="playlistMenu?.playlist?.is_smart"
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark"
+          type="button"
+          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min"
           data-testid="playlist-menu-edit-smart"
           @click="menuEditSmartPlaylist"
         >
-          <span class="material-symbols-outlined text-base">tune</span>
+          <AppIcon :name="ICONS.action.tune" size="sm" />
           <span>Edit rules</span>
         </button>
         <button
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark"
+          type="button"
+          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min disabled:opacity-40 disabled:pointer-events-none"
           :disabled="!canMutateMenuPlaylist"
-          :class="{ 'opacity-40 pointer-events-none': !canMutateMenuPlaylist }"
           @click="menuStartEditName"
         >
-          <span class="material-symbols-outlined text-base">edit</span>
+          <AppIcon :name="ICONS.action.edit" size="sm" />
           <span>Rename</span>
         </button>
-        <div class="my-1 border-t border-gray-200 dark:border-border-dark"></div>
+        <div class="my-1 border-t border-line"></div>
         <button
-          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-error hover:bg-red-50 dark:hover:bg-red-500/10"
+          type="button"
+          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-error hover:bg-error/10 target-min disabled:opacity-40 disabled:pointer-events-none"
           :disabled="!canDeleteMenuPlaylist"
-          :class="{ 'opacity-40 pointer-events-none': !canDeleteMenuPlaylist }"
           @click="menuDeletePlaylist"
         >
-          <span class="material-symbols-outlined text-base">delete</span>
+          <AppIcon :name="ICONS.action.delete" size="sm" />
           <span>Delete</span>
         </button>
       </div>
@@ -948,6 +945,7 @@ import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ShellBanner from '@/components/ui/ShellBanner.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
@@ -1209,10 +1207,10 @@ function pushStatusLabel(status: PlaylistPushStatus): string {
 }
 
 function pushStatusClass(status: PlaylistPushStatus): string {
-  if (status === 'synced') return 'text-green-600 dark:text-green-400'
-  if (status === 'error') return 'text-red-600 dark:text-red-400'
-  if (status === 'pending' || status === 'in_progress') return 'text-amber-600 dark:text-amber-400'
-  return 'text-gray-500'
+  if (status === 'synced') return 'text-ok'
+  if (status === 'error') return 'text-error'
+  if (status === 'pending' || status === 'in_progress') return 'text-warn'
+  return 'text-ink-2'
 }
 
 // Map LibraryTrack to UI Track
@@ -2374,14 +2372,14 @@ async function menuDeletePlaylist() {
 
 function getServiceColor(service: string) {
   const colors: Record<string, string> = {
-    spotify: 'bg-green-500',
-    qobuz: 'bg-blue-600',
-    tidal: 'bg-black',
-    deezer: 'bg-purple-500',
-    apple_music: 'bg-red-500',
-    soundcloud: 'bg-orange-500',
+    spotify: 'bg-ok',
+    qobuz: 'bg-info',
+    tidal: 'bg-elevated border border-line',
+    deezer: 'bg-accent',
+    apple_music: 'bg-heart',
+    soundcloud: 'bg-warn',
   }
-  return colors[service.toLowerCase()] || 'bg-gray-500'
+  return colors[service.toLowerCase()] || 'bg-ink-3'
 }
 
 // Drag and drop
