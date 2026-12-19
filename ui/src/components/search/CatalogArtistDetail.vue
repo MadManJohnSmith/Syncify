@@ -2,62 +2,65 @@
   <div class="space-y-3 pb-2" data-testid="catalog-artist-detail">
     <div class="flex items-center gap-3">
       <button
-        @click="emit('close')"
-        class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary"
+        type="button"
+        class="btn btn--ghost btn--icon rounded-full target-min"
         title="Back to catalog results"
+        aria-label="Back to catalog results"
         data-testid="catalog-detail-back"
+        @click="emit('close')"
       >
-        <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+        <AppIcon :name="ICONS.nav.wizardBack" size="lg" />
       </button>
-      <h2 class="text-sm font-bold text-gray-900 dark:text-white truncate">Artist</h2>
-      <span class="text-[11px] px-1.5 py-0.5 rounded-full border border-gray-300/60 dark:border-border-dark text-text-secondary">
-        {{ provider.provider }}
-      </span>
+      <h2 class="text-title-md text-ink truncate">Artist</h2>
+      <AppBadge tone="neutral">{{ provider.provider }}</AppBadge>
     </div>
 
-    <div class="flex items-center gap-4 rounded-xl border border-gray-200 dark:border-border-dark p-4">
+    <div class="flex items-center gap-4 rounded-lg border border-line bg-surface p-4">
       <TrackCover :src="imageUrl" :alt="name" size-class="w-20 h-20" rounded="rounded-full" icon="person" />
       <div class="select-text min-w-0">
-        <h3 class="text-lg font-bold text-gray-900 dark:text-white truncate" data-testid="catalog-artist-title">{{ name }}</h3>
-        <p v-if="albumCount !== null" class="text-xs text-text-secondary mt-1">{{ albumCount }} albums</p>
+        <h3 class="text-title-lg text-ink truncate" data-testid="catalog-artist-title">{{ name }}</h3>
+        <p v-if="albumCount !== null" class="text-xs text-ink-2 mt-1">{{ albumCount }} albums</p>
       </div>
     </div>
 
-    <div class="rounded-xl border border-gray-200 dark:border-border-dark overflow-hidden">
-      <h3 class="px-4 pt-3 pb-1 text-xs font-bold uppercase tracking-wide text-text-secondary">
+    <div class="rounded-lg border border-line bg-surface overflow-hidden">
+      <h3 class="px-4 pt-3 pb-1 text-label-md font-bold uppercase text-ink-2">
         Albums <span v-if="albums.length">({{ albums.length }})</span>
       </h3>
 
-      <p v-if="loading" class="px-4 pb-3 text-sm text-text-secondary" data-testid="catalog-detail-loading">
+      <p v-if="loading" class="px-4 pb-3 text-sm text-ink-2" data-testid="catalog-detail-loading">
         Loading albums...
       </p>
-      <p
+      <ShellBanner
         v-else-if="error"
-        class="select-text mx-4 mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+        tone="error"
+        class="mx-4 mb-3 select-text"
         data-testid="catalog-detail-error"
-      >{{ error }}</p>
-      <p
+      >{{ error }}</ShellBanner>
+      <ShellBanner
         v-else-if="sectionError"
-        class="mx-4 mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400"
+        tone="warn"
+        class="mx-4 mb-3"
         data-testid="catalog-detail-section-error"
       >
         <strong class="select-text">{{ catalogFailureLabel(sectionError.kind) }}:</strong> {{ sectionError.message }}
-      </p>
-      <p v-else-if="albums.length === 0" class="px-4 pb-3 text-sm text-text-secondary" data-testid="catalog-detail-empty">
+      </ShellBanner>
+      <p v-else-if="albums.length === 0" class="px-4 pb-3 text-sm text-ink-2" data-testid="catalog-detail-empty">
         No albums for this artist were found in the provider.
       </p>
       <div v-else class="grid grid-cols-2 gap-2 px-4 pb-3">
         <button
           v-for="album in albums"
           :key="album.id"
-          @click="emit('openAlbum', album)"
-          class="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-border-dark p-2 text-left hover:border-primary/60 transition-colors"
+          type="button"
+          class="flex items-center gap-2 rounded-md border border-line bg-base p-2 text-left hover:border-line-hover transition-colors target-min"
           data-testid="catalog-detail-album"
+          @click="emit('openAlbum', album)"
         >
           <TrackCover :src="album.cover_url" :alt="album.title" size-class="w-12 h-12" />
           <span class="min-w-0">
-            <span class="block text-sm font-medium text-gray-900 dark:text-white truncate">{{ album.title }}</span>
-            <span v-if="album.track_count !== null" class="block text-[11px] text-text-secondary">{{ album.track_count }} tracks</span>
+            <span class="block text-sm font-medium text-ink truncate">{{ album.title }}</span>
+            <span v-if="album.track_count !== null" class="block text-label-md text-ink-2">{{ album.track_count }} tracks</span>
           </span>
         </button>
       </div>
@@ -73,6 +76,8 @@
  */
 import { computed } from 'vue'
 import TrackCover from '@/components/TrackCover.vue'
+import { AppBadge, AppIcon, ShellBanner } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
 import type {
   CatalogAlbum,

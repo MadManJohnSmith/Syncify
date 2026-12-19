@@ -174,7 +174,9 @@ describe('TASK-89 / SEC-005: Security Sanitization & Tauri Hardening', () => {
       expect(html).not.toContain('<script>')
       // Verify entities are safely rendered as text content, not executable tags
       expect(html).toContain('&lt;img src=x onerror=alert')
-      expect(html).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">Cyberpunk</mark>')
+      const mark = document.body.querySelector('mark')
+      expect(mark?.textContent).toBe('Cyberpunk')
+      expect(mark?.className).toContain('bg-accent-tint')
 
       wrapper.unmount()
     })

@@ -1,206 +1,235 @@
 <template>
-  <Teleport to="body">
-    <Transition name="fade">
-      <div 
-        v-if="isOpen" 
-        class="command-palette fixed inset-0 bg-black/60 flex items-start justify-center pt-[15vh] z-[200]"
-        @click.self="close"
-        @keydown.escape="close"
+  <BaseModal
+    v-model:open="isOpen"
+    title="Command Palette"
+    size="lg"
+    placement="top"
+    hide-header
+    flush-body
+    card-class="command-palette overflow-hidden"
+  >
+    <!-- Input Field -->
+    <div class="palette-input relative border-b border-line shrink-0">
+      <AppIcon :name="ICONS.library.search" size="lg" class="absolute left-5 top-1/2 -translate-y-1/2 text-ink-3 pointer-events-none" />
+      <input
+        ref="searchInput"
+        v-model="query"
+        type="text"
+        data-autofocus
+        :placeholder="placeholder"
+        class="w-full h-16 pl-14 pr-12 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
+        @keydown="handleKeydown"
       >
-        <div class="w-full max-w-2xl bg-surface rounded-2xl shadow-2xl overflow-hidden">
-          <!-- Input Field -->
-          <div class="palette-input relative border-b border-line">
-            <span class="material-symbols-outlined absolute left-5 top-1/2 -translate-y-1/2 text-ink-3 text-2xl">search</span>
-            <input 
-              ref="searchInput"
-              v-model="query"
-              type="text"
-              :placeholder="placeholder"
-              class="w-full h-16 pl-14 pr-12 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
-              @keydown="handleKeydown"
-            >
-            <button 
-              v-if="query" 
-              @click="clearQuery"
-              class="absolute right-4 top-1/2 -translate-y-1/2 p-1 text-ink-3 hover:text-ink-2 rounded"
-            >
-              <span class="material-symbols-outlined text-xl">close</span>
-            </button>
+      <button
+        v-if="query"
+        type="button"
+        aria-label="Clear query"
+        class="absolute right-4 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-ink-3 hover:text-ink hover:bg-elevated rounded-md transition-colors target-min"
+        @click="clearQuery"
+      >
+        <AppIcon :name="ICONS.nav.close" size="md" />
+      </button>
+    </div>
+
+    <!-- Results Panel -->
+    <div class="palette-results flex-1 min-h-0 max-h-[500px] overflow-y-auto custom-scrollbar">
+      <!-- Hint Bar -->
+      <div v-if="!query" class="px-5 py-3 border-b border-line flex items-center gap-4 text-xs text-ink-2">
+        <span><kbd class="keyboard-key keyboard-key-sm">/</kbd> Actions</span>
+        <span><kbd class="keyboard-key keyboard-key-sm">&gt;</kbd> Settings</span>
+        <span><kbd class="keyboard-key keyboard-key-sm">@</kbd> Artists</span>
+        <span><kbd class="keyboard-key keyboard-key-sm">#</kbd> Tags</span>
+      </div>
+
+      <!-- Recent Searches -->
+      <div v-if="!query && recentSearches.length > 0" class="result-category">
+        <div class="px-5 py-2 flex items-center justify-between">
+          <span class="text-label-md font-semibold text-ink-3 uppercase">Recent</span>
+          <button type="button" class="btn btn--ghost btn--compact target-min text-xs" @click="clearRecent">Clear</button>
+        </div>
+        <div
+          v-for="(item, index) in recentSearches"
+          :key="'recent-' + index"
+          :class="[
+            'result-item recent-search flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+            selectedIndex === index ? 'bg-accent-tint' : 'hover:bg-elevated'
+          ]"
+          @click="selectRecent(item)"
+        >
+          <AppIcon :name="ICONS.status.history" size="md" class="text-ink-3 shrink-0" />
+          <span class="text-sm text-ink-2">{{ item }}</span>
+        </div>
+      </div>
+
+      <!-- Loading State -->
+      <div v-if="isSearching && query" class="py-6 text-center">
+        <AppIcon :name="ICONS.status.loading" size="xl" class="text-accent animate-spin" />
+        <p class="text-ink-2 text-sm mt-2">Searching...</p>
+      </div>
+
+      <!-- Tracks Results -->
+      <div v-if="!isSearching && filteredTracks.length > 0" class="result-category">
+        <div class="px-5 py-2">
+          <span class="text-label-md font-semibold text-ink-3 uppercase">Tracks</span>
+        </div>
+        <div
+          v-for="(track, index) in visibleTracks"
+          :key="'track-' + track.id"
+          :class="[
+            'result-item result-track flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+            getGlobalIndex('tracks', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+          ]"
+          @click="selectTrack(track)"
+        >
+          <div class="w-10 h-10 rounded-md bg-elevated border border-line shrink-0 flex items-center justify-center">
+            <AppIcon :name="ICONS.media.track" size="md" class="text-accent-ink" />
           </div>
-          
-          <!-- Results Panel -->
-          <div class="palette-results max-h-[500px] overflow-y-auto custom-scrollbar">
-            <!-- Hint Bar -->
-            <div v-if="!query" class="px-5 py-3 border-b border-line flex items-center gap-4 text-xs text-ink-3">
-              <span><kbd class="kbd-hint">/</kbd> Actions</span>
-              <span><kbd class="kbd-hint">></kbd> Settings</span>
-              <span><kbd class="kbd-hint">@</kbd> Artists</span>
-              <span><kbd class="kbd-hint">#</kbd> Tags</span>
-            </div>
-            
-            <!-- Recent Searches -->
-            <div v-if="!query && recentSearches.length > 0" class="result-category">
-              <div class="px-5 py-2 flex items-center justify-between">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Recent</span>
-                <button @click="clearRecent" class="text-xs text-ink-3 text-ink-2">Clear</button>
-              </div>
-              <div 
-                v-for="(item, index) in recentSearches" 
-                :key="'recent-' + index"
-                @click="selectRecent(item)"
-                :class="[
-                  'result-item recent-search flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
-                  selectedIndex === index ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-              >
-                <span class="material-symbols-outlined text-ink-3 text-lg">history</span>
-                <span class="text-sm text-ink-2">{{ item }}</span>
-              </div>
-            </div>
-            
-            <!-- Loading State -->
-            <div v-if="isSearching && query" class="py-6 text-center">
-              <span class="material-symbols-outlined text-2xl text-accent animate-spin">progress_activity</span>
-              <p class="text-ink-3 text-sm mt-2">Searching...</p>
-            </div>
-            
-            <!-- Tracks Results -->
-            <div v-if="!isSearching && filteredTracks.length > 0" class="result-category">
-              <div class="px-5 py-2">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Tracks</span>
-              </div>
-              <div
-                v-for="(track, index) in visibleTracks"
-                :key="'track-' + track.id"
-                @click="selectTrack(track)"
-                :class="[
-                  'result-item result-track flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
-                  getGlobalIndex('tracks', index) === selectedIndex ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-              >
-                <div class="w-10 h-10 rounded bg-elevated shrink-0 overflow-hidden">
-                  <div class="w-full h-full bg-gradient-to-br from-accent/20 to-accent/40 flex items-center justify-center">
-                    <span class="material-symbols-outlined text-accent/60 text-lg">music_note</span>
-                  </div>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink truncate" v-html="highlightMatch(track.title)"></p>
-                  <p class="text-xs text-ink-3 truncate">{{ track.artist }} · {{ track.album }}</p>
-                </div>
-                <div class="flex items-center gap-1.5">
-                  <span v-if="track.service" class="px-1.5 py-0.5 bg-elevated text-[10px] text-ink-3 rounded">{{ track.service }}</span>
-                  <span v-if="track.quality" class="px-1.5 py-0.5 bg-purple-500/10 text-purple-500 text-[10px] font-medium rounded">{{ track.quality }}</span>
-                </div>
-              </div>
-              <button @click="showMoreTracks" v-if="filteredTracks.length > visibleTrackCount" class="w-full px-5 py-2 text-xs text-accent hover:underline text-left">
-                Show {{ Math.min(TRACKS_PAGE_SIZE, filteredTracks.length - visibleTrackCount) }} more tracks...
-              </button>
-            </div>
-            
-            <!-- Actions Results -->
-            <div v-if="filteredActions.length > 0" class="result-category">
-              <div class="px-5 py-2">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Actions</span>
-              </div>
-              <div 
-                v-for="(action, index) in filteredActions" 
-                :key="'action-' + action.id"
-                @click="executeAction(action)"
-                :class="[
-                  'result-item result-action flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
-                  getGlobalIndex('actions', index) === selectedIndex ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-              >
-                <div class="w-8 h-8 rounded-lg bg-accent-soft flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-accent text-lg">{{ action.icon }}</span>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink" v-html="highlightMatch(action.name)"></p>
-                  <p class="text-xs text-ink-3">{{ action.description }}</p>
-                </div>
-                <span class="material-symbols-outlined text-ink-3 text-lg">arrow_forward</span>
-              </div>
-            </div>
-            
-            <!-- Settings Results -->
-            <div v-if="filteredSettings.length > 0" class="result-category">
-              <div class="px-5 py-2">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Settings</span>
-              </div>
-              <div 
-                v-for="(setting, index) in filteredSettings" 
-                :key="'setting-' + setting.id"
-                @click="openSetting(setting)"
-                :class="[
-                  'result-item result-setting flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
-                  getGlobalIndex('settings', index) === selectedIndex ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-              >
-                <div class="w-8 h-8 rounded-lg bg-elevated flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-ink-3 text-lg">settings</span>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink" v-html="highlightMatch(setting.name)"></p>
-                  <p class="text-xs text-ink-3">{{ setting.path }}</p>
-                </div>
-              </div>
-            </div>
-            
-            <!-- Navigation Results -->
-            <div v-if="filteredNav.length > 0" class="result-category">
-              <div class="px-5 py-2">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Navigation</span>
-              </div>
-              <div 
-                v-for="(nav, index) in filteredNav" 
-                :key="'nav-' + nav.id"
-                @click="navigate(nav)"
-                :class="[
-                  'result-item result-nav flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
-                  getGlobalIndex('nav', index) === selectedIndex ? 'bg-accent-soft' : 'hover:bg-elevated'
-                ]"
-              >
-                <div class="w-8 h-8 rounded-lg bg-ok/10 flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-ok text-lg">{{ nav.icon }}</span>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink" v-html="highlightMatch(nav.name)"></p>
-                </div>
-                <kbd class="kbd-hint">{{ nav.shortcut }}</kbd>
-              </div>
-            </div>
-            
-            <!-- No Results -->
-            <div v-if="query && !hasResults && !isSearching" class="no-results py-12 text-center">
-              <span class="material-symbols-outlined text-4xl text-ink-3 mb-3 block">search_off</span>
-              <p class="text-ink-3 mb-2">No results found</p>
-              <p class="text-xs text-ink-3">Try different keywords, or use <kbd class="kbd-hint">/</kbd> for actions, <kbd class="kbd-hint">></kbd> for settings</p>
-            </div>
-            
-            <!-- Empty State (when no query and no recent) -->
-            <div v-if="!query && recentSearches.length === 0" class="py-12 text-center">
-              <span class="material-symbols-outlined text-4xl text-ink-3 mb-3 block">search</span>
-              <p class="text-ink-3 mb-2">Search for tracks, actions, or settings</p>
-              <p class="text-xs text-ink-3">Start typing or use prefixes for specific categories</p>
-            </div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-ink truncate">
+              <template v-for="(seg, sIdx) in highlightSegments(track.title)" :key="sIdx">
+                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </p>
+            <p class="text-xs text-ink-2 truncate">{{ track.artist }} · {{ track.album }}</p>
           </div>
-          
-          <!-- Footer -->
-          <div class="px-5 py-3 border-t border-line flex items-center justify-between text-xs text-ink-3">
-            <div class="flex items-center gap-4">
-              <span><kbd class="kbd-hint">↑↓</kbd> navigate</span>
-              <span><kbd class="kbd-hint">↵</kbd> select</span>
-              <span><kbd class="kbd-hint">esc</kbd> close</span>
-            </div>
-            <span class="flex items-center gap-1">
-              <span class="material-symbols-outlined text-[14px]">keyboard</span>
-              <kbd class="kbd-hint">Ctrl</kbd>+<kbd class="kbd-hint">K</kbd>
-            </span>
+          <div class="flex items-center gap-2 shrink-0">
+            <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
+            <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
+          </div>
+        </div>
+        <button
+          v-if="filteredTracks.length > visibleTrackCount"
+          type="button"
+          class="w-full h-8 px-5 text-xs font-medium text-accent-ink hover:underline text-left target-min"
+          @click="showMoreTracks"
+        >
+          Show {{ Math.min(TRACKS_PAGE_SIZE, filteredTracks.length - visibleTrackCount) }} more tracks...
+        </button>
+      </div>
+
+      <!-- Actions Results -->
+      <div v-if="filteredActions.length > 0" class="result-category">
+        <div class="px-5 py-2">
+          <span class="text-label-md font-semibold text-ink-3 uppercase">Actions</span>
+        </div>
+        <div
+          v-for="(action, index) in filteredActions"
+          :key="'action-' + action.id"
+          :class="[
+            'result-item result-action flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+            getGlobalIndex('actions', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+          ]"
+          @click="executeAction(action)"
+        >
+          <div class="w-8 h-8 rounded-md bg-accent-tint text-accent-ink flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined icon-md" aria-hidden="true">{{ action.icon }}</span>
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-ink">
+              <template v-for="(seg, sIdx) in highlightSegments(action.name)" :key="sIdx">
+                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </p>
+            <p class="text-xs text-ink-2">{{ action.description }}</p>
+          </div>
+          <AppIcon :name="ICONS.nav.next" size="md" class="text-ink-3 shrink-0" />
+        </div>
+      </div>
+
+      <!-- Settings Results -->
+      <div v-if="filteredSettings.length > 0" class="result-category">
+        <div class="px-5 py-2">
+          <span class="text-label-md font-semibold text-ink-3 uppercase">Settings</span>
+        </div>
+        <div
+          v-for="(setting, index) in filteredSettings"
+          :key="'setting-' + setting.id"
+          :class="[
+            'result-item result-setting flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+            getGlobalIndex('settings', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+          ]"
+          @click="openSetting(setting)"
+        >
+          <div class="w-8 h-8 rounded-md bg-elevated text-ink-2 flex items-center justify-center shrink-0">
+            <AppIcon :name="ICONS.nav.settings" size="md" />
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-ink">
+              <template v-for="(seg, sIdx) in highlightSegments(setting.name)" :key="sIdx">
+                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </p>
+            <p class="text-xs text-ink-2">{{ setting.path }}</p>
           </div>
         </div>
       </div>
-    </Transition>
-  </Teleport>
+
+      <!-- Navigation Results -->
+      <div v-if="filteredNav.length > 0" class="result-category">
+        <div class="px-5 py-2">
+          <span class="text-label-md font-semibold text-ink-3 uppercase">Navigation</span>
+        </div>
+        <div
+          v-for="(nav, index) in filteredNav"
+          :key="'nav-' + nav.id"
+          :class="[
+            'result-item result-nav flex items-center gap-3 px-5 py-2.5 cursor-pointer transition-colors',
+            getGlobalIndex('nav', index) === selectedIndex ? 'bg-accent-tint' : 'hover:bg-elevated'
+          ]"
+          @click="navigate(nav)"
+        >
+          <div class="w-8 h-8 rounded-md bg-lowest border border-line text-ok flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined icon-md" aria-hidden="true">{{ nav.icon }}</span>
+          </div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-ink">
+              <template v-for="(seg, sIdx) in highlightSegments(nav.name)" :key="sIdx">
+                <mark v-if="seg.hit" class="bg-accent-tint text-accent-ink rounded-sm px-1">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </p>
+          </div>
+          <kbd class="keyboard-key keyboard-key-sm">{{ nav.shortcut }}</kbd>
+        </div>
+      </div>
+
+      <!-- No Results -->
+      <EmptyState
+        v-if="query && !hasResults && !isSearching"
+        class="no-results"
+        compact
+        kind="filtered"
+        :icon="ICONS.library.noResults"
+        title="No results found"
+        hint="Try different keywords, or use / for actions and > for settings."
+      />
+
+      <!-- Empty State (when no query and no recent) -->
+      <EmptyState
+        v-if="!query && recentSearches.length === 0"
+        compact
+        :icon="ICONS.library.search"
+        title="Search for tracks, actions, or settings"
+        hint="Start typing or use prefixes for specific categories."
+      />
+    </div>
+
+    <!-- Footer -->
+    <div class="px-5 py-3 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
+      <div class="flex items-center gap-4">
+        <span><kbd class="keyboard-key keyboard-key-sm">↑↓</kbd> navigate</span>
+        <span><kbd class="keyboard-key keyboard-key-sm">↵</kbd> select</span>
+        <span><kbd class="keyboard-key keyboard-key-sm">esc</kbd> close</span>
+      </div>
+      <span class="flex items-center gap-1">
+        <AppIcon :name="ICONS.settings.shortcuts" size="xs" />
+        <kbd class="keyboard-key keyboard-key-sm">Ctrl</kbd>+<kbd class="keyboard-key keyboard-key-sm">K</kbd>
+      </span>
+    </div>
+  </BaseModal>
 </template>
 
 <script setup lang="ts">
@@ -213,7 +242,9 @@ import { clearQueue, retryAllFailed } from '@/api/queue'
 import { fetchMissingLyrics } from '@/api/lyrics'
 import { useToast } from '@/composables/useToast'
 import type { LibraryTrack } from '@/api/types'
-import { escapeHtml, escapeRegex, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
+import { escapeRegex } from '@/utils/sanitize'
+import { AppBadge, AppIcon, BaseModal, EmptyState } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 
 const props = withDefaults(
   defineProps<{
@@ -238,9 +269,10 @@ const internalOpen = ref(false)
 const isOpen = computed({
   get: () => (props.modelValue !== undefined ? props.modelValue : internalOpen.value),
   set: (val: boolean) => {
+    const wasOpen = props.modelValue !== undefined ? props.modelValue : internalOpen.value
     internalOpen.value = val
     emit('update:modelValue', val)
-    if (!val) {
+    if (!val && wasOpen) {
       emit('close')
     }
   },
@@ -438,10 +470,17 @@ function getGlobalIndex(category: string, localIndex: number): number {
   return localIndex
 }
 
-// Highlight matching text safely neutralizing HTML and regex metacharacters
-function highlightMatch(text: string): string {
+// Split text into highlighted segments without v-html.
+function highlightSegments(text: string): Array<{ text: string; hit: boolean }> {
   const cleanQuery = query.value.replace(/^[/>@#]/, '').trim()
-  return safeHighlightMatch(text, cleanQuery)
+  if (!cleanQuery) return [{ text, hit: false }]
+  const regex = new RegExp(`(${escapeRegex(cleanQuery)})`, 'gi')
+  const parts = text.split(regex).filter(Boolean)
+  const lowerQuery = cleanQuery.toLowerCase()
+  return parts.map((part) => ({
+    text: part,
+    hit: part.toLowerCase() === lowerQuery,
+  }))
 }
 
 // Keyboard handler
@@ -741,48 +780,6 @@ defineExpose({ open, close, isOpen })
 </script>
 
 <style scoped>
-/* Keyboard hint styling */
-.kbd-hint {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  background: var(--surface-2);
-  border-radius: 3px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--text-2);
-}
-
-/* Modal transition */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
-.fade-enter-active .bg-surface {
-  animation: slideUp 0.15s ease;
-}
-
-@keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* Custom scrollbar */
 .custom-scrollbar::-webkit-scrollbar {
   width: 6px;
@@ -794,13 +791,13 @@ defineExpose({ open, close, isOpen })
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: var(--border);
-  border-radius: 3px;
+  border-radius: 4px;
 }
 
 /* Result category spacing */
 .result-category:not(:last-child) {
   border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
-  margin-bottom: 8px;
+  padding-bottom: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 </style>

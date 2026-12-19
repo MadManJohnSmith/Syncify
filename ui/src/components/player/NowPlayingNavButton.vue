@@ -3,7 +3,7 @@
     type="button"
     data-testid="nav-fullscreen-player"
     class="w-full flex items-center gap-2.5 px-2 rounded-lg text-ink-2 hover:bg-elevated hover:text-ink transition-colors group text-left"
-    :class="[track ? 'py-1.5' : 'py-2.5', collapsed ? 'justify-center w-10 !px-0' : '']"
+    :class="[track ? 'py-2' : 'py-2.5', collapsed ? 'justify-center w-10 !px-0' : '']"
     :title="label"
     :aria-label="label"
     @click="emit('open')"
