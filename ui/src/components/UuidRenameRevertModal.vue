@@ -29,8 +29,8 @@
       />
 
       <template v-else>
-        <div v-if="plan && plan.errors.length > 0" class="p-4 rounded-xl bg-red-500/10 border border-red-500/30 space-y-1">
-          <p v-for="(err, idx) in plan.errors" :key="idx" class="text-xs text-red-700 dark:text-red-300 font-mono break-all">{{ err }}</p>
+        <div v-if="plan && plan.errors.length > 0" class="p-4 rounded-xl bg-error/10 border border-error/30 space-y-1">
+          <p v-for="(err, idx) in plan.errors" :key="idx" class="text-xs text-error font-mono break-all">{{ err }}</p>
         </div>
 
         <div
@@ -41,34 +41,34 @@
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <p class="text-sm font-semibold text-ink truncate" :title="item.track_title">{{ item.track_title || '(untitled)' }}</p>
-              <p class="text-[11px] text-text-secondary">Track #{{ item.track_id }} · matched by {{ item.evidence.join(', ') }}</p>
+              <p class="text-[11px] text-ink-2">Track #{{ item.track_id }} · matched by {{ item.evidence.join(', ') }}</p>
             </div>
             <span class="px-2.5 py-0.5 text-[10px] font-semibold rounded-full border shrink-0" :class="statusBadgeClass(item.status)">
               {{ statusLabel(item.status) }}
             </span>
           </div>
 
-          <div v-if="item.status === 'db_only'" class="text-xs text-text-secondary">
+          <div v-if="item.status === 'db_only'" class="text-xs text-ink-2">
             The file already has its normal name; only the stale ID stored for it will be cleared.
           </div>
           <div v-else class="grid md:grid-cols-2 gap-2.5">
-            <div class="p-2.5 rounded-lg bg-surface border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Current name</span>
+            <div class="p-2.5 rounded-lg bg-surface border border-line/60 space-y-1">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Current name</span>
               <p class="text-xs text-ink font-mono break-all">{{ item.current_audio_path }}</p>
               <p v-if="item.current_lrc_path" class="text-xs text-ink font-mono break-all">{{ item.current_lrc_path }}</p>
             </div>
-            <div class="p-2.5 rounded-lg bg-accent-tint border border-primary/20 space-y-1">
+            <div class="p-2.5 rounded-lg bg-accent-tint border border-accent/20 space-y-1">
               <span class="font-bold text-accent uppercase tracking-wider text-[10px]">Restored name</span>
               <p class="text-xs text-ink font-mono break-all">{{ item.target_audio_path }}</p>
               <p v-if="item.target_lrc_path" class="text-xs text-ink font-mono break-all">{{ item.target_lrc_path }}</p>
             </div>
           </div>
 
-          <div v-if="item.status === 'conflict_target_exists'" class="text-xs text-amber-700 dark:text-amber-300">
+          <div v-if="item.status === 'conflict_target_exists'" class="text-xs text-warn">
             A file with the restored name already exists, so this one is left alone.
           </div>
-          <div v-if="item.rollback_state" class="p-2.5 rounded-lg bg-red-500/5 border border-red-500/20">
-            <p class="text-xs text-red-700 dark:text-red-300 font-mono break-all">{{ item.rollback_state }}</p>
+          <div v-if="item.rollback_state" class="p-2.5 rounded-lg bg-error/10 border border-error/20">
+            <p class="text-xs text-error font-mono break-all">{{ item.rollback_state }}</p>
           </div>
         </div>
       </template>
@@ -76,7 +76,7 @@
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-2">
-        <div class="text-xs text-text-secondary">
+        <div class="text-xs text-ink-2">
           <span v-if="readyCount > 0">{{ readyCount }} file{{ readyCount > 1 ? 's' : '' }} ready to restore</span>
           <span v-else-if="items.length > 0">Nothing is ready to restore</span>
         </div>
@@ -154,15 +154,15 @@ function statusLabel(status: string): string {
 function statusBadgeClass(status: string): string {
   switch (status) {
     case 'restored':
-      return 'bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20';
+      return 'bg-ok/10 text-ok border-ok/20';
     case 'conflict_target_exists':
     case 'repair_input_changed':
-      return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20';
+      return 'bg-warn/10 text-warn border-warn/20';
     case 'file_not_found':
     case 'failed':
-      return 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20';
+      return 'bg-error/10 text-error border-error/20';
     default:
-      return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20';
+      return 'bg-info/10 text-info border-info/20';
   }
 }
 

@@ -1,19 +1,19 @@
 <template>
   <section
     v-if="groups.length > 0"
-    class="download-failure-groups px-8 py-3 shrink-0 border-t border-gray-200 dark:border-border-dark"
+    class="download-failure-groups px-8 py-3 shrink-0 border-t border-line"
     data-testid="failure-causes"
     aria-label="Failed downloads by reason"
   >
     <div class="flex flex-wrap items-center gap-2">
-      <h2 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mr-1">Problems</h2>
+      <h2 class="text-[11px] font-bold uppercase tracking-wider text-ink-2 mr-1">Problems</h2>
       <button
         v-for="group in groups"
         :key="group.cause"
         type="button"
         :data-testid="`cause-${group.cause}`"
         :aria-pressed="activeCause === group.cause"
-        :class="[filterPill, activeCause === group.cause ? filterPillOn : filterPillOff, 'text-amber-600 dark:text-amber-400']"
+        :class="[filterPill, activeCause === group.cause ? filterPillOn : filterPillOff, 'text-warn']"
         @click="$emit('select', group.cause)"
       >
         <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ CAUSE_ICON[group.cause] }}</span>
@@ -46,15 +46,15 @@
     <!-- Qué pasó y qué hacer con el grupo elegido. -->
     <div
       v-if="activeGroup"
-      class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-4 py-3 text-xs"
+      class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-line bg-surface px-4 py-3 text-xs"
       data-testid="cause-detail"
     >
       <div class="min-w-[260px] flex-1">
-        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+        <h3 class="text-sm font-semibold text-ink">
           {{ activeGroup.label }} · {{ activeGroup.count.toLocaleString() }} track{{ activeGroup.count === 1 ? '' : 's' }}
         </h3>
-        <p class="mt-1 text-gray-700 dark:text-gray-300" data-testid="cause-what">{{ guide.what }}</p>
-        <p class="text-text-secondary" data-testid="cause-todo">{{ guide.todo }}</p>
+        <p class="mt-1 text-ink-2" data-testid="cause-what">{{ guide.what }}</p>
+        <p class="text-ink-2" data-testid="cause-todo">{{ guide.todo }}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <template v-for="(action, index) in guide.actions" :key="action">

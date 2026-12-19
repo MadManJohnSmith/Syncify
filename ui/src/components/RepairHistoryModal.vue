@@ -40,7 +40,7 @@
         <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
           <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
           <p class="text-sm font-medium text-ink">Loading repair history...</p>
-          <p class="text-xs text-text-secondary">Retrieving audit records and cryptographic hashes</p>
+          <p class="text-xs text-ink-2">Retrieving audit records and cryptographic hashes</p>
         </div>
 
         <!-- Error State -->
@@ -66,12 +66,12 @@
         <!-- Records List -->
         <div v-else class="space-y-4">
           <!-- Summary Header -->
-          <div class="flex items-center justify-between p-3.5 bg-gray-50 dark:bg-surface-highlight/30 rounded-xl border border-line text-xs">
+          <div class="flex items-center justify-between p-3.5 bg-elevated rounded-xl border border-line text-xs">
             <span class="font-bold text-ink">
               Showing {{ filteredRecords.length }} {{ filteredRecords.length === 1 ? 'audit record' : 'audit records' }}
             </span>
-            <span class="text-text-secondary flex items-center gap-1">
-              <span class="material-symbols-outlined text-[15px] text-emerald-500">lock</span>
+            <span class="text-ink-2 flex items-center gap-1">
+              <span class="material-symbols-outlined text-[15px] text-ok">lock</span>
               Append-Only Immutability
             </span>
           </div>
@@ -80,7 +80,7 @@
           <div
             v-for="record in filteredRecords"
             :key="record.id"
-            class="repair-history-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-purple-500/40"
+            class="repair-history-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-accent/40"
           >
             <!-- Header: Timestamp, Repair ID, Result -->
             <div class="flex items-start justify-between gap-3 flex-wrap">
@@ -88,7 +88,7 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <!-- Result Badge -->
                   <span
-                    :class="[ 'px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider', record.result === 'success' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' : 'bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20' ]"
+                    :class="[ 'px-2 py-0.5 text-xs font-bold rounded-md uppercase tracking-wider', record.result === 'success' ? 'bg-ok/10 text-ok border border-ok/20' : 'bg-error/10 text-error border border-error/20' ]"
                   >
                     {{ record.result }}
                   </span>
@@ -99,15 +99,15 @@
                   </span>
 
                   <!-- Download ID / Track ID -->
-                  <span v-if="record.download_id" class="px-2 py-0.5 text-xs font-mono rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                  <span v-if="record.download_id" class="px-2 py-0.5 text-xs font-mono rounded bg-info/10 text-info">
                     Download #{{ record.download_id }}
                   </span>
-                  <span v-if="record.old_track_id && record.new_track_id" class="px-2 py-0.5 text-xs font-mono rounded bg-purple-500/10 text-purple-600 dark:text-purple-400">
+                  <span v-if="record.old_track_id && record.new_track_id" class="px-2 py-0.5 text-xs font-mono rounded bg-accent-tint text-accent">
                     Track #{{ record.old_track_id }} &rarr; #{{ record.new_track_id }}
                   </span>
                 </div>
 
-                <div class="text-[11px] text-text-secondary flex items-center gap-2">
+                <div class="text-[11px] text-ink-2 flex items-center gap-2">
                   <span class="flex items-center gap-1">
                     <span class="material-symbols-outlined text-[13px]">schedule</span>
                     {{ formatDate(record.timestamp) }}
@@ -120,7 +120,7 @@
               <!-- Baseline Validation -->
               <div class="shrink-0 text-right">
                 <span
-                  :class="[ 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium font-mono', record.baseline_validation === 'valid' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400' ]"
+                  :class="[ 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium font-mono', record.baseline_validation === 'valid' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn' ]"
                 >
                   <span class="material-symbols-outlined text-[13px]">{{ record.baseline_validation === 'valid' ? 'check' : 'warning' }}</span>
                   Baseline: {{ record.baseline_validation }}
@@ -129,49 +129,49 @@
             </div>
 
             <!-- Path Translation (Sanitized) -->
-            <div class="p-3 bg-gray-50 dark:bg-surface-highlight/30 rounded-lg text-xs space-y-1.5">
+            <div class="p-3 bg-elevated rounded-lg text-xs space-y-2">
               <div class="flex items-start gap-2">
-                <span class="text-[10px] font-bold uppercase text-red-500 shrink-0 w-16">Old Path:</span>
+                <span class="text-[10px] font-bold uppercase text-error shrink-0 w-16">Old Path:</span>
                 <span class="font-mono text-ink break-all">{{ formatPathDisplay(record.old_path) }}</span>
               </div>
               <div class="flex items-start gap-2">
-                <span class="text-[10px] font-bold uppercase text-emerald-500 shrink-0 w-16">New Path:</span>
+                <span class="text-[10px] font-bold uppercase text-ok shrink-0 w-16">New Path:</span>
                 <span class="font-mono text-ink font-medium break-all">{{ formatPathDisplay(record.new_path) }}</span>
               </div>
             </div>
 
             <!-- Cryptographic Hashes Matrix -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-gray-50/70 dark:bg-surface-highlight/20 rounded-lg text-xs font-mono">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-elevated rounded-lg text-xs font-mono">
               <div class="space-y-1">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-text-secondary">File SHA-256</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-ink-2">File SHA-256</span>
                 <div class="space-y-0.5 text-[11px]">
-                  <p class="truncate"><span class="text-text-secondary">Before:</span> {{ record.input_file_hash }}</p>
-                  <p class="truncate" :class="record.output_file_hash ? 'text-purple-600 dark:text-purple-400' : 'text-text-secondary'">
-                    <span class="text-text-secondary">After: </span> {{ record.output_file_hash || 'N/A' }}
+                  <p class="truncate"><span class="text-ink-2">Before:</span> {{ record.input_file_hash }}</p>
+                  <p class="truncate" :class="record.output_file_hash ? 'text-accent' : 'text-ink-2'">
+                    <span class="text-ink-2">After: </span> {{ record.output_file_hash || 'N/A' }}
                   </p>
                 </div>
               </div>
 
               <div class="space-y-1 border-t md:border-t-0 md:border-l border-line pt-2 md:pt-0 md:pl-3">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-ink-2 flex items-center gap-1">
                   <span>Audio Payload (Frames)</span>
                   <span
                     v-if="record.audio_payload_hash_before && record.audio_payload_hash_after && record.audio_payload_hash_before === record.audio_payload_hash_after"
-                    class="text-emerald-500 text-[10px] font-sans font-normal flex items-center gap-0.5"
+                    class="text-ok text-[10px] font-sans font-normal flex items-center gap-0.5"
                   >
                     <span class="material-symbols-outlined text-[12px]">verified</span> Invariant
                   </span>
                 </span>
                 <div class="space-y-0.5 text-[11px]">
-                  <p class="truncate"><span class="text-text-secondary">Before:</span> {{ record.audio_payload_hash_before || 'N/A' }}</p>
-                  <p class="truncate"><span class="text-text-secondary">After: </span> {{ record.audio_payload_hash_after || 'N/A' }}</p>
+                  <p class="truncate"><span class="text-ink-2">Before:</span> {{ record.audio_payload_hash_before || 'N/A' }}</p>
+                  <p class="truncate"><span class="text-ink-2">After: </span> {{ record.audio_payload_hash_after || 'N/A' }}</p>
                 </div>
               </div>
             </div>
 
             <!-- Actions Executed Badges -->
-            <div v-if="record.actions && record.actions.length > 0" class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-[10px] font-bold uppercase text-text-secondary mr-1">Actions:</span>
+            <div v-if="record.actions && record.actions.length > 0" class="flex items-center gap-2 flex-wrap">
+              <span class="text-[10px] font-bold uppercase text-ink-2 mr-1">Actions:</span>
               <span
                 v-for="(action, aIdx) in record.actions"
                 :key="aIdx"
@@ -182,8 +182,8 @@
             </div>
 
             <!-- Rollback State if any -->
-            <div v-if="record.rollback_state" class="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-lg text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
-              <span class="material-symbols-outlined text-[16px] text-amber-600 dark:text-amber-400 shrink-0">history</span>
+            <div v-if="record.rollback_state" class="p-2.5 bg-warn/10 border border-warn/20 rounded-lg text-xs text-warn flex items-start gap-2">
+              <span class="material-symbols-outlined text-[16px] text-warn shrink-0">history</span>
               <div>
                 <span class="font-bold">Rollback Event:</span>
                 <span class="font-mono text-[11px] ml-1">{{ record.rollback_state }}</span>
@@ -196,7 +196,7 @@
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-2">
-        <div class="text-xs text-text-secondary flex items-center gap-1">
+        <div class="text-xs text-ink-2 flex items-center gap-1">
           <AppIcon :name="ICONS.status.verified" size="sm" class="text-accent" />
           Syncify Cryptographic Repair Audit v1.0
         </div>

@@ -18,7 +18,7 @@
         <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
           <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
           <p class="text-sm font-medium text-ink">Computing dry-run repair audit...</p>
-          <p class="text-xs text-text-secondary">Scanning downloads and correlating canonical Tidal tracks</p>
+          <p class="text-xs text-ink-2">Scanning downloads and correlating canonical Tidal tracks</p>
         </div>
 
         <!-- Error State -->
@@ -48,12 +48,12 @@
               <span class="px-2.5 py-1 text-xs font-bold rounded-lg bg-accent-soft text-accent">
                 {{ repairItems.length }} {{ repairItems.length === 1 ? 'Repair Item' : 'Repair Items' }} Found
               </span>
-              <span class="text-xs text-text-secondary">
+              <span class="text-xs text-ink-2">
                 Corrupt or partial downloads detected for non-mutating preview
               </span>
             </div>
             <div class="flex items-center gap-2">
-              <span class="text-xs font-medium text-green-600 dark:text-green-400 flex items-center gap-1">
+              <span class="text-xs font-medium text-ok flex items-center gap-1">
                 <span class="material-symbols-outlined text-[16px]">verified</span>
                 100% Zero Audio Re-download
               </span>
@@ -64,7 +64,7 @@
           <div
             v-for="item in repairItems"
             :key="item.download_id"
-            class="repair-item-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-primary/40"
+            class="repair-item-card p-5 rounded-xl bg-surface border border-line shadow-xs space-y-4 transition-all hover:border-accent/40"
           >
             <!-- Card Header: IDs and Status -->
             <div class="flex items-start justify-between gap-4">
@@ -73,15 +73,15 @@
                   <span class="px-2 py-0.5 text-xs font-bold rounded bg-elevated text-ink font-mono">
                     Download ID: #{{ item.download_id }}
                   </span>
-                  <span class="px-2 py-0.5 text-xs font-medium rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 font-mono">
+                  <span class="px-2 py-0.5 text-xs font-medium rounded bg-info/10 text-info font-mono">
                     Track ID: #{{ item.old_track_id }} &rarr; #{{ item.new_track_id }}
                   </span>
-                  <span class="px-2 py-0.5 text-xs font-semibold rounded bg-green-500/10 text-green-600 dark:text-green-400 flex items-center gap-1">
+                  <span class="px-2 py-0.5 text-xs font-semibold rounded bg-ok/10 text-ok flex items-center gap-1">
                     <span class="material-symbols-outlined text-[14px]">bolt</span>
                     Confidence: {{ (item.confidence * 100).toFixed(0) }}%
                   </span>
                 </div>
-                <div class="text-xs text-text-secondary flex items-center gap-2">
+                <div class="text-xs text-ink-2 flex items-center gap-2">
                   <span>Provenance: <strong class="text-ink font-mono">{{ item.provenance }}</strong></span>
                 </div>
               </div>
@@ -90,7 +90,7 @@
               <div class="shrink-0 text-right">
                 <span
                   v-if="item.no_redownload_confirmed"
-                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-ok/10 text-ok border border-ok/20"
                 >
                   <span class="material-symbols-outlined text-[14px]">lock</span>
                   No-Redownload Guarantee
@@ -99,34 +99,34 @@
             </div>
 
             <!-- Metadata Diff Matrix -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 bg-gray-50 dark:bg-surface-highlight/40 rounded-xl text-xs">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 bg-elevated rounded-xl text-xs">
               <div class="space-y-1">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-red-500 dark:text-red-400">Current (Partial / Corrupt)</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-error">Current (Partial / Corrupt)</span>
                 <div class="font-medium text-ink space-y-0.5">
-                  <p><span class="text-text-secondary">Title:</span> <span class="line-through text-ink-2">{{ item.old_title }}</span></p>
-                  <p><span class="text-text-secondary">Artist:</span> <span class="line-through text-ink-2">{{ item.old_artist }}</span></p>
-                  <p><span class="text-text-secondary">Album:</span> <span class="line-through text-ink-2">{{ item.old_album }}</span></p>
+                  <p><span class="text-ink-2">Title:</span> <span class="line-through text-ink-2">{{ item.old_title }}</span></p>
+                  <p><span class="text-ink-2">Artist:</span> <span class="line-through text-ink-2">{{ item.old_artist }}</span></p>
+                  <p><span class="text-ink-2">Album:</span> <span class="line-through text-ink-2">{{ item.old_album }}</span></p>
                 </div>
               </div>
 
               <div class="space-y-1 border-t md:border-t-0 md:border-l border-line pt-2 md:pt-0 md:pl-3">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-500 dark:text-emerald-400">Target (Canonical Enriched)</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-ok">Target (Canonical Enriched)</span>
                 <div class="font-semibold text-ink space-y-0.5">
-                  <p><span class="text-text-secondary font-normal">Title:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_title }}</span></p>
-                  <p><span class="text-text-secondary font-normal">Artist:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_artist }}</span></p>
-                  <p><span class="text-text-secondary font-normal">Album:</span> <span class="text-emerald-600 dark:text-emerald-400">{{ item.new_album }}</span></p>
+                  <p><span class="text-ink-2 font-normal">Title:</span> <span class="text-ok">{{ item.new_title }}</span></p>
+                  <p><span class="text-ink-2 font-normal">Artist:</span> <span class="text-ok">{{ item.new_artist }}</span></p>
+                  <p><span class="text-ink-2 font-normal">Album:</span> <span class="text-ok">{{ item.new_album }}</span></p>
                 </div>
               </div>
             </div>
 
             <!-- Path Transition -->
-            <div class="space-y-1.5 text-xs font-mono">
-              <div class="p-2 rounded-lg bg-red-500/5 dark:bg-red-500/10 border border-red-500/20 text-ink-2 break-all flex items-start gap-2">
-                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-red-500 shrink-0 mt-1">Old Path:</span>
+            <div class="space-y-2 text-xs font-mono">
+              <div class="p-2 rounded-lg bg-error/10 border border-error/20 text-ink-2 break-all flex items-start gap-2">
+                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-error shrink-0 mt-1">Old Path:</span>
                 <span>{{ item.old_path }}</span>
               </div>
-              <div class="p-2 rounded-lg bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-ink font-semibold break-all flex items-start gap-2">
-                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-emerald-500 shrink-0 mt-1">New Path:</span>
+              <div class="p-2 rounded-lg bg-ok/10 border border-ok/20 text-ink font-semibold break-all flex items-start gap-2">
+                <span class="text-[10px] font-sans font-bold uppercase tracking-wider text-ok shrink-0 mt-1">New Path:</span>
                 <span>{{ item.new_path }}</span>
               </div>
             </div>
@@ -134,32 +134,32 @@
             <!-- Operations & Verification Details -->
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
               <!-- Runtime Input SHA-256 -->
-              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Runtime Input SHA-256:</span>
+              <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Runtime Input SHA-256:</span>
                 <p class="font-mono text-ink truncate" :title="item.old_hash || 'None'">
                   {{ item.old_hash ? item.old_hash.slice(0, 16) + '...' : 'Not Computed' }}
                 </p>
               </div>
 
               <!-- FLAC Operation -->
-              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Expected Operation:</span>
+              <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Expected Operation:</span>
                 <p class="text-ink truncate" :title="item.flac_operation">
                   {{ item.flac_operation }}
                 </p>
               </div>
 
               <!-- LRC Operation -->
-              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">LRC Operation:</span>
+              <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">LRC Operation:</span>
                 <p class="text-ink truncate" :title="item.lrc_operation">
                   {{ item.lrc_operation }}
                 </p>
               </div>
 
               <!-- Cover Operation -->
-              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Cover Operation:</span>
+              <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Cover Operation:</span>
                 <p class="text-ink truncate" :title="item.cover_operation">
                   {{ item.cover_operation }}
                 </p>
@@ -167,13 +167,13 @@
             </div>
 
             <!-- Ghost Cleanup Action -->
-            <div class="p-2.5 rounded-lg bg-purple-500/5 dark:bg-purple-500/10 border border-purple-500/20 text-xs flex items-center justify-between gap-3">
+            <div class="p-2.5 rounded-lg bg-accent-tint border border-accent/20 text-xs flex items-center justify-between gap-3">
               <div class="flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-purple-500">delete_sweep</span>
-                <span class="text-text-secondary">Ghost Cleanup Action:</span>
+                <span class="material-symbols-outlined text-[18px] text-accent">delete_sweep</span>
+                <span class="text-ink-2">Ghost Cleanup Action:</span>
                 <span class="font-medium text-ink">{{ item.ghost_cleanup }}</span>
               </div>
-              <span class="text-[11px] text-purple-600 dark:text-purple-400 font-mono font-medium">Atomic SQLite Cleanup</span>
+              <span class="text-[11px] text-accent font-mono font-medium">Atomic SQLite Cleanup</span>
             </div>
 
           </div>
@@ -183,7 +183,7 @@
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-2">
-        <div class="text-xs text-text-secondary">
+        <div class="text-xs text-ink-2">
           <span v-if="repairItems.length > 0">{{ repairItems.length }} planned non-destructive repair{{ repairItems.length > 1 ? 's' : '' }}</span>
         </div>
 

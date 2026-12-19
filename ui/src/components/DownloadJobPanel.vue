@@ -1,26 +1,26 @@
 <template>
   <section
     v-if="jobs.length > 0 || paused"
-    class="download-jobs-panel shrink-0 border-t border-gray-200 dark:border-border-dark text-xs"
+    class="download-jobs-panel shrink-0 border-t border-line text-xs"
     data-testid="download-jobs-panel"
     aria-label="Download jobs"
   >
-    <div v-if="paused" class="flex items-center gap-3 bg-amber-500/10 px-8 py-2 text-amber-600 dark:text-amber-400" data-testid="queue-paused-banner" role="status">
+    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 px-8 py-2 text-warn" data-testid="queue-paused-banner" role="status">
       <span class="material-symbols-outlined text-[16px]">pause</span>
       <span class="font-semibold">The queue is paused. Nothing new downloads until you resume.</span>
-      <button type="button" data-testid="queue-resume" :disabled="busy" class="rounded-lg border border-amber-500/40 px-3 py-1 font-semibold hover:bg-amber-500/10 disabled:opacity-50" @click="$emit('resume')">
+      <button type="button" data-testid="queue-resume" :disabled="busy" class="min-h-8 rounded-lg border border-warn/40 px-3 py-1 text-xs font-semibold hover:bg-warn/10 disabled:opacity-50" @click="$emit('resume')">
         Resume
       </button>
     </div>
 
     <template v-if="jobs.length > 0">
-      <div class="flex items-center gap-2 px-8 py-1.5 text-[11px] text-text-secondary">
+      <div class="flex items-center gap-2 px-8 py-2 text-[11px] text-ink-2">
         <span class="font-bold uppercase tracking-wider">Jobs</span>
         <span>{{ jobs.length }}</span>
         <span v-if="terminalCount > 0">· {{ terminalCount }} finished</span>
         <button
           type="button"
-          class="ml-auto rounded-lg px-2 py-0.5 font-semibold hover:bg-gray-100 dark:hover:bg-surface-highlight hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+          class="ml-auto min-h-8 rounded-lg px-2 py-1 text-xs font-semibold hover:bg-elevated hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed"
           :disabled="terminalCount === 0 || clearing"
           data-testid="job-clear-finished"
           title="Remove finished jobs from this list; the downloads ledger stays intact"
@@ -36,37 +36,37 @@
           :key="job.id"
           data-testid="download-job-row"
           :data-job-id="job.id"
-          :class="['download-job-row flex h-9 items-center gap-3 whitespace-nowrap px-8 hover:bg-gray-50 dark:hover:bg-surface-highlight/50', selectedJobId === job.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
+          :class="['download-job-row flex h-9 items-center gap-3 whitespace-nowrap px-8 hover:bg-elevated/50', selectedJobId === job.id ? 'bg-elevated' : '']"
         >
           <button
             type="button"
-            class="min-w-0 flex-1 truncate rounded text-left font-semibold text-gray-900 dark:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            class="min-w-0 min-h-8 flex-1 truncate rounded text-left text-xs font-semibold text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             :title="job.error || `Show only the tracks of ${jobTitle(job)}`"
             :aria-pressed="selectedJobId === job.id"
             data-testid="job-select"
             @click="$emit('select', job.id)"
           >
-            {{ jobTitle(job) }} <span class="font-normal text-text-secondary">#{{ job.id }}</span>
+            {{ jobTitle(job) }} <span class="font-normal text-ink-2">#{{ job.id }}</span>
             <span v-if="job.error" class="ml-2 font-normal text-error">{{ job.error }}</span>
           </button>
-          <span class="hidden max-w-[140px] truncate text-text-secondary 2xl:inline" data-testid="job-account">{{ accountLabel(job) }}</span>
-          <span class="hidden text-text-secondary xl:inline" data-testid="job-quality">{{ qualityLabel(job.qualityPreference) }}</span>
-          <div class="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700" :title="`${counts(job).percent}% of the job finished`">
-            <div class="h-full bg-primary" :style="{ width: Math.min(100, Math.max(0, counts(job).percent)) + '%' }" data-testid="job-progress-bar"></div>
+          <span class="hidden max-w-[140px] truncate text-ink-2 2xl:inline" data-testid="job-account">{{ accountLabel(job) }}</span>
+          <span class="hidden text-ink-2 xl:inline" data-testid="job-quality">{{ qualityLabel(job.qualityPreference) }}</span>
+          <div class="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-highest" :title="`${counts(job).percent}% of the job finished`">
+            <div class="h-full bg-accent" :style="{ width: Math.min(100, Math.max(0, counts(job).percent)) + '%' }" data-testid="job-progress-bar"></div>
           </div>
           <span class="w-9 text-right font-mono" data-testid="job-percent">{{ counts(job).percent }}%</span>
-          <span class="text-text-secondary" data-testid="job-counters">
-            <b class="text-success" data-testid="job-counter-completed">{{ counts(job).completed.toLocaleString() }}</b>/<b data-testid="job-counter-requested">{{ counts(job).requested.toLocaleString() }}</b>
+          <span class="text-ink-2" data-testid="job-counters">
+            <b class="text-ok" data-testid="job-counter-completed">{{ counts(job).completed.toLocaleString() }}</b>/<b data-testid="job-counter-requested">{{ counts(job).requested.toLocaleString() }}</b>
             · <b data-testid="job-counter-downloading">{{ counts(job).downloading.toLocaleString() }}</b> active
             · <b data-testid="job-counter-queued">{{ counts(job).queued.toLocaleString() }}</b> queued
             · <b class="text-error" data-testid="job-counter-failed">{{ counts(job).failed.toLocaleString() }}</b> failed
             · <b data-testid="job-counter-skipped">{{ counts(job).skipped.toLocaleString() }}</b> skipped
           </span>
-          <span v-if="liveStats(job)" class="text-text-secondary tabular-nums" data-testid="job-speed">{{ liveStats(job) }}</span>
+          <span v-if="liveStats(job)" class="text-ink-2 tabular-nums" data-testid="job-speed">{{ liveStats(job) }}</span>
           <span :class="['w-16 text-[10px] font-bold uppercase', statusMeta(job).textClass]" data-testid="job-status">{{ statusMeta(job).label }}</span>
           <button
             type="button"
-            class="rounded-lg px-2 py-1 font-semibold hover:bg-gray-100 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed"
+            class="min-h-8 rounded-lg px-2 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="busy || counts(job).queued === 0 || statusMeta(job).status !== 'running'"
             data-testid="job-cancel"
             :title="cancelTitle(job)"
@@ -76,7 +76,7 @@
           </button>
           <button
             type="button"
-            class="rounded-lg px-2 py-1 font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
+            class="min-h-8 rounded-lg px-2 py-1 text-xs font-semibold text-warn hover:bg-warn/10 disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="busy || counts(job).failed === 0"
             data-testid="job-retry"
             title="Requeue only this job's failed tracks"
@@ -128,10 +128,10 @@ interface JobCounts {
 }
 
 const STATUS_META: Record<DownloadJobStatus, { label: string; textClass: string }> = {
-  running: { label: 'Running', textClass: 'text-primary' },
-  completed: { label: 'Completed', textClass: 'text-emerald-500' },
-  partial: { label: 'Partial', textClass: 'text-amber-500' },
-  cancelled: { label: 'Cancelled', textClass: 'text-text-secondary' },
+  running: { label: 'Running', textClass: 'text-accent' },
+  completed: { label: 'Completed', textClass: 'text-ok' },
+  partial: { label: 'Partial', textClass: 'text-warn' },
+  cancelled: { label: 'Cancelled', textClass: 'text-ink-2' },
   failed: { label: 'Failed', textClass: 'text-error' },
 }
 
