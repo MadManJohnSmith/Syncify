@@ -237,7 +237,7 @@ impl StartupRendering {
         });
 
         let mut attempt_pending = false;
-        if decision.route == RenderingRoute::Accelerated {
+        if decision.mode == CompositionMode::Auto && decision.route == RenderingRoute::Accelerated {
             ledger.record_failure(&inputs.fingerprint);
             attempt_pending = inputs
                 .ledger_path
@@ -245,8 +245,9 @@ impl StartupRendering {
                 .is_some_and(|path| save_ledger(path, &ledger).is_ok());
             // `Automático` acelera solo con la salida de un fallo asegurada: sin
             // marcador escrito, un abort se repetiría en cada arranque. Un
-            // `Acelerado` explícito es opt-in y sigue (su salida es el override).
-            if !attempt_pending && decision.mode == CompositionMode::Auto {
+            // `Acelerado` explícito es opt-in, no consulta la sonda y no toca
+            // el marcador de `Automático` (su salida es el override).
+            if !attempt_pending {
                 decision = Decision {
                     mode: CompositionMode::Auto,
                     route: RenderingRoute::Compatible,
@@ -262,6 +263,16 @@ impl StartupRendering {
             attempt_pending: AtomicBool::new(attempt_pending),
             runtime_failure_recorded: AtomicBool::new(false),
         }
+    }
+
+    /// Solo los arranques acelerados en `Automático` (donde el fingerprint es
+    /// completo y real) escriben o limpian el marcador de fallo. Un `Acelerado`
+    /// explícito omite la sonda (usa un fingerprint mínimo) y no debe pisar el
+    /// historial de `Automático`.
+    #[must_use]
+    pub fn tracks_auto_fallback(&self) -> bool {
+        self.decision.mode == CompositionMode::Auto
+            && self.decision.route == RenderingRoute::Accelerated
     }
 
     /// Variables que el arranque debe fijar, salvo que el operador ya lo hiciera.
@@ -316,7 +327,7 @@ impl StartupRendering {
     /// Registra un fallo o bloqueo del WebProcess en ejecución para que el
     /// siguiente arranque en `Automático` caiga a la ruta compatible.
     pub fn record_runtime_failure(&self, reason: &str) -> bool {
-        if self.decision.route != RenderingRoute::Accelerated {
+        if !self.tracks_auto_fallback() {
             return false;
         }
         self.attempt_pending.store(false, Ordering::SeqCst);
@@ -324,6 +335,7 @@ impl StartupRendering {
             return false;
         }
         let Some(path) = self.ledger_path.as_deref() else {
+            self.runtime_failure_recorded.store(false, Ordering::SeqCst);
             tracing::warn!(
                 reason,
                 "WebKit runtime failure occurred without ledger path"
@@ -342,6 +354,7 @@ impl StartupRendering {
                 true
             }
             Err(error) => {
+                self.runtime_failure_recorded.store(false, Ordering::SeqCst);
                 tracing::warn!(
                     %error,
                     reason,

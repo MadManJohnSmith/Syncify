@@ -151,7 +151,9 @@ fn main() {
                 probe: webkit_probe_report.outcome(),
                 fingerprint_complete: webkit_probe_report.fingerprint_complete(),
                 fingerprint: webkit_probe_report.fingerprint_key(),
-                ledger_path: composition_state_dir
+                ledger_path: (!another_instance_running)
+                    .then_some(composition_state_dir)
+                    .flatten()
                     .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
             },
         );
@@ -273,9 +275,7 @@ fn main() {
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
             #[cfg(target_os = "linux")]
-            if startup_rendering.decision.route
-                == webkit_probe::policy::RenderingRoute::Accelerated
-            {
+            if startup_rendering.tracks_auto_fallback() {
                 if let Some(main_window) = app.get_webview_window("main") {
                     let term_rendering = startup_rendering.clone();
                     let resp_rendering = startup_rendering.clone();

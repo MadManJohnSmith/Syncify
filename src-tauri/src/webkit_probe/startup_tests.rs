@@ -6,9 +6,9 @@ use tempfile::TempDir;
 
 use super::policy::{CompositionMode, ProbeOutcome, RenderingRoute};
 use super::startup::{
-    cached_probe_outcome, desired_nofile_soft_limit, read_persisted_mode, store_probe_outcome,
-    StartupInputs, StartupRendering, APP_IDENTIFIER, LEDGER_FILE, PROBE_CACHE_FILE,
-    TARGET_NOFILE_SOFT_LIMIT, UNSUPPORTED_CACHE_TTL_SECS,
+    cached_probe_outcome, desired_nofile_soft_limit, load_ledger, read_persisted_mode,
+    store_probe_outcome, StartupInputs, StartupRendering, APP_IDENTIFIER, LEDGER_FILE,
+    PROBE_CACHE_FILE, TARGET_NOFILE_SOFT_LIMIT, UNSUPPORTED_CACHE_TTL_SECS,
 };
 
 fn inputs(
@@ -230,6 +230,67 @@ fn runtime_failure_is_ignored_when_already_compatible() {
     assert_eq!(compatible.decision.route, RenderingRoute::Compatible);
     assert!(!compatible.record_runtime_failure("web-process-terminated:Crashed"));
     assert!(!ledger.exists());
+}
+
+#[test]
+fn explicit_accelerated_does_not_overwrite_auto_failure_ledger_or_record_placeholder() {
+    let dir = TempDir::new().unwrap();
+    let ledger = dir.path().join(LEDGER_FILE);
+    let auto_failed = StartupRendering::resolve(inputs(
+        Some(CompositionMode::Auto),
+        ProbeOutcome::Supported,
+        Some(ledger.clone()),
+    ));
+    assert_eq!(auto_failed.decision.route, RenderingRoute::Accelerated);
+    assert!(auto_failed.tracks_auto_fallback());
+    drop(auto_failed);
+    assert_eq!(load_ledger(&ledger).failed_fingerprint(), Some("fp-iris"));
+
+    let accelerated = StartupRendering::resolve(StartupInputs {
+        override_mode: Some(CompositionMode::Accelerated),
+        preference: Some(CompositionMode::Auto),
+        probe: ProbeOutcome::Skipped,
+        fingerprint_complete: false,
+        fingerprint: "placeholder-minimal".into(),
+        ledger_path: Some(ledger.clone()),
+    });
+    assert_eq!(accelerated.decision.route, RenderingRoute::Accelerated);
+    assert!(!accelerated.tracks_auto_fallback());
+    assert_eq!(load_ledger(&ledger).failed_fingerprint(), Some("fp-iris"));
+
+    accelerated.mark_ui_reached();
+    assert_eq!(load_ledger(&ledger).failed_fingerprint(), Some("fp-iris"));
+    assert!(!accelerated.record_runtime_failure("web-process-unresponsive"));
+    assert_eq!(load_ledger(&ledger).failed_fingerprint(), Some("fp-iris"));
+}
+
+#[test]
+fn runtime_failure_retries_after_transient_ledger_write_error() {
+    let dir = TempDir::new().unwrap();
+    let ledger = dir.path().join(LEDGER_FILE);
+    let first = StartupRendering::resolve(inputs(
+        Some(CompositionMode::Auto),
+        ProbeOutcome::Supported,
+        Some(ledger.clone()),
+    ));
+    assert_eq!(first.decision.route, RenderingRoute::Accelerated);
+    first.mark_ui_reached();
+    assert!(!ledger.exists());
+
+    std::fs::create_dir(&ledger).unwrap();
+    assert!(!first.record_runtime_failure("web-process-unresponsive"));
+    std::fs::remove_dir(&ledger).unwrap();
+
+    assert!(first.record_runtime_failure("web-process-terminated:Crashed"));
+    assert!(ledger.exists());
+
+    let second = StartupRendering::resolve(inputs(
+        Some(CompositionMode::Auto),
+        ProbeOutcome::Supported,
+        Some(ledger),
+    ));
+    assert_eq!(second.decision.route, RenderingRoute::Compatible);
+    assert_eq!(second.decision.reason, "previous-failure-fingerprint");
 }
 
 #[test]
