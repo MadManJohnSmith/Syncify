@@ -39,6 +39,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
@@ -304,7 +305,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="h-full flex flex-col bg-base overflow-hidden">
     <div class="flex-1 overflow-auto px-8 py-6 space-y-6" data-testid="library-duplicates-view">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Duplicates">
         <template #badges>
@@ -324,8 +325,8 @@ onMounted(() => {
       <div v-if="error" data-testid="duplicates-error">
         <ErrorMessage title="Something went wrong with duplicates" :message="error" />
       </div>
-      <div v-if="notice" class="rounded-lg border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-700" data-testid="duplicates-notice">
-        {{ notice }}
+      <div v-if="notice" data-testid="duplicates-notice">
+        <ShellBanner tone="info">{{ notice }}</ShellBanner>
       </div>
 
       <div v-if="loading" data-testid="duplicates-loading">
@@ -342,13 +343,13 @@ onMounted(() => {
 
       <section
         v-if="proposals.length"
-        class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+        class="rounded-xl border border-line bg-surface"
         data-testid="merge-proposals"
       >
-        <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-border-dark/50">
+        <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-line">
           <div>
             <h2 class="text-base font-semibold text-ink">Same recording, separate rows</h2>
-            <p class="text-xs text-text-secondary">
+            <p class="text-xs text-ink-2">
               Same title and artist, length within 5 seconds, and at least one row without ISRC; or
               the same song with a different ISRC (length within 2 seconds, not Live, Remix or
               Acoustic), which may be another mix, so check each one. Nothing changes until you confirm.
@@ -356,13 +357,13 @@ onMounted(() => {
           </div>
           <button
             type="button"
-            class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
+            class="btn btn--primary btn--compact target-min text-xs font-semibold"
             data-testid="merge-proposals-all"
             :disabled="busy || loading"
             @click="proposalConfirmation = proposals"
           >Merge all {{ proposals.length }}…</button>
         </header>
-        <ul class="divide-y divide-gray-100 dark:divide-border-dark/40">
+        <ul class="divide-y divide-line">
           <li
             v-for="proposal in proposals"
             :key="proposal.keep.id"
@@ -373,16 +374,17 @@ onMounted(() => {
               <li
                 v-for="track in proposalRows(proposal)"
                 :key="track.id"
-                class="text-xs text-text-secondary"
+                class="text-xs text-ink-2"
                 data-testid="merge-proposal-row"
               >
                 <span class="font-semibold text-ink">{{ track.id === proposal.keep.id ? 'Stays' : 'Merges in' }}:
                   {{ track.title }}</span>
-                <span
+                <AppBadge
                   v-if="proposal.rule === 'same_song' && track.id === proposal.keep.id"
-                  class="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                  tone="warn"
+                  class="ml-1"
                   data-testid="merge-proposal-rule"
-                >Same song, different ISRC: check it is not another mix</span>
+                >Same song, different ISRC: check it is not another mix</AppBadge>
                 · {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
                 · {{ formatDuration(track.durationMs) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
                 · {{ rowSources(track) }}
@@ -390,7 +392,7 @@ onMounted(() => {
             </ul>
             <button
               type="button"
-              class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+              class="btn btn--secondary btn--compact target-min text-xs font-semibold"
               data-testid="merge-proposal-one"
               :disabled="busy || loading"
               @click="proposalConfirmation = [proposal]"
@@ -404,30 +406,30 @@ onMounted(() => {
       <section
         v-for="cluster in clusters"
         :key="cluster.clusterId"
-        class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+        class="rounded-xl border border-line bg-surface"
         data-testid="duplicate-group"
         :data-cluster-id="cluster.clusterId"
       >
-        <header class="flex flex-wrap items-center gap-2 px-5 py-4 border-b border-gray-100 dark:border-border-dark/50">
+        <header class="flex flex-wrap items-center gap-2 px-5 py-4 border-b border-line">
           <h2 class="text-base font-semibold text-ink">
             Group {{ cluster.clusterId }} · {{ cluster.tracks.length }} tracks
           </h2>
-          <span
+          <AppBadge
             v-for="reason in cluster.reasons"
             :key="reason"
-            class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"
+            tone="accent"
             data-testid="duplicate-reason"
             :data-reason="reason"
-          >{{ reasonLabel(reason) }}</span>
+          >{{ reasonLabel(reason) }}</AppBadge>
         </header>
 
-        <div class="px-5 py-3 border-b border-gray-100 dark:border-border-dark/50">
-          <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary">Shared keys</span>
-          <ul class="mt-1 space-y-0.5">
+        <div class="px-5 py-3 border-b border-line">
+          <span class="text-xs font-semibold uppercase tracking-wide text-ink-2">Shared keys</span>
+          <ul class="mt-1 space-y-1">
             <li
               v-for="key in cluster.keys"
               :key="`${key.trackId}-${key.reason}-${key.keyValue}`"
-              class="text-xs text-text-secondary"
+              class="text-xs text-ink-2"
               data-testid="duplicate-key"
             >
               {{ reasonLabel(key.reason) }} · track {{ key.trackId }} · <code>{{ key.keyValue }}</code>
@@ -437,7 +439,7 @@ onMounted(() => {
 
         <div class="overflow-x-auto">
           <table class="w-full text-sm">
-            <thead class="text-left text-xs uppercase tracking-wide text-text-secondary">
+            <thead class="text-left text-xs uppercase tracking-wide text-ink-2">
               <tr>
                 <th class="px-5 py-2 font-semibold">Track</th>
                 <th class="px-3 py-2 font-semibold">Quality</th>
@@ -452,36 +454,36 @@ onMounted(() => {
                 :key="track.id"
                 data-testid="duplicate-track"
                 :data-track-id="track.id"
-                class="border-t border-gray-100 dark:border-border-dark/40 align-top"
+                class="border-t border-line align-top"
               >
                 <td class="px-5 py-3">
                   <div class="font-semibold text-ink">{{ track.title }}</div>
-                  <div class="text-xs text-text-secondary">
+                  <div class="text-xs text-ink-2">
                     {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
                     · {{ formatDuration(track.durationMs) }}
                   </div>
-                  <div class="mt-1 text-xs text-text-secondary">
+                  <div class="mt-1 text-xs text-ink-2">
                     <span v-if="track.isrc">ISRC {{ track.isrc }}</span>
                     <span v-if="track.acoustidFingerprint" class="ml-2">Fingerprint {{ track.acoustidFingerprint }}</span>
                   </div>
                 </td>
-                <td class="px-3 py-3 text-xs text-text-secondary" data-testid="duplicate-track-quality">
+                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-quality">
                   {{ track.audioQuality || 'Unknown quality' }}
                   <div v-if="track.downloadQuality">{{ track.downloadQuality }}</div>
                 </td>
-                <td class="px-3 py-3 text-xs text-text-secondary" data-testid="duplicate-track-sources">
+                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-sources">
                   <div v-if="!track.sources.length">No source</div>
                   <div v-for="source in track.sources" :key="`${track.id}-${source.serviceId}`" data-testid="duplicate-source">
                     {{ sourceLabel(source) }}
                   </div>
                 </td>
-                <td class="px-3 py-3 text-xs text-text-secondary" data-testid="duplicate-track-accounts">
+                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-accounts">
                   <div v-if="!track.accounts.length">No account</div>
                   <div v-for="account in track.accounts" :key="`${track.id}-${account.accountId}`" data-testid="duplicate-account">
                     {{ accountLabel(account) }}
                   </div>
                 </td>
-                <td class="px-3 py-3 text-xs text-text-secondary" data-testid="duplicate-track-download">
+                <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-download">
                   {{ track.downloadStatus }}
                 </td>
               </tr>
@@ -489,12 +491,12 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="px-5 py-4 border-t border-gray-100 dark:border-border-dark/50 space-y-3">
+        <div class="px-5 py-4 border-t border-line space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <label class="text-xs font-semibold text-text-secondary" :for="`source-${cluster.clusterId}`">Merge source</label>
+            <label class="text-xs font-semibold text-ink-2" :for="`source-${cluster.clusterId}`">Merge source</label>
             <select
               :id="`source-${cluster.clusterId}`"
-              class="rounded border border-gray-300 dark:border-border-dark bg-transparent px-2 py-1 text-sm"
+              class="filter-field target-min text-sm"
               data-testid="duplicate-source-select"
               :value="sourceByCluster[cluster.clusterId] ?? ''"
               @change="setSource(cluster, $event)"
@@ -503,9 +505,9 @@ onMounted(() => {
                 {{ track.title }}
               </option>
             </select>
-            <span class="text-xs text-text-secondary">into</span>
+            <span class="text-xs text-ink-2">into</span>
             <select
-              class="rounded border border-gray-300 dark:border-border-dark bg-transparent px-2 py-1 text-sm"
+              class="filter-field target-min text-sm"
               data-testid="duplicate-target-select"
               :value="targetByCluster[cluster.clusterId] ?? ''"
               @change="setTarget(cluster, $event)"
@@ -516,14 +518,14 @@ onMounted(() => {
             </select>
             <button
               type="button"
-              class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+              class="btn btn--secondary btn--compact target-min text-xs font-semibold"
               data-testid="duplicate-compare"
               :disabled="!selectedPairIsValid(cluster) || diffLoading[cluster.clusterId] === true"
               @click="compare(cluster)"
             >{{ diffLoading[cluster.clusterId] ? 'Loading diff…' : 'Compare fields' }}</button>
             <button
               type="button"
-              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
+              class="btn btn--primary btn--compact target-min text-xs font-semibold"
               data-testid="duplicate-merge-request"
               :disabled="busy || !selectedPairIsValid(cluster)"
               @click="requestMerge(cluster)"
@@ -532,7 +534,7 @@ onMounted(() => {
 
           <div v-if="diffByCluster[cluster.clusterId]" data-testid="duplicate-diff">
             <table class="w-full text-xs">
-              <thead class="text-left uppercase tracking-wide text-text-secondary">
+              <thead class="text-left uppercase tracking-wide text-ink-2">
                 <tr>
                   <th class="py-1 pr-3 font-semibold">Field</th>
                   <th class="py-1 pr-3 font-semibold">Source</th>
@@ -547,7 +549,7 @@ onMounted(() => {
                   data-testid="duplicate-diff-row"
                   :data-diff-field="row.field"
                   :data-differs="row.differs"
-                  :class="row.differs ? 'text-amber-700 dark:text-amber-400' : 'text-text-secondary'"
+                  :class="row.differs ? 'text-warn font-medium' : 'text-ink-2'"
                 >
                   <td class="py-1 pr-3 font-medium">{{ row.label }}</td>
                   <td class="py-1 pr-3">{{ row.sourceValue ?? '—' }}</td>
@@ -561,20 +563,20 @@ onMounted(() => {
       </section>
 
       <section
-        class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+        class="rounded-xl border border-line bg-surface"
         data-testid="duplicate-merge-history"
       >
-        <header class="px-5 py-4 border-b border-gray-100 dark:border-border-dark/50">
+        <header class="px-5 py-4 border-b border-line">
           <h2 class="text-base font-semibold text-ink">Merge record</h2>
-          <p class="text-xs text-text-secondary">
+          <p class="text-xs text-ink-2">
             {{ merges.length }} merges · {{ appliedMerges.length }} applied. Undo is all or nothing and
             never overwrites later changes.
           </p>
         </header>
-        <div v-if="!merges.length" class="px-5 py-4 text-sm text-text-secondary" data-testid="duplicate-merge-empty">
+        <div v-if="!merges.length" class="px-5 py-4 text-sm text-ink-2" data-testid="duplicate-merge-empty">
           No merges yet.
         </div>
-        <ul v-else class="divide-y divide-gray-100 dark:divide-border-dark/40">
+        <ul v-else class="divide-y divide-line">
           <li
             v-for="merge in merges"
             :key="merge.id"
@@ -585,37 +587,37 @@ onMounted(() => {
           >
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-semibold text-ink">#{{ merge.id }}</span>
-              <span class="text-sm text-text-secondary">
+              <span class="text-sm text-ink-2">
                 track {{ merge.sourceTrackId }} → track {{ merge.targetTrackId }}
               </span>
-              <span class="rounded-full bg-gray-100 dark:bg-border-dark px-2 py-0.5 text-xs font-semibold text-text-secondary">
+              <AppBadge tone="neutral">
                 {{ merge.status }}
-              </span>
-              <span class="text-xs text-text-secondary">{{ reasonLabel(merge.reason) }}</span>
+              </AppBadge>
+              <span class="text-xs text-ink-2">{{ reasonLabel(merge.reason) }}</span>
             </div>
-            <div class="text-xs text-text-secondary" data-testid="duplicate-merge-items">
+            <div class="text-xs text-ink-2" data-testid="duplicate-merge-items">
               moved {{ itemActionCount(merge, 'moved') }} · absorbed {{ itemActionCount(merge, 'absorbed') }} ·
               kept {{ itemActionCount(merge, 'kept') }} · {{ merge.createdAt }}
             </div>
             <div v-if="merge.status === 'applied'" class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+                class="btn btn--secondary btn--compact target-min text-xs font-semibold"
                 data-testid="duplicate-undo-request"
                 :disabled="busy"
                 @click="requestUndo(merge)"
               >Undo merge…</button>
-              <span class="text-xs text-text-secondary">Checks first whether anything changed after the merge.</span>
+              <span class="text-xs text-ink-2">Checks first whether anything changed after the merge.</span>
             </div>
             <div
               v-if="merge.status === 'applied' && undoBlockers[merge.id]?.length"
-              class="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800"
               data-testid="duplicate-undo-blockers"
             >
-              <div class="font-semibold">Undo blocked; nothing was restored:</div>
-              <ul class="list-disc pl-4">
-                <li v-for="blocker in undoBlockers[merge.id]" :key="blocker">{{ blocker }}</li>
-              </ul>
+              <ShellBanner tone="warn" title="Undo blocked; nothing was restored:">
+                <ul class="list-disc pl-4">
+                  <li v-for="blocker in undoBlockers[merge.id]" :key="blocker">{{ blocker }}</li>
+                </ul>
+              </ShellBanner>
             </div>
           </li>
         </ul>

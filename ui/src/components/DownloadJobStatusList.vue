@@ -1,19 +1,19 @@
 <template>
   <section
     v-if="jobs.length"
-    class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-3 mb-4"
+    class="rounded-xl border border-line bg-surface p-3 mb-4"
     data-testid="download-job-status-list"
   >
     <div class="flex items-center justify-between gap-2 mb-2">
-      <h2 class="text-xs font-bold uppercase tracking-wide text-text-secondary">Downloads started here</h2>
+      <h2 class="text-xs font-bold uppercase tracking-wide text-ink-2">Downloads started here</h2>
       <button
         type="button"
-        class="text-xs font-semibold text-primary hover:underline"
+        class="btn btn--ghost btn--compact target-min text-xs font-semibold text-accent-ink"
         data-testid="download-job-open"
         @click="emit('open')"
       >View in Downloads</button>
     </div>
-    <ul class="space-y-1.5">
+    <ul class="space-y-2">
       <li
         v-for="job in jobs"
         :key="job.id"
@@ -23,14 +23,14 @@
         :data-terminal="job.terminal ? 'true' : 'false'"
       >
         <span class="font-medium text-ink truncate max-w-[16rem]" data-testid="download-job-label">{{ job.label }}</span>
-        <span class="font-mono text-gray-400">#{{ job.id }}</span>
-        <span :class="['px-1.5 py-0.5 rounded text-[10px] font-bold uppercase', statusClass(job)]" data-testid="download-job-status">
+        <span class="font-mono text-ink-3">#{{ job.id }}</span>
+        <AppBadge :tone="statusTone(job)" class="uppercase" data-testid="download-job-status">
           {{ job.status }}
-        </span>
-        <span class="font-mono text-text-secondary" data-testid="download-job-percent">{{ job.percent }}%</span>
-        <span v-if="job.completed > 0" class="text-success">{{ job.completed }} done</span>
+        </AppBadge>
+        <span class="font-mono text-ink-2" data-testid="download-job-percent">{{ job.percent }}%</span>
+        <span v-if="job.completed > 0" class="text-ok">{{ job.completed }} done</span>
         <span v-if="job.failed > 0" class="text-error">{{ job.failed }} failed</span>
-        <span v-if="job.skipped > 0" class="text-text-secondary">{{ job.skipped }} skipped</span>
+        <span v-if="job.skipped > 0" class="text-ink-2">{{ job.skipped }} skipped</span>
         <p v-if="job.error" class="basis-full text-error" data-testid="download-job-error">{{ job.error }}</p>
       </li>
     </ul>
@@ -42,24 +42,25 @@
  * P17 (#148): estado compacto de los jobs creados desde la vista. No sustituye
  * al panel de Descargas: es el acuse inmediato para búsqueda y Favoritos.
  */
+import { AppBadge } from '@/components/ui'
 import type { TrackedDownloadJob } from '@/composables/useTrackedDownloadJobs'
 
 defineProps<{ jobs: TrackedDownloadJob[] }>()
 
 const emit = defineEmits<{ open: [] }>()
 
-function statusClass(job: TrackedDownloadJob): string {
+function statusTone(job: TrackedDownloadJob): 'ok' | 'warn' | 'error' | 'neutral' | 'accent' {
   switch (job.status) {
     case 'completed':
-      return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+      return 'ok'
     case 'partial':
-      return 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+      return 'warn'
     case 'failed':
-      return 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+      return 'error'
     case 'cancelled':
-      return 'bg-gray-400/10 text-text-secondary'
+      return 'neutral'
     default:
-      return 'bg-primary/10 text-primary'
+      return 'accent'
   }
 }
 </script>

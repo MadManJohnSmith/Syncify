@@ -14,25 +14,29 @@ export const CURRENT_SCREENS = [
   'src/components/ui/**/*.vue',
   'src/components/player/**/*.vue',
   'src/components/search/**/*.vue',
+  'src/components/AccountsSummary.vue',
   'src/components/CommandPalette.vue',
-  'src/components/StatusBar.vue',
+  'src/components/DownloadJobStatusList.vue',
+  'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
+  'src/components/QualitySplitButton.vue',
+  'src/components/StatusBar.vue',
   'src/components/ToastNotifications.vue',
+  'src/components/TrackCover.vue',
+  'src/views/AlbumDetailView.vue',
+  'src/views/ArtistDetailView.vue',
   'src/views/DashboardView.vue',
+  'src/views/FavoritesView.vue',
+  'src/views/LibraryAlbumsView.vue',
+  'src/views/LibraryArtistsView.vue',
+  'src/views/LibraryDuplicatesView.vue',
   'src/views/SearchView.vue',
 ]
 
 export const LEGACY_VIEWS = [
   'src/views/AccountsView.vue',
-  'src/views/AlbumDetailView.vue',
-  'src/views/ArtistDetailView.vue',
   'src/views/DownloadsView.vue',
-  'src/views/FavoritesView.vue',
   'src/views/IdentityReviewsView.vue',
-  'src/views/LibraryAlbumsView.vue',
-  'src/views/LibraryArtistsView.vue',
-  'src/views/LibraryDuplicatesView.vue',
-  'src/views/LibraryTabPlaceholder.vue',
   'src/views/LibraryView.vue',
   'src/views/LogsView.vue',
   'src/views/LyricsView.vue',
@@ -56,4 +60,4 @@ export const LEGACY_VIEWS = [
   'src/views/settings/SliderInput.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 31
+export const MAX_LEGACY_VIEWS = 24

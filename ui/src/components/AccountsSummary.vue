@@ -36,7 +36,7 @@ function hide() {
     v-if="accounts.length"
     ref="anchor"
     tabindex="0"
-    class="min-w-0 max-w-full truncate px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold"
+    class="min-w-0 max-w-full truncate px-2 py-0.5 rounded bg-accent-tint text-accent-ink text-xs font-semibold target-min inline-flex items-center"
     data-testid="accounts-summary"
     :aria-label="lines.map(l => l.text).join(', ')"
     @mouseenter="show"
@@ -48,7 +48,7 @@ function hide() {
     <div
       v-if="position"
       role="tooltip"
-      class="fixed z-50 max-w-xs p-2 text-xs text-white bg-gray-900 rounded-lg shadow-xl pointer-events-none"
+      class="fixed z-50 max-w-xs p-2 text-xs text-ink bg-elevated border border-line rounded-lg shadow-xl pointer-events-none"
       :style="position"
     >
       <p v-for="line in lines" :key="line.id" class="truncate">{{ line.text }}</p>
