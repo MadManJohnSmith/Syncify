@@ -13,138 +13,143 @@
     @close="close"
   >
         <!-- Query -->
-        <div class="flex items-center gap-3 px-5 py-4 border-b border-gray-200 dark:border-border-dark shrink-0">
-          <span class="material-symbols-outlined text-[24px] text-gray-400 shrink-0">search</span>
+        <div class="flex items-center gap-3 px-5 py-4 border-b border-line shrink-0">
+          <AppIcon :name="ICONS.library.search" size="lg" class="text-ink-3 shrink-0" />
           <input
             ref="searchInput"
             v-model="searchQuery"
-            @input="handleInput"
             type="text"
             placeholder="Search tracks, artists, albums..."
-            class="flex-1 bg-transparent text-lg text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none"
+            class="flex-1 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
             data-testid="search-modal-input"
+            @input="handleInput"
           >
           <button
             v-if="searchQuery"
-            @click="clearSearch"
-            class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors shrink-0"
+            type="button"
+            class="btn btn--ghost btn--icon target-min shrink-0"
             aria-label="Clear search"
+            @click="clearSearch"
           >
-            <span class="material-symbols-outlined text-[22px]">close</span>
+            <AppIcon :name="ICONS.nav.close" size="md" />
           </button>
           <button
-            @click="close"
-            class="px-2 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-xs text-text-secondary hover:text-ink transition-colors shrink-0"
+            type="button"
+            class="btn btn--secondary btn--compact target-min shrink-0 text-xs"
             aria-label="Close search"
+            @click="close"
           >
             Esc
           </button>
         </div>
 
         <!-- Scope: local library vs. provider catalog (P10b, #409) -->
-        <div class="flex items-center gap-1 px-5 py-2 border-b border-gray-200 dark:border-border-dark shrink-0">
-          <button
-            @click="switchTab('library')"
-            class="px-3 py-1 rounded-lg text-xs font-medium transition-colors"
-            :class="activeTab === 'library' ? 'bg-primary text-on-accent' : 'text-text-secondary hover:text-ink'"
-            data-testid="search-tab-library"
-          >Library</button>
-          <button
-            @click="switchTab('providers')"
-            class="px-3 py-1 rounded-lg text-xs font-medium transition-colors"
-            :class="activeTab === 'providers' ? 'bg-primary text-on-accent' : 'text-text-secondary hover:text-ink'"
-            data-testid="search-tab-providers"
-          >Providers</button>
+        <div class="flex items-center justify-between gap-2 px-5 py-2 border-b border-line bg-shell shrink-0">
+          <SegmentedTabs
+            :model-value="activeTab"
+            :items="searchScopeTabs"
+            label="Search scope"
+            variant="pill"
+            @update:model-value="switchTab($event as SearchTab)"
+          />
         </div>
 
         <!-- Body -->
-        <div class="flex-1 overflow-y-auto px-5 py-4">
+        <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div v-if="activeTab === 'library'">
-          <!-- Initial state -->
-          <div v-if="!searchQuery && tracks.length === 0" class="flex flex-col items-center justify-center py-12 text-center text-text-secondary">
-            <span class="material-symbols-outlined text-5xl mb-4 text-gray-300 dark:text-gray-700">search</span>
-            <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Find what you're looking for</h3>
-            <p>Type to search your entire music library</p>
-          </div>
+            <!-- Initial state -->
+            <EmptyState
+              v-if="!searchQuery && tracks.length === 0"
+              compact
+              :icon="ICONS.library.search"
+              title="Find what you're looking for"
+              hint="Type to search your entire music library."
+            />
 
-          <!-- Loading state -->
-          <div v-else-if="isLoading && tracks.length === 0" class="py-10 text-center text-text-secondary">
-            <span class="material-symbols-outlined animate-spin text-4xl mb-4 text-primary block">progress_activity</span>
-            <p>Searching for "{{ searchQuery }}"...</p>
-          </div>
-
-          <!-- Error: a failed search is not "no results" -->
-          <div v-else-if="searchError" class="py-10 text-center text-text-secondary" data-testid="search-modal-error">
-            <span class="material-symbols-outlined text-5xl mb-4 text-error">cloud_off</span>
-            <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Search failed</h3>
-            <p class="select-text mb-4">{{ searchError }}</p>
-            <button
-              v-if="searchQuery"
-              @click="performSearch(searchQuery)"
-              class="px-3 py-1.5 bg-primary text-on-accent rounded-lg text-sm"
-            >
-              Try Again
-            </button>
-          </div>
-
-          <!-- No results -->
-          <div v-else-if="!isLoading && searchQuery && tracks.length === 0" class="py-10 text-center text-text-secondary">
-            <span class="material-symbols-outlined text-5xl mb-4">search_off</span>
-            <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">No results found</h3>
-            <p>We couldn't find anything matching "{{ searchQuery }}"</p>
-          </div>
-
-          <!-- Results list -->
-          <div v-else class="space-y-2 pb-2">
-            <div class="flex items-center justify-between">
-              <h2 class="text-sm font-bold text-gray-900 dark:text-white">Tracks ({{ tracks.length }})</h2>
+            <!-- Loading state -->
+            <div v-else-if="isLoading && tracks.length === 0" class="py-10 text-center text-ink-2">
+              <AppIcon :name="ICONS.status.loading" size="xl" class="animate-spin text-accent" />
+              <p class="mt-3 text-sm">Searching for "{{ searchQuery }}"...</p>
             </div>
 
-            <div class="rounded-xl border border-gray-200 dark:border-border-dark overflow-hidden">
-              <div
-                v-for="(track, index) in tracks"
-                :key="track.id"
-                @click="playTrack(track)"
-                class="flex items-center gap-4 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors border-b border-gray-100 dark:border-gray-800 last:border-0 cursor-pointer group"
+            <!-- Error: a failed search is not "no results" -->
+            <div v-else-if="searchError" class="py-10 text-center text-ink-2" data-testid="search-modal-error">
+              <AppIcon :name="ICONS.sync.offline" size="xl" class="text-error" />
+              <h3 class="text-title-lg text-ink mt-3 mb-1">Search failed</h3>
+              <p class="select-text text-sm mb-4">{{ searchError }}</p>
+              <button
+                v-if="searchQuery"
+                type="button"
+                class="btn btn--primary btn--compact target-min"
+                @click="performSearch(searchQuery)"
               >
-                <!-- Index / Play icon -->
-                <div class="w-8 flex justify-center shrink-0">
-                  <span class="text-sm text-text-secondary group-hover:hidden">{{ index + 1 }}</span>
-                  <span class="material-symbols-outlined text-[20px] text-primary hidden group-hover:block">play_arrow</span>
-                </div>
+                Try Again
+              </button>
+            </div>
 
-                <!-- Art -->
-                <TrackCover
-                  :src="track.cover_art_url"
-                  :item-id="track.id"
-                  :alt="track.album_name || track.title"
-                  size-class="w-10 h-10"
-                />
+            <!-- No results -->
+            <EmptyState
+              v-else-if="!isLoading && searchQuery && tracks.length === 0"
+              compact
+              kind="filtered"
+              :icon="ICONS.library.noResults"
+              title="No results found"
+              :hint="`We couldn't find anything matching &quot;${searchQuery}&quot;.`"
+            />
 
-                <!-- Info -->
-                <div class="flex-1 min-w-0">
-                  <p class="font-medium text-gray-900 dark:text-white truncate">{{ track.title }}</p>
-                  <div class="flex items-center gap-1 text-sm text-text-secondary truncate">
-                    <span class="hover:text-primary hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
-                    <span>•</span>
-                    <span class="hover:text-primary hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
-                  </div>
-                </div>
+            <!-- Results list -->
+            <div v-else class="space-y-2 pb-2">
+              <div class="flex items-center justify-between">
+                <h2 class="text-title-md text-ink">Tracks ({{ tracks.length }})</h2>
+              </div>
 
-                <!-- Duration -->
-                <span class="text-sm text-text-secondary font-mono">{{ formatDuration(track.duration_ms) }}</span>
-
-                <!-- Download button -->
-                <button
-                  @click.stop="downloadTrack(track)"
-                  class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight/50 rounded-full transition-colors text-text-secondary hover:text-primary opacity-0 group-hover:opacity-100"
-                  title="Download Track"
+              <div class="rounded-lg border border-line bg-surface overflow-hidden">
+                <div
+                  v-for="(track, index) in tracks"
+                  :key="track.id"
+                  class="flex items-center gap-4 px-4 py-2.5 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group"
+                  @click="playTrack(track)"
                 >
-                  <span class="material-symbols-outlined text-[18px]">download</span>
-                </button>
+                  <!-- Index / Play icon -->
+                  <div class="w-8 flex justify-center shrink-0">
+                    <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
+                    <AppIcon :name="ICONS.media.play" size="lg" class="text-accent hidden group-hover:block" />
+                  </div>
+
+                  <!-- Art -->
+                  <TrackCover
+                    :src="track.cover_art_url"
+                    :item-id="track.id"
+                    :alt="track.album_name || track.title"
+                    size-class="w-10 h-10"
+                  />
+
+                  <!-- Info -->
+                  <div class="flex-1 min-w-0">
+                    <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                    <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
+                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
+                      <span>•</span>
+                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
+                    </div>
+                  </div>
+
+                  <!-- Duration -->
+                  <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
+
+                  <!-- Download button -->
+                  <button
+                    type="button"
+                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    title="Download Track"
+                    aria-label="Download Track"
+                    @click.stop="downloadTrack(track)"
+                  >
+                    <AppIcon :name="ICONS.nav.downloads" size="md" />
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
           </div>
 
           <div v-else>
@@ -155,18 +160,23 @@
               @open="openDownloads"
             />
 
-            <p
+            <ShellBanner
               v-if="catalogDownloadError"
-              class="select-text mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+              tone="error"
+              class="mb-3 select-text"
               data-testid="catalog-download-error"
-            >{{ catalogDownloadError }}</p>
+            >
+              {{ catalogDownloadError }}
+            </ShellBanner>
 
             <!-- Initial state -->
-            <div v-if="!searchQuery.trim()" class="flex flex-col items-center justify-center py-12 text-center text-text-secondary">
-              <span class="material-symbols-outlined text-5xl mb-4 text-gray-300 dark:text-gray-700">travel_explore</span>
-              <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-1">Search provider catalogs</h3>
-              <p>Type to search the active providers. Downloads stay in the download flow.</p>
-            </div>
+            <EmptyState
+              v-if="!searchQuery.trim()"
+              compact
+              :icon="ICONS.library.findMatch"
+              title="Search provider catalogs"
+              hint="Type to search the active providers. Downloads stay in the download flow."
+            />
 
             <!-- Ficha de álbum -->
             <CatalogAlbumDetail
@@ -215,6 +225,12 @@
             />
           </div>
         </div>
+
+        <!-- Keyboard hints footer -->
+        <div class="px-5 py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
+          <span>Enter to play · Click artist or album to browse</span>
+          <span>Esc to close</span>
+        </div>
   </BaseModal>
 </template>
 
@@ -240,7 +256,8 @@ import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
-import BaseModal from '@/components/ui/BaseModal.vue'
+import { AppIcon, BaseModal, EmptyState, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'
 import CatalogArtistDetail from '@/components/search/CatalogArtistDetail.vue'
@@ -262,6 +279,11 @@ const toast = useToast()
 const player = usePlayer()
 
 type SearchTab = 'library' | 'providers'
+
+const searchScopeTabs: SegmentedTabItem[] = [
+  { value: 'library', label: 'Library', icon: ICONS.nav.library, testid: 'search-tab-library' },
+  { value: 'providers', label: 'Providers', icon: ICONS.sync.hub, testid: 'search-tab-providers' },
+]
 
 /**
  * Ficha abierta dentro de la pestaña de proveedores. El gateway no navega el

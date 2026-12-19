@@ -68,8 +68,8 @@ describe('TASK-19: ModalSync - CommandPalette v-model Synchronization', () => {
       expect(document.body.querySelector('.command-palette')).not.toBeNull()
 
       // Close from component backdrop click
-      const paletteEl = document.body.querySelector('.command-palette') as HTMLElement
-      paletteEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const backdropEl = document.body.querySelector('.modal-backdrop') as HTMLElement
+      backdropEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await flushPromises()
 
       expect(wrapper.vm.showPalette).toBe(false)
