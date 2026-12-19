@@ -60,6 +60,7 @@
   --warn: #e8b23c;
   --error: #f87171;
   --info: #38bdf8;
+  --quality-gold: #fbbf24;
   --heart: oklch(0.7 calc(0.18 * var(--tint-k)) var(--tint-h));
   --aura: linear-gradient(90deg, #f43f5e, #8b5cf6 55%, #0ea5e9);
   --glow: 0 -22px 58px oklch(0.6 calc(0.15 * var(--tint-k)) var(--tint-h) / 14%);
@@ -162,6 +163,7 @@
   --warn: #e8b23c;
   --error: #f87171;
   --info: #38bdf8;
+  --quality-gold: #fbbf24;
   --heart: #ffb224;
   --aura: linear-gradient(90deg, transparent, transparent);
   --glow: none;
@@ -192,6 +194,7 @@
   --warn: #b43b0b;
   --error: #c81e1e;
   --info: #244ae0;
+  --quality-gold: #875000;
   --heart: #ff4f8b;
   --aura: linear-gradient(90deg, #2f5bff, #ff4f8b);
   --glow: none;
@@ -280,7 +283,7 @@
   --color-provider-soundcloud: var(--provider-soundcloud);
   --color-provider-musixmatch: var(--provider-musixmatch);
   /* audio quality badges (utils/serviceBadges.ts) */
-  --color-quality-gold: #fbbf24;
+  --color-quality-gold: var(--quality-gold);
   --color-quality-silver: #e2e8f0;
   --color-quality-gray: #64748b;
 }

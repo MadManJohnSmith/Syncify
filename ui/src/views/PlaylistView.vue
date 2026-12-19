@@ -30,9 +30,9 @@
         </template>
       </PageHeader>
     </div>
-    <div class="playlist-view flex flex-1 min-h-0">
+    <div class="playlist-view flex flex-1 min-h-0 gap-4 px-6 pb-4">
     <!-- Playlist Sidebar (30%) -->
-    <div class="playlist-sidebar w-80 border-r border-line flex flex-col bg-shell">
+    <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
       <!-- Sidebar Header -->
       <div class="p-4 border-b border-line">
         <!-- Título, conteo y acciones viven en la cabecera de página. -->
@@ -67,8 +67,8 @@
         <!-- Favorites (System) -->
         <div
           v-if="playlistKind === 'all' || playlistKind === 'local'"
-          class="playlist-item p-3 mx-2 mt-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 border"
-          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
+          class="playlist-item p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border"
+          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
           @click="selectPlaylist(favoritesPlaylist)"
         >
           <div class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0">
@@ -96,8 +96,8 @@
                 v-for="playlist in filteredMyPlaylists" 
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
+                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
                 draggable="true"
@@ -148,8 +148,8 @@
                 v-for="playlist in service.playlists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
+                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
@@ -204,8 +204,8 @@
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group border"
-                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-tint border-line-strong' : 'border-transparent hover:bg-elevated'"
+                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
@@ -237,7 +237,7 @@
     </div>
     
     <!-- Playlist Contents (70%) -->
-    <div class="playlist-contents flex-1 flex flex-col bg-base overflow-hidden">
+    <div class="playlist-contents flex-1 flex flex-col bg-surface rounded-xl border border-line overflow-hidden">
       <!-- Empty State -->
       <div v-if="!selectedPlaylist" class="flex-1 flex items-center justify-center p-6">
         <EmptyState
@@ -250,8 +250,8 @@
       </div>
       
       <!-- Playlist Header -->
-      <div v-else class="playlist-header p-6 border-b border-line bg-surface">
-        <div class="flex gap-6">
+      <div v-else class="playlist-header p-5 border-b border-line bg-lowest/40">
+        <div class="flex flex-wrap gap-5 items-center">
           <!-- Cover Art -->
           <div class="relative group shrink-0">
             <PlaylistCover
@@ -259,7 +259,7 @@
               :tiles="playlistPresentation[selectedPlaylist.id]?.tiles ?? []"
               :item-id="selectedPlaylist.id"
               :alt="selectedPlaylist.name"
-              size-class="w-32 h-32 shadow-lg"
+              size-class="w-24 h-24 shadow-card"
               rounded="rounded-xl"
               icon="queue_music"
             />
@@ -270,8 +270,8 @@
           <div class="flex-1 min-w-0">
             <div class="flex items-start justify-between">
               <div class="min-w-0">
-                <p class="text-xs text-ink-2 uppercase tracking-wide mb-1">
-                  {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
+                <p class="text-label-sm font-semibold text-accent-ink uppercase tracking-wider mb-1">
+                  {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Local Playlist' }}
                 </p>
                 <h2 
                   v-if="!isEditingName"
@@ -350,25 +350,25 @@
             
             <!-- Actions -->
             <div class="flex flex-wrap items-center gap-3">
-              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary target-min rounded-full px-5 flex items-center gap-2" @click="playAll">
+              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary target-min flex items-center gap-2" @click="playAll">
                 <AppIcon :name="isPlaylistPlaybackBusy ? ICONS.status.loading : ICONS.media.play" size="md" :class="{ 'animate-spin': isPlaylistPlaybackBusy }" />
                 {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
               </button>
               <button
                 v-if="isSelectedSmartPlaylist"
                 type="button"
-                class="btn btn--secondary target-min rounded-full px-5 flex items-center gap-2"
+                class="btn btn--secondary target-min flex items-center gap-2"
                 data-testid="smart-playlist-edit"
                 @click="openSmartBuilder(selectedPlaylist)"
               >
                 <AppIcon :name="ICONS.action.tune" size="md" />
                 Edit rules
               </button>
-              <button type="button" class="btn btn--secondary target-min rounded-full px-5 flex items-center gap-2" @click="openDownloadModal">
+              <button type="button" class="btn btn--secondary target-min flex items-center gap-2" @click="openDownloadModal">
                 <AppIcon :name="ICONS.nav.downloads" size="md" />
                 Download Playlist
               </button>
-              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-2 rounded-full" aria-label="Shuffle play" @click="shufflePlay">
+              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min" aria-label="Shuffle play" @click="shufflePlay">
                 <AppIcon :name="ICONS.media.shuffle" size="md" />
               </button>
               <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
@@ -377,7 +377,7 @@
                 v-if="selectedConflictState?.is_remote"
                 type="button"
                 :disabled="isRefreshingPlaylist"
-                class="btn btn--ghost btn--compact target-min p-2 rounded-full"
+                class="btn btn--ghost btn--compact target-min"
                 aria-label="Refresh from provider"
                 title="Refresh this playlist from its provider"
                 data-testid="playlist-refresh-button"
@@ -385,7 +385,7 @@
               >
                 <AppIcon :name="ICONS.sync.sync" size="md" :class="{ 'animate-spin': isRefreshingPlaylist }" />
               </button>
-              <button v-if="canDeleteSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min p-2 rounded-full text-error hover:bg-error/10" aria-label="Delete playlist" title="Delete playlist" @click="deleteSelectedPlaylist">
+              <button v-if="canDeleteSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min text-error hover:bg-error/10" aria-label="Delete playlist" title="Delete playlist" @click="deleteSelectedPlaylist">
                 <AppIcon :name="ICONS.action.delete" size="md" />
               </button>
             </div>
@@ -597,7 +597,7 @@
       <!-- Track List -->
       <div v-if="selectedPlaylist" class="flex-1 min-h-0 flex flex-col">
         <!-- Track Table Header -->
-        <div class="shrink-0 bg-surface border-b border-line px-4 py-2 flex items-center text-xs font-semibold text-ink-2 uppercase">
+        <div class="shrink-0 bg-lowest/60 border-b border-line px-4 py-2 flex items-center text-label-sm font-semibold text-ink-3 uppercase tracking-wider">
           <div class="w-10">#</div>
           <div class="w-12"></div>
           <div class="flex-1">Title</div>
@@ -643,15 +643,15 @@
                   :key="track.rowKey"
                   :data-track-id="track.id"
                   :style="{ height: PLAYLIST_ROW_HEIGHT + 'px' }"
-                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border border-b border-line"
-                  :class="selectedTracks.includes(track.id) ? 'bg-accent-tint' : 'hover:bg-surface'"
+                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border border-b border-line/60"
+                  :class="selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60'"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
                   @drop="onTrackDrop($event, virtualStartIndex + index)"
                 >
                   <!-- Index / Play -->
-                  <div class="w-10 text-sm text-ink-2 group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
+                  <div class="w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
                   <div class="w-10 hidden group-hover:block">
                     <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playTrack(track)">
                       <AppIcon :name="ICONS.media.play" size="sm" />
@@ -678,10 +678,10 @@
                   <div class="w-40 text-sm text-ink-2 truncate">{{ track.album }}</div>
 
                   <!-- Added Date -->
-                  <div class="w-32 text-sm text-ink-2">{{ track.addedDate }}</div>
+                  <div class="w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
 
                   <!-- Duration -->
-                  <div class="w-20 text-right text-sm text-ink-2 tabular-nums">{{ track.duration }}</div>
+                  <div class="w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
 
                   <!-- Actions (S194: fixed, always visible) -->
                   <div class="w-10 flex justify-end">
