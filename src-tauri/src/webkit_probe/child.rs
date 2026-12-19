@@ -367,6 +367,14 @@ pub(super) fn run_child(request: &ChildRequest) -> i32 {
             .borrow_mut()
             .push_error(format!("web-process-terminated:{reason:?}"));
     });
+    let responsive_state = Rc::clone(&state);
+    view.connect_is_web_process_responsive_notify(move |web_view| {
+        if !web_view.is_web_process_responsive() {
+            responsive_state
+                .borrow_mut()
+                .push_error("web-process-unresponsive".into());
+        }
+    });
 
     let exit_code = Rc::new(Cell::new(4));
     let warm_state = Rc::clone(&state);
@@ -441,6 +449,7 @@ pub(super) fn run_child(request: &ChildRequest) -> i32 {
 
             let snapshot_state = Rc::clone(&measure_state);
             let snapshot_window = measure_window.clone();
+            let snapshot_view = measure_view.clone();
             let snapshot_result = measure_result.clone();
             let snapshot_exit = measure_exit.clone();
             let snapshot_scale = measure_view.scale_factor().max(1);
@@ -458,6 +467,11 @@ pub(super) fn run_child(request: &ChildRequest) -> i32 {
                     match snapshot {
                         Ok(snapshot) => snapshot_state.borrow_mut().snapshot = snapshot,
                         Err(error) => snapshot_state.borrow_mut().push_error(error),
+                    }
+                    if !snapshot_view.is_web_process_responsive() {
+                        snapshot_state
+                            .borrow_mut()
+                            .push_error("web-process-unresponsive".into());
                     }
                     finish(
                         &snapshot_result,

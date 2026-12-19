@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) const PROBE_CONTRACT_VERSION: u32 = 1;
+pub(crate) const PROBE_CONTRACT_VERSION: u32 = 2;
 pub(crate) const PROBE_FIXTURE_ID: &str = "wk02-red-marker-v1";
 pub(crate) const RED_PIXELS_PRESENT: u64 = 300;
 pub(crate) const CHANGED_PIXELS_PRESENT: u64 = 300;
@@ -170,9 +170,34 @@ pub(crate) fn assess(evidence: &ProbeEvidence) -> Assessment {
     }
     if evidence.runtime_errors.iter().any(|error| {
         error.starts_with("web-process-terminated:")
+            || error == "web-process-unresponsive"
             || error == "load-finished-without-ready"
             || error == "child-deadline"
     }) {
+        if evidence.requested_backend == Backend::X11 {
+            if evidence
+                .runtime_errors
+                .iter()
+                .any(|error| error.starts_with("web-process-terminated:"))
+            {
+                return Assessment {
+                    verdict: Verdict::Unsupported,
+                    frame: FrameAssessment::Unknown,
+                    reason: "web-process-terminated",
+                };
+            }
+            if evidence
+                .runtime_errors
+                .iter()
+                .any(|error| error == "web-process-unresponsive")
+            {
+                return Assessment {
+                    verdict: Verdict::Unsupported,
+                    frame: FrameAssessment::Unknown,
+                    reason: "web-process-unresponsive",
+                };
+            }
+        }
         return Assessment {
             verdict: Verdict::Inconclusive,
             frame: FrameAssessment::Unknown,

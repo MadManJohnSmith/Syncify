@@ -394,6 +394,10 @@ fn child_working_dir(parent: Option<PathBuf>, workspace: &Path) -> PathBuf {
 fn diagnostics_from_bytes(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
     [
+        (
+            "Disabled hardware acceleration because GTK failed to initialize GL",
+            "gtk-gl-init-failed",
+        ),
         ("Could not create default EGL display", "egl-display-failed"),
         ("Failed to create GBM buffer", "gbm-buffer-failed"),
         ("Aborting", "webkit-abort"),
@@ -406,6 +410,40 @@ fn diagnostics_from_bytes(bytes: &[u8]) -> Vec<String> {
     .into_iter()
     .filter_map(|(needle, label)| text.contains(needle).then_some(label.to_string()))
     .collect()
+}
+
+fn diagnostic_failure(backend: Backend, diagnostics: &[String]) -> Option<Assessment> {
+    let reason = [
+        ("gtk-gl-init-failed", "gtk-gl-init-failed"),
+        ("egl-display-failed", "egl-display-failed"),
+        ("gbm-buffer-failed", "gbm-buffer-failed"),
+        ("webkit-abort", "webkit-abort"),
+    ]
+    .into_iter()
+    .find_map(|(needle, reason)| {
+        diagnostics
+            .iter()
+            .any(|entry| entry == needle)
+            .then_some(reason)
+    })?;
+    let verdict = if backend == Backend::X11 {
+        Verdict::Unsupported
+    } else {
+        Verdict::Inconclusive
+    };
+    Some(assessment(verdict, FrameAssessment::Unknown, reason))
+}
+
+fn apply_diagnostic_failure(
+    backend: Backend,
+    fingerprint_complete: bool,
+    base: Assessment,
+    diagnostics: &[String],
+) -> Assessment {
+    if base.verdict == Verdict::Unsupported || !fingerprint_complete {
+        return base;
+    }
+    diagnostic_failure(backend, diagnostics).unwrap_or(base)
 }
 
 async fn diagnostics(path: PathBuf) -> Vec<String> {
@@ -567,7 +605,7 @@ async fn run_probe(backend: Backend, fingerprint: EnvironmentFingerprint) -> Pro
     };
 
     let assessment = supervision_failure(backend, &supervision).unwrap_or_else(|| {
-        if let Some(evidence) = &evidence {
+        let base = if let Some(evidence) = &evidence {
             evidence_assessment(evidence, backend, fingerprint.is_complete())
         } else {
             assessment(
@@ -575,7 +613,8 @@ async fn run_probe(backend: Backend, fingerprint: EnvironmentFingerprint) -> Pro
                 FrameAssessment::Unknown,
                 "probe-evidence-invalid",
             )
-        }
+        };
+        apply_diagnostic_failure(backend, fingerprint.is_complete(), base, &diagnostics)
     });
 
     ProbeReport {

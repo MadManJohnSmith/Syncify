@@ -18,8 +18,9 @@ use super::policy::{
 use super::report::{assess, Backend, FrameAssessment, ProbeEvidence, Verdict};
 use super::supervisor::{supervise, Supervision};
 use super::{
-    changed_pixels, child_working_dir, configure_child_environment, diagnostics_from_bytes,
-    evidence_assessment, parse_evidence_bytes, pixel_stats, supervision_failure,
+    apply_diagnostic_failure, changed_pixels, child_working_dir, configure_child_environment,
+    diagnostics_from_bytes, evidence_assessment, parse_evidence_bytes, pixel_stats,
+    supervision_failure,
 };
 use crate::cmd_utils::create_tokio_command;
 
@@ -701,6 +702,96 @@ Failed to spawn child process \u{201c}././/lib/webkit2gtk-4.1/WebKitNetworkProce
         diagnostics_from_bytes(stderr.as_bytes()),
         vec!["webkit-subprocess-spawn-failed".to_string()]
     );
+}
+
+#[test]
+fn gtk_gl_init_failure_is_diagnosed_and_benign_dri2_warning_is_ignored() {
+    let stderr = "MESA-EGL: warning: egl: failed to create dri2 screen\n\
+** (syncify-tauri:123): WARNING **: Disabled hardware acceleration because GTK failed to initialize GL: Unable to create a GL context.\n";
+    assert_eq!(
+        diagnostics_from_bytes(stderr.as_bytes()),
+        vec!["gtk-gl-init-failed".to_string()]
+    );
+
+    let benign = "MESA-EGL: warning: egl: failed to create dri2 screen\n";
+    assert!(diagnostics_from_bytes(benign.as_bytes()).is_empty());
+}
+
+#[test]
+fn diagnostic_failure_downgrades_supported_x11_but_preserves_existing_verdicts() {
+    let supported = evidence_assessment(&x11_pixels(), Backend::X11, true);
+    assert_eq!(supported.verdict, Verdict::Supported);
+
+    let downgraded = apply_diagnostic_failure(
+        Backend::X11,
+        true,
+        supported.clone(),
+        &["gtk-gl-init-failed".to_string()],
+    );
+    assert_eq!(downgraded.verdict, Verdict::Unsupported);
+    assert_eq!(downgraded.reason, "gtk-gl-init-failed");
+
+    let clean = apply_diagnostic_failure(Backend::X11, true, supported.clone(), &[]);
+    assert_eq!(clean.verdict, Verdict::Supported);
+
+    let mut rendered_not_presented = evidence();
+    rendered_not_presented.frames_delta = 0;
+    rendered_not_presented.paints_delta = 0;
+    rendered_not_presented.snapshot.available = true;
+    rendered_not_presented.snapshot.red_px = 3600;
+    let existing = assess(&rendered_not_presented);
+    assert_eq!(existing.verdict, Verdict::Unsupported);
+    assert_eq!(existing.frame, FrameAssessment::RenderedNotPresented);
+    let kept = apply_diagnostic_failure(
+        Backend::X11,
+        true,
+        existing,
+        &["gtk-gl-init-failed".to_string()],
+    );
+    assert_eq!(kept.verdict, Verdict::Unsupported);
+    assert_eq!(kept.frame, FrameAssessment::RenderedNotPresented);
+
+    let incomplete = evidence_assessment(&x11_pixels(), Backend::X11, false);
+    assert_eq!(incomplete.verdict, Verdict::Inconclusive);
+    let kept_incomplete = apply_diagnostic_failure(
+        Backend::X11,
+        false,
+        incomplete,
+        &["gtk-gl-init-failed".to_string()],
+    );
+    assert_eq!(kept_incomplete.verdict, Verdict::Inconclusive);
+    assert_eq!(kept_incomplete.reason, "fingerprint-incomplete");
+
+    let wayland = apply_diagnostic_failure(
+        Backend::Wayland,
+        true,
+        supported,
+        &["gtk-gl-init-failed".to_string()],
+    );
+    assert_eq!(wayland.verdict, Verdict::Inconclusive);
+    assert_eq!(wayland.reason, "gtk-gl-init-failed");
+}
+
+#[test]
+fn runtime_process_errors_are_unsupported_on_x11_and_inconclusive_on_wayland() {
+    for (error, expected_reason) in [
+        ("web-process-unresponsive", "web-process-unresponsive"),
+        ("web-process-terminated:Crashed", "web-process-terminated"),
+    ] {
+        let mut x11 = x11_pixels();
+        x11.runtime_errors.push(error.into());
+        let x11_assessment = assess(&x11);
+        assert_eq!(x11_assessment.verdict, Verdict::Unsupported, "{error}");
+        assert_eq!(x11_assessment.reason, expected_reason, "{error}");
+
+        let mut wayland = evidence();
+        wayland.requested_backend = Backend::Wayland;
+        wayland.observed_backend = Some(Backend::Wayland);
+        wayland.runtime_errors.push(error.into());
+        let wayland_assessment = assess(&wayland);
+        assert_eq!(wayland_assessment.verdict, Verdict::Inconclusive, "{error}");
+        assert_eq!(wayland_assessment.reason, "probe-runtime-error", "{error}");
+    }
 }
 
 #[test]
