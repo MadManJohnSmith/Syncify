@@ -36,7 +36,7 @@ centralized Stitch design system across eleven runtime themes.
   `original` default language preference so multilingual libraries are not
   discarded.
 - Smooth syllable/word karaoke fill inside the full-screen player and clean
-  `.lrc` / `.elrc` sidecar export respecting user deletion marks and pinned
+  `.lrc` sidecar export (including Enhanced LRC syllable-timed content) respecting user deletion marks and pinned
   versions.
 
 ### Native Player & Desktop Integration

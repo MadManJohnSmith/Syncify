@@ -86,7 +86,7 @@ that: it turns "your" catalog into *your* catalog.
   (`syllable > word > line > plain`) across 12 user-ordered sources over 10
   networks — including LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify Color,
   Apple Music TTML and LRCLIB — with optional encrypted source credentials and
-  `.lrc` / `.elrc` sidecar export. Details live in the
+  `.lrc` sidecar export (including Enhanced LRC syllable-timed content). Details live in the
   [lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md).
 - **Native audio player:** docked mini-player plus a full-screen player with
   smooth syllable/word-synced lyrics, digital booklet (`.pdf`) viewing,

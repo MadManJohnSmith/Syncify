@@ -435,6 +435,9 @@ em {
   left: 0;
   right: 0;
   z-index: 39;
+  max-height: calc(100svh - var(--header-h, 64px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 20px 22px;
   background: color-mix(in srgb, var(--bg) 94%, transparent);
   backdrop-filter: blur(20px) saturate(140%);
@@ -1525,7 +1528,8 @@ html.scenes-on .scene-flip .scene-visual .app-window {
   place-items: center;
   width: 100%;
 }
-.hero-headline-slot > * { grid-area: 1 / 1; }
+html.scenes-on .hero-headline-slot > * { grid-area: 1 / 1; }
+html:not(.scenes-on) .hero-tagline { display: none; }
 .hero-tagline {
   max-width: 32rem;
   color: var(--muted);

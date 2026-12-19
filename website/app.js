@@ -290,7 +290,10 @@
       link.addEventListener("click", () => setMobileNav(false));
     }
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !mobileNav.hidden) setMobileNav(false);
+      if (event.key === "Escape" && !mobileNav.hidden) {
+        setMobileNav(false);
+        navToggle.focus();
+      }
     });
     window.addEventListener("resize", () => {
       if (window.innerWidth > 960 && !mobileNav.hidden) setMobileNav(false);

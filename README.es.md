@@ -88,7 +88,7 @@ le da la vuelta: convierte "tu" catálogo en *tu* catálogo.
   (`syllable > word > line > plain`) con 12 fuentes reordenables por el usuario
   sobre 10 redes — incluyendo LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify
   Color, Apple Music TTML y LRCLIB — con credenciales opcionales cifradas y
-  exportación `.lrc` / `.elrc`. Detalles en la
+  exportación de sidecars `.lrc` (con formato Enhanced LRC por sílaba). Detalles en la
   [matriz de letras](docs/LYRICS_PROVIDER_MATRIX.md).
 - **Reproductor de audio nativo:** mini-reproductor integrado y pantalla
   completa con letras fluidas por sílaba o palabra, folletos digitales (`.pdf`),
