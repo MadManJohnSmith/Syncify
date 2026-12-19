@@ -1,44 +1,41 @@
 <template>
-  <div class="flex flex-col h-full bg-background-light dark:bg-background-dark">
+  <div class="flex flex-col h-full bg-base">
     <!-- Header with back navigation -->
-    <header class="sticky top-0 z-10 bg-background-light/80 dark:bg-background-dark/80 backdrop-blur-lg border-b border-gray-200 dark:border-border-dark shrink-0">
+    <header class="sticky top-0 z-10 bg-shell border-b border-line shrink-0">
       <div class="flex items-center gap-4 px-6 py-4">
-        <button 
-          @click="goBack" 
-          class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg transition-colors"
+        <button
+          type="button"
+          class="btn btn--ghost btn--compact target-min p-2"
+          aria-label="Go back"
+          @click="goBack"
         >
-          <span class="material-symbols-outlined text-gray-600 dark:text-gray-400">arrow_back</span>
+          <AppIcon :name="ICONS.nav.wizardBack" size="md" class="text-ink-2" />
         </button>
-        <div>
-          <h1 class="select-text text-xl font-semibold text-ink">{{ artist?.name || 'Artist' }}</h1>
-          <p class="text-sm text-text-secondary">Artist</p>
+        <div class="min-w-0">
+          <h1 class="select-text text-xl font-semibold text-ink truncate">{{ artist?.name || 'Artist' }}</h1>
+          <p class="text-sm text-ink-2">Artist</p>
         </div>
       </div>
     </header>
-    
+
     <!-- Main content -->
     <main class="flex-1 min-h-0 flex flex-col">
       <!-- Loading state -->
       <div v-if="isLoading" class="flex items-center justify-center h-64">
-        <div class="flex items-center gap-3 text-text-secondary">
-          <span class="material-symbols-outlined animate-spin">progress_activity</span>
+        <div class="flex items-center gap-3 text-ink-2">
+          <AppIcon :name="ICONS.status.loading" size="lg" class="animate-spin" />
           <span>Loading artist...</span>
         </div>
       </div>
-      
+
       <!-- Error state -->
-      <div v-else-if="error" class="flex flex-col items-center justify-center h-64 text-center px-6">
-        <span class="material-symbols-outlined text-4xl text-error mb-3">error</span>
-        <h2 class="text-lg font-medium text-ink mb-1">Failed to load artist</h2>
-        <p class="select-text text-sm text-text-secondary mb-4">{{ error }}</p>
-        <button @click="loadArtist" class="px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors">
-          Try Again
-        </button>
+      <div v-else-if="error" class="px-6 py-8 max-w-xl mx-auto">
+        <ErrorMessage title="Failed to load artist" :message="error" retry-label="Try Again" @retry="loadArtist" />
       </div>
-      
+
       <!-- Artist content -->
       <div v-else-if="artist" class="flex-1 min-h-0 flex flex-col">
-        <div class="p-6 pb-0 space-y-8 shrink-0">
+        <div class="p-6 pb-0 space-y-6 shrink-0">
           <!-- Artist header -->
           <div ref="headerEl" class="flex gap-6">
             <TrackCover
@@ -49,101 +46,100 @@
               rounded="rounded-full shadow-lg"
               icon="person"
             />
-            
+
             <!-- Artist info -->
-            <div class="select-text flex-1 flex flex-col justify-center">
-              <span class="text-sm font-medium text-purple-500 uppercase tracking-wide mb-1">Artist</span>
+            <div class="select-text flex-1 flex flex-col justify-center min-w-0">
+              <span class="text-xs font-semibold text-accent-ink uppercase tracking-wide mb-1">Artist</span>
               <h2 class="text-3xl font-bold text-ink mb-4">{{ artist.name }}</h2>
-              
-              <div class="flex items-center gap-6 text-sm text-text-secondary">
+
+              <div class="flex flex-wrap items-center gap-6 text-sm text-ink-2">
                 <span class="flex items-center gap-1">
-                  <span class="material-symbols-outlined text-[16px]">album</span>
+                  <AppIcon :name="ICONS.media.album" size="sm" />
                   {{ artist.album_count }} albums
                 </span>
                 <span class="flex items-center gap-1">
-                  <span class="material-symbols-outlined text-[16px]">music_note</span>
+                  <AppIcon :name="ICONS.media.track" size="sm" />
                   {{ tracksTotal }} tracks
                 </span>
               </div>
-              
+
               <!-- Actions -->
-              <div class="flex gap-3 mt-4 items-center">
-                <button 
-                  @click="downloadArtistTracks" 
+              <div class="flex flex-wrap gap-3 mt-4 items-center">
+                <button
+                  type="button"
                   :disabled="collectionLoading"
                   data-testid="artist-download-all"
-                  class="flex items-center gap-2 px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors disabled:opacity-60 disabled:cursor-progress"
+                  class="btn btn--primary target-min flex items-center gap-2 disabled:cursor-progress"
+                  @click="downloadArtistTracks"
                 >
-                  <span class="material-symbols-outlined text-[18px]">download</span>
+                  <AppIcon :name="ICONS.nav.downloads" size="md" />
                   Download All
                 </button>
-                <button 
-                  @click="shufflePlay"
+                <button
+                  type="button"
                   :disabled="collectionLoading"
                   data-testid="artist-shuffle-play"
-                  class="flex items-center gap-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors disabled:opacity-60 disabled:cursor-progress"
+                  class="btn btn--secondary target-min flex items-center gap-2 disabled:cursor-progress"
+                  @click="shufflePlay"
                 >
-                  <span class="material-symbols-outlined text-[18px]">shuffle</span>
+                  <AppIcon :name="ICONS.media.shuffle" size="md" />
                   Shuffle Play
                 </button>
-                <button 
-                  @click="handleToggleFavorite"
-                  class="p-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
+                <button
+                  type="button"
+                  class="btn btn--secondary target-min p-2"
                   :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                  :aria-label="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+                  @click="handleToggleFavorite"
                 >
-                  <span 
-                    class="material-symbols-outlined text-[20px]"
-                    :class="isFavorite ? 'text-red-500 fill-current font-variation-fill' : 'text-gray-400'"
-                  >
-                    favorite
-                  </span>
+                  <AppIcon
+                    :name="ICONS.nav.favorites"
+                    size="lg"
+                    :active="isFavorite"
+                    :class="isFavorite ? 'text-heart' : 'text-ink-3'"
+                  />
                 </button>
               </div>
             </div>
           </div>
-          
+
           <!-- Tabs -->
-          <div class="border-b border-gray-200 dark:border-border-dark">
-            <div class="flex gap-6">
-              <button 
-                @click="activeTab = 'albums'" 
-                :class="[
-                  'pb-3 text-sm font-medium border-b-2 transition-colors',
-                  activeTab === 'albums' 
-                    ? 'border-primary text-primary' 
-                    : 'border-transparent text-text-secondary hover:text-ink'
-                ]"
+          <div class="border-b border-line pb-2">
+            <div role="tablist" aria-label="Artist sections" class="view-tabs">
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="activeTab === 'albums'"
+                class="view-tab target-min"
+                @click="activeTab = 'albums'"
               >
                 Albums ({{ artist.album_count }})
               </button>
-              <button 
-                @click="activeTab = 'tracks'" 
-                :class="[
-                  'pb-3 text-sm font-medium border-b-2 transition-colors',
-                  activeTab === 'tracks' 
-                    ? 'border-primary text-primary' 
-                    : 'border-transparent text-text-secondary hover:text-ink'
-                ]"
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="activeTab === 'tracks'"
+                class="view-tab target-min"
+                @click="activeTab = 'tracks'"
               >
                 All Tracks ({{ tracksTotal }})
               </button>
             </div>
           </div>
         </div>
-        
+
         <!-- Albums tab -->
         <section v-if="activeTab === 'albums'" class="flex-1 min-h-0 overflow-y-auto p-6" data-testid="artist-albums">
-          <div v-if="!artist.albums || artist.albums.length === 0" class="text-center py-8 text-text-secondary">
-            <span class="material-symbols-outlined text-4xl mb-2">album</span>
-            <p>No albums found for this artist</p>
+          <div v-if="!artist.albums || artist.albums.length === 0" class="py-8">
+            <EmptyState :icon="ICONS.media.album" title="No albums found for this artist" />
           </div>
-          
+
           <div v-else class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-            <div 
-              v-for="album in artist.albums" 
+            <div
+              v-for="album in artist.albums"
               :key="album.id"
-              @click="navigateToAlbum(album.id, $event)"
               class="group cursor-pointer"
+              @click="navigateToAlbum(album.id, $event)"
             >
               <TrackCover
                 :src="album.cover_url"
@@ -153,14 +149,14 @@
                 rounded="rounded-lg mb-2"
                 icon="album"
               />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-primary transition-colors">{{ album.title }}</h4>
-              <p class="text-xs text-text-secondary">
+              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">{{ album.title }}</h4>
+              <p class="text-xs text-ink-2">
                 {{ album.release_year || 'Unknown' }} • {{ album.track_count }} tracks
               </p>
             </div>
           </div>
         </section>
-        
+
         <!-- Tracks tab: TODAS las pistas vivas del artista, paginadas en
              servidor y virtualizadas (L08, #105). top_tracks es la primera
              página de esta misma consulta; el resto se pide al hacer scroll. -->
@@ -168,23 +164,26 @@
           v-if="activeTab === 'tracks'"
           ref="containerRef"
           data-testid="artist-tracks-scroll"
-          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-gray-200 dark:border-border-dark"
+          class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line"
           @scroll="handleScroll"
         >
-          <div v-if="tracksError" class="px-6 py-4 text-sm text-error flex items-center justify-between gap-4" data-testid="artist-tracks-error">
-            <span class="select-text">Could not load more tracks: {{ tracksError }}</span>
-            <button
-              type="button"
-              data-testid="artist-tracks-retry"
-              class="shrink-0 px-3 py-1 border border-gray-300 dark:border-gray-600 rounded-lg text-ink hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
-              @click="retryTracks"
-            >
-              Try again
-            </button>
+          <div v-if="tracksError" class="px-6 py-4" data-testid="artist-tracks-error">
+            <ShellBanner tone="error">
+              <span class="select-text">Could not load more tracks: {{ tracksError }}</span>
+              <template #actions>
+                <button
+                  type="button"
+                  data-testid="artist-tracks-retry"
+                  class="btn btn--secondary btn--compact target-min"
+                  @click="retryTracks"
+                >
+                  Try again
+                </button>
+              </template>
+            </ShellBanner>
           </div>
-          <div v-else-if="tracks.length === 0" class="text-center py-8 text-text-secondary" data-testid="artist-tracks-empty">
-            <span class="material-symbols-outlined text-4xl mb-2">music_off</span>
-            <p>No tracks found for this artist</p>
+          <div v-else-if="tracks.length === 0" class="py-8" data-testid="artist-tracks-empty">
+            <EmptyState :icon="ICONS.media.musicOff" title="No tracks found for this artist" />
           </div>
 
           <template v-else>
@@ -196,9 +195,9 @@
                   data-testid="artist-track-row"
                   :data-track-id="track.id"
                   :style="{ height: TRACK_ROW_HEIGHT + 'px' }"
-                  class="flex items-center gap-4 px-6 border-b border-gray-100 dark:border-gray-800 box-border group"
+                  class="flex items-center gap-4 px-6 border-b border-line box-border group hover:bg-surface"
                 >
-                  <span class="w-8 text-center text-sm text-text-secondary">{{ virtualStartIndex + index + 1 }}</span>
+                  <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ virtualStartIndex + index + 1 }}</span>
                   <TrackCover
                     :src="coverByAlbumTitle(track.album)"
                     :item-id="track.id"
@@ -207,34 +206,36 @@
                   />
                   <div class="flex-1 min-w-0">
                     <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                    <p class="text-sm text-text-secondary truncate">
+                    <p class="text-sm text-ink-2 truncate">
                       {{ track.album }}
                       <span
                         v-if="track.collaborators.length > 0"
                         data-testid="artist-track-collaborators"
-                        class="text-purple-500"
+                        class="text-accent-ink"
                       > · feat. {{ track.collaborators.join(', ') }}</span>
                     </p>
                   </div>
                   <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-track-sources">
-                    <span
+                    <AppBadge
                       v-for="source in track.sources"
                       :key="source.serviceId"
-                      class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold"
-                    >{{ source.serviceName }}</span>
+                      tone="neutral"
+                    >{{ source.serviceName }}</AppBadge>
                   </div>
-                  <span class="text-sm text-text-secondary w-14 text-right">{{ formatTrackDuration(track.durationMs) }}</span>
-                  <button 
-                    @click="downloadTrack(track.id, track.title)" 
-                    class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight/50 rounded-full transition-colors text-text-secondary hover:text-primary"
+                  <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
+                  <button
+                    type="button"
+                    class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                     title="Download Track"
+                    aria-label="Download Track"
+                    @click="downloadTrack(track.id, track.title)"
                   >
-                    <span class="material-symbols-outlined text-[18px]">download</span>
+                    <AppIcon :name="ICONS.nav.downloads" size="md" />
                   </button>
                 </div>
               </div>
             </div>
-            <div v-if="tracksLoadingMore" class="py-2 text-center text-xs text-text-secondary">Loading more tracks…</div>
+            <div v-if="tracksLoadingMore" class="py-2 text-center text-xs text-ink-2">Loading more tracks…</div>
           </template>
         </section>
       </div>
@@ -251,6 +252,8 @@ import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { AppBadge, AppIcon, EmptyState, ErrorMessage, ShellBanner } from '@/components/ui'
+import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
 import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
 

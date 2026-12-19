@@ -261,7 +261,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="library-artists-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="library-artists-page h-full flex flex-col bg-base overflow-hidden">
     <div class="px-8 pt-6 shrink-0">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Artists" subtitle="One row per artist with at least one live track in the library">
         <template #badges>
@@ -273,7 +273,7 @@ onMounted(async () => {
       </PageHeader>
     </div>
 
-    <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="artists-filters">
+    <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 justify-start" data-testid="artists-filters">
       <div class="filter-search" style="width: 16rem">
         <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
@@ -319,11 +319,11 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="artists-direction"
-        class="filter-chip"
+        class="filter-chip target-min"
         :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
         @click="direction = direction === 'asc' ? 'desc' : 'asc'"
       >
-        <span class="material-symbols-outlined text-[16px] align-middle">{{ direction === 'asc' ? 'arrow_upward' : 'arrow_downward' }}</span>
+        <AppIcon :name="direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending" size="sm" />
       </button>
     </div>
 
@@ -348,7 +348,7 @@ onMounted(async () => {
       v-else
       ref="containerRef"
       data-testid="artists-scroll"
-      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-gray-200 dark:border-border-dark relative"
+      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line relative"
       style="contain: strict;"
       @scroll="handleScroll"
     >
@@ -360,7 +360,7 @@ onMounted(async () => {
             data-testid="artist-row"
             :data-artist-id="artist.artistId"
             :style="{ height: ROW_HEIGHT + 'px' }"
-            class="artist-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
+            class="artist-row flex items-center gap-3 px-6 py-2 border-b border-line box-border cursor-pointer hover:bg-surface"
             @click="openArtist(artist.artistId, $event)"
           >
             <TrackCover
@@ -373,33 +373,34 @@ onMounted(async () => {
             />
             <div class="w-1/4 min-w-[160px]">
               <p class="text-sm font-semibold text-ink truncate">{{ artist.name }}</p>
-              <p class="text-xs text-text-secondary">
+              <p class="text-xs text-ink-2">
                 {{ artist.trackCount }} track{{ artist.trackCount === 1 ? '' : 's' }}
                 · {{ artist.albumCount }} album{{ artist.albumCount === 1 ? '' : 's' }}
                 · {{ artist.collaborationCount }} collaboration{{ artist.collaborationCount === 1 ? '' : 's' }}
               </p>
             </div>
             <div class="flex items-center gap-1 flex-wrap w-40 shrink-0" data-testid="artist-accounts">
-              <span
+              <AppBadge
                 v-for="account in artist.accounts"
                 :key="account.accountId"
-                class="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold truncate max-w-[8rem]"
+                tone="accent"
+                class="truncate max-w-[8rem]"
                 :title="account.serviceName"
-              >{{ account.displayName || 'Unknown account' }}</span>
+              >{{ account.displayName || 'Unknown account' }}</AppBadge>
             </div>
             <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="artist-services">
-              <span
+              <AppBadge
                 v-for="service in artist.services"
                 :key="service.serviceId"
-                class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold"
-              >{{ service.serviceName }}</span>
+                tone="neutral"
+              >{{ service.serviceName }}</AppBadge>
             </div>
-            <span class="text-xs text-text-secondary ml-auto" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
-            <span class="material-symbols-outlined text-gray-400">chevron_right</span>
+            <span class="text-xs text-ink-2 ml-auto" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
+            <AppIcon :name="ICONS.nav.forward" size="md" class="text-ink-3 shrink-0" />
           </div>
         </div>
       </div>
-      <div v-if="loadingMore" class="py-2 text-center text-xs text-text-secondary">Loading more artists…</div>
+      <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more artists…</div>
     </div>
   </div>
 </template>

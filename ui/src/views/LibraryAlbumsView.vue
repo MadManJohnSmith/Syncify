@@ -20,6 +20,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -251,9 +252,9 @@ function formatCoverage(value: number | null): string {
   return `${Math.round(value * 100)}%`
 }
 
-function coverageWidth(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '0%'
-  return `${Math.max(0, Math.min(100, value * 100))}%`
+function coveragePercent(value: number | null): number {
+  if (value === null || !Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(100, value * 100))
 }
 
 function accountLabel(account: Account): string {
@@ -287,7 +288,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="library-albums-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="library-albums-page h-full flex flex-col bg-base overflow-hidden">
     <div class="px-8 pt-6 shrink-0">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
         <template #badges>
@@ -299,7 +300,7 @@ onMounted(async () => {
       </PageHeader>
     </div>
 
-    <div class="library-album-filters filter-card mx-8 my-3 shrink-0 !justify-start" data-testid="albums-filters">
+    <div class="library-album-filters filter-card mx-8 my-3 shrink-0 justify-start" data-testid="albums-filters">
       <div class="filter-search" style="width: 16rem">
         <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
@@ -356,11 +357,11 @@ onMounted(async () => {
       <button
         type="button"
         data-testid="albums-direction"
-        class="filter-chip"
+        class="filter-chip target-min"
         :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
         @click="direction = direction === 'desc' ? 'asc' : 'desc'"
       >
-        <span class="material-symbols-outlined text-[16px] align-middle">{{ direction === 'desc' ? 'arrow_downward' : 'arrow_upward' }}</span>
+        <AppIcon :name="direction === 'desc' ? ICONS.nav.sortDescending : ICONS.nav.sortAscending" size="sm" />
       </button>
     </div>
 
@@ -385,7 +386,7 @@ onMounted(async () => {
       v-else
       ref="containerRef"
       data-testid="albums-scroll"
-      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-gray-200 dark:border-border-dark relative"
+      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line relative"
       style="contain: strict;"
       @scroll="handleScroll"
     >
@@ -397,7 +398,7 @@ onMounted(async () => {
             data-testid="album-row"
             :data-album-id="album.albumId"
             :style="{ height: ROW_HEIGHT + 'px' }"
-            class="album-row flex items-center gap-3 px-6 py-2 border-b border-gray-100 dark:border-border-dark/50 box-border cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
+            class="album-row flex items-center gap-3 px-6 py-2 border-b border-line box-border cursor-pointer hover:bg-surface"
             @click="openAlbum(album.albumId, $event)"
           >
             <TrackCover
@@ -410,61 +411,64 @@ onMounted(async () => {
             />
             <div class="w-1/3 min-w-[180px]">
               <p class="text-sm font-semibold text-ink truncate">{{ album.title }}</p>
-              <p class="text-xs text-text-secondary truncate">
+              <p class="text-xs text-ink-2 truncate">
                 {{ album.artistName || 'Unknown artist' }}
                 <span v-if="album.releaseYear"> · {{ album.releaseYear }}</span>
               </p>
             </div>
-            <div class="w-40 text-xs text-text-secondary shrink-0 space-y-1">
+            <div class="w-40 text-xs text-ink-2 shrink-0 space-y-1">
               <p>{{ album.trackCount }} track{{ album.trackCount === 1 ? '' : 's' }}</p>
               <p data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
               <!-- L14 (#109): los mismos cinco estados que el badge de la
                    pista; los contadores salen de la consulta de la página,
                    no de una consulta por álbum. -->
               <div class="flex items-center gap-1 flex-wrap" data-testid="album-download-states">
-                <span
+                <AppBadge
                   v-if="album.queuedCount > 0"
-                  class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 text-[10px] font-semibold"
+                  tone="warn"
                   data-testid="album-state-queued"
-                >{{ album.queuedCount }} queued</span>
-                <span
+                >{{ album.queuedCount }} queued</AppBadge>
+                <AppBadge
                   v-if="album.downloadingCount > 0"
-                  class="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold"
+                  tone="accent"
                   data-testid="album-state-downloading"
-                >{{ album.downloadingCount }} downloading</span>
-                <span
+                >{{ album.downloadingCount }} downloading</AppBadge>
+                <AppBadge
                   v-if="album.failedCount > 0"
-                  class="px-1.5 py-0.5 rounded bg-error/10 text-error text-[10px] font-semibold"
+                  tone="error"
                   data-testid="album-state-failed"
-                >{{ album.failedCount }} failed</span>
-                <span
+                >{{ album.failedCount }} failed</AppBadge>
+                <AppBadge
                   v-if="album.notDownloadedCount > 0"
-                  class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold"
+                  tone="neutral"
                   data-testid="album-state-not-downloaded"
-                >{{ album.notDownloadedCount }} not downloaded</span>
+                >{{ album.notDownloadedCount }} not downloaded</AppBadge>
               </div>
             </div>
             <div class="w-28 shrink-0" data-testid="album-coverage">
-              <div class="h-1.5 rounded-full bg-gray-200 dark:bg-surface-highlight overflow-hidden">
-                <div class="h-full bg-success" :style="{ width: coverageWidth(album.coverage) }"></div>
-              </div>
-              <p class="text-[11px] text-text-secondary mt-1">{{ formatCoverage(album.coverage) }} downloaded</p>
+              <ProgressBar
+                :value="coveragePercent(album.coverage)"
+                tone="ok"
+                size="sm"
+                :label="`Coverage for ${album.title}`"
+              />
+              <p class="text-xs text-ink-2 mt-1">{{ formatCoverage(album.coverage) }} downloaded</p>
             </div>
             <div class="flex items-center w-36 shrink-0 min-w-0" data-testid="album-accounts">
               <AccountsSummary :accounts="album.accounts" />
             </div>
             <div class="flex items-center gap-1 flex-wrap w-36 shrink-0" data-testid="album-services">
-              <span
+              <AppBadge
                 v-for="service in album.services"
                 :key="service.serviceId"
-                class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold"
-              >{{ service.serviceName }}</span>
+                tone="neutral"
+              >{{ service.serviceName }}</AppBadge>
             </div>
-            <span class="material-symbols-outlined text-gray-400 ml-auto">chevron_right</span>
+            <AppIcon :name="ICONS.nav.forward" size="md" class="text-ink-3 ml-auto shrink-0" />
           </div>
         </div>
       </div>
-      <div v-if="loadingMore" class="py-2 text-center text-xs text-text-secondary">Loading more albums…</div>
+      <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more albums…</div>
     </div>
   </div>
 </template>

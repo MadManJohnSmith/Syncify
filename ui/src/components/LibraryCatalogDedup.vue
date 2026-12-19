@@ -8,6 +8,7 @@
  */
 import { computed, ref } from 'vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import ShellBanner from '@/components/ui/ShellBanner.vue'
 import {
   applyLibraryDedup,
   previewLibraryDedup,
@@ -88,45 +89,45 @@ async function confirm(): Promise<void> {
 
 <template>
   <section
-    class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+    class="rounded-xl border border-line bg-surface"
     data-testid="catalog-dedup"
   >
-    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-border-dark/50">
+    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-line">
       <div>
         <h2 class="text-base font-semibold text-ink">Albums and artists</h2>
-        <p class="text-xs text-text-secondary">
+        <p class="text-xs text-ink-2">
           The same album imported from several services, and artist names that only differ in
           dots or case. Nothing changes until you confirm.
         </p>
       </div>
       <button
         type="button"
-        class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+        class="btn btn--secondary btn--compact target-min text-xs font-semibold"
         data-testid="catalog-dedup-find"
         :disabled="busy"
         @click="find"
       >{{ busy && !pending ? 'Searching…' : 'Find duplicates' }}</button>
     </header>
 
-    <div v-if="error" class="select-text mx-5 mt-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700" data-testid="catalog-dedup-error">
-      {{ error }}
+    <div v-if="error" class="mx-5 mt-3 select-text" data-testid="catalog-dedup-error">
+      <ShellBanner tone="error">{{ error }}</ShellBanner>
     </div>
-    <div v-if="notice" class="mx-5 mt-3 rounded-lg border border-blue-300 bg-blue-50 px-4 py-3 text-sm text-blue-700" data-testid="catalog-dedup-notice">
-      {{ notice }}
+    <div v-if="notice" class="mx-5 mt-3" data-testid="catalog-dedup-notice">
+      <ShellBanner tone="info">{{ notice }}</ShellBanner>
     </div>
 
     <div v-if="preview" class="px-5 py-4 space-y-4">
-      <p v-if="!total" class="text-sm text-text-secondary" data-testid="catalog-dedup-empty">
+      <p v-if="!total" class="text-sm text-ink-2" data-testid="catalog-dedup-empty">
         No repeated albums or artists.
       </p>
-      <p v-if="preview.hiddenEmptyAlbums" class="text-xs text-text-secondary" data-testid="catalog-dedup-hidden">
+      <p v-if="preview.hiddenEmptyAlbums" class="text-xs text-ink-2" data-testid="catalog-dedup-hidden">
         {{ preview.hiddenEmptyAlbums }} albums without tracks are not counted or listed.
       </p>
 
       <div v-if="total" class="flex justify-end">
         <button
           type="button"
-          class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
+          class="btn btn--primary btn--compact target-min text-xs font-semibold"
           data-testid="catalog-dedup-all"
           :disabled="busy"
           @click="pending = { albums: preview.albums, artists: preview.artists }"
@@ -135,14 +136,14 @@ async function confirm(): Promise<void> {
 
       <div v-if="preview.albums.length" data-testid="catalog-dedup-albums">
         <h3 class="text-sm font-semibold text-ink">Albums ({{ preview.albums.length }})</h3>
-        <ul class="divide-y divide-gray-100 dark:divide-border-dark/40">
+        <ul class="divide-y divide-line">
           <li
             v-for="group in visibleAlbums"
             :key="group.keep.id"
             class="flex flex-wrap items-start justify-between gap-3 py-3"
             data-testid="catalog-dedup-album"
           >
-            <ul class="space-y-1 text-xs text-text-secondary">
+            <ul class="space-y-1 text-xs text-ink-2">
               <li class="text-[11px] uppercase tracking-wide">{{ basisLabel(group.basis) }}</li>
               <li v-for="album in [group.keep, ...group.merge]" :key="album.id" data-testid="catalog-dedup-album-row">
                 <span class="font-semibold text-ink">{{ album.id === group.keep.id ? 'Stays' : 'Merges in' }}:
@@ -153,28 +154,28 @@ async function confirm(): Promise<void> {
             </ul>
             <button
               type="button"
-              class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+              class="btn btn--secondary btn--compact target-min text-xs font-semibold"
               data-testid="catalog-dedup-album-one"
               :disabled="busy"
               @click="pending = { albums: [group], artists: [] }"
             >Merge…</button>
           </li>
         </ul>
-        <p v-if="preview.albums.length > VISIBLE_LIMIT" class="text-xs text-text-secondary">
+        <p v-if="preview.albums.length > VISIBLE_LIMIT" class="text-xs text-ink-2">
           Showing {{ VISIBLE_LIMIT }} of {{ preview.albums.length }}. «Merge all» covers every group.
         </p>
       </div>
 
       <div v-if="preview.artists.length" data-testid="catalog-dedup-artists">
         <h3 class="text-sm font-semibold text-ink">Artists ({{ preview.artists.length }})</h3>
-        <ul class="divide-y divide-gray-100 dark:divide-border-dark/40">
+        <ul class="divide-y divide-line">
           <li
             v-for="group in visibleArtists"
             :key="group.keep.id"
             class="flex flex-wrap items-start justify-between gap-3 py-3"
             data-testid="catalog-dedup-artist"
           >
-            <ul class="space-y-1 text-xs text-text-secondary">
+            <ul class="space-y-1 text-xs text-ink-2">
               <li v-for="artist in [group.keep, ...group.merge]" :key="artist.id" data-testid="catalog-dedup-artist-row">
                 <span class="font-semibold text-ink">{{ artist.id === group.keep.id ? 'Stays' : 'Merges in' }}:
                   {{ artist.name }}</span>
@@ -185,14 +186,14 @@ async function confirm(): Promise<void> {
             </ul>
             <button
               type="button"
-              class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+              class="btn btn--secondary btn--compact target-min text-xs font-semibold"
               data-testid="catalog-dedup-artist-one"
               :disabled="busy"
               @click="pending = { albums: [], artists: [group] }"
             >Merge…</button>
           </li>
         </ul>
-        <p v-if="preview.artists.length > VISIBLE_LIMIT" class="text-xs text-text-secondary">
+        <p v-if="preview.artists.length > VISIBLE_LIMIT" class="text-xs text-ink-2">
           Showing {{ VISIBLE_LIMIT }} of {{ preview.artists.length }}. «Merge all» covers every group.
         </p>
       </div>

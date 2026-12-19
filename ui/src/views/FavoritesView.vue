@@ -19,8 +19,10 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -367,7 +369,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
 </script>
 
 <template>
-  <div class="favorites-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="favorites-page h-full flex flex-col bg-base overflow-hidden">
     <div class="px-8 pt-6 shrink-0">
       <PageHeader
         :icon="ICONS.nav.favorites"
@@ -389,7 +391,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :aria-selected="activeTab === tab.id"
               :aria-controls="`favorites-panel-${tab.id}`"
               :data-testid="`favorites-tab-${tab.id}`"
-              class="view-tab"
+              class="view-tab target-min"
               @click="selectTab(tab.id)"
             >
               {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
@@ -416,11 +418,9 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           :jobs="trackedDownloads"
           @open="openDownloads"
         />
-        <p
-          v-if="downloadError"
-          class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
-          data-testid="favorites-download-error"
-        >{{ downloadError }}</p>
+        <div v-if="downloadError" class="mb-3" data-testid="favorites-download-error">
+          <ShellBanner tone="error">{{ downloadError }}</ShellBanner>
+        </div>
       </div>
 
       <!-- Albums -->
@@ -468,36 +468,38 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                 rounded="rounded-lg mb-2"
                 icon="album"
               />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-primary transition-colors">
+              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                 {{ album.title || 'Untitled album' }}
               </h4>
-              <p class="text-xs text-text-secondary truncate">
+              <p class="text-xs text-ink-2 truncate">
                 {{ album.artist || 'Unknown artist' }}
                 <span v-if="typeof album.total_tracks === 'number' && album.total_tracks > 0"> · {{ album.total_tracks }} tracks</span>
                 <span v-else> · Tracklist not expanded</span>
               </p>
               <div class="flex items-center justify-between mt-2">
-                <span class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold" data-testid="favorites-album-service">
+                <AppBadge tone="neutral" data-testid="favorites-album-service">
                   {{ album.service || 'local' }}
-                </span>
+                </AppBadge>
                 <span class="flex items-center gap-1">
                   <button
                     type="button"
                     data-testid="favorites-album-play"
-                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors"
+                    class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                     title="Play album"
+                    aria-label="Play album"
                     @click.stop="playAlbum(album)"
                   >
-                    <span class="material-symbols-outlined text-[18px]">play_arrow</span>
+                    <AppIcon :name="ICONS.media.play" size="md" />
                   </button>
                   <button
                     type="button"
                     data-testid="favorites-album-queue"
-                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors"
+                    class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                     title="Queue album for playback"
+                    aria-label="Queue album for playback"
                     @click.stop="queueAlbum(album)"
                   >
-                    <span class="material-symbols-outlined text-[18px]">playlist_add</span>
+                    <AppIcon :name="ICONS.library.addToPlaylist" size="md" />
                   </button>
                   <span @click.stop>
                     <QualitySplitButton
@@ -505,13 +507,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                       title="Download album"
                       placement="up"
                       :disabled="downloadingAlbumId === album.id"
-                      button-class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      button-class="btn btn--ghost btn--compact target-min p-1 rounded-full text-ink-2 hover:text-accent-ink"
                       @choose="downloadAlbum(album, $event)"
                     >
-                      <span
-                        class="material-symbols-outlined text-[18px]"
+                      <AppIcon
+                        :name="downloadingAlbumId === album.id ? ICONS.status.loading : ICONS.nav.downloads"
+                        size="md"
                         :class="{ 'animate-spin': downloadingAlbumId === album.id }"
-                      >{{ downloadingAlbumId === album.id ? 'progress_activity' : 'download' }}</span>
+                      />
                     </QualitySplitButton>
                   </span>
                 </span>
@@ -522,7 +525,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
             <button
               type="button"
               data-testid="favorites-albums-more"
-              class="px-4 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-sm text-ink hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
+              class="btn btn--secondary target-min"
               :disabled="loadingMoreAlbums"
               @click="loadAlbums(false)"
             >
@@ -576,20 +579,21 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                 rounded="rounded-full shadow-lg mb-2"
                 icon="person"
               />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-primary transition-colors">
+              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
                 {{ artist.name || 'Unknown artist' }}
               </h4>
-              <span
-                class="inline-block mt-1 px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary text-[10px] font-semibold"
+              <AppBadge
+                tone="neutral"
+                class="mt-1"
                 data-testid="favorites-artist-service"
-              >{{ artist.service || 'local' }}</span>
+              >{{ artist.service || 'local' }}</AppBadge>
             </div>
           </div>
           <div v-if="artistsMayHaveMore" class="py-3 text-center">
             <button
               type="button"
               data-testid="favorites-artists-more"
-              class="px-4 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-sm text-ink hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
+              class="btn btn--secondary target-min"
               :disabled="loadingMoreArtists"
               @click="loadArtists(false)"
             >
