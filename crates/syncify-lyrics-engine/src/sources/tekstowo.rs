@@ -15,19 +15,24 @@ pub(crate) fn extract_tekstowo_song_path(html: &str) -> Option<&str> {
     let re_modern =
         regex::Regex::new(r#"<a[^>]+class="[^"]*\btitle\b[^"]*"[^>]+href="(/[^"/?#]+/[^"/?#]+)""#)
             .ok()?;
-    if let Some(m) = re_modern.captures(html).and_then(|c| c.get(1)) {
-        let path = m.as_str();
-        if !path.starts_with("/szukaj/") {
-            return Some(path);
-        }
+    if let Some(path) = re_modern
+        .captures_iter(html)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .find(|path| !path.starts_with("/szukaj/"))
+    {
+        return Some(path);
     }
     let re_modern_rev =
         regex::Regex::new(r#"href="(/[^"/?#]+/[^"/?#]+)"[^>]+class="[^"]*\btitle\b[^"]*""#).ok()?;
-    re_modern_rev
-        .captures(html)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str())
-        .filter(|path| !path.starts_with("/szukaj/"))
+    for cap in re_modern_rev.captures_iter(html) {
+        if let Some(m) = cap.get(1) {
+            let path = m.as_str();
+            if !path.starts_with("/szukaj/") {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 impl LyricsClient {

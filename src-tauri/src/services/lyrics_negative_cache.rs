@@ -12,6 +12,9 @@
 //! escriben ninguna fila.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEGATIVE_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use syncify_lyrics_domain::ResolutionStatus;
@@ -114,13 +117,18 @@ pub async fn record_failures(
 /// anteriores dejan de ser válidas. Se llama desde los comandos que cambian
 /// esos ajustes y desde el reset completo.
 pub async fn clear_all(db: &SqlitePool) -> Result<(), String> {
-    clear_all_executor(db).await
+    clear_all_executor(db).await?;
+    NEGATIVE_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    crate::download::lyrics::clear_lyrics_cache();
+    Ok(())
 }
 
 /// Variante para una transacción abierta por el llamador: el reset de ajustes
 /// y la invalidación de la caché son una sola unidad.
 pub async fn clear_all_in_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<(), String> {
-    clear_all_executor(&mut **tx).await
+    clear_all_executor(&mut **tx).await?;
+    NEGATIVE_CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    Ok(())
 }
 
 async fn clear_all_executor<'e, E>(executor: E) -> Result<(), String>
@@ -152,12 +160,18 @@ async fn record_outcome(
     resolved: bool,
     failures: &[LyricsSourceFailure],
     retry_frequency: &str,
+    started_generation: u64,
 ) -> Result<(), String> {
     if deletion_mark_standing {
         return Ok(());
     }
     if resolved {
         return clear_for_track(db, track_id).await;
+    }
+    // A credential/config invalidation happened while probing: do not persist
+    // failures gathered under the superseded configuration.
+    if NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire) != started_generation {
+        return Ok(());
     }
     record_failures(db, track_id, failures, retry_frequency).await
 }
@@ -196,6 +210,7 @@ pub async fn resolve_with_negative_cache(
             HashSet::new()
         }
     };
+    let started_generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
     let report = client
         .orchestrate_resolution_reporting(artist, title, album, duration_sec, &skip)
         .await;
@@ -207,6 +222,7 @@ pub async fn resolve_with_negative_cache(
             report.resolution.status == ResolutionStatus::Resolved,
             &report.failures,
             &client.config().retry_frequency,
+            started_generation,
         )
         .await;
         if let Err(error) = outcome {
@@ -281,6 +297,7 @@ pub async fn fetch_with_negative_cache_and_album(
             HashSet::new()
         }
     };
+    let started_generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
     let report = client
         .fetch_all_sources_skipping_with_album(artist, title, album, duration_sec, &skip)
         .await;
@@ -292,6 +309,7 @@ pub async fn fetch_with_negative_cache_and_album(
             report.response.is_some(),
             &report.failures,
             &client.config().retry_frequency,
+            started_generation,
         )
         .await;
         if let Err(error) = outcome {
@@ -329,7 +347,8 @@ mod tests {
         .await
         .unwrap();
 
-        record_outcome(&pool, 1, false, true, &[], "weekly")
+        let generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
+        record_outcome(&pool, 1, false, true, &[], "weekly", generation)
             .await
             .expect("la limpieza positiva no falla");
 
@@ -342,6 +361,45 @@ mod tests {
         assert_eq!(
             remaining, 0,
             "una resolución positiva limpia la evidencia negativa de la pista"
+        );
+    }
+
+    #[tokio::test]
+    async fn superseded_generation_does_not_persist_stale_failure() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let started_generation = NEGATIVE_CACHE_GENERATION.load(Ordering::Acquire);
+        clear_all(&pool).await.unwrap();
+
+        let failure = LyricsSourceFailure {
+            provider_id: "spotify_color".to_string(),
+            kind: syncify_lyrics_engine::LyricsFailureKind::RequiresAuth,
+            detail: "missing credential".to_string(),
+        };
+        record_outcome(
+            &pool,
+            1,
+            false,
+            false,
+            &[failure],
+            "weekly",
+            started_generation,
+        )
+        .await
+        .unwrap();
+
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM lyrics_resolution_failures WHERE track_id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "a failure gathered before clear_all must not pollute the new generation"
         );
     }
 }

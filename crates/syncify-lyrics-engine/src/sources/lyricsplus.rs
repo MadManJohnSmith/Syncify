@@ -154,8 +154,8 @@ impl LyricsClient {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.trim().parse::<u64>().ok())
-                    .unwrap_or(10)
-                    .clamp(1, 60);
+                    .unwrap_or(3)
+                    .clamp(1, 3);
                 self.hooks
                     .penalize_rate_limit("lyricsplus", Duration::from_secs(delay_secs))
                     .await;

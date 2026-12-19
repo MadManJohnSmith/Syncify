@@ -657,6 +657,7 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
     tx.commit()
         .await
         .map_err(|e| format!("Reset commit error: {}", e))?;
+    crate::download::lyrics::clear_lyrics_cache();
     crate::services::network_settings::reload(db).await;
     Ok(())
 }

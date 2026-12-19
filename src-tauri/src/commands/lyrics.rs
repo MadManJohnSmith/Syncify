@@ -5528,4 +5528,94 @@ mod lyrics_source_credentials_tests {
             Some("mxm-saved-token")
         );
     }
+
+    #[tokio::test]
+    async fn saving_and_clearing_credential_invalidates_memory_and_negative_caches() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Cache Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO lyrics_resolution_failures (track_id, provider_id, reason, expires_at) \
+             VALUES (1, 'spotify_color', 'requires_auth', datetime('now', '+7 days'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let seeded = syncify_lyrics_domain::LyricsResolution::new_not_found(
+            "SeedProvider",
+            "seeded_for_test",
+        );
+        let empty_pipeline = crate::download::lyrics::LyricsPipelineService::with_client(
+            crate::download::lyrics::lyrics_client_with_config(
+                syncify_lyrics_engine::LyricsEngineConfig {
+                    sources: vec![],
+                    ..syncify_lyrics_engine::LyricsEngineConfig::default()
+                },
+            ),
+        );
+        crate::download::lyrics::set_cached_lyrics(
+            "Cred Artist",
+            "Cache Song",
+            Some("Cred Album"),
+            seeded.clone(),
+            None,
+        );
+        perform_save_lyrics_source_credential(&pool, "spotify_color", "sp-dc-new-token")
+            .await
+            .expect("save credential");
+
+        let remaining_failures: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_resolution_failures")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining_failures, 0);
+
+        let (after_save_res, _) = empty_pipeline
+            .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
+            .await
+            .expect("empty pipeline resolve after save");
+        assert_ne!(
+            after_save_res.provider, "SeedProvider",
+            "saving a credential must evict the in-memory LYRICS_CACHE entry"
+        );
+
+        // Verify clear also drops both SQLite negative cache and in-memory LYRICS_CACHE.
+        sqlx::query(
+            "INSERT INTO lyrics_resolution_failures (track_id, provider_id, reason, expires_at) \
+             VALUES (1, 'spotify_color', 'requires_auth', datetime('now', '+7 days'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::download::lyrics::set_cached_lyrics(
+            "Cred Artist",
+            "Cache Song",
+            Some("Cred Album"),
+            seeded,
+            None,
+        );
+        perform_clear_lyrics_source_credential(&pool, "spotify_color")
+            .await
+            .expect("clear credential");
+        let after_clear: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_resolution_failures")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(after_clear, 0);
+
+        let (after_clear_res, _) = empty_pipeline
+            .resolve_lyrics_and_sidecar("Cred Artist", "Cache Song", Some("Cred Album"), 120.0)
+            .await
+            .expect("empty pipeline resolve after clear");
+        assert_ne!(
+            after_clear_res.provider, "SeedProvider",
+            "clearing a credential must evict the in-memory LYRICS_CACHE entry"
+        );
+    }
 }

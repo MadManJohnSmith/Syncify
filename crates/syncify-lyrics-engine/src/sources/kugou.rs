@@ -99,7 +99,7 @@ pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, boo
                 let w_secs = (word_ms % 60000) as f64 / 1000.0;
                 elrc_line.push_str(&format!("<{:02}:{:05.2}>{}", w_mins, w_secs, text));
                 line_words.push_str(text);
-                if !text.trim().is_empty() {
+                if !text.is_empty() {
                     token_texts.push(text);
                 }
             }

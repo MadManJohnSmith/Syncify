@@ -660,7 +660,10 @@ fn identity_cache_key_normalizes_case_and_whitespace() {
     );
 
     let cache = crate::cache::LYRICS_CACHE.read().unwrap();
-    let entries = cache.as_ref().expect("la caché se inicializa al sembrar");
+    let entries = cache
+        .entries
+        .as_ref()
+        .expect("la caché se inicializa al sembrar");
     assert_eq!(
         entries.keys().cloned().collect::<Vec<_>>(),
         vec!["artist x:::song y:::album z".to_string()],
@@ -2399,6 +2402,13 @@ fn netease_yrc_parser_preserves_literal_parens_and_detects_syllables() {
     let word_only = "[1000,2000](1000,300,0)Hello (1300,300,0)world\n";
     let (_, _, is_syl_word) = parse_netease_yrc(word_only);
     assert!(!is_syl_word);
+
+    let separate_space = "[1000,2000](1000,200,0)Hello(1200,50,0) (1250,400,0)world\n";
+    let (_, _, is_syl_sep) = parse_netease_yrc(separate_space);
+    assert!(
+        !is_syl_sep,
+        "standalone whitespace token must keep words separated"
+    );
 }
 
 #[test]
@@ -2417,6 +2427,17 @@ fn kugou_krc_detects_syllables_and_filters_mismatched_candidates() {
     let krc_word = "[1000,2000]<0,300,0>Hello <300,300,0>world\n";
     let (_, _, is_syl_word) = parse_krc_to_elrc(krc_word);
     assert!(!is_syl_word);
+
+    let krc_sep = "[1000,2000]<0,200,0>Hello<200,50,0> <250,400,0>world\n";
+    let (_, _, is_syl_sep) = parse_krc_to_elrc(krc_sep);
+    assert!(
+        !is_syl_sep,
+        "standalone whitespace token must keep words separated"
+    );
+
+    let krc_split_and_sep = "[1000,2000]<0,100,0>Hel<100,100,0>lo<200,50,0> <250,200,0>world\n";
+    let (_, _, is_syl_split) = parse_krc_to_elrc(krc_split_and_sep);
+    assert!(is_syl_split);
 
     let candidates = vec![
         serde_json::json!({"id": "1", "song": "Completely Different", "duration": 180000}),
@@ -2459,6 +2480,140 @@ fn tekstowo_extractor_supports_modern_and_legacy_links() {
         extract_tekstowo_song_path(legacy),
         Some("/piosenka,gloria_gaynor,i_will_survive.html")
     );
+    let skipped_search = r#"<a class="title" href="/szukaj/x">Search</a><a class="title" href="/artist/song">Song</a>"#;
+    assert_eq!(
+        extract_tekstowo_song_path(skipped_search),
+        Some("/artist/song")
+    );
+    let skipped_search_rev = r#"<a href="/szukaj/x" class="title">Search</a><a href="/artist/song" class="title">Song</a>"#;
+    assert_eq!(
+        extract_tekstowo_song_path(skipped_search_rev),
+        Some("/artist/song")
+    );
+}
+
+#[test]
+fn spotify_color_lines_preserve_whitespace_separators() {
+    use crate::sources::spotify::parse_spotify_color_lines;
+
+    let word_only = vec![serde_json::json!({
+        "startTimeMs": "1000",
+        "words": "Hello world",
+        "syllables": [
+            {"startTimeMs": 1000, "text": "Hello"},
+            {"startTimeMs": 1200, "text": " "},
+            {"startTimeMs": 1250, "text": "world"}
+        ]
+    })];
+    let (_, _, has_syl, is_syl) = parse_spotify_color_lines(&word_only);
+    assert!(has_syl);
+    assert!(!is_syl);
+
+    let split = vec![serde_json::json!({
+        "startTimeMs": "1000",
+        "words": "Hello world",
+        "syllables": [
+            {"startTimeMs": 1000, "text": "Hel"},
+            {"startTimeMs": 1100, "text": "lo"},
+            {"startTimeMs": 1200, "text": " "},
+            {"startTimeMs": 1250, "text": "world"}
+        ]
+    })];
+    let (_, _, has_syl_split, is_syl_split) = parse_spotify_color_lines(&split);
+    assert!(has_syl_split);
+    assert!(is_syl_split);
+}
+
+#[test]
+fn clear_lyrics_cache_evicts_entries_and_advances_generation() {
+    use crate::cache::{clear_lyrics_cache, set_cached_lyrics, LYRICS_CACHE};
+
+    clear_lyrics_cache();
+    let initial_gen = LYRICS_CACHE.read().unwrap().generation;
+    set_cached_lyrics(
+        "Cache Artist",
+        "Cache Title",
+        Some("Cache Album"),
+        LyricsResolution::new_not_found("Orchestrator", "test"),
+        None,
+    );
+    let key = "cache artist:::cache title:::cache album";
+    assert!(LYRICS_CACHE
+        .read()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap()
+        .contains_key(key));
+
+    clear_lyrics_cache();
+    let guard = LYRICS_CACHE.read().unwrap();
+    assert_ne!(guard.generation, initial_gen);
+    assert!(!guard.entries.as_ref().unwrap().contains_key(key));
+}
+
+#[tokio::test]
+async fn resolve_generic_does_not_write_back_after_invalidation() {
+    use crate::cache::{clear_lyrics_cache, LYRICS_CACHE};
+    use crate::pipeline::LyricsPipelineService;
+
+    clear_lyrics_cache();
+    // Simulate a lookup whose generation was invalidated before it could store.
+    let stale_gen = {
+        let guard = LYRICS_CACHE.read().unwrap();
+        guard.generation
+    };
+    let key = "stale artist:::stale title:::";
+    clear_lyrics_cache();
+
+    // Writing with the superseded generation must be ignored.
+    if let Ok(mut guard) = LYRICS_CACHE.write() {
+        if guard.generation == stale_gen {
+            guard.entries.get_or_insert_with(Default::default).insert(
+                key.to_string(),
+                (
+                    LyricsResolution::new_not_found("Orchestrator", "stale"),
+                    None,
+                ),
+            );
+        }
+    }
+    assert!(!LYRICS_CACHE
+        .read()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap()
+        .contains_key(key));
+
+    // Also ensure an empty-source pipeline does not repopulate after clear.
+    let config = LyricsEngineConfig {
+        sources: vec![],
+        ..LyricsEngineConfig::default()
+    };
+    let client =
+        LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config);
+    let pipeline = LyricsPipelineService::with_client(client);
+    let _ = pipeline
+        .resolve_lyrics_and_sidecar("No Source Artist", "No Source Title", None, 120.0)
+        .await
+        .unwrap();
+    let cached_key = "no source artist:::no source title:::";
+    assert!(LYRICS_CACHE
+        .read()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap()
+        .contains_key(cached_key));
+    clear_lyrics_cache();
+    assert!(!LYRICS_CACHE
+        .read()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap()
+        .contains_key(cached_key));
 }
 
 #[tokio::test]

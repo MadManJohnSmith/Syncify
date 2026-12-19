@@ -68,7 +68,7 @@ pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
             elrc_line.push_str(&word_stamp(word_ms));
             elrc_line.push_str(piece);
             line_text.push_str(piece);
-            if !piece.trim().is_empty() {
+            if !piece.is_empty() {
                 token_texts.push(piece);
             }
         }

@@ -140,19 +140,23 @@ impl LyricsPipelineService {
             album.unwrap_or("").to_lowercase().trim()
         );
 
-        // Check identity cache
-        if let Ok(guard) = LYRICS_CACHE.read() {
-            if let Some(ref cache) = *guard {
-                if let Some(cached) = cache.get(&cache_key) {
-                    tracing::debug!(
-                        "[LyricsPipeline] Reusing cached lyrics for '{} - {}'",
-                        artist,
-                        title
-                    );
-                    return Ok(cached.clone());
+        // Check identity cache and snapshot generation before any async probe.
+        let generation = match LYRICS_CACHE.read() {
+            Ok(guard) => {
+                if let Some(ref cache) = guard.entries {
+                    if let Some(cached) = cache.get(&cache_key) {
+                        tracing::debug!(
+                            "[LyricsPipeline] Reusing cached lyrics for '{} - {}'",
+                            artist,
+                            title
+                        );
+                        return Ok(cached.clone());
+                    }
                 }
+                guard.generation
             }
-        }
+            Err(_) => 0,
+        };
 
         let (resolution, _latency) = self
             .client
@@ -167,10 +171,12 @@ impl LyricsPipelineService {
 
         let result = (resolution, sidecar_content);
 
-        // Cache resolution for this identity
+        // Only populate the cache if no invalidation occurred while probing.
         if let Ok(mut guard) = LYRICS_CACHE.write() {
-            let cache = guard.get_or_insert_with(HashMap::new);
-            cache.insert(cache_key, result.clone());
+            if guard.generation == generation {
+                let cache = guard.entries.get_or_insert_with(HashMap::new);
+                cache.insert(cache_key, result.clone());
+            }
         }
 
         Ok(result)
