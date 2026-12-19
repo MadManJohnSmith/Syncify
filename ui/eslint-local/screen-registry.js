@@ -30,6 +30,13 @@ export const CURRENT_SCREENS = [
   'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
   'src/components/LocalLibrarySyncModal.vue',
+  'src/components/LyricsTypeBadge.vue',
+  'src/components/MetadataEditModal.vue',
+  'src/components/MigrationPreviewIndicator.vue',
+  'src/components/MigrationPreviewPanel.vue',
+  'src/components/MigrationReviewPanel.vue',
+  'src/components/MigrationTransferPanel.vue',
+  'src/components/MusicBrainzMatchModal.vue',
   'src/components/PlaylistConflictModeDialog.vue',
   'src/components/PlaylistConflictReviewsDialog.vue',
   'src/components/PlaylistCover.vue',
@@ -58,15 +65,15 @@ export const CURRENT_SCREENS = [
   'src/views/LibraryArtistsView.vue',
   'src/views/LibraryDuplicatesView.vue',
   'src/views/LibraryView.vue',
+  'src/views/LogsView.vue',
+  'src/views/LyricsView.vue',
+  'src/views/MetadataView.vue',
+  'src/views/MigrationView.vue',
   'src/views/PlaylistView.vue',
   'src/views/SearchView.vue',
 ]
 
 export const LEGACY_VIEWS = [
-  'src/views/LogsView.vue',
-  'src/views/LyricsView.vue',
-  'src/views/MetadataView.vue',
-  'src/views/MigrationView.vue',
   'src/views/SettingsView.vue',
   'src/views/settings/SettingsAdvanced.vue',
   'src/views/settings/SettingsAppearance.vue',
@@ -84,4 +91,4 @@ export const LEGACY_VIEWS = [
   'src/views/settings/SliderInput.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 19
+export const MAX_LEGACY_VIEWS = 15

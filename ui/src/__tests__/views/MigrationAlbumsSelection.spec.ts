@@ -76,7 +76,7 @@ async function clickNext(wrapper: VueWrapper): Promise<void> {
 /** Narrow the selection to exactly these cards: everything is selected by default (#873). */
 async function chooseContent(wrapper: VueWrapper, labels: string[]): Promise<void> {
   for (const card of wrapper.findAll('.content-card')) {
-    const selected = card.classes().includes('bg-primary/5')
+    const selected = card.attributes('aria-pressed') === 'true'
     const wanted = labels.some(label => card.text().includes(label))
     if (selected !== wanted) {
       await card.trigger('click')

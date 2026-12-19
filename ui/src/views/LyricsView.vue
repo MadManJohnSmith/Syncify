@@ -1,5 +1,5 @@
 <template>
-  <div class="lyrics-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="lyrics-page h-full flex flex-col bg-base overflow-hidden">
     <div class="px-6 pt-4 pb-3 shrink-0">
       <PageHeader
         :icon="ICONS.nav.lyrics"
@@ -25,10 +25,10 @@
     <div class="flex-1 min-h-0 flex">
     
     <!-- Left Panel: Track List (35%) -->
-    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-gray-200 dark:border-border-dark">
+    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line">
       
       <!-- Toolbar -->
-      <div class="px-4 py-3 border-b border-gray-200 dark:border-border-dark shrink-0">
+      <div class="px-4 py-3 border-b border-line shrink-0">
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
@@ -49,15 +49,15 @@
         </div>
 
         <!-- Stats strip -->
-        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-text-secondary">
-          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-500"></span>{{ lyricsStats.synced_lyrics }} synced</span>
-          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-gray-500"></span>{{ unsyncedCount }} unsynced</span>
+        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-ink-2">
+          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-info"></span>{{ lyricsStats.synced_lyrics }} synced</span>
+          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-ink-3"></span>{{ unsyncedCount }} unsynced</span>
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
           <span class="ml-auto flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">save</span>{{ lyricsStats.embedded_lyrics }} embedded</span>
           <button
             @click="scanDiskForLyrics"
             :disabled="isHarvestingLyrics"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
             title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
           >
             <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
@@ -67,7 +67,7 @@
           <button
             @click="openKaraokeDialog"
             :disabled="isKaraokeRunning"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
             title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
           >
             <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -77,7 +77,7 @@
           <button
             @click="materializeLrcSidecars"
             :disabled="isMaterializingSidecars"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
             title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
@@ -87,7 +87,7 @@
           <button
             @click="materializeCoverSidecars"
             :disabled="isMaterializingCovers"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
             title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
@@ -97,13 +97,13 @@
         
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
-          <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-primary/10 rounded-lg">
+          <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-sm text-primary font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
+              <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
               <div class="flex flex-wrap items-center gap-2">
                 <!-- Fetch Dropdown -->
                 <div class="relative">
-                  <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 text-white hover:bg-blue-600 rounded-lg text-xs font-medium transition-colors">
+                  <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-info text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
                     <span class="material-symbols-outlined text-[14px]">download</span>
                     Fetch Lyrics
                     <span class="material-symbols-outlined text-[12px]">expand_more</span>
@@ -112,17 +112,17 @@
                     <div v-if="showFetchDropdown" class="fixed inset-0 z-20" @click="showFetchDropdown = false"></div>
                   </Teleport>
                   <Transition name="fade">
-                    <div v-if="showFetchDropdown" class="absolute top-full left-0 mt-1 w-44 bg-white dark:bg-surface-dark rounded-lg shadow-xl border border-gray-200 dark:border-border-dark overflow-hidden z-30">
-                      <button @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">Prefer synced</button>
-                      <button @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">Unsynced OK</button>
-                      <button @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">Synced only</button>
+                    <div v-if="showFetchDropdown" class="absolute top-full left-0 mt-1 w-44 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
+                      <button @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Prefer synced</button>
+                      <button @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Unsynced OK</button>
+                      <button @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Synced only</button>
                     </div>
                   </Transition>
                 </div>
                 
                 <!-- Export Dropdown -->
                 <div class="relative">
-                  <button @click="showExportDropdown = !showExportDropdown" class="flex items-center gap-1.5 px-3 py-1.5 bg-green-500/20 text-green-400 hover:bg-green-500/30 rounded-lg text-xs font-medium transition-colors">
+                  <button @click="showExportDropdown = !showExportDropdown" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors">
                     <span class="material-symbols-outlined text-[14px]">save</span>
                     Export
                     <span class="material-symbols-outlined text-[12px]">expand_more</span>
@@ -131,31 +131,31 @@
                     <div v-if="showExportDropdown" class="fixed inset-0 z-20" @click="showExportDropdown = false"></div>
                   </Teleport>
                   <Transition name="fade">
-                    <div v-if="showExportDropdown" class="absolute top-full left-0 mt-1 w-32 bg-white dark:bg-surface-dark rounded-lg shadow-xl border border-gray-200 dark:border-border-dark overflow-hidden z-30">
-                      <button @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">LRC Format</button>
-                      <button @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">TTML Format</button>
-                      <button @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight">Plain TXT</button>
+                    <div v-if="showExportDropdown" class="absolute top-full left-0 mt-1 w-32 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
+                      <button @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">LRC Format</button>
+                      <button @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">TTML Format</button>
+                      <button @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Plain TXT</button>
                     </div>
                   </Transition>
                 </div>
                 
-                <button @click="upgradeSelectedToSynced" :disabled="isUpgrading" class="flex items-center gap-1.5 px-3 py-1.5 bg-purple-500/20 text-purple-400 hover:bg-purple-500/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                <button @click="upgradeSelectedToSynced" :disabled="isUpgrading" class="flex items-center gap-2 px-3 py-2 bg-accent/20 text-accent hover:bg-accent/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
                   <span :class="['material-symbols-outlined text-[14px]', isUpgrading && 'animate-spin']">{{ isUpgrading ? 'progress_activity' : 'upgrade' }}</span>
                   Upgrade
                 </button>
 
-                <button @click="embedSelectedLyrics" :disabled="isEmbeddingBatch" class="flex items-center gap-1.5 px-3 py-1.5 bg-teal-500/20 text-teal-500 hover:bg-teal-500/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="Embed lyrics into downloaded FLAC files">
+                <button @click="embedSelectedLyrics" :disabled="isEmbeddingBatch" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="Embed lyrics into downloaded FLAC files">
                   <span :class="['material-symbols-outlined text-[14px]', isEmbeddingBatch && 'animate-spin']">{{ isEmbeddingBatch ? 'progress_activity' :('album') }}</span>
                   Embed
                 </button>
                 
-                <button @click="deleteSelectedLyrics" class="flex items-center gap-1.5 px-3 py-1.5 bg-error/20 text-error hover:bg-error/30 rounded-lg text-xs font-medium transition-colors">
+                <button @click="deleteSelectedLyrics" class="flex items-center gap-2 px-3 py-2 bg-error/20 text-error hover:bg-error/30 rounded-lg text-xs font-medium transition-colors">
                   <span class="material-symbols-outlined text-[14px]">delete</span>
                   Delete
                 </button>
                 
-                <div class="w-px h-4 bg-gray-300 dark:bg-gray-600"></div>
-                <button @click="clearSelection" class="text-xs text-primary hover:underline">Clear</button>
+                <div class="w-px h-4 bg-line-strong"></div>
+                <button @click="clearSelection" class="text-xs text-accent hover:underline">Clear</button>
               </div>
             </div>
           </div>
@@ -203,9 +203,9 @@
               @click="handleRowClick(track, $event)"
               :class="[
                 'flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2',
-                selectedTrackId === track.id ? 'bg-primary/10 border-l-primary' :
-                (!track.lyrics_type || track.lyrics_type === 'none') ? 'border-l-error/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/50' :
-                'border-l-transparent hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                selectedTrackId === track.id ? 'bg-accent-soft border-l-accent' :
+                (!track.lyrics_type || track.lyrics_type === 'none') ? 'border-l-error/50 hover:bg-elevated' :
+                'border-l-transparent hover:bg-elevated'
               ]"
             >
               <!-- Checkbox -->
@@ -213,21 +213,21 @@
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
                 @click.stop="handleCheckboxClick(track.id, $event)"
-                class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0"
+                class="w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-gray-200 dark:bg-surface-highlight shrink-0 overflow-hidden">
+              <div class="w-10 h-10 rounded bg-elevated shrink-0 overflow-hidden">
                 <img v-if="track.cover_art_url" :src="track.cover_art_url" :alt="track.album_name ?? ''" class="w-full h-full object-cover" loading="lazy">
-                <div v-else class="w-full h-full bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700 flex items-center justify-center">
-                  <span class="material-symbols-outlined text-gray-500 dark:text-gray-400 text-[18px]">album</span>
+                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                  <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
                 </div>
               </div>
 
               <!-- Track Info -->
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ track.title }}</p>
-                <p class="text-xs text-text-secondary truncate">{{ track.artist_name || 'Unknown Artist' }}</p>
+                <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown Artist' }}</p>
               </div>
 
               <!-- Lyrics Status: real type of the active version, or Unknown -->
@@ -250,34 +250,34 @@
       
       <!-- No Selection State -->
       <div v-if="!selectedTrackId" class="flex-1 flex flex-col items-center justify-center text-center p-8">
-        <div class="h-20 w-20 rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-          <span class="material-symbols-outlined text-5xl text-text-secondary">lyrics</span>
+        <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
+          <span class="material-symbols-outlined text-5xl text-ink-2">lyrics</span>
         </div>
-        <h3 class="text-xl font-semibold text-gray-900 dark:text-white mb-2">Select a Track</h3>
-        <p class="text-text-secondary max-w-md">Choose a track from the list to view and edit its lyrics</p>
+        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its lyrics</p>
       </div>
       
       <!-- Track Selected -->
       <template v-else>
         <!-- Header -->
-        <div class="viewer-header shrink-0 border-b border-gray-200 dark:border-border-dark">
+        <div class="viewer-header shrink-0 border-b border-line">
           <!-- Track Info Bar -->
           <div class="px-6 py-4 flex items-center gap-4">
-            <div class="w-16 h-16 rounded-lg bg-gray-200 dark:bg-surface-highlight overflow-hidden shrink-0">
+            <div class="w-16 h-16 rounded-lg bg-elevated overflow-hidden shrink-0">
               <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
-              <div v-else class="w-full h-full bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700 flex items-center justify-center">
-                <span class="material-symbols-outlined text-2xl text-gray-500">album</span>
+              <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                <span class="material-symbols-outlined text-2xl text-ink-3">album</span>
               </div>
             </div>
             <div class="flex-1 min-w-0">
-              <h2 class="select-text text-xl font-bold text-gray-900 dark:text-white truncate">{{ currentTrack?.title }}</h2>
-              <p class="text-text-secondary truncate">{{ currentTrack?.artist }} · {{ currentTrack?.album }}</p>
+              <h2 class="select-text text-xl font-bold text-ink truncate">{{ currentTrack?.title }}</h2>
+              <p class="text-ink-2 truncate">{{ currentTrack?.artist }} · {{ currentTrack?.album }}</p>
             </div>
-            <span class="text-lg font-mono text-text-secondary">{{ currentTrack?.duration }}</span>
+            <span class="text-lg font-mono text-ink-2">{{ currentTrack?.duration }}</span>
           </div>
           
           <!-- Lyrics Info Bar -->
-          <div class="px-6 py-3 bg-gray-50 dark:bg-surface-highlight/30 flex items-center justify-between gap-2">
+          <div class="px-6 py-3 bg-elevated flex items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <LyricsTypeBadge
                 size="sm"
@@ -293,27 +293,27 @@
                 data-testid="active-version-badge"
                 :class="[
                   'flex items-center gap-1 px-2 py-1 text-xs font-medium rounded truncate max-w-[240px]',
-                  activePersistedVersion.pinned ? 'bg-amber-500/10 text-amber-500' : 'bg-primary/10 text-primary'
+                  activePersistedVersion.pinned ? 'bg-warn/10 text-warn' : 'bg-accent-soft text-accent'
                 ]"
                 :title="`${activePersistedVersion.source} · ${activePersistedVersion.language ?? 'und'} · ${activePersistedVersion.format}`"
               >
                 <span class="material-symbols-outlined text-[12px]">{{ activePersistedVersion.pinned ? 'push_pin' : 'check_circle' }}</span>
                 {{ activePersistedVersion.pinned ? 'Pinned' : 'Active' }} · {{ versionSourceLabel(activePersistedVersion) }} · {{ activePersistedVersion.format }}
               </span>
-              <span v-if="currentTrack?.source" class="px-2 py-1 bg-purple-500/10 text-purple-500 text-xs font-medium rounded truncate max-w-[160px]" :title="currentTrack?.source">
+              <span v-if="currentTrack?.source" class="px-2 py-1 bg-accent-soft text-accent text-xs font-medium rounded truncate max-w-[160px]" :title="currentTrack?.source">
                 {{ currentTrack?.source }}
               </span>
-              <span v-if="currentTrack?.language" class="px-2 py-1 bg-green-500/10 text-green-500 text-xs font-medium rounded uppercase">
+              <span v-if="currentTrack?.language" class="px-2 py-1 bg-ok/10 text-ok text-xs font-medium rounded uppercase">
                 {{ currentTrack?.language }}
               </span>
-              <span v-if="currentLyrics?.embedded_in_file" class="flex items-center gap-1 px-2 py-1 bg-teal-500/10 text-teal-500 text-xs font-medium rounded">
+              <span v-if="currentLyrics?.embedded_in_file" class="flex items-center gap-1 px-2 py-1 bg-info/10 text-info text-xs font-medium rounded">
                 <span class="material-symbols-outlined text-[12px]">save</span> Embedded
               </span>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button @click="startEditing" :class="[
                 'p-2 rounded-lg transition-colors',
-                isEditing ? 'bg-primary text-on-accent' : 'hover:bg-gray-200 dark:hover:bg-surface-highlight text-gray-600 dark:text-gray-400'
+                isEditing ? 'bg-accent text-on-accent' : 'hover:bg-highest text-ink-2'
               ]" title="Edit">
                 <span class="material-symbols-outlined text-[18px]">edit</span>
               </button>
@@ -323,33 +323,33 @@
                 @click="showTimestamps = !showTimestamps"
                 :class="[
                   'p-2 rounded-lg transition-colors',
-                  showTimestamps ? 'bg-primary text-on-accent' : 'hover:bg-gray-200 dark:hover:bg-surface-highlight text-gray-600 dark:text-gray-400'
+                  showTimestamps ? 'bg-accent text-on-accent' : 'hover:bg-highest text-ink-2'
                 ]"
                 :title="showTimestamps ? 'Hide timestamps' : 'Show timestamps'"
                 data-testid="toggle-timestamps"
               >
                 <span class="material-symbols-outlined text-[18px]">schedule</span>
               </button>
-              <button @click="openFetchDialog" class="p-2 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded-lg transition-colors text-gray-600 dark:text-gray-400" title="Search for lyrics online">
+              <button @click="openFetchDialog" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2" title="Search for lyrics online">
                 <span :class="['material-symbols-outlined text-[18px]', isFetching && 'animate-spin']">{{ isFetching ? 'progress_activity' : 'download' }}</span>
               </button>
               <!-- S192: associate an external .lrc/.txt file with the track -->
-              <button @click="associateLyricsFile" :disabled="isImportingLyricsFile || !selectedTrackId" class="p-2 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded-lg transition-colors text-gray-600 dark:text-gray-400 disabled:opacity-40 disabled:cursor-not-allowed" title="Associate .lrc / .txt file">
+              <button @click="associateLyricsFile" :disabled="isImportingLyricsFile || !selectedTrackId" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Associate .lrc / .txt file">
                 <span class="material-symbols-outlined text-[18px]" :class="{ 'animate-spin': isImportingLyricsFile }">{{ isImportingLyricsFile ? 'progress_activity' : 'attach_file' }}</span>
               </button>
               <!-- LY-09: Embed lyrics disabled if not downloaded -->
               <button
                 @click="embedSingleLyrics"
                 :disabled="isEmbeddingSingle || !currentLyrics || !currentTrack?.filePath || currentTrack?.download_status !== 'downloaded'"
-                class="p-2 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded-lg transition-colors text-gray-600 dark:text-gray-400 disabled:opacity-40 disabled:cursor-not-allowed"
+                class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 :title="!currentTrack?.filePath || currentTrack?.download_status !== 'downloaded' ? 'The track must be downloaded to disk to embed its lyrics' : 'Embed lyrics into the FLAC file'"
               >
                 <span :class="['material-symbols-outlined text-[18px]', isEmbeddingSingle && 'animate-spin']">{{ isEmbeddingSingle ? 'progress_activity' : 'album' }}</span>
               </button>
-              <button @click="exportCurrentLyrics" :disabled="!currentLyrics" class="p-2 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded-lg transition-colors text-gray-600 dark:text-gray-400 disabled:opacity-40" title="Export lyrics in their native format">
+              <button @click="exportCurrentLyrics" :disabled="!currentLyrics" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40" title="Export lyrics in their native format">
                 <span class="material-symbols-outlined text-[18px]">save_alt</span>
               </button>
-              <button @click="openHistory" :disabled="!selectedTrackId" class="p-2 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded-lg transition-colors text-gray-600 dark:text-gray-400 disabled:opacity-40" title="Saved versions of these lyrics">
+              <button @click="openHistory" :disabled="!selectedTrackId" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40" title="Saved versions of these lyrics">
                 <span class="material-symbols-outlined text-[18px]">history</span>
               </button>
               <!-- LY-12: Delete lyrics with explicit non-destructive confirmation -->
@@ -359,12 +359,12 @@
             </div>
           </div>
           <!-- S192: transient import error banner -->
-          <div v-if="importError" class="mx-6 mt-3 px-4 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-500 text-sm flex items-center gap-2">
+          <div v-if="importError" class="mx-6 mt-3 px-4 py-2 rounded-lg bg-error/10 border border-error/30 text-error text-sm flex items-center gap-2">
             <span class="material-symbols-outlined text-[16px]">error</span>
             <span class="select-text">{{ importError }}</span>
           </div>
           <!-- Inline action feedback -->
-          <div v-if="actionMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-center gap-2 border', actionMessageType === 'error' ? 'bg-red-500/10 border-red-500/30 text-red-500' : actionMessageType === 'success' ? 'bg-green-500/10 border-green-500/30 text-green-500' : 'bg-blue-500/10 border-blue-500/30 text-blue-500']">
+          <div v-if="actionMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-center gap-2 border', actionMessageType === 'error' ? 'bg-error/10 border-error/30 text-error' : actionMessageType === 'success' ? 'bg-ok/10 border-ok/30 text-ok' : 'bg-info/10 border-info/30 text-info']">
             <span class="material-symbols-outlined text-[16px]">{{ actionMessageType === 'error' ? 'error' : actionMessageType === 'success' ? 'check_circle' : 'info' }}</span>
             {{ actionMessage }}
           </div>
@@ -373,25 +373,25 @@
         <!-- Editor Mode -->
         <div v-if="isEditing" class="lyrics-editor flex-1 flex flex-col overflow-hidden">
           <!-- Editor Toolbar -->
-          <div class="px-6 py-3 border-b border-gray-200 dark:border-border-dark flex items-center gap-3">
-            <button @click="openSyncEditor" class="flex items-center gap-1.5 px-3 py-1.5 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg text-sm font-medium transition-colors">
+          <div class="px-6 py-3 border-b border-line flex items-center gap-3">
+            <button @click="openSyncEditor" class="flex items-center gap-2 px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors">
               <span class="material-symbols-outlined text-[16px]">timer</span>
               Sync Timestamps
             </button>
-            <span :class="['px-2 py-1 rounded text-xs font-medium', editorFormat === 'lrc' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-gray-500']">
+            <span :class="['px-2 py-1 rounded text-xs font-medium', editorFormat === 'lrc' ? 'bg-info/10 text-info' : 'bg-elevated text-ink-3']">
               Format: {{ editorFormat.toUpperCase() }}
             </span>
-            <button @click="validateEditor" class="flex items-center gap-1.5 px-3 py-1.5 bg-green-500/10 text-green-500 hover:bg-green-500/20 rounded-lg text-sm font-medium transition-colors">
+            <button @click="validateEditor" class="flex items-center gap-2 px-3 py-2 bg-ok/10 text-ok hover:bg-ok/20 rounded-lg text-sm font-medium transition-colors">
               <span class="material-symbols-outlined text-[16px]">check_circle</span>
               Validate
             </button>
 
             <!-- LY-06: Intuitive Mode Switcher (Visual line-by-line vs Raw text) -->
-            <div class="flex items-center bg-gray-100 dark:bg-surface-highlight p-0.5 rounded-lg border border-gray-200 dark:border-border-dark">
+            <div class="flex items-center bg-elevated p-0.5 rounded-lg border border-line">
               <button
                 type="button"
                 @click="switchEditorMode('visual')"
-                :class="['px-2.5 py-1 text-xs font-medium rounded-md transition-colors flex items-center gap-1', editorMode === 'visual' ? 'bg-white dark:bg-gray-800 text-primary shadow-sm' : 'text-text-secondary hover:text-gray-900 dark:hover:text-white']"
+                :class="['px-2.5 py-1 text-xs font-medium rounded-md transition-colors flex items-center gap-1', editorMode === 'visual' ? 'bg-surface text-accent shadow-sm' : 'text-ink-2 hover:text-ink']"
               >
                 <span class="material-symbols-outlined text-[14px]">view_list</span>
                 Visual
@@ -399,7 +399,7 @@
               <button
                 type="button"
                 @click="switchEditorMode('text')"
-                :class="['px-2.5 py-1 text-xs font-medium rounded-md transition-colors flex items-center gap-1', editorMode === 'text' ? 'bg-white dark:bg-gray-800 text-primary shadow-sm' : 'text-text-secondary hover:text-gray-900 dark:hover:text-white']"
+                :class="['px-2.5 py-1 text-xs font-medium rounded-md transition-colors flex items-center gap-1', editorMode === 'text' ? 'bg-surface text-accent shadow-sm' : 'text-ink-2 hover:text-ink']"
               >
                 <span class="material-symbols-outlined text-[14px]">code</span>
                 LRC Text
@@ -407,17 +407,17 @@
             </div>
 
             <div class="flex-1"></div>
-            <button @click="cancelLyricsEdit" class="px-4 py-1.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
+            <button @click="cancelLyricsEdit" class="px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Cancel
             </button>
-            <button @click="saveLyricsEdit" :disabled="isSavingEdit || !editableLyrics.trim()" class="px-4 py-1.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5">
+            <button @click="saveLyricsEdit" :disabled="isSavingEdit || !editableLyrics.trim()" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
               <span :class="['material-symbols-outlined text-[14px]', isSavingEdit && 'animate-spin']">{{ isSavingEdit ? 'progress_activity' : 'check' }}</span>
               {{ isSavingEdit ? 'Saving…' : 'Save Changes' }}
             </button>
           </div>
 
           <!-- Validation banner -->
-          <div v-if="validationMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-start gap-2 border', validationOk ? 'bg-green-500/10 border-green-500/30 text-green-500' : 'bg-amber-500/10 border-amber-500/30 text-amber-500']">
+          <div v-if="validationMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-start gap-2 border', validationOk ? 'bg-ok/10 border-ok/30 text-ok' : 'bg-warn/10 border-warn/30 text-warn']">
             <span class="material-symbols-outlined text-[16px]">{{ validationOk ? 'check_circle' : 'warning' }}</span>
             <span class="whitespace-pre-line">{{ validationMessage }}</span>
           </div>
@@ -431,7 +431,7 @@
                   <input v-model="token.text" :aria-label="`Text token ${lineIndex + 1}-${tokenIndex + 1}`" class="w-32 p-1 border rounded text-sm" />
                 </label>
               </div>
-              <span v-else class="text-xs text-text-secondary whitespace-pre-wrap">{{ line.prefix }}</span>
+              <span v-else class="text-xs text-ink-2 whitespace-pre-wrap">{{ line.prefix }}</span>
             </div>
           </div>
           <!-- Visual Line Editor (LY-06) -->
@@ -440,20 +440,20 @@
               <div
                 v-for="(line, idx) in visualLines"
                 :key="idx"
-                class="flex items-center gap-2 p-2 bg-gray-50 dark:bg-surface-highlight/40 rounded-xl border border-gray-200 dark:border-border-dark"
+                class="flex items-center gap-2 p-2 bg-elevated rounded-xl border border-line"
               >
-                <span class="text-xs font-mono text-text-secondary w-6 text-center">{{ idx + 1 }}</span>
+                <span class="text-xs font-mono text-ink-2 w-6 text-center">{{ idx + 1 }}</span>
                 <input
                   v-model="line.label"
                   @change="updateFromVisualLines"
                   type="text"
                   placeholder="00:00.00"
-                  class="w-24 px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-border-dark rounded font-mono text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-primary"
+                  class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
                 <button
                   type="button"
                   @click="nudgeVisualLine(idx, -0.5)"
-                  class="px-1.5 py-1 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded text-xs text-text-secondary hover:text-primary transition-colors"
+                  class="px-2 py-1 hover:bg-highest rounded text-xs text-ink-2 hover:text-accent transition-colors"
                   title="Subtract 0.5s"
                 >
                   -0.5s
@@ -461,7 +461,7 @@
                 <button
                   type="button"
                   @click="nudgeVisualLine(idx, 0.5)"
-                  class="px-1.5 py-1 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded text-xs text-text-secondary hover:text-primary transition-colors"
+                  class="px-2 py-1 hover:bg-highest rounded text-xs text-ink-2 hover:text-accent transition-colors"
                   title="Add 0.5s"
                 >
                   +0.5s
@@ -469,7 +469,7 @@
                 <button
                   type="button"
                   @click="setVisualLineFromPlayer(idx)"
-                  class="p-1 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded text-text-secondary hover:text-primary transition-colors"
+                  class="p-1 hover:bg-highest rounded text-ink-2 hover:text-accent transition-colors"
                   title="Set from current player position"
                 >
                   <span class="material-symbols-outlined text-[16px]">my_location</span>
@@ -479,12 +479,12 @@
                   @input="updateFromVisualLines"
                   type="text"
                   placeholder="Verse text..."
-                  class="flex-1 px-3 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-border-dark rounded text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-primary"
+                  class="flex-1 px-3 py-1 bg-surface border border-line rounded text-sm text-ink focus:outline-none focus:ring-1 focus:ring-accent"
                 />
                 <button
                   type="button"
                   @click="insertVisualLineAfter(idx)"
-                  class="p-1 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded text-text-secondary hover:text-green-500 transition-colors"
+                  class="p-1 hover:bg-highest rounded text-ink-2 hover:text-ok transition-colors"
                   title="Insert verse below"
                 >
                   <span class="material-symbols-outlined text-[18px]">add</span>
@@ -492,7 +492,7 @@
                 <button
                   type="button"
                   @click="deleteVisualLine(idx)"
-                  class="p-1 hover:bg-gray-200 dark:hover:bg-surface-highlight rounded text-text-secondary hover:text-error transition-colors"
+                  class="p-1 hover:bg-highest rounded text-ink-2 hover:text-error transition-colors"
                   title="Delete verse"
                 >
                   <span class="material-symbols-outlined text-[18px]">delete</span>
@@ -503,7 +503,7 @@
                 <button
                   type="button"
                   @click="addVisualLine"
-                  class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
+                  class="px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
                 >
                   <span class="material-symbols-outlined text-[16px]">add</span>
                   Add new verse
@@ -517,28 +517,28 @@
             <textarea
               v-model="editableLyrics"
               @input="onTextareaInput"
-              class="w-full flex-1 p-4 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-xl text-sm font-mono text-gray-900 dark:text-white resize-none focus:outline-none focus:ring-2 focus:ring-primary/50"
+              class="w-full flex-1 p-4 bg-elevated border border-line rounded-xl text-sm font-mono text-ink resize-none focus:outline-none focus:ring-2 focus:ring-accent/50"
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
             ></textarea>
           </div>
-          <p class="px-6 pb-4 text-[11px] text-text-secondary">Ctrl+S / Cmd+S saves changes.</p>
+          <p class="px-6 pb-4 text-[11px] text-ink-2">Ctrl+S / Cmd+S saves changes.</p>
         </div>
 
         <!-- Viewer Mode -->
         <div v-else class="select-text lyrics-content flex-1 flex flex-col overflow-hidden">
           <!-- No Lyrics State -->
           <div v-if="currentTrack?.lyricsStatus === 'none'" class="flex-1 flex flex-col items-center justify-center text-center p-8">
-            <div class="h-16 w-16 rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-              <span class="material-symbols-outlined text-4xl text-text-secondary">lyrics</span>
+            <div class="h-16 w-16 rounded-full bg-elevated flex items-center justify-center mb-4">
+              <span class="material-symbols-outlined text-4xl text-ink-2">lyrics</span>
             </div>
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">No Lyrics Available</h3>
-            <p class="text-text-secondary mb-4">This track doesn't have any lyrics yet</p>
+            <h3 class="text-lg font-semibold text-ink mb-2">No Lyrics Available</h3>
+            <p class="text-ink-2 mb-4">This track doesn't have any lyrics yet</p>
             <div class="flex items-center gap-3">
-              <button @click="runAutoFetch" :disabled="isFetching" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center gap-2 disabled:opacity-50">
+              <button @click="runAutoFetch" :disabled="isFetching" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center gap-2 disabled:opacity-50">
                 <span :class="['material-symbols-outlined text-[18px]', isFetching && 'animate-spin']">{{ isFetching ? 'progress_activity' : 'search' }}</span>
                 {{ isFetching ? 'Searching…' : 'Search for Lyrics' }}
               </button>
-              <button @click="associateLyricsFile" class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
+              <button @click="associateLyricsFile" class="px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px]">attach_file</span>
                 Associate file
               </button>
@@ -555,15 +555,15 @@
                 :ref="el => setLineRef(el, index)"
                 :class="[
                   'synced-line flex items-start gap-4 py-2 px-4 rounded-lg transition-colors cursor-pointer',
-                  activeLineIndex === index ? 'bg-primary/10' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                  activeLineIndex === index ? 'bg-accent-soft' : 'hover:bg-elevated'
                 ]"
                 @click="seekToLine(index)"
               >
                 <!-- LY-01: Only show timestamps when toggled or in edit mode -->
-                <span v-if="showTimestamps" class="timestamp text-xs font-mono text-text-secondary w-16 shrink-0 pt-1">{{ line.label }}</span>
+                <span v-if="showTimestamps" class="timestamp text-xs font-mono text-ink-2 w-16 shrink-0 pt-1">{{ line.label }}</span>
                 <p :class="[
                   'text-lg transition-colors',
-                  activeLineIndex === index ? 'text-primary font-medium' : 'text-gray-700 dark:text-gray-300'
+                  activeLineIndex === index ? 'text-accent font-medium' : 'text-ink-2'
                 ]">{{ stripWordTimestamps(line.text) || '…' }}</p>
               </div>
             </div>
@@ -571,24 +571,24 @@
           
           <!-- Unsynced Lyrics Display -->
           <div v-else class="flex-1 overflow-y-auto custom-scrollbar p-6">
-            <div class="max-w-2xl mx-auto prose dark:prose-invert">
-              <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" class="text-lg text-gray-700 dark:text-gray-300 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
+            <div class="max-w-2xl mx-auto">
+              <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
             </div>
           </div>
           
           <!-- Playback Controls (for synced lyrics) -->
-          <div v-if="currentTrack?.lyricsStatus === 'synced'" class="shrink-0 px-6 py-4 border-t border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30">
+          <div v-if="currentTrack?.lyricsStatus === 'synced'" class="shrink-0 px-6 py-4 border-t border-line bg-elevated">
             <div class="flex items-center gap-4">
-              <button @click="togglePlayback" class="p-2 bg-primary hover:bg-primary-hover text-on-accent rounded-full transition-colors" title="Play the downloaded track">
+              <button @click="togglePlayback" class="p-2 bg-accent hover:bg-accent-hover text-on-accent rounded-full transition-colors" title="Play the downloaded track">
                 <span class="material-symbols-outlined text-[20px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
               </button>
               <div class="flex-1">
-                <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-[var(--color-primary)] cursor-pointer">
+                <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full accent-accent cursor-pointer">
               </div>
-              <span class="text-sm font-mono text-text-secondary w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
+              <span class="text-sm font-mono text-ink-2 w-28 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
               <button @click="autoScroll = !autoScroll" :class="[
                 'p-2 rounded-lg transition-colors',
-                autoScroll ? 'bg-primary/10 text-primary' : 'hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400'
+                autoScroll ? 'bg-accent-soft text-accent' : 'hover:bg-highest text-ink-2'
               ]" title="Auto-scroll">
                 <span class="material-symbols-outlined text-[18px]">sync</span>
               </button>
@@ -643,11 +643,11 @@
             <div class="flex items-start justify-between mb-3 gap-2">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-medium text-ink">{{ result.source }}</span>
-                <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', result.sync_type === 'WORD_SYNCED' ? 'bg-purple-500/10 text-purple-500' : result.sync_type === 'LINE_SYNCED' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-ink-2' ]">
+                <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', result.sync_type === 'WORD_SYNCED' ? 'bg-accent-soft text-accent' : result.sync_type === 'LINE_SYNCED' ? 'bg-info/10 text-info' : 'bg-elevated text-ink-2' ]">
                   {{ result.sync_type === 'WORD_SYNCED' ? 'Word-synced' : result.sync_type === 'LINE_SYNCED' ? 'Synced' : 'Unsynced' }}
                 </span>
-                <span v-if="result.instrumental" class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-[10px] font-medium rounded">Instrumental</span>
-                <span v-if="result.album" class="px-2 py-0.5 bg-gray-500/10 text-ink-2 text-[10px] font-medium rounded truncate max-w-[180px]">{{ result.album }}</span>
+                <span v-if="result.instrumental" class="px-2 py-0.5 bg-info/10 text-info text-[10px] font-medium rounded">Instrumental</span>
+                <span v-if="result.album" class="px-2 py-0.5 bg-elevated text-ink-2 text-[10px] font-medium rounded truncate max-w-[180px]">{{ result.album }}</span>
               </div>
             </div>
             <p class="text-sm text-ink-2 mb-3 line-clamp-3 whitespace-pre-line">{{ resultPreview(result) }}</p>
@@ -693,7 +693,7 @@
 
       <!-- Stats -->
       <div class="flex items-center gap-4">
-        <span class="flex items-center gap-1 text-sm text-success">
+        <span class="flex items-center gap-1 text-sm text-ok">
           <AppIcon :name="ICONS.status.success" size="sm" />
           Found: {{ batchProgress.success }}
         </span>
@@ -739,11 +739,11 @@
         <template v-else>
           <!-- Stats Overview -->
           <div class="grid grid-cols-3 gap-4 mb-6">
-            <div class="p-4 bg-blue-500/10 rounded-xl text-center">
-              <p class="text-2xl font-bold text-blue-500">{{ reportData.synced }}</p>
+            <div class="p-4 bg-info/10 rounded-xl text-center">
+              <p class="text-2xl font-bold text-info">{{ reportData.synced }}</p>
               <p class="text-xs text-ink-2 mt-1">Synced ({{ reportData.syncedPct }}%)</p>
             </div>
-            <div class="p-4 bg-gray-500/10 rounded-xl text-center">
+            <div class="p-4 bg-elevated rounded-xl text-center">
               <p class="text-2xl font-bold text-ink-2">{{ reportData.unsynced }}</p>
               <p class="text-xs text-ink-2 mt-1">Unsynced ({{ reportData.unsyncedPct }}%)</p>
             </div>
@@ -759,19 +759,19 @@
             <div class="space-y-2">
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Syllable-level</span>
-                <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ reportData.syllable }} tracks</span>
+                <span class="px-2 py-0.5 bg-accent-soft text-accent text-xs font-medium rounded">{{ reportData.syllable }} tracks</span>
               </div>
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Word-level</span>
-                <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ reportData.word }} tracks</span>
+                <span class="px-2 py-0.5 bg-info/10 text-info text-xs font-medium rounded">{{ reportData.word }} tracks</span>
               </div>
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Line-level</span>
-                <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ reportData.line }} tracks</span>
+                <span class="px-2 py-0.5 bg-ok/10 text-ok text-xs font-medium rounded">{{ reportData.line }} tracks</span>
               </div>
               <div class="flex items-center justify-between p-3 bg-elevated rounded-lg">
                 <span class="text-sm text-ink">Embedded in file</span>
-                <span class="px-2 py-0.5 bg-teal-500/10 text-teal-500 text-xs font-medium rounded">{{ lyricsStats.embedded_lyrics }} tracks</span>
+                <span class="px-2 py-0.5 bg-info/10 text-info text-xs font-medium rounded">{{ lyricsStats.embedded_lyrics }} tracks</span>
               </div>
             </div>
           </div>
@@ -780,17 +780,17 @@
           <div class="mb-6">
             <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
             <div class="space-y-2">
-              <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+              <button @click="filterByIssue('invalid-ts')" :disabled="reportData.invalidTs === 0" class="w-full flex items-center justify-between p-3 bg-warn/5 border border-warn/20 rounded-lg hover:bg-warn/10 transition-colors disabled:opacity-40 disabled:cursor-default">
                 <span class="text-sm text-ink">Invalid or out-of-order timestamps (LRC)</span>
-                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.invalidTs }} tracks</span>
+                <span class="px-2 py-0.5 bg-warn/10 text-warn text-xs font-medium rounded">{{ reportData.invalidTs }} tracks</span>
               </button>
-              <button @click="filterByIssue('missing-ts')" :disabled="reportData.missingTs === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+              <button @click="filterByIssue('missing-ts')" :disabled="reportData.missingTs === 0" class="w-full flex items-center justify-between p-3 bg-warn/5 border border-warn/20 rounded-lg hover:bg-warn/10 transition-colors disabled:opacity-40 disabled:cursor-default">
                 <span class="text-sm text-ink">Marked as synced but with no valid timestamps</span>
-                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.missingTs }} tracks</span>
+                <span class="px-2 py-0.5 bg-warn/10 text-warn text-xs font-medium rounded">{{ reportData.missingTs }} tracks</span>
               </button>
-              <button @click="filterByIssue('not-embedded')" :disabled="reportData.notEmbedded === 0" class="w-full flex items-center justify-between p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg hover:bg-amber-500/10 transition-colors disabled:opacity-40 disabled:cursor-default">
+              <button @click="filterByIssue('not-embedded')" :disabled="reportData.notEmbedded === 0" class="w-full flex items-center justify-between p-3 bg-warn/5 border border-warn/20 rounded-lg hover:bg-warn/10 transition-colors disabled:opacity-40 disabled:cursor-default">
                 <span class="text-sm text-ink">Downloaded with lyrics not yet embedded in the FLAC</span>
-                <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ reportData.notEmbedded }} tracks</span>
+                <span class="px-2 py-0.5 bg-warn/10 text-warn text-xs font-medium rounded">{{ reportData.notEmbedded }} tracks</span>
               </button>
             </div>
           </div>
@@ -799,20 +799,20 @@
           <div>
             <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
             <div class="space-y-3">
-              <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
-                <span class="material-symbols-outlined text-blue-500">download</span>
+              <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
+                <span class="material-symbols-outlined text-info">download</span>
                 <span class="text-sm text-ink flex-1">Fetch lyrics for {{ reportData.none }} tracks without lyrics</span>
-                <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
+                <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-2 bg-info text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
-              <div class="flex items-center gap-3 p-3 bg-purple-500/5 border border-purple-500/20 rounded-lg">
-                <span class="material-symbols-outlined text-purple-500">upgrade</span>
+              <div class="flex items-center gap-3 p-3 bg-accent-soft border border-accent/20 rounded-lg">
+                <span class="material-symbols-outlined text-accent">upgrade</span>
                 <span class="text-sm text-ink flex-1">Upgrade {{ reportData.unsynced }} tracks to synced lyrics</span>
-                <button @click="runUpgradeUnsynced()" :disabled="reportData.unsynced === 0 || isRunningAction" class="px-3 py-1.5 bg-purple-500 text-white rounded-lg text-xs font-medium hover:bg-purple-600 transition-colors disabled:opacity-40">Run</button>
+                <button @click="runUpgradeUnsynced()" :disabled="reportData.unsynced === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
-              <div class="flex items-center gap-3 p-3 bg-teal-500/5 border border-teal-500/20 rounded-lg">
-                <span class="material-symbols-outlined text-teal-500">save</span>
+              <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
+                <span class="material-symbols-outlined text-info">save</span>
                 <span class="text-sm text-ink flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
-                <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-1.5 bg-teal-500 text-white rounded-lg text-xs font-medium hover:bg-teal-600 transition-colors disabled:opacity-40">Run</button>
+                <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-2 bg-info text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
             </div>
           </div>
@@ -858,16 +858,18 @@
                 <p class="text-sm font-medium text-ink">{{ provider.provider_name }}</p>
                 <p class="text-xs text-ink-2">#{{ provider.priority }} · {{ provider.sync_level }}</p>
               </div>
-              <button v-if="provider.test_supported" @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="px-2 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1"
-                :class="testResults[provider.provider_id] === true ? 'bg-success/10 text-success' : testResults[provider.provider_id] === false ? 'bg-error/10 text-error' : 'bg-gray-500/10 text-ink-2 hover:bg-gray-500/20'"
+              <button v-if="provider.test_supported" @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1"
+                :class="testResults[provider.provider_id] === true ? 'bg-ok/10 text-ok' : testResults[provider.provider_id] === false ? 'bg-error/10 text-error' : 'bg-elevated text-ink-2 hover:bg-highest'"
                 title="Test provider connection">
                 <span :class="['material-symbols-outlined text-[12px]', testingProviderId === provider.provider_id && 'animate-spin']">
                   {{ testingProviderId === provider.provider_id ? 'progress_activity' : testResults[provider.provider_id] === true ? 'check_circle' : testResults[provider.provider_id] === false ? 'cancel' : 'network_check' }}
                 </span>
                 Test
               </button>
-              <button role="switch" :aria-checked="provider.enabled" @click="toggleProvider(provider)" :class="['relative inline-flex items-center h-5 w-9 rounded-full transition-colors shrink-0', provider.enabled ? 'bg-accent' : 'bg-line']">
-                <span :class="['inline-block w-4 h-4 bg-white rounded-full shadow transition-transform', provider.enabled ? 'translate-x-4' : 'translate-x-0.5']"></span>
+              <button role="switch" :aria-checked="provider.enabled" @click="toggleProvider(provider)" class="target-min relative inline-flex items-center justify-center shrink-0">
+                <span :class="['relative inline-flex items-center h-5 w-9 rounded-full transition-colors', provider.enabled ? 'bg-accent' : 'bg-line']">
+                  <span :class="['inline-block w-4 h-4 bg-surface rounded-full shadow transition-transform', provider.enabled ? 'translate-x-4' : 'translate-x-0.5']"></span>
+                </span>
               </button>
             </div>
             <p v-if="providers.length === 0" class="text-xs text-ink-2 italic">No providers configured in the database.</p>
@@ -943,18 +945,18 @@
         <!-- `data-playback-shortcuts="off"`: this editor owns Space and the
              arrows while it is open; the window playback shortcuts stay out
              (P04, #135). -->
-        <div v-if="showSyncEditor" data-playback-shortcuts="off" class="sync-editor fixed inset-0 bg-black flex flex-col z-50" tabindex="-1" @keydown="onSyncEditorKeydown">
+        <div v-if="showSyncEditor" data-playback-shortcuts="off" class="sync-editor fixed inset-0 bg-base flex flex-col z-50" tabindex="-1" @keydown="onSyncEditorKeydown">
           <!-- Header -->
-          <div class="px-6 py-4 border-b border-gray-700 flex items-center justify-between bg-gray-900">
+          <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
-              <h3 class="text-lg font-semibold text-white">Advanced Sync Editor</h3>
-              <span class="text-sm text-gray-400">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
+              <h3 class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
+              <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button @click="showSyncEditor = false" class="px-4 py-2 text-gray-300 hover:bg-gray-800 rounded-lg font-medium transition-colors">
+              <button @click="showSyncEditor = false" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
                 Cancel
               </button>
-              <button @click="saveSyncEditor" :disabled="isSavingSync" class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5">
+              <button @click="saveSyncEditor" :disabled="isSavingSync" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
                 <span :class="['material-symbols-outlined text-[14px]', isSavingSync && 'animate-spin']">{{ isSavingSync ? 'progress_activity' : 'save' }}</span>
                 Save &amp; Close
               </button>
@@ -962,56 +964,56 @@
           </div>
           
           <!-- Waveform Display -->
-          <div class="waveform-display h-32 bg-gray-900 border-b border-gray-700 relative cursor-pointer" @click="seekFromWaveform($event)">
+          <div class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer" @click="seekFromWaveform($event)">
             <div class="absolute inset-x-0 top-0 bottom-6 flex items-end gap-0.5 px-2">
-              <div v-for="(h, i) in waveformBars" :key="i" class="flex-1 bg-primary/40 rounded-t pointer-events-none" :style="{ height: h + '%' }"></div>
+              <div v-for="(h, i) in waveformBars" :key="i" class="flex-1 bg-accent/40 rounded-t pointer-events-none" :style="{ height: h + '%' }"></div>
             </div>
             <!-- Timestamp markers -->
             <div
               v-for="(entry, i) in markedSyncEntries"
               :key="'m' + i"
-              class="absolute bottom-6 w-0.5 h-4 bg-purple-400 pointer-events-none"
+              class="absolute bottom-6 w-0.5 h-4 bg-accent pointer-events-none"
               :style="{ left: linePct(entry.line.t) + '%' }"
             ></div>
             <!-- Playhead -->
-            <div class="absolute top-0 bottom-6 w-0.5 bg-primary pointer-events-none" :style="{ left: linePct(playbackPosition) + '%' }"></div>
+            <div class="absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(playbackPosition) + '%' }"></div>
             <!-- Time ruler -->
             <div class="absolute bottom-0 left-0 right-0 h-6 flex items-center px-4 pointer-events-none">
-              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-[10px] text-gray-500">{{ formatClock(t) }}</span>
+              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-[10px] text-ink-2">{{ formatClock(t) }}</span>
             </div>
           </div>
           
           <!-- Main Content -->
           <div class="flex-1 flex overflow-hidden">
             <!-- Timestamp Editor -->
-            <div class="timestamp-editor flex-1 overflow-y-auto custom-scrollbar bg-gray-900 p-6">
+            <div class="timestamp-editor flex-1 overflow-y-auto custom-scrollbar bg-shell p-6">
               <div class="space-y-2 max-w-2xl mx-auto">
                 <div 
                   v-for="(line, index) in syncLines" 
                   :key="index"
                   @click="syncSelectedIdx = index"
-                  :class="['flex items-center gap-3 p-3 rounded-lg transition-colors group cursor-pointer', syncSelectedIdx === index ? 'bg-primary/10 ring-1 ring-primary/40' : 'hover:bg-gray-800']"
+                  :class="['flex items-center gap-3 p-3 rounded-lg transition-colors group cursor-pointer', syncSelectedIdx === index ? 'bg-accent-soft ring-1 ring-accent/40' : 'hover:bg-elevated']"
                 >
-                  <span class="w-6 text-center text-xs text-gray-500">{{ index + 1 }}</span>
+                  <span class="w-6 text-center text-xs text-ink-2">{{ index + 1 }}</span>
                   <input 
                     type="text" 
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="w-24 px-2 py-1 bg-gray-800 border border-gray-700 rounded text-sm font-mono text-primary text-center focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    class="w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
-                    class="flex-1 px-3 py-1 bg-gray-800 border border-gray-700 rounded text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    class="flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
-                  <button @click.stop="markLineAtPlayhead(index)" class="p-1.5 text-gray-500 hover:text-primary hover:bg-gray-800 rounded transition-colors opacity-0 group-hover:opacity-100" title="Mark at current position (Space)">
+                  <button @click.stop="markLineAtPlayhead(index)" class="p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Mark at current position (Space)">
                     <span class="material-symbols-outlined text-[18px]">play_arrow</span>
                   </button>
-                  <button @click.stop="clearLineTimestamp(index)" class="p-1.5 text-gray-500 hover:text-error hover:bg-gray-800 rounded transition-colors opacity-0 group-hover:opacity-100" title="Remove timestamp">
+                  <button @click.stop="clearLineTimestamp(index)" class="p-2 text-ink-2 hover:text-error hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Remove timestamp">
                     <span class="material-symbols-outlined text-[18px]">delete</span>
                   </button>
                 </div>
-                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-gray-700 rounded-lg text-gray-500 hover:text-primary hover:border-primary transition-colors flex items-center justify-center gap-2">
+                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
                   <span class="material-symbols-outlined text-[18px]">add</span>
                   Add Line
                 </button>
@@ -1019,71 +1021,71 @@
             </div>
             
             <!-- Tools Sidebar -->
-            <div class="w-64 border-l border-gray-700 bg-gray-900 p-4 overflow-y-auto custom-scrollbar">
-              <h5 class="text-sm font-medium text-gray-400 mb-4">Tools</h5>
+            <div class="w-64 border-l border-line bg-shell p-4 overflow-y-auto custom-scrollbar">
+              <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
-                  <input v-model.number="shiftSeconds" type="number" step="0.1" class="w-20 px-2 py-2 bg-gray-800 border border-gray-700 rounded text-sm text-white text-center focus:outline-none focus:ring-2 focus:ring-primary/50">
-                  <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 rounded-lg text-sm font-medium transition-colors">
+                  <input v-model.number="shiftSeconds" type="number" step="0.1" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <button @click="shiftAllTimestamps" class="flex-1 flex items-center gap-2 px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-sm font-medium transition-colors">
                     <span class="material-symbols-outlined text-[18px]">schedule</span>
                     Shift all
                   </button>
                 </div>
-                <button @click="snapToGrid" class="w-full flex items-center gap-2 px-3 py-2 bg-green-500/10 text-green-400 hover:bg-green-500/20 rounded-lg text-sm font-medium transition-colors">
+                <button @click="snapToGrid" class="w-full flex items-center gap-2 px-3 py-2 bg-ok/10 text-ok hover:bg-ok/20 rounded-lg text-sm font-medium transition-colors">
                   <span class="material-symbols-outlined text-[18px]">grid_on</span>
                   Snap to grid (0.5s)
                 </button>
-                <button @click="validateSyncTiming" class="w-full flex items-center gap-2 px-3 py-2 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 rounded-lg text-sm font-medium transition-colors">
+                <button @click="validateSyncTiming" class="w-full flex items-center gap-2 px-3 py-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg text-sm font-medium transition-colors">
                   <span class="material-symbols-outlined text-[18px]">verified</span>
                   Validate timing
                 </button>
-                <button @click="clearAllTimestamps" class="w-full flex items-center gap-2 px-3 py-2 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-lg text-sm font-medium transition-colors">
+                <button @click="clearAllTimestamps" class="w-full flex items-center gap-2 px-3 py-2 bg-error/10 text-error hover:bg-error/20 rounded-lg text-sm font-medium transition-colors">
                   <span class="material-symbols-outlined text-[18px]">backspace</span>
                   Clear timestamps
                 </button>
               </div>
               
-              <h5 class="text-sm font-medium text-gray-400 mt-6 mb-3">Keyboard Shortcuts</h5>
+              <h5 class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</h5>
               <div class="space-y-2 text-xs">
-                <div class="flex justify-between text-gray-500">
+                <div class="flex justify-between text-ink-2">
                   <span>Mark timestamp</span>
-                  <span class="text-gray-400">Space</span>
+                  <span class="text-ink font-medium">Space</span>
                 </div>
-                <div class="flex justify-between text-gray-500">
+                <div class="flex justify-between text-ink-2">
                   <span>Next line</span>
-                  <span class="text-gray-400">Enter</span>
+                  <span class="text-ink font-medium">Enter</span>
                 </div>
-                <div class="flex justify-between text-gray-500">
+                <div class="flex justify-between text-ink-2">
                   <span>Remove last mark</span>
-                  <span class="text-gray-400">Backspace</span>
+                  <span class="text-ink font-medium">Backspace</span>
                 </div>
-                <div class="flex justify-between text-gray-500">
+                <div class="flex justify-between text-ink-2">
                   <span>Navigate</span>
-                  <span class="text-gray-400">↑↓</span>
+                  <span class="text-ink font-medium">↑↓</span>
                 </div>
-                <div class="flex justify-between text-gray-500">
+                <div class="flex justify-between text-ink-2">
                   <span>Save</span>
-                  <span class="text-gray-400">Ctrl+S</span>
+                  <span class="text-ink font-medium">Ctrl+S</span>
                 </div>
               </div>
 
-              <p class="mt-6 text-[11px] text-gray-500 leading-relaxed">
+              <p class="mt-6 text-[11px] text-ink-2 leading-relaxed">
                 Mark each line with Space while the downloaded track plays. If nothing is playing, marks use the current player position.
               </p>
             </div>
           </div>
           
           <!-- Playback Controls -->
-          <div class="px-6 py-4 border-t border-gray-700 bg-gray-900 flex items-center gap-4">
-            <button @click="togglePlayback" class="p-3 bg-primary hover:bg-primary-hover text-on-accent rounded-full transition-colors">
+          <div class="px-6 py-4 border-t border-line bg-shell flex items-center gap-4">
+            <button @click="togglePlayback" class="p-3 bg-accent hover:bg-accent-hover text-on-accent rounded-full transition-colors">
               <span class="material-symbols-outlined text-[24px]">{{ isPlayingAudio ? 'pause' : 'play_arrow' }}</span>
             </button>
             <div class="flex-1">
               <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
             </div>
-            <span class="text-sm font-mono text-gray-400 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
+            <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
-              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-primary text-on-accent' : 'text-gray-400 hover:text-white']" @click="player.setRate(r)">{{ r }}x</button>
+              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
             </div>
           </div>
         </div>
@@ -1106,18 +1108,18 @@
           v-for="version in versionsByQuality"
           :key="version.id"
           data-testid="lyrics-version-row"
-          :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-primary/60 bg-accent-tint' : 'border-line hover:border-accent']"
+          :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-accent/60 bg-accent-tint' : 'border-line hover:border-accent']"
         >
           <div class="flex items-start justify-between gap-2 mb-2">
-            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span class="text-sm font-medium text-ink truncate" :title="version.provider_id">
                 {{ versionSourceLabel(version) }}
               </span>
-              <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', version.format === 'lrc' || version.format === 'ttml' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-ink-2' ]">{{ version.format }} · {{ version.sync_level }}</span>
-              <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-green-500/10 text-green-500 uppercase" :title="version.language ?? 'und'">
+              <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', version.format === 'lrc' || version.format === 'ttml' ? 'bg-info/10 text-info' : 'bg-elevated text-ink-2' ]">{{ version.format }} · {{ version.sync_level }}</span>
+              <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-ok/10 text-ok uppercase" :title="version.language ?? 'und'">
                 {{ version.language ?? 'und' }}
               </span>
-              <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 text-amber-500">
+              <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-warn/10 text-warn">
                 <AppIcon :name="ICONS.library.pin" size="xs" /> Pinned
               </span>
               <span v-if="version.active" data-testid="version-active" class="px-2 py-0.5 text-[10px] font-medium rounded bg-accent-soft text-accent">Current</span>

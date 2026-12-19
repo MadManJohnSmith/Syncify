@@ -44,10 +44,10 @@ const ICONS: Record<ActiveLyricsType, string> = {
 };
 
 const TONES: Record<ActiveLyricsType, string> = {
-  synced: 'bg-blue-500/10 text-blue-500',
-  timed: 'bg-cyan-500/10 text-cyan-500',
-  plain: 'bg-gray-500/10 text-gray-500',
-  unknown: 'bg-gray-500/10 text-gray-400',
+  synced: 'bg-info/10 text-info',
+  timed: 'bg-accent-soft text-accent',
+  plain: 'bg-elevated text-ink-2',
+  unknown: 'bg-elevated text-ink-3',
 };
 
 const type = computed<ActiveLyricsType>(() => deriveActiveLyricsType(props as LyricsTypeSignals));

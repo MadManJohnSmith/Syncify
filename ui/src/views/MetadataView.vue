@@ -1,5 +1,5 @@
 <template>
-  <div class="metadata-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="metadata-page h-full flex flex-col bg-base overflow-hidden">
     <div class="px-6 pt-4 pb-3 shrink-0">
       <PageHeader
         :icon="ICONS.nav.metadata"
@@ -32,10 +32,10 @@
     <div class="flex-1 min-h-0 flex">
 
     <!-- Left Panel: Track Selector (40%) -->
-    <div class="track-selector w-2/5 flex flex-col border-r border-gray-200 dark:border-border-dark">
+    <div class="track-selector w-2/5 flex flex-col border-r border-line">
 
       <!-- Toolbar -->
-      <div class="px-4 py-3 border-b border-gray-200 dark:border-border-dark shrink-0">
+      <div class="px-4 py-3 border-b border-line shrink-0">
         <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
              salían bajo el panel derecho y no recibían el clic. -->
         <div class="flex flex-wrap items-center gap-3">
@@ -66,13 +66,13 @@
           <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
 
           <!-- S158: Tidal Repair Dry-Run Review Button -->
-          <button @click="showTidalRepairModal = true" class="p-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg transition-colors" title="Review Tidal Repair Dry-Run Plan">
+          <button @click="showTidalRepairModal = true" class="p-2 bg-info/10 text-info hover:bg-info/20 rounded-lg transition-colors" title="Review Tidal Repair Dry-Run Plan">
             <span class="material-symbols-outlined text-[20px]">build_circle</span>
           </button>
 
 
           <!-- S163: Applied Repairs History Button -->
-          <button @click="showRepairHistoryModal = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="View Applied Repairs History">
+          <button @click="showRepairHistoryModal = true" class="p-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg transition-colors" title="View Applied Repairs History">
             <span class="material-symbols-outlined text-[20px]">history_edu</span>
           </button>
 
@@ -80,7 +80,7 @@
           <button
             @click="openMetadataReviews"
             data-testid="open-metadata-reviews"
-            class="relative p-2 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg transition-colors"
+            class="relative p-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg transition-colors"
             title="Review metadata contradictions"
             aria-label="Review metadata contradictions"
           >
@@ -88,36 +88,36 @@
             <span
               v-if="pendingMetadataReviewCount > 0"
               data-testid="metadata-review-count"
-              class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-semibold leading-4 text-center"
+              class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-warn text-on-accent text-[10px] font-semibold leading-4 text-center"
             >{{ pendingMetadataReviewCount }}</span>
           </button>
         </div>
 
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
-          <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-primary/10 rounded-lg">
+          <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
             <div class="flex items-center justify-between">
-              <span class="text-sm text-primary font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
+              <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
               <div class="flex items-center gap-2">
-                <button @click="showAutoFixPanel = !showAutoFixPanel" class="flex items-center gap-1.5 px-3 py-1.5 bg-purple-500/20 text-purple-400 hover:bg-purple-500/30 rounded-lg text-xs font-medium transition-colors">
+                <button @click="showAutoFixPanel = !showAutoFixPanel" class="flex items-center gap-2 px-3 py-2 bg-accent/20 text-accent hover:bg-accent/30 rounded-lg text-xs font-medium transition-colors">
                   <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
                   Auto-Fix
                 </button>
-                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="flex items-center gap-1.5 px-3 py-1.5 bg-green-500/20 text-green-400 hover:bg-green-500/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
                   <span :class="['material-symbols-outlined text-[14px]', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
                   Fetch Art
                 </button>
-                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="flex items-center gap-1.5 px-3 py-1.5 bg-teal-500/20 text-teal-400 hover:bg-teal-500/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="TASK-84: reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
+                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="TASK-84: reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
                   <span :class="['material-symbols-outlined text-[14px]', isReconcilingMbTags && 'animate-spin']">{{ isReconcilingMbTags ? 'progress_activity' : 'sync' }}</span>
                   Reconcile MB
                 </button>
-                <button @click="exportSelectedMetadata" :disabled="isExportingMetadata" class="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                <button @click="exportSelectedMetadata" :disabled="isExportingMetadata" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
                   <span :class="['material-symbols-outlined text-[14px]', isExportingMetadata && 'animate-spin']">{{ isExportingMetadata ? 'progress_activity' : 'download' }}</span>
                   Export
                 </button>
-                <div class="w-px h-4 bg-gray-300 dark:bg-gray-600"></div>
-                <button @click="selectAll" class="text-xs text-primary hover:underline">Select All</button>
-                <button @click="clearSelection" class="text-xs text-primary hover:underline">Clear</button>
+                <div class="w-px h-4 bg-line-strong"></div>
+                <button @click="selectAll" class="text-xs text-accent hover:underline">Select All</button>
+                <button @click="clearSelection" class="text-xs text-accent hover:underline">Clear</button>
               </div>
             </div>
           </div>
@@ -127,12 +127,12 @@
       <!-- Library metadata completeness strip (real get_metadata_stats data) -->
       <div
         v-if="metadataStats"
-        class="mx-4 mt-3 shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-gray-50 dark:bg-surface-highlight/40 border border-gray-200 dark:border-border-dark px-4 py-2 text-[11px] text-text-secondary"
+        class="mx-4 mt-3 shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-elevated border border-line px-4 py-2 text-[11px] text-ink-2"
       >
-        <span class="font-medium text-gray-900 dark:text-white">{{ metadataStats.total_tracks }} tracks</span>
-        <span :class="statPct(metadataStats.with_isrc, metadataStats.total_tracks) >= 90 ? 'text-success' : ''">ISRC {{ statPct(metadataStats.with_isrc, metadataStats.total_tracks) }}%</span>
-        <span :class="statPct(metadataStats.with_musicbrainz_id, metadataStats.total_tracks) >= 90 ? 'text-success' : ''">MBID {{ statPct(metadataStats.with_musicbrainz_id, metadataStats.total_tracks) }}%</span>
-        <span :class="statPct(metadataStats.with_art, metadataStats.total_tracks) >= 90 ? 'text-success' : ''">Album Art {{ statPct(metadataStats.with_art, metadataStats.total_tracks) }}%</span>
+        <span class="font-medium text-ink">{{ metadataStats.total_tracks }} tracks</span>
+        <span :class="statPct(metadataStats.with_isrc, metadataStats.total_tracks) >= 90 ? 'text-ok' : ''">ISRC {{ statPct(metadataStats.with_isrc, metadataStats.total_tracks) }}%</span>
+        <span :class="statPct(metadataStats.with_musicbrainz_id, metadataStats.total_tracks) >= 90 ? 'text-ok' : ''">MBID {{ statPct(metadataStats.with_musicbrainz_id, metadataStats.total_tracks) }}%</span>
+        <span :class="statPct(metadataStats.with_art, metadataStats.total_tracks) >= 90 ? 'text-ok' : ''">Album Art {{ statPct(metadataStats.with_art, metadataStats.total_tracks) }}%</span>
         <span>Genre {{ statPct(metadataStats.with_genre, metadataStats.total_tracks) }}%</span>
         <span>Year {{ statPct(metadataStats.with_year, metadataStats.total_tracks) }}%</span>
         <span class="ml-auto font-mono">Average completeness {{ metadataStats.average_completeness.toFixed(1) }}%</span>
@@ -179,9 +179,9 @@
               :style="{ height: ROW_HEIGHT + 'px' }"
               :class="[
                 'track-row flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2 box-border',
-                selectedTracks.includes(track.id) ? 'bg-accent-soft border-l-primary' :
-                track.issues > 0 ? 'border-l-amber-500 hover:bg-gray-50 dark:hover:bg-surface-highlight/50' :
-                'border-l-transparent hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                selectedTracks.includes(track.id) ? 'bg-accent-soft border-l-accent' :
+                track.issues > 0 ? 'border-l-warn hover:bg-elevated' :
+                'border-l-transparent hover:bg-elevated'
               ]"
             >
               <!-- Checkbox -->
@@ -189,21 +189,21 @@
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
                 @click.stop="handleCheckboxClick(track.id, $event)"
-                class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0"
+                class="w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-gray-200 dark:bg-surface-highlight shrink-0 overflow-hidden">
+              <div class="w-10 h-10 rounded bg-elevated shrink-0 overflow-hidden">
                 <img v-if="track.coverUrl" :src="track.coverUrl" :alt="track.album" class="w-full h-full object-cover" loading="lazy">
-                <div v-else class="w-full h-full bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700 flex items-center justify-center">
-                  <span class="material-symbols-outlined text-gray-500 dark:text-gray-400 text-[18px]">album</span>
+                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                  <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
                 </div>
               </div>
 
               <!-- Track Info -->
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ track.title }}</p>
-                <p class="text-xs text-text-secondary truncate">{{ track.artist }}</p>
+                <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                <p class="text-xs text-ink-2 truncate">{{ track.artist }}</p>
               </div>
 
               <!-- Metadata Score -->
@@ -222,13 +222,13 @@
                 </div>
 
                 <!-- Issues Badge -->
-                <span v-if="track.issues > 0" class="px-1.5 py-0.5 bg-error/10 text-error text-[10px] font-medium rounded">
+                <span v-if="track.issues > 0" class="px-2 py-0.5 bg-error/10 text-error text-[10px] font-medium rounded">
                   {{ track.issues }}
                 </span>
 
                 <!-- Inline Action Menu -->
                 <div class="relative group/menu">
-                  <button @click.stop="openActionMenu(track, $event)" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                  <button @click.stop="openActionMenu(track, $event)" class="p-1 hover:bg-highest rounded text-ink-3 hover:text-ink">
                     <span class="material-symbols-outlined text-[20px]">more_vert</span>
                   </button>
                 </div>
@@ -244,58 +244,58 @@
 
       <!-- Auto-Fix Tools Panel (Collapsible) -->
       <Transition name="slide-down">
-        <div v-if="showAutoFixPanel" class="autofix-panel shrink-0 border-b border-gray-200 dark:border-border-dark">
-          <button @click="showAutoFixPanel = false" class="w-full px-6 py-3 flex items-center justify-between bg-purple-500/5 hover:bg-purple-500/10 transition-colors">
+        <div v-if="showAutoFixPanel" class="autofix-panel shrink-0 border-b border-line">
+          <button @click="showAutoFixPanel = false" class="w-full px-6 py-3 flex items-center justify-between bg-accent-soft hover:bg-accent-soft transition-colors">
             <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-purple-500 text-[20px]">auto_fix_high</span>
-              <span class="font-semibold text-gray-900 dark:text-white">Auto-Fix Tools</span>
-              <span class="px-2 py-0.5 bg-purple-500/20 text-purple-500 text-xs font-medium rounded-full">{{ selectedTracks.length }} selected</span>
+              <span class="material-symbols-outlined text-accent text-[20px]">auto_fix_high</span>
+              <span class="font-semibold text-ink">Auto-Fix Tools</span>
+              <span class="px-2 py-0.5 bg-accent/20 text-accent text-xs font-medium rounded-full">{{ selectedTracks.length }} selected</span>
             </div>
-            <span class="material-symbols-outlined text-gray-400">expand_less</span>
+            <span class="material-symbols-outlined text-ink-3">expand_less</span>
           </button>
 
           <div class="p-4 grid grid-cols-2 gap-3">
             <!-- MusicBrainz Lookup -->
-            <div class="fix-tool-card p-4 rounded-xl bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark hover:border-purple-500/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
-                <div class="h-10 w-10 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
+                <div class="h-10 w-10 rounded-xl bg-info/10 text-info flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">database</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-gray-900 dark:text-white text-sm">MusicBrainz Lookup</h5>
-                  <p class="text-xs text-text-secondary mt-0.5">Fetch canonical metadata using ISRC</p>
-                  <p class="text-xs text-success mt-1">Available for {{ tracksWithIsrcNoMb }} tracks with ISRC</p>
+                  <h5 class="font-medium text-ink text-sm">MusicBrainz Lookup</h5>
+                  <p class="text-xs text-ink-2 mt-0.5">Fetch canonical metadata using ISRC</p>
+                  <p class="text-xs text-ok mt-1">Available for {{ tracksWithIsrcNoMb }} tracks with ISRC</p>
                 </div>
               </div>
               <button
                 @click="runMusicBrainzEnrichment"
                 :disabled="isEnriching || tracksWithIsrcNoMb === 0"
-                class="w-full mt-3 px-3 py-2 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 disabled:opacity-50 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
+                class="w-full mt-3 px-3 py-2 bg-info/10 text-info hover:bg-info/20 disabled:opacity-50 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
               >
                 <span v-if="isEnriching" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isEnriching ? 'Enriching...' : 'Fix Selected' }}
               </button>
               <div v-if="enrichProgress && enrichProgress.total > 0" class="mt-2">
-                <div class="flex justify-between text-[10px] text-text-secondary mb-1">
+                <div class="flex justify-between text-[10px] text-ink-2 mb-1">
                   <span class="truncate">{{ enrichProgress.currentTrack || 'Enriching…' }}</span>
                   <span>{{ enrichProgress.current }}/{{ enrichProgress.total }}</span>
                 </div>
-                <div class="h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                  <div class="h-full bg-primary rounded-full transition-all" :style="{ width: Math.round((enrichProgress.current / enrichProgress.total) * 100) + '%' }"></div>
+                <div class="h-1 bg-elevated rounded-full overflow-hidden">
+                  <div class="h-full bg-accent rounded-full transition-all" :style="{ width: Math.round((enrichProgress.current / enrichProgress.total) * 100) + '%' }"></div>
                 </div>
               </div>
             </div>
 
             <!-- AcoustID Fingerprint -->
-            <div class="fix-tool-card p-4 rounded-xl bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark hover:border-purple-500/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
-                <div class="h-10 w-10 rounded-xl bg-green-500/10 text-green-500 flex items-center justify-center shrink-0">
+                <div class="h-10 w-10 rounded-xl bg-ok/10 text-ok flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">fingerprint</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-gray-900 dark:text-white text-sm">AcoustID Fingerprint</h5>
-                  <p class="text-xs text-text-secondary mt-0.5">Identify tracks using audio fingerprint</p>
-                  <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-amber-500' : 'text-success']">
+                  <h5 class="font-medium text-ink text-sm">AcoustID Fingerprint</h5>
+                  <p class="text-xs text-ink-2 mt-0.5">Identify tracks using audio fingerprint</p>
+                  <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-warn' : 'text-ok']">
                     {{ unidentifiedWithFiles }} track(s) without MBID with a local file
                   </p>
                 </div>
@@ -303,7 +303,7 @@
               <button
                 @click="batchIdentifyAcoustID"
                 :disabled="isBatchIdentifying || unidentifiedWithFiles === 0"
-                class="w-full mt-3 px-3 py-2 bg-green-500/10 text-green-500 hover:bg-green-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
+                class="w-full mt-3 px-3 py-2 bg-ok/10 text-ok hover:bg-ok/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
               >
                 <span v-if="isBatchIdentifying" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isBatchIdentifying ? `Identifying ${batchIdentifyProgress.done}/${batchIdentifyProgress.total}…` : 'Analyze Selected' }}
@@ -311,15 +311,15 @@
             </div>
 
             <!-- Last.fm Tags -->
-            <div class="fix-tool-card p-4 rounded-xl bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark hover:border-purple-500/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
-                <div class="h-10 w-10 rounded-xl bg-red-500/10 text-red-500 flex items-center justify-center shrink-0">
+                <div class="h-10 w-10 rounded-xl bg-error/10 text-error flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">sell</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-gray-900 dark:text-white text-sm">Last.fm Tags</h5>
-                  <p class="text-xs text-text-secondary mt-0.5">Fetch community genre tags</p>
-                  <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-amber-500' : 'text-success'">
+                  <h5 class="font-medium text-ink text-sm">Last.fm Tags</h5>
+                  <p class="text-xs text-ink-2 mt-0.5">Fetch community genre tags</p>
+                  <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-warn' : 'text-ok'">
                     {{ tracksWithoutGenre }} track(s) without genre · only fills empty ones
                   </p>
                 </div>
@@ -327,49 +327,49 @@
               <button
                 @click="runLastfmEnrichment"
                 :disabled="isLastfmRunning || tracksWithoutGenre === 0"
-                class="w-full mt-3 px-3 py-2 bg-red-500/10 text-red-500 hover:bg-red-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
+                class="w-full mt-3 px-3 py-2 bg-error/10 text-error hover:bg-error/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
               >
                 <span v-if="isLastfmRunning" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isLastfmRunning ? 'Fetching…' : 'Fetch Tags' }}
               </button>
               <!-- S200: API key management (DB first, then env) -->
-              <div class="mt-3 pt-3 border-t border-gray-200 dark:border-border-dark">
-                <label class="block text-[11px] text-text-secondary mb-1">Last.fm API key</label>
-                <div class="flex gap-1.5">
+              <div class="mt-3 pt-3 border-t border-line">
+                <label class="block text-[11px] text-ink-2 mb-1">Last.fm API key</label>
+                <div class="flex gap-2">
                   <input
                     v-model="lastfmKeyInput"
                     type="password"
                     :placeholder="lastfmKeyStatus?.configured ? `Configured (${lastfmKeyStatus.masked})` : 'Paste your API key…'"
-                    class="flex-1 min-w-0 px-2 py-1.5 text-xs bg-white dark:bg-surface-dark border border-gray-300 dark:border-border-dark rounded-lg focus:outline-none focus:ring-1 focus:ring-primary"
+                    class="flex-1 min-w-0 px-2 py-2 text-xs bg-surface border border-line rounded-lg focus:outline-none focus:ring-1 focus:ring-accent"
                     autocomplete="off"
                   >
                   <button
                     @click="saveLastfmKey"
                     :disabled="isSavingLastfmKey || !lastfmKeyInput.trim()"
-                    class="px-2.5 py-1.5 bg-red-500/10 text-red-500 hover:bg-red-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 shrink-0"
+                    class="px-2.5 py-2 bg-error/10 text-error hover:bg-error/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 shrink-0"
                   >
                     {{ isSavingLastfmKey ? '…' : 'Save' }}
                   </button>
                 </div>
-                <p v-if="lastfmKeyStatus?.configured" class="text-[11px] text-success mt-1">
+                <p v-if="lastfmKeyStatus?.configured" class="text-[11px] text-ok mt-1">
                   Configured ({{ lastfmKeyStatus.source === 'env' ? 'environment variable' : 'saved in the app' }})
                 </p>
-                <p v-else class="text-[11px] text-text-secondary mt-1">
+                <p v-else class="text-[11px] text-ink-2 mt-1">
                   Get one free at last.fm/api — required for genres.
                 </p>
               </div>
             </div>
 
             <!-- Album Art Search -->
-            <div class="fix-tool-card p-4 rounded-xl bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark hover:border-purple-500/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
-                <div class="h-10 w-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">
+                <div class="h-10 w-10 rounded-xl bg-warn/10 text-warn flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">image</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <h5 class="font-medium text-gray-900 dark:text-white text-sm">Album Art Search</h5>
-                  <p class="text-xs text-text-secondary mt-0.5">Cover Art Archive via ISRC → release-group</p>
-                  <p :class="['text-xs mt-1', tracksWithoutArt > 0 ? 'text-error' : 'text-success']">
+                  <h5 class="font-medium text-ink text-sm">Album Art Search</h5>
+                  <p class="text-xs text-ink-2 mt-0.5">Cover Art Archive via ISRC → release-group</p>
+                  <p :class="['text-xs mt-1', tracksWithoutArt > 0 ? 'text-error' : 'text-ok']">
                     {{ tracksWithoutArt }} track(s) without album art
                   </p>
                 </div>
@@ -377,7 +377,7 @@
               <button
                 @click="fetchMissingArtwork()"
                 :disabled="isFetchingArt || tracksWithoutArt === 0"
-                class="w-full mt-3 px-3 py-2 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
+                class="w-full mt-3 px-3 py-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
               >
                 <span v-if="isFetchingArt" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isFetchingArt ? 'Fetching…' : 'Find All Missing' }}
@@ -385,36 +385,36 @@
             </div>
 
             <!-- Fix Common Issues (full width) -->
-            <div class="fix-tool-card col-span-2 p-4 rounded-xl bg-gray-50 dark:bg-surface-highlight/50 border border-gray-200 dark:border-border-dark hover:border-purple-500/50 transition-colors">
+            <div class="fix-tool-card col-span-2 p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
-                <div class="h-10 w-10 rounded-xl bg-purple-500/10 text-purple-500 flex items-center justify-center shrink-0">
+                <div class="h-10 w-10 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">build</span>
                 </div>
                 <div class="flex-1">
-                  <h5 class="font-medium text-gray-900 dark:text-white text-sm">Fix Common Issues</h5>
-                  <p class="text-xs text-text-secondary mt-0.5">
+                  <h5 class="font-medium text-ink text-sm">Fix Common Issues</h5>
+                  <p class="text-xs text-ink-2 mt-0.5">
                     Auto-correct over {{ fixTargets.length }} track(s) ({{ selectedTracks.length > 0 ? 'selection' : 'filtered list' }})
                   </p>
                   <div class="mt-2 grid grid-cols-2 gap-2">
-                    <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.trackNumbering" class="w-3 h-3 rounded border-gray-300 text-purple-500 focus:ring-purple-500">
+                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
+                      <input type="checkbox" v-model="fixOptions.trackNumbering" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
                       Fix track numbering (01, 02...)
                     </label>
-                    <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.capitalizeArtists" class="w-3 h-3 rounded border-gray-300 text-purple-500 focus:ring-purple-500">
+                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
+                      <input type="checkbox" v-model="fixOptions.capitalizeArtists" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
                       Capitalize artist names
                     </label>
-                    <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.stripJunkTitles" class="w-3 h-3 rounded border-gray-300 text-purple-500 focus:ring-purple-500">
+                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
+                      <input type="checkbox" v-model="fixOptions.stripJunkTitles" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
                       Remove "(Official Audio)"
                     </label>
-                    <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.standardizeFeat" class="w-3 h-3 rounded border-gray-300 text-purple-500 focus:ring-purple-500">
+                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
+                      <input type="checkbox" v-model="fixOptions.standardizeFeat" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
                       Standardize feat. vs ft.
                     </label>
                   </div>
                 </div>
-                <button @click="applyCommonFixes" :disabled="isFixingCommon || fixTargets.length === 0" class="px-4 py-2 bg-purple-500 hover:bg-purple-600 text-white rounded-lg text-xs font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 self-start">
+                <button @click="applyCommonFixes" :disabled="isFixingCommon || fixTargets.length === 0" class="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 self-start">
                   <span v-if="isFixingCommon" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                   {{ isFixingCommon ? 'Applying…' : 'Apply Fixes' }}
                 </button>
@@ -426,25 +426,25 @@
 
       <!-- No Selection State -->
       <div v-if="selectedTracks.length === 0" class="flex-1 flex flex-col items-center justify-center text-center p-8">
-        <div class="h-20 w-20 rounded-full bg-gray-100 dark:bg-surface-highlight flex items-center justify-center mb-4">
-          <span class="material-symbols-outlined text-5xl text-text-secondary">edit_note</span>
+        <div class="h-20 w-20 rounded-full bg-elevated flex items-center justify-center mb-4">
+          <span class="material-symbols-outlined text-5xl text-ink-2">edit_note</span>
         </div>
-        <h3 class="text-xl font-semibold text-gray-900 dark:text-white mb-2">Select a Track</h3>
-        <p class="text-text-secondary max-w-md">Choose a track from the list to view and edit its metadata</p>
+        <h3 class="text-xl font-semibold text-ink mb-2">Select a Track</h3>
+        <p class="text-ink-2 max-w-md">Choose a track from the list to view and edit its metadata</p>
       </div>
 
       <!-- Batch Edit Mode -->
       <div v-else-if="selectedTracks.length > 1" class="flex-1 overflow-y-auto custom-scrollbar">
         <div class="p-6">
           <!-- Batch Header -->
-          <div class="mb-6 p-4 bg-primary/5 border border-primary/20 rounded-xl">
+          <div class="mb-6 p-4 bg-accent-soft border border-accent/20 rounded-xl">
             <div class="flex items-center gap-3">
-              <div class="h-12 w-12 rounded-xl bg-primary/10 flex items-center justify-center">
-                <span class="material-symbols-outlined text-primary text-2xl">library_music</span>
+              <div class="h-12 w-12 rounded-xl bg-accent-soft flex items-center justify-center">
+                <span class="material-symbols-outlined text-accent text-2xl">library_music</span>
               </div>
               <div>
-                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Editing {{ selectedTracks.length }} tracks</h3>
-                <p class="text-sm text-text-secondary">Changes will apply to all selected tracks</p>
+                <h3 class="text-lg font-semibold text-ink">Editing {{ selectedTracks.length }} tracks</h3>
+                <p class="text-sm text-ink-2">Changes will apply to all selected tracks</p>
               </div>
             </div>
           </div>
@@ -452,30 +452,30 @@
           <!-- Batch Fields -->
           <div class="editor-form space-y-6">
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">album</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">album</span>
                 Common Fields
               </h4>
               <div class="space-y-4">
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.album" class="mt-2.5 w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                  <input type="checkbox" v-model="batchFields.album" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">Album</label>
-                    <input v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Album</label>
+                    <input v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.year" class="mt-2.5 w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                  <input type="checkbox" v-model="batchFields.year" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">Year</label>
-                    <input v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Year</label>
+                    <input v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.genre" class="mt-2.5 w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                  <input type="checkbox" v-model="batchFields.genre" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">Genre</label>
-                    <input v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Genre</label>
+                    <input v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -487,12 +487,12 @@
             <button
               @click="saveBatchEdits"
               :disabled="isBatchSaving || !Object.values(batchFields).some(v => v)"
-              class="flex-1 px-4 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              class="flex-1 px-4 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               <span v-if="isBatchSaving" class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
               {{ isBatchSaving ? 'Saving...' : `Save to All ${selectedTracks.length} Tracks` }}
             </button>
-            <button @click="clearSelection" class="px-4 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
+            <button @click="clearSelection" class="px-4 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Cancel
             </button>
           </div>
@@ -505,28 +505,28 @@
           <!-- Album Art -->
           <div class="flex items-start gap-6 mb-6">
             <div class="album-art-picker relative group">
-              <div class="w-48 h-48 rounded-xl bg-gray-200 dark:bg-surface-highlight overflow-hidden shadow-lg">
+              <div class="w-48 h-48 rounded-xl bg-elevated overflow-hidden shadow-lg">
                 <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
-                <div v-else class="w-full h-full bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700 flex items-center justify-center">
-                  <span class="material-symbols-outlined text-6xl text-gray-500 dark:text-gray-400">album</span>
+                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                  <span class="material-symbols-outlined text-6xl text-ink-3">album</span>
                 </div>
               </div>
-              <button @click="openArtPicker" class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity rounded-xl flex items-center justify-center">
-                <span class="text-white text-sm font-medium">Change Art</span>
+              <button @click="openArtPicker" class="absolute inset-0 bg-base/70 opacity-0 group-hover:opacity-100 transition-opacity rounded-xl flex items-center justify-center">
+                <span class="text-ink text-sm font-medium">Change Art</span>
               </button>
             </div>
 
             <div class="flex-1">
-              <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-1">{{ currentTrack?.title }}</h2>
-              <p class="text-lg text-text-secondary mb-4">{{ currentTrack?.artist }}</p>
+              <h2 class="text-2xl font-bold text-ink mb-1">{{ currentTrack?.title }}</h2>
+              <p class="text-lg text-ink-2 mb-4">{{ currentTrack?.artist }}</p>
 
               <!-- Quick Stats -->
               <div class="flex items-center gap-4">
-                <div :class="['flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium', getScoreBackground(currentTrack?.score || 0)]">
+                <div :class="['flex items-center gap-2 px-3 py-2 rounded-full text-sm font-medium', getScoreBackground(currentTrack?.score || 0)]">
                   <span class="material-symbols-outlined text-[16px]">analytics</span>
                   {{ currentTrack?.score }}% complete
                 </div>
-                <span v-if="currentTrack?.issues" class="flex items-center gap-1 px-3 py-1.5 bg-error/10 text-error rounded-full text-sm font-medium">
+                <span v-if="currentTrack?.issues" class="flex items-center gap-1 px-3 py-2 bg-error/10 text-error rounded-full text-sm font-medium">
                   <span class="material-symbols-outlined text-[16px]">warning</span>
                   {{ currentTrack?.issues }} issues
                 </span>
@@ -542,39 +542,39 @@
 
             <!-- Basic Info -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">info</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">info</span>
                 Basic Info
               </h4>
               <div class="grid grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Title</label>
-                  <input type="text" v-model="editForm.title" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Title</label>
+                  <input type="text" v-model="editForm.title" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Artist</label>
-                  <input type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Artist</label>
+                  <input type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Album</label>
-                  <input type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Album</label>
+                  <input type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Album Artist</label>
-                  <input type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Album Artist</label>
+                  <input type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Year</label>
-                  <input type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Year</label>
+                  <input type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div class="flex gap-2">
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">Track #</label>
-                    <input type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Track #</label>
+                    <input type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">Disc #</label>
-                    <input type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Disc #</label>
+                    <input type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -582,30 +582,30 @@
 
             <!-- Details -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">tune</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">tune</span>
                 Details
               </h4>
               <div class="grid grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Genre</label>
-                  <input type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Genre</label>
+                  <input type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Subgenre</label>
-                  <input type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Subgenre</label>
+                  <input type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Composer</label>
-                  <input type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Composer</label>
+                  <input type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Label</label>
-                  <input type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Label</label>
+                  <input type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Release Type</label>
-                  <select v-model="editForm.releaseType" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Release Type</label>
+                  <select v-model="editForm.releaseType" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                     <option value="album">Album</option>
                     <option value="single">Single</option>
                     <option value="ep">EP</option>
@@ -615,8 +615,8 @@
                 </div>
                 <div class="flex items-center gap-3">
                   <label class="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" v-model="editForm.explicit" class="w-4 h-4 rounded border-gray-300 text-error focus:ring-error">
-                    <span class="text-sm text-gray-700 dark:text-gray-300">Explicit Content</span>
+                    <input type="checkbox" v-model="editForm.explicit" class="w-4 h-4 rounded border-line-strong text-error focus:ring-error">
+                    <span class="text-sm text-ink-2">Explicit Content</span>
                   </label>
                 </div>
               </div>
@@ -624,18 +624,18 @@
 
             <!-- Audio Analysis -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">equalizer</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">equalizer</span>
                 Audio Analysis
               </h4>
               <div class="grid grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">BPM</label>
-                  <input type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">BPM</label>
+                  <input type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
-                  <label class="block text-xs text-text-secondary mb-1">Musical Key</label>
-                  <select v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50">
+                  <label class="block text-xs text-ink-2 mb-1">Musical Key</label>
+                  <select v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                     <option value="">Unknown</option>
                     <option value="C">C Major</option>
                     <option value="Cm">C Minor</option>
@@ -665,24 +665,24 @@
                 </div>
               </div>
               <!-- Audio Feature Meters (Read-only from Spotify enrichment) -->
-              <div v-if="currentTrack?.energy || currentTrack?.danceability" class="mt-4 p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-xl">
+              <div v-if="currentTrack?.energy || currentTrack?.danceability" class="mt-4 p-4 bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div v-if="currentTrack?.energy">
-                    <span class="text-xs text-text-secondary">Energy</span>
-                    <div class="mt-1 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div class="h-full bg-orange-500 rounded-full" :style="{ width: `${(currentTrack.energy || 0) * 100}%` }"></div>
+                    <span class="text-xs text-ink-2">Energy</span>
+                    <div class="mt-1 h-2 bg-elevated rounded-full overflow-hidden">
+                      <div class="h-full bg-warn rounded-full" :style="{ width: `${(currentTrack.energy || 0) * 100}%` }"></div>
                     </div>
                   </div>
                   <div v-if="currentTrack?.danceability">
-                    <span class="text-xs text-text-secondary">Danceability</span>
-                    <div class="mt-1 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div class="h-full bg-purple-500 rounded-full" :style="{ width: `${(currentTrack.danceability || 0) * 100}%` }"></div>
+                    <span class="text-xs text-ink-2">Danceability</span>
+                    <div class="mt-1 h-2 bg-elevated rounded-full overflow-hidden">
+                      <div class="h-full bg-accent rounded-full" :style="{ width: `${(currentTrack.danceability || 0) * 100}%` }"></div>
                     </div>
                   </div>
                   <div v-if="currentTrack?.valence">
-                    <span class="text-xs text-text-secondary">Mood (Valence)</span>
-                    <div class="mt-1 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div class="h-full bg-yellow-500 rounded-full" :style="{ width: `${(currentTrack.valence || 0) * 100}%` }"></div>
+                    <span class="text-xs text-ink-2">Mood (Valence)</span>
+                    <div class="mt-1 h-2 bg-elevated rounded-full overflow-hidden">
+                      <div class="h-full bg-warn rounded-full" :style="{ width: `${(currentTrack.valence || 0) * 100}%` }"></div>
                     </div>
                   </div>
                 </div>
@@ -691,36 +691,36 @@
 
             <!-- Identifiers -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">fingerprint</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">fingerprint</span>
                 Identifiers
               </h4>
               <div class="space-y-4">
                 <div class="flex gap-2">
                   <div class="flex-1">
-                    <label class="block text-xs text-text-secondary mb-1">ISRC</label>
-                    <input type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-500 dark:text-gray-400 cursor-not-allowed">
+                    <label class="block text-xs text-ink-2 mb-1">ISRC</label>
+                    <input type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink-2 cursor-not-allowed">
                   </div>
-                  <button @click="fetchFromMusicBrainz" :disabled="!currentTrack" class="self-end px-3 py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-40">
+                  <button @click="fetchFromMusicBrainz" :disabled="!currentTrack" class="self-end px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-40">
                     Fetch from MusicBrainz
                   </button>
                 </div>
                 <div class="grid grid-cols-2 gap-4">
                   <div>
-                    <label class="block text-xs text-text-secondary mb-1">MusicBrainz Track ID</label>
-                    <input type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">MusicBrainz Track ID</label>
+                    <input type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
-                    <label class="block text-xs text-text-secondary mb-1">MusicBrainz Release ID</label>
-                    <input type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">MusicBrainz Release ID</label>
+                    <input type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
-                    <label class="block text-xs text-text-secondary mb-1">UPC (Album Barcode)</label>
-                    <input type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">UPC (Album Barcode)</label>
+                    <input type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
-                    <label class="block text-xs text-text-secondary mb-1">Copyright</label>
-                    <input type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
+                    <label class="block text-xs text-ink-2 mb-1">Copyright</label>
+                    <input type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -729,26 +729,26 @@
             <!-- Provider Provenance & Availability -->
             <div class="form-section">
               <div class="flex items-center justify-between mb-3">
-                <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[18px] text-gray-400">hub</span>
+                <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[18px] text-ink-3">hub</span>
                   Provider Provenance &amp; Availability
                 </h4>
               </div>
 
-              <div class="p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-xl space-y-4">
+              <div class="p-4 bg-elevated rounded-xl space-y-4">
                 <!-- Provenance Overview -->
-                <div class="grid grid-cols-2 gap-4 pb-3 border-b border-gray-200 dark:border-border-dark">
+                <div class="grid grid-cols-2 gap-4 pb-3 border-b border-line">
                   <div>
-                    <span class="text-xs text-text-secondary">Historical Import Source</span>
-                    <p class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-1.5 mt-0.5">
-                      <span class="material-symbols-outlined text-[16px] text-blue-400">history</span>
+                    <span class="text-xs text-ink-2">Historical Import Source</span>
+                    <p class="text-sm font-semibold text-ink flex items-center gap-2 mt-0.5">
+                      <span class="material-symbols-outlined text-[16px] text-info">history</span>
                       {{ currentTrack?.importedFrom || 'Library Import' }}
                     </p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">Effective Download Provider</span>
-                    <p class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-1.5 mt-0.5">
-                      <span class="material-symbols-outlined text-[16px] text-green-400">download_done</span>
+                    <span class="text-xs text-ink-2">Effective Download Provider</span>
+                    <p class="text-sm font-semibold text-ink flex items-center gap-2 mt-0.5">
+                      <span class="material-symbols-outlined text-[16px] text-ok">download_done</span>
                       {{ currentTrack?.downloadedFrom || (currentTrack?.filePath ? 'Local File' : 'Not Downloaded') }}
                     </p>
                   </div>
@@ -756,25 +756,25 @@
 
                 <!-- Provider Availability Matrix -->
                 <div>
-                  <span class="text-xs text-text-secondary font-medium">Linked Provider Sources</span>
+                  <span class="text-xs text-ink-2 font-medium">Linked Provider Sources</span>
                   <div v-if="trackSources.length > 0" class="mt-2 space-y-2">
                     <div
                       v-for="src in trackSources"
                       :key="src.id"
-                      class="flex items-center justify-between p-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg text-xs"
+                      class="flex items-center justify-between p-2.5 bg-surface border border-line rounded-lg text-xs"
                     >
                       <div class="flex items-center gap-2.5">
                         <span :class="['w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px]', getServiceBadgeClass(src.serviceName)]">
                           {{ src.serviceName.charAt(0).toUpperCase() }}
                         </span>
                         <div>
-                          <p class="font-medium text-gray-900 dark:text-white capitalize">{{ src.serviceName }}</p>
-                          <p class="text-gray-400 font-mono text-[10px]">ID: {{ src.serviceTrackId }}</p>
+                          <p class="font-medium text-ink capitalize">{{ src.serviceName }}</p>
+                          <p class="text-ink-3 font-mono text-[10px]">ID: {{ src.serviceTrackId }}</p>
                         </div>
                       </div>
 
                       <div class="flex items-center gap-3">
-                        <span v-if="src.format" class="text-gray-400 font-mono">
+                        <span v-if="src.format" class="text-ink-3 font-mono">
                           {{ src.format }} {{ src.bitDepth ? src.bitDepth + 'b' : '' }} {{ src.sampleRate ? (src.sampleRate / 1000) + 'kHz' : '' }}
                         </span>
                         <span :class="['px-2 py-0.5 rounded-full font-medium text-[10px] border', getAvailabilityBadgeClass(src.availabilityStatus)]" :title="src.availabilityReason || src.availabilityStatus">
@@ -783,7 +783,7 @@
                       </div>
                     </div>
                   </div>
-                  <div v-else class="mt-2 text-xs text-gray-400 italic">
+                  <div v-else class="mt-2 text-xs text-ink-3 italic">
                     No linked streaming provider sources found for this track.
                   </div>
                 </div>
@@ -792,67 +792,67 @@
 
             <!-- Audio Info (Read-only) -->
             <div class="form-section">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">graphic_eq</span>
+              <h4 class="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">graphic_eq</span>
                 Audio Info
               </h4>
-              <div class="p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-xl">
+              <div class="p-4 bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div>
-                    <span class="text-xs text-text-secondary">Format</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ currentTrack?.quality?.split(' ')[0] || '—' }}</p>
+                    <span class="text-xs text-ink-2">Format</span>
+                    <p class="text-sm font-medium text-ink">{{ currentTrack?.quality?.split(' ')[0] || '—' }}</p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">Quality</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ currentTrack?.quality || '—' }}</p>
+                    <span class="text-xs text-ink-2">Quality</span>
+                    <p class="text-sm font-medium text-ink">{{ currentTrack?.quality || '—' }}</p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">Bitrate</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatBitrate(currentTrack?.bitrate) }}</p>
+                    <span class="text-xs text-ink-2">Bitrate</span>
+                    <p class="text-sm font-medium text-ink">{{ formatBitrate(currentTrack?.bitrate) }}</p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">Duration</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatDuration(currentTrack?.durationMs) }}</p>
+                    <span class="text-xs text-ink-2">Duration</span>
+                    <p class="text-sm font-medium text-ink">{{ formatDuration(currentTrack?.durationMs) }}</p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">File Size</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatFileSize(currentTrack?.fileSize) }}</p>
+                    <span class="text-xs text-ink-2">File Size</span>
+                    <p class="text-sm font-medium text-ink">{{ formatFileSize(currentTrack?.fileSize) }}</p>
                   </div>
                   <div>
-                    <span class="text-xs text-text-secondary">Sample Rate</span>
-                    <p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatSampleRate(currentTrack?.sampleRate) }}</p>
+                    <span class="text-xs text-ink-2">Sample Rate</span>
+                    <p class="text-sm font-medium text-ink">{{ formatSampleRate(currentTrack?.sampleRate) }}</p>
                   </div>
                 </div>
-                <div v-if="currentTrack?.filePath" class="mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
-                  <span class="text-xs text-text-secondary">File Path</span>
+                <div v-if="currentTrack?.filePath" class="mt-4 pt-4 border-t border-line">
+                  <span class="text-xs text-ink-2">File Path</span>
                   <div class="flex items-center gap-2 mt-1">
-                    <p class="text-sm font-mono text-gray-700 dark:text-gray-300 truncate flex-1">{{ currentTrack.filePath }}</p>
-                    <button @click="openInFolder" class="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-700 rounded transition-colors" title="Open Folder">
-                      <span class="material-symbols-outlined text-[18px] text-gray-500">folder_open</span>
+                    <p class="text-sm font-mono text-ink-2 truncate flex-1">{{ currentTrack.filePath }}</p>
+                    <button @click="openInFolder" class="p-2 hover:bg-highest rounded transition-colors" title="Open Folder">
+                      <span class="material-symbols-outlined text-[18px] text-ink-3">folder_open</span>
                     </button>
                   </div>
                 </div>
-                <div v-else class="mt-4 pt-4 border-t border-gray-200 dark:border-border-dark text-center">
-                  <span class="text-xs text-text-secondary italic">No local file (streaming only)</span>
+                <div v-else class="mt-4 pt-4 border-t border-line text-center">
+                  <span class="text-xs text-ink-2 italic">No local file (streaming only)</span>
                 </div>
               </div>
             </div>
           </div>
 
           <!-- S191: File Tag Editor (FLAC facets written by the container) -->
-          <div class="form-section mt-8 p-4 border border-gray-200 dark:border-border-dark rounded-xl">
+          <div class="form-section mt-8 p-4 border border-line rounded-xl">
             <div class="flex items-center justify-between mb-3">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                <span class="material-symbols-outlined text-[18px] text-gray-400">sell</span>
+              <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-ink-3">sell</span>
                 File Tags
               </h4>
-              <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack" class="px-3 py-1.5 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-1.5">
+              <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                 <span v-if="isReadingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 <span v-else class="material-symbols-outlined text-[14px]">visibility</span>
                 {{ isReadingFileTags ? 'Reading…' : 'Read file tags' }}
               </button>
             </div>
-            <p v-if="!fileTagsSnapshot && !fileTagsError" class="text-xs text-text-secondary">
+            <p v-if="!fileTagsSnapshot && !fileTagsError" class="text-xs text-ink-2">
               Reads ALL real tags from the downloaded file: full Vorbis facets in FLAC (editable with roundtrip verification); in M4A/MP3 and other formats via ffprobe (read-only).
             </p>
             <div v-if="fileTagsError" class="select-text mb-3 px-3 py-2 rounded-lg bg-error/10 border border-error/30 text-error text-xs">{{ fileTagsError }}</div>
@@ -860,19 +860,19 @@
             <!-- S202: country/region tag repair (dry run + apply, FLAC only) -->
             <div class="mb-4">
               <div class="flex items-center gap-2 flex-wrap">
-                <button @click="planCountryTagRepair" :disabled="isPlanningCountryRepair || isApplyingCountryRepair || !currentTrack" class="px-3 py-1.5 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-1.5">
+                <button @click="planCountryTagRepair" :disabled="isPlanningCountryRepair || isApplyingCountryRepair || !currentTrack" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                   <span v-if="isPlanningCountryRepair" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                   <span v-else class="material-symbols-outlined text-[14px]">fact_check</span>
                   {{ isPlanningCountryRepair ? 'Calculating…' : 'Review country/region' }}
                 </button>
-                <button v-if="countryRepairReport?.needs_repair" @click="applyCountryTagRepair" :disabled="isApplyingCountryRepair || !currentTrack" class="px-3 py-1.5 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-1.5">
+                <button v-if="countryRepairReport?.needs_repair" @click="applyCountryTagRepair" :disabled="isApplyingCountryRepair || !currentTrack" class="px-3 py-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                   <span v-if="isApplyingCountryRepair" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                   <span v-else class="material-symbols-outlined text-[14px]">build</span>
                   {{ isApplyingCountryRepair ? 'Repairing…' : 'Repair in File' }}
                 </button>
               </div>
-              <div v-if="countryRepairReport" class="mt-2 px-3 py-2 rounded-lg text-xs bg-surface-highlight text-gray-700 dark:text-gray-300">
-                <p v-if="countryRepairReport.applied" class="mb-1 text-success">Writes verified on disk</p>
+              <div v-if="countryRepairReport" class="mt-2 px-3 py-2 rounded-lg text-xs bg-elevated text-ink-2">
+                <p v-if="countryRepairReport.applied" class="mb-1 text-ok">Writes verified on disk</p>
                 <p v-if="!countryRepairReport.needs_repair" class="mb-1">Country/region tags are already correct — nothing to repair.</p>
                 <template v-else>
                   <p v-if="countryRepairReport.plan.reason" class="mb-1">{{ countryRepairReport.plan.reason }}</p>
@@ -883,36 +883,36 @@
             </div>
 
             <template v-if="fileTagsSnapshot">
-              <p class="select-text text-xs text-text-secondary mb-3 truncate" :title="fileTagsSnapshot.file_path">{{ fileTagsSnapshot.file_path }}</p>
+              <p class="select-text text-xs text-ink-2 mb-3 truncate" :title="fileTagsSnapshot.file_path">{{ fileTagsSnapshot.file_path }}</p>
               <!-- Editable facets -->
               <div class="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
                 <label v-for="field in editableTagFields" :key="field.key" class="text-xs">
-                  <span class="text-text-secondary block mb-1">{{ field.label }}</span>
-                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-border-dark bg-transparent text-gray-900 dark:text-white focus:ring-1 focus:ring-primary outline-none" />
+                  <span class="text-ink-2 block mb-1">{{ field.label }}</span>
+                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
                 <label class="text-xs">
-                  <span class="text-text-secondary block mb-1">Track #</span>
-                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-border-dark bg-transparent text-gray-900 dark:text-white focus:ring-1 focus:ring-primary outline-none" />
+                  <span class="text-ink-2 block mb-1">Track #</span>
+                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
                 <label class="text-xs">
-                  <span class="text-text-secondary block mb-1">BPM</span>
-                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-border-dark bg-transparent text-gray-900 dark:text-white focus:ring-1 focus:ring-primary outline-none" />
+                  <span class="text-ink-2 block mb-1">BPM</span>
+                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
               </div>
-              <button @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" class="mb-4 px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
+              <button @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" class="mb-4 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
                 <span v-if="isWritingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isWritingFileTags ? 'Writing and verifying…' : 'Write to file (roundtrip)' }}
               </button>
-              <div v-if="tagVerification" :class="['mb-3 px-3 py-2 rounded-lg text-xs', tagVerification.tags_match ? 'bg-success/10 border border-success/30 text-success' : 'bg-error/10 border border-error/30 text-error']">
+              <div v-if="tagVerification" :class="['mb-3 px-3 py-2 rounded-lg text-xs', tagVerification.tags_match ? 'bg-ok/10 border border-ok/30 text-ok' : 'bg-error/10 border border-error/30 text-error']">
                 Roundtrip {{ tagVerification.tags_match ? 'verified' : 'FAILED' }} · cover: {{ tagVerification.cover_present ? 'present' : 'missing' }} · lyrics: {{ tagVerification.unsynced_lyrics_present ? 'yes' : 'no' }}
               </div>
               <!-- Raw facet dump (all container-written keys, always visible — S200) -->
               <div class="text-xs">
-                <p class="text-text-secondary select-none">All raw facets ({{ Object.keys(fileTagsSnapshot.all_tags).length }} keys)</p>
-                <div class="mt-2 max-h-64 overflow-y-auto custom-scrollbar space-y-1 font-mono border-t border-gray-200 dark:border-border-dark pt-2">
+                <p class="text-ink-2 select-none">All raw facets ({{ Object.keys(fileTagsSnapshot.all_tags).length }} keys)</p>
+                <div class="mt-2 max-h-64 overflow-y-auto custom-scrollbar space-y-1 font-mono border-t border-line pt-2">
                   <div v-for="(values, key) in fileTagsSnapshot.all_tags" :key="key" class="flex gap-2">
-                    <span class="text-purple-500 shrink-0 w-40 truncate" :title="String(key)">{{ key }}</span>
-                    <span class="text-gray-700 dark:text-gray-300 break-all" :title="values.join('; ')">{{ values.join('; ') }}</span>
+                    <span class="text-accent shrink-0 w-40 truncate" :title="String(key)">{{ key }}</span>
+                    <span class="text-ink-2 break-all" :title="values.join('; ')">{{ values.join('; ') }}</span>
                   </div>
                 </div>
               </div>
@@ -924,22 +924,22 @@
             <button
               @click="saveTrackMetadata"
               :disabled="isSaving"
-              class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors shadow-lg shadow-primary/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              class="px-5 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors shadow-lg shadow-accent/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
             >
               <span v-if="isSaving" class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
               {{ isSaving ? 'Saving...' : 'Save Changes' }}
             </button>
-            <button @click="revertChanges" class="px-5 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
+            <button @click="revertChanges" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Revert Changes
             </button>
-            <button @click="showEditModal = true" class="px-5 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
+            <button @click="showEditModal = true" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Edit in Modal
             </button>
-            <button @click="openComparison" :disabled="!currentTrack" class="px-5 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors disabled:opacity-40">
+            <button @click="openComparison" :disabled="!currentTrack" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-40">
               Compare Sources
             </button>
             <div class="relative ml-auto">
-              <button @click="showAutoFix = !showAutoFix" class="flex items-center gap-2 px-4 py-2.5 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg text-sm font-medium transition-colors">
+              <button @click="showAutoFix = !showAutoFix" class="flex items-center gap-2 px-4 py-2.5 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors">
                 <span class="material-symbols-outlined text-[18px]">auto_fix_high</span>
                 Auto-fix
                 <span class="material-symbols-outlined text-[16px]">expand_more</span>
@@ -947,21 +947,21 @@
 
               <!-- Auto-fix Dropdown -->
               <Transition name="fade">
-                <div v-if="showAutoFix" class="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-surface-dark rounded-xl shadow-xl border border-gray-200 dark:border-border-dark overflow-hidden z-10">
-                  <button @click="fetchFromMusicBrainz(); showAutoFix = false" class="w-full px-4 py-3 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight flex items-center gap-3">
-                    <span class="material-symbols-outlined text-[18px] text-purple-500">search</span>
+                <div v-if="showAutoFix" class="absolute right-0 top-full mt-2 w-56 bg-surface rounded-xl shadow-xl border border-line overflow-hidden z-10">
+                  <button @click="fetchFromMusicBrainz(); showAutoFix = false" class="w-full px-4 py-3 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-3">
+                    <span class="material-symbols-outlined text-[18px] text-accent">search</span>
                     Fetch from MusicBrainz
                   </button>
-                  <button @click="runLastfmEnrichment(); showAutoFix = false" :disabled="isLastfmRunning" class="w-full px-4 py-3 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
-                    <span :class="['material-symbols-outlined text-[18px] text-red-500', isLastfmRunning && 'animate-spin']">{{ isLastfmRunning ? 'progress_activity' : 'music_note' }}</span>
+                  <button @click="runLastfmEnrichment(); showAutoFix = false" :disabled="isLastfmRunning" class="w-full px-4 py-3 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
+                    <span :class="['material-symbols-outlined text-[18px] text-error', isLastfmRunning && 'animate-spin']">{{ isLastfmRunning ? 'progress_activity' : 'music_note' }}</span>
                     {{ isLastfmRunning ? 'Fetching from Last.fm…' : 'Fetch from Last.fm' }}
                   </button>
-                  <button @click="identifyWithAcoustID(); showAutoFix = false" :disabled="isIdentifying || !currentTrack?.filePath" class="w-full px-4 py-3 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
-                    <span :class="['material-symbols-outlined text-[18px] text-blue-500', isIdentifying && 'animate-spin']">{{ isIdentifying ? 'progress_activity' : 'fingerprint' }}</span>
+                  <button @click="identifyWithAcoustID(); showAutoFix = false" :disabled="isIdentifying || !currentTrack?.filePath" class="w-full px-4 py-3 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
+                    <span :class="['material-symbols-outlined text-[18px] text-info', isIdentifying && 'animate-spin']">{{ isIdentifying ? 'progress_activity' : 'fingerprint' }}</span>
                     {{ isIdentifying ? 'Identifying...' : 'Identify with AcoustID' }}
                   </button>
-                  <button @click="fetchMissingArtwork(); showAutoFix = false" :disabled="isFetchingArt" class="w-full px-4 py-3 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
-                    <span :class="['material-symbols-outlined text-[18px] text-green-500', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
+                  <button @click="fetchMissingArtwork(); showAutoFix = false" :disabled="isFetchingArt" class="w-full px-4 py-3 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed">
+                    <span :class="['material-symbols-outlined text-[18px] text-ok', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
                     {{ isFetchingArt ? 'Fetching Album Art…' : 'Fetch Album Art' }}
                   </button>
                 </div>
@@ -1020,24 +1020,24 @@
         <div class="flex items-center gap-6 mb-8">
           <div class="relative w-28 h-28">
             <svg class="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none" class="text-gray-200 dark:text-gray-700" />
+              <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none" class="text-line-strong" />
               <circle cx="50" cy="50" r="45" stroke="currentColor" stroke-width="8" fill="none"
-                :class="qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error'"
+                :class="qualityReportData.averageScore >= 80 ? 'text-ok' : qualityReportData.averageScore >= 60 ? 'text-warn' : 'text-error'"
                 stroke-dasharray="283"
                 :stroke-dashoffset="283 - (283 * qualityReportData.averageScore / 100)"
                 stroke-linecap="round"
               />
             </svg>
             <div class="absolute inset-0 flex items-center justify-center">
-              <span :class="['text-3xl font-bold', qualityReportData.averageScore >= 80 ? 'text-success' : qualityReportData.averageScore >= 60 ? 'text-amber-500' : 'text-error']">{{ qualityReportData.averageScore }}%</span>
+              <span :class="['text-3xl font-bold', qualityReportData.averageScore >= 80 ? 'text-ok' : qualityReportData.averageScore >= 60 ? 'text-warn' : 'text-error']">{{ qualityReportData.averageScore }}%</span>
             </div>
           </div>
           <div>
             <h4 class="text-xl font-semibold text-ink">Overall Quality</h4>
-            <p class="text-text-secondary mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
+            <p class="text-ink-2 mt-1">{{ qualityReportData.averageScore >= 80 ? 'Your library metadata is in great shape!' : qualityReportData.averageScore >= 60 ? 'Your library has some metadata gaps that can be improved' : 'Your library needs metadata attention' }}</p>
             <div class="flex items-center gap-4 mt-3">
-              <span class="flex items-center gap-1 text-sm text-success"><span class="w-2 h-2 rounded-full bg-success"></span> {{ qualityReportData.complete }} complete</span>
-              <span class="flex items-center gap-1 text-sm text-amber-500"><span class="w-2 h-2 rounded-full bg-amber-500"></span> {{ qualityReportData.partial }} partial</span>
+              <span class="flex items-center gap-1 text-sm text-ok"><span class="w-2 h-2 rounded-full bg-ok"></span> {{ qualityReportData.complete }} complete</span>
+              <span class="flex items-center gap-1 text-sm text-warn"><span class="w-2 h-2 rounded-full bg-warn"></span> {{ qualityReportData.partial }} partial</span>
               <span class="flex items-center gap-1 text-sm text-error"><span class="w-2 h-2 rounded-full bg-error"></span> {{ qualityReportData.poor }} poor</span>
             </div>
           </div>
@@ -1047,40 +1047,40 @@
         <div class="mb-8">
           <h5 class="font-semibold text-ink mb-3">Issues Found</h5>
           <div class="space-y-2">
-            <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+            <button @click="setQualityFilter('no-art')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-amber-500 text-[20px]">image</span>
+                <span class="material-symbols-outlined text-warn text-[20px]">image</span>
                 <span class="text-sm text-ink">Missing album art</span>
               </div>
-              <span class="px-2 py-0.5 bg-amber-500/10 text-amber-500 text-xs font-medium rounded">{{ qualityReportData.missingArt }} tracks</span>
+              <span class="px-2 py-0.5 bg-warn/10 text-warn text-xs font-medium rounded">{{ qualityReportData.missingArt }} tracks</span>
             </button>
-            <button @click="setQualityFilter('no-isrc')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+            <button @click="setQualityFilter('no-isrc')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-blue-500 text-[20px]">qr_code</span>
+                <span class="material-symbols-outlined text-info text-[20px]">qr_code</span>
                 <span class="text-sm text-ink">No ISRC</span>
               </div>
-              <span class="px-2 py-0.5 bg-blue-500/10 text-blue-500 text-xs font-medium rounded">{{ qualityReportData.missingIsrc }} tracks</span>
+              <span class="px-2 py-0.5 bg-info/10 text-info text-xs font-medium rounded">{{ qualityReportData.missingIsrc }} tracks</span>
             </button>
-            <button @click="setQualityFilter('no-genre')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+            <button @click="setQualityFilter('no-genre')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-purple-500 text-[20px]">sell</span>
+                <span class="material-symbols-outlined text-accent text-[20px]">sell</span>
                 <span class="text-sm text-ink">No genre tags</span>
               </div>
-              <span class="px-2 py-0.5 bg-purple-500/10 text-purple-500 text-xs font-medium rounded">{{ qualityReportData.missingGenre }} tracks</span>
+              <span class="px-2 py-0.5 bg-accent-soft text-accent text-xs font-medium rounded">{{ qualityReportData.missingGenre }} tracks</span>
             </button>
-            <button @click="setQualityFilter('no-year')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+            <button @click="setQualityFilter('no-year')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-green-500 text-[20px]">calendar_month</span>
+                <span class="material-symbols-outlined text-ok text-[20px]">calendar_month</span>
                 <span class="text-sm text-ink">Missing year</span>
               </div>
-              <span class="px-2 py-0.5 bg-green-500/10 text-green-500 text-xs font-medium rounded">{{ qualityReportData.missingYear }} tracks</span>
+              <span class="px-2 py-0.5 bg-ok/10 text-ok text-xs font-medium rounded">{{ qualityReportData.missingYear }} tracks</span>
             </button>
-            <button @click="setQualityFilter('no-mb')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight/80 transition-colors">
+            <button @click="setQualityFilter('no-mb')" class="w-full flex items-center justify-between p-3 bg-elevated rounded-lg hover:bg-highest transition-colors">
               <div class="flex items-center gap-3">
-                <span class="material-symbols-outlined text-red-500 text-[20px]">database</span>
+                <span class="material-symbols-outlined text-error text-[20px]">database</span>
                 <span class="text-sm text-ink">Missing MusicBrainz IDs</span>
               </div>
-              <span class="px-2 py-0.5 bg-red-500/10 text-red-500 text-xs font-medium rounded">{{ qualityReportData.missingMbId }} tracks</span>
+              <span class="px-2 py-0.5 bg-error/10 text-error text-xs font-medium rounded">{{ qualityReportData.missingMbId }} tracks</span>
             </button>
           </div>
         </div>
@@ -1089,20 +1089,20 @@
         <div class="mb-6">
           <h5 class="font-semibold text-ink mb-3">Recommendations</h5>
           <div class="space-y-3">
-            <div class="flex items-center gap-3 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg">
-              <span class="material-symbols-outlined text-blue-500">database</span>
+            <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
+              <span class="material-symbols-outlined text-info">database</span>
               <span class="text-sm text-ink flex-1">Run MusicBrainz lookup for {{ tracksWithIsrcNoMb }} tracks with ISRC</span>
-              <button @click="runMusicBrainzEnrichment(); showQualityReport = false" :disabled="isEnriching || tracksWithIsrcNoMb === 0" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg text-xs font-medium hover:bg-blue-600 transition-colors disabled:opacity-40">Run</button>
+              <button @click="runMusicBrainzEnrichment(); showQualityReport = false" :disabled="isEnriching || tracksWithIsrcNoMb === 0" class="px-3 py-2 bg-info text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
             </div>
-            <div class="flex items-center gap-3 p-3 bg-green-500/5 border border-green-500/20 rounded-lg">
-              <span class="material-symbols-outlined text-green-500">fingerprint</span>
+            <div class="flex items-center gap-3 p-3 bg-ok/5 border border-ok/20 rounded-lg">
+              <span class="material-symbols-outlined text-ok">fingerprint</span>
               <span class="text-sm text-ink flex-1">Use AcoustID for {{ unidentifiedWithFiles }} unidentified track(s)</span>
-              <button @click="batchIdentifyAcoustID(); showQualityReport = false" :disabled="isBatchIdentifying || unidentifiedWithFiles === 0" class="px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 transition-colors disabled:opacity-40">Run</button>
+              <button @click="batchIdentifyAcoustID(); showQualityReport = false" :disabled="isBatchIdentifying || unidentifiedWithFiles === 0" class="min-h-8 px-3 py-1 bg-ok text-on-accent rounded-lg text-xs font-medium hover:brightness-95 transition-colors disabled:opacity-40">Run</button>
             </div>
-            <div class="flex items-center gap-3 p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg">
-              <span class="material-symbols-outlined text-amber-500">image</span>
+            <div class="flex items-center gap-3 p-3 bg-warn/5 border border-warn/20 rounded-lg">
+              <span class="material-symbols-outlined text-warn">image</span>
               <span class="text-sm text-ink flex-1">Fetch album art for {{ tracksWithoutArt }} track(s)</span>
-              <button @click="fetchMissingArtwork(); showQualityReport = false" :disabled="isFetchingArt || tracksWithoutArt === 0" class="px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-medium hover:bg-amber-600 transition-colors disabled:opacity-40">Run</button>
+              <button @click="fetchMissingArtwork(); showQualityReport = false" :disabled="isFetchingArt || tracksWithoutArt === 0" class="min-h-8 px-3 py-1 bg-warn text-on-accent rounded-lg text-xs font-medium hover:brightness-95 transition-colors disabled:opacity-40">Run</button>
             </div>
           </div>
         </div>
@@ -1133,7 +1133,7 @@
     >
       <div>
         <!-- Loading -->
-        <div v-if="isComparingSources" class="py-14 text-center text-sm text-text-secondary flex flex-col items-center gap-2">
+        <div v-if="isComparingSources" class="py-14 text-center text-sm text-ink-2 flex flex-col items-center gap-2">
           <AppIcon :name="ICONS.status.loading" size="lg" class="text-accent animate-spin" />
           Reading file tags…
         </div>
@@ -1147,63 +1147,43 @@
         <table v-else-if="comparisonRows.length > 0" class="w-full text-sm">
           <thead class="bg-elevated sticky top-0">
             <tr>
-              <th class="px-4 py-3 text-left font-medium text-text-secondary">Field</th>
-              <th class="px-4 py-3 text-left font-medium text-text-secondary">Database (editable)</th>
-              <th class="px-4 py-3 text-left font-medium text-text-secondary">File Tags (FLAC)</th>
+              <th class="px-4 py-3 text-left font-medium text-ink-2">Field</th>
+              <th class="px-4 py-3 text-left font-medium text-ink-2">Database (editable)</th>
+              <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags (FLAC)</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-line">
             <tr
               v-for="row in comparisonRows"
               :key="row.field"
-              :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-amber-500/5' : '']"
+              :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
               @click="adoptComparisonValue(row)"
             >
               <td class="px-4 py-3 font-medium text-ink">{{ row.field }}</td>
               <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
                 {{ row.dbDisplay || '—' }}
-                <span v-if="row.adoptedFromFile" class="ml-2 px-1.5 py-0.5 bg-accent-soft text-accent text-[10px] rounded">from file</span>
+                <span v-if="row.adoptedFromFile" class="ml-2 px-2 py-0.5 bg-accent-soft text-accent text-[10px] rounded">from file</span>
               </td>
-              <td :class="['px-4 py-3', row.differs ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-ink-2']">
+              <td :class="['px-4 py-3', row.differs ? 'text-warn font-medium' : 'text-ink-2']">
                 {{ row.fileDisplay || '—' }}
               </td>
             </tr>
           </tbody>
         </table>
 
-        <p v-else class="py-12 text-center text-sm text-text-secondary italic">
+        <p v-else class="py-12 text-center text-sm text-ink-2 italic">
           Select a track to compare its sources.
         </p>
       </div>
       <template #footer>
         <div class="flex w-full flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-text-secondary">Click a row to adopt the file value in the form · highlighted rows differ</p>
+          <p class="text-xs text-ink-2">Click a row to adopt the file value in the form · highlighted rows differ</p>
           <button type="button" class="btn btn--primary shrink-0" @click="showComparison = false; notifyComparisonHint()">
             Done
           </button>
         </div>
       </template>
     </BaseModal>
-
-    <!-- Toast Notifications -->
-    <Teleport to="body">
-      <div class="fixed right-4 z-50 flex flex-col gap-2" style="bottom: calc(var(--status-bar-h, 48px) + 16px)">
-        <TransitionGroup name="toast">
-          <div
-            v-for="toast in toasts"
-            :key="toast.id"
-            :class="['flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg min-w-[280px]', getToastClasses(toast.type)]"
-          >
-            <span class="material-symbols-outlined text-[20px]">{{ getToastIcon(toast.type) }}</span>
-            <span class="text-sm font-medium flex-1">{{ toast.message }}</span>
-            <button @click="removeToast(toast.id)" class="p-1 hover:bg-white/10 rounded transition-colors">
-              <span class="material-symbols-outlined text-[16px]">close</span>
-            </button>
-          </div>
-        </TransitionGroup>
-      </div>
-    </Teleport>
-
 
     <!-- MET-03 / LY-04: animated cover sweep for downloaded albums -->
     <BaseModal
@@ -1243,8 +1223,8 @@
 
         <div v-if="coverSweepResult" class="cover-sweep-summary grid grid-cols-2 gap-2 text-xs">
           <span>Albums: <b>{{ coverSweepResult.scanned_albums }}</b></span>
-          <span class="text-success">Already animated: <b>{{ coverSweepResult.already_animated }}</b></span>
-          <span class="text-success">Downloaded: <b>{{ coverSweepResult.downloaded }}</b></span>
+          <span class="text-ok">Already animated: <b>{{ coverSweepResult.already_animated }}</b></span>
+          <span class="text-ok">Downloaded: <b>{{ coverSweepResult.downloaded }}</b></span>
           <span>No animation available: <b>{{ coverSweepResult.not_found }}</b></span>
           <span>Source unavailable: <b>{{ coverSweepResult.source_unavailable }}</b></span>
           <span class="text-error">Failures: <b>{{ coverSweepResult.failed }}</b></span>
@@ -1328,13 +1308,13 @@
         class="notice-banner is-error select-text mt-3"
       >{{ metadataReviewsError }}</p>
       <div class="mt-4 space-y-3">
-        <p v-if="metadataReviewsLoading && metadataReviews.length === 0" class="py-10 text-center text-sm text-text-secondary">
+        <p v-if="metadataReviewsLoading && metadataReviews.length === 0" class="py-10 text-center text-sm text-ink-2">
           Loading reviews…
         </p>
         <p
           v-else-if="metadataReviews.length === 0"
           data-testid="metadata-review-empty"
-          class="py-10 text-center text-sm text-text-secondary"
+          class="py-10 text-center text-sm text-ink-2"
         >
           No metadata reviews in this view.
         </p>
@@ -1343,21 +1323,21 @@
           :key="review.id"
           data-testid="metadata-review"
           :data-review-id="review.id"
-          class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/40 p-4"
+          class="rounded-xl border border-line bg-elevated p-4"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="material-symbols-outlined text-[18px] text-amber-500">rule</span>
-              <span class="text-sm font-semibold text-gray-900 dark:text-white">{{ metadataFieldLabel(review.field) }}</span>
-              <span class="text-xs text-text-secondary">Track #{{ review.track_id }}</span>
+              <span class="material-symbols-outlined text-[18px] text-warn">rule</span>
+              <span class="text-sm font-semibold text-ink">{{ metadataFieldLabel(review.field) }}</span>
+              <span class="text-xs text-ink-2">Track #{{ review.track_id }}</span>
             </div>
             <span
-              :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-amber-500/10 text-amber-500' : 'bg-gray-200 dark:bg-surface-dark text-text-secondary']"
+              :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-warn/10 text-warn' : 'bg-elevated text-ink-2']"
               data-testid="metadata-review-status"
             >{{ metadataStatusLabel(review.status) }}</span>
           </div>
 
-          <p class="mt-1 text-[11px] text-text-secondary">
+          <p class="mt-1 text-[11px] text-ink-2">
             <span>{{ review.service_name }}</span>
             <template v-if="review.account_name">
               <span> · {{ review.account_name }}</span>
@@ -1368,22 +1348,22 @@
           </p>
 
           <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
-              <p class="text-[10px] uppercase tracking-wide text-text-secondary">Local value</p>
-              <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.local_value) }}</p>
+            <div class="rounded-lg bg-surface border border-line px-3 py-2">
+              <p class="text-[10px] uppercase tracking-wide text-ink-2">Local value</p>
+              <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-ink break-words">{{ metadataValue(review.local_value) }}</p>
             </div>
-            <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
-              <p class="text-[10px] uppercase tracking-wide text-text-secondary">Provider value</p>
-              <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.provider_value) }}</p>
+            <div class="rounded-lg bg-surface border border-line px-3 py-2">
+              <p class="text-[10px] uppercase tracking-wide text-ink-2">Provider value</p>
+              <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-ink break-words">{{ metadataValue(review.provider_value) }}</p>
             </div>
           </div>
 
           <div
             v-if="review.status !== 'pending'"
             data-testid="metadata-review-trace"
-            class="mt-3 rounded-lg bg-gray-100 dark:bg-surface-dark/60 px-3 py-2 text-[11px] text-text-secondary"
+            class="mt-3 rounded-lg bg-elevated px-3 py-2 text-[11px] text-ink-2"
           >
-            <span class="font-medium text-gray-900 dark:text-white">Decision: {{ metadataStatusLabel(review.status) }}</span>
+            <span class="font-medium text-ink">Decision: {{ metadataStatusLabel(review.status) }}</span>
             <span v-if="review.resolved_value"> · Value: {{ review.resolved_value }}</span>
             <span v-if="review.resolved_at"> · {{ review.resolved_at }}</span>
           </div>
@@ -1393,21 +1373,21 @@
               @click="resolveMetadataReview(review, 'keep_local')"
               :disabled="metadataReviewResolvingId !== null"
               data-testid="metadata-review-keep-local"
-              class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              class="px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
               title="Keep the local catalog value; the decision is recorded in the review"
             >Keep local</button>
             <button
               @click="resolveMetadataReview(review, 'accept_provider')"
               :disabled="metadataReviewResolvingId !== null"
               data-testid="metadata-review-accept-provider"
-              class="px-3 py-1.5 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              class="px-3 py-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
               title="Write the provider value into the catalog; the review row keeps the trace"
             >Accept provider</button>
             <button
               @click="resolveMetadataReview(review, 'dismiss')"
               :disabled="metadataReviewResolvingId !== null"
               data-testid="metadata-review-dismiss"
-              class="px-3 py-1.5 bg-gray-200 dark:bg-surface-dark text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-border-dark rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              class="px-3 py-2 bg-elevated text-ink-2 hover:bg-highest rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
               title="Close the review without choosing a value"
             >Dismiss</button>
           </div>
@@ -1418,20 +1398,20 @@
     <Teleport to="body">
       <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
         <div
-          class="absolute bg-white dark:bg-surface-dark rounded-lg shadow-xl border border-gray-200 dark:border-border-dark py-1 min-w-[180px]"
+          class="absolute bg-surface rounded-lg shadow-xl border border-line py-1 min-w-[180px]"
           :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
         >
-          <div class="px-3 py-2 border-b border-gray-200 dark:border-border-dark mb-1">
-            <p class="text-xs font-semibold text-gray-900 dark:text-white truncate max-w-[160px]">{{ contextMenu.track?.title }}</p>
-            <p class="text-[10px] text-text-secondary truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
+          <div class="px-3 py-2 border-b border-line mb-1">
+            <p class="text-xs font-semibold text-ink truncate max-w-[160px]">{{ contextMenu.track?.title }}</p>
+            <p class="text-[10px] text-ink-2 truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
           </div>
 
-          <button @click="fetchFromMusicBrainz" class="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px] text-purple-500">search</span>
+          <button @click="fetchFromMusicBrainz" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
+            <span class="material-symbols-outlined text-[18px] text-accent">search</span>
             Fetch from MusicBrainz
           </button>
 
-          <button @click="showEditModal = true; contextMenu.visible = false" class="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight flex items-center gap-2">
+          <button @click="showEditModal = true; contextMenu.visible = false" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
             <span class="material-symbols-outlined text-[18px]">edit</span>
             Edit in Modal
           </button>
@@ -1474,6 +1454,7 @@ import { settingsApi } from '@/api/settings'
 import { toolsApi } from '@/api/tools'
 import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
+import { useToast } from '@/composables/useToast'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
 import MusicBrainzMatchModal from '@/components/MusicBrainzMatchModal.vue'
@@ -1481,6 +1462,7 @@ import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
 import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
 
 const route = useRoute()
+const toast = useToast()
 const showTidalRepairModal = ref(false)
 const showRepairHistoryModal = ref(false)
 
@@ -1551,7 +1533,6 @@ interface MetadataStats {
 
 // Lifecycle & Safety (R1 / MT-02)
 let isMounted = true
-const activeToastTimers = new Set<ReturnType<typeof setTimeout>>()
 
 // Loading state (MET-01). `isLoading` vive en el composable del navegador
 // (ADR-0025); `isRefreshing` es política visual de esta vista: solo marca
@@ -1994,10 +1975,6 @@ onUnmounted(() => {
     coverSweepUnlisten()
     coverSweepUnlisten = null
   }
-  for (const timer of activeToastTimers) {
-    clearTimeout(timer)
-  }
-  activeToastTimers.clear()
 })
 
 // Initialize on mount
@@ -2672,25 +2649,27 @@ watch(currentTrack, async (track) => {
 
 function getServiceBadgeClass(serviceName: string): string {
   const s = (serviceName || '').toLowerCase()
-  if (s === 'qobuz') return 'bg-[#00283c] text-[#00b0ea]'
-  if (s === 'tidal') return 'bg-black text-white'
-  if (s === 'spotify') return 'bg-[#1ed760] text-black'
-  if (s === 'deezer') return 'bg-purple-600 text-white'
-  return 'bg-gray-600 text-white'
+  if (s === 'qobuz') return 'bg-provider-qobuz/15 text-provider-qobuz'
+  if (s === 'tidal') return 'bg-provider-tidal/15 text-provider-tidal'
+  if (s === 'spotify') return 'bg-provider-spotify/15 text-provider-spotify'
+  if (s === 'deezer') return 'bg-provider-deezer/15 text-provider-deezer'
+  if (s === 'apple' || s === 'apple_music') return 'bg-provider-apple/15 text-provider-apple'
+  if (s === 'soundcloud') return 'bg-provider-soundcloud/15 text-provider-soundcloud'
+  return 'bg-elevated text-ink-2'
 }
 
 function getAvailabilityBadgeClass(status: string): string {
   switch (status) {
     case 'available':
-      return 'bg-success/10 text-success border-success/30'
+      return 'bg-ok/10 text-ok border-ok/30'
     case 'stale_404':
       return 'bg-error/10 text-error border-error/30'
     case 'region_unavailable':
-      return 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+      return 'bg-warn/10 text-warn border-warn/30'
     case 'requires_auth':
-      return 'bg-blue-500/10 text-blue-500 border-blue-500/30'
+      return 'bg-info/10 text-info border-info/30'
     default:
-      return 'bg-gray-500/10 text-gray-400 border-gray-500/30'
+      return 'bg-elevated text-ink-2 border-line'
   }
 }
 
@@ -3061,33 +3040,9 @@ async function saveBatchEdits() {
 // TOAST NOTIFICATIONS
 // ==============================================
 
-interface Toast {
-  id: number
-  message: string
-  type: 'success' | 'error' | 'warning' | 'info'
-}
-
-const toasts = ref<Toast[]>([])
-let toastIdCounter = 0
-
 function showToast(message: string, type: 'success' | 'error' | 'warning' | 'info' = 'info') {
   if (!isMounted) return
-  const id = ++toastIdCounter
-  toasts.value.push({ id, message, type })
-
-  // Auto-remove after 4 seconds (tracked in activeToastTimers to clear on unmount)
-  const timer = setTimeout(() => {
-    activeToastTimers.delete(timer)
-    removeToast(id)
-  }, 4000)
-  activeToastTimers.add(timer)
-}
-
-function removeToast(id: number) {
-  const index = toasts.value.findIndex(t => t.id === id)
-  if (index !== -1) {
-    toasts.value.splice(index, 1)
-  }
+  toast[type](message)
 }
 
 // ==============================================
@@ -3162,8 +3117,8 @@ async function cancelCoverSweepAction(): Promise<void> {
 // ==============================================
 
 function getScoreBackground(score: number): string {
-  if (score >= 90) return 'bg-success/10 text-success'
-  if (score >= 70) return 'bg-amber-500/10 text-amber-500'
+  if (score >= 90) return 'bg-ok/10 text-ok'
+  if (score >= 70) return 'bg-warn/10 text-warn'
   return 'bg-error/10 text-error'
 }
 
@@ -3197,24 +3152,6 @@ function formatSampleRate(sampleRate: number | null | undefined): string {
   return `${sampleRate.toLocaleString()} Hz`
 }
 
-function getToastClasses(type: string): string {
-  switch (type) {
-    case 'success': return 'bg-success text-white'
-    case 'error': return 'bg-error text-white'
-    case 'warning': return 'bg-amber-500 text-white'
-    default: return 'bg-primary text-on-accent'
-  }
-}
-
-function getToastIcon(type: string): string {
-  switch (type) {
-    case 'success': return 'check_circle'
-    case 'error': return 'error'
-    case 'warning': return 'warning'
-    default: return 'info'
-  }
-}
-
 // Background enrichment status helpers
 function getEnrichmentIcon(status: BackgroundEnrichmentStatus): string {
   switch (status.type) {
@@ -3238,19 +3175,19 @@ function getEnrichmentTitle(status: BackgroundEnrichmentStatus): string {
 
 function getEnrichmentStatusColor(status: BackgroundEnrichmentStatus): string {
   switch (status.status) {
-    case 'running': return 'text-blue-500 animate-pulse'
-    case 'completed': return 'text-success'
+    case 'running': return 'text-info animate-pulse'
+    case 'completed': return 'text-ok'
     case 'error': return 'text-error'
-    default: return 'text-gray-500'
+    default: return 'text-ink-3'
   }
 }
 
 function getEnrichmentStatusBg(status: BackgroundEnrichmentStatus): string {
   switch (status.status) {
-    case 'running': return 'bg-blue-500/5'
-    case 'completed': return 'bg-success/5'
+    case 'running': return 'bg-info/5'
+    case 'completed': return 'bg-ok/5'
     case 'error': return 'bg-error/5'
-    default: return 'bg-gray-500/5'
+    default: return 'bg-elevated'
   }
 }
 
@@ -3442,24 +3379,5 @@ function notifyComparisonHint() {
 /* Track row hover */
 .track-row:hover .metadata-score {
   transform: scale(1.1);
-}
-
-/* Toast transitions */
-.toast-enter-active {
-  transition: all 0.3s ease;
-}
-.toast-leave-active {
-  transition: all 0.2s ease;
-}
-.toast-enter-from {
-  opacity: 0;
-  transform: translateX(100%);
-}
-.toast-leave-to {
-  opacity: 0;
-  transform: translateX(100%);
-}
-.toast-move {
-  transition: transform 0.3s ease;
 }
 </style>

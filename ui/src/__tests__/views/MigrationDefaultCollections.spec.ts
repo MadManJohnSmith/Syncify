@@ -76,7 +76,7 @@ async function mountView(): Promise<VueWrapper> {
 function selectedCards(wrapper: VueWrapper): string[] {
   return wrapper
     .findAll('.content-card')
-    .filter(card => card.classes().includes('bg-primary/5'))
+    .filter(card => card.attributes('aria-pressed') === 'true')
     .map(card => card.find('h3').text())
 }
 

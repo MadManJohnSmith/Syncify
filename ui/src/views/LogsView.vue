@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="h-full flex flex-col bg-base overflow-hidden">
     <!-- Cabecera de página compartida (PageHeader). -->
     <div class="px-6 pt-4 shrink-0">
       <PageHeader
@@ -35,7 +35,7 @@
           <button
             v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
             @click="copyLogPath"
-            class="ml-2 inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 font-mono text-[11px] text-ink-2 hover:text-ink"
+            class="ml-2 inline-flex min-h-8 items-center gap-1 rounded border border-line px-2 py-1 font-mono text-xs text-ink-2 hover:text-ink"
             title="Click to copy active log file path to clipboard"
           >
             <AppIcon :name="ICONS.system.logFile" size="xs" />
@@ -80,7 +80,7 @@
           <button
             @click="toggleAutoScroll"
             class="btn btn--icon btn--secondary"
-            :class="autoScroll && '!border-accent !text-accent'"
+            :class="autoScroll && 'logs-autoscroll-active'"
             :aria-pressed="autoScroll"
             :title="autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll paused'"
             aria-label="Auto-scroll"
@@ -161,7 +161,7 @@
               <option value="system">System</option>
             </select>
           <!-- R15: history date range (read back from the rotating files on disk) -->
-          <div class="flex items-center gap-1.5" title="History date range">
+          <div class="flex items-center gap-2" title="History date range">
             <input v-model="historyFrom" type="date" aria-label="History from date" class="filter-field">
             <span class="text-ink-2 text-xs select-none" aria-hidden="true">→</span>
             <input v-model="historyTo" type="date" aria-label="History to date" class="filter-field">
@@ -196,11 +196,11 @@
       </div>
 
       <!-- Live Logs List -->
-      <div v-else class="flex flex-col gap-1.5">
+      <div v-else class="flex flex-col gap-2">
         <div 
           v-for="log in filteredLogs" 
           :key="log.id"
-          class="flex flex-col hover:bg-white/5 px-2.5 py-1.5 rounded transition-colors group"
+          class="flex flex-col hover:bg-elevated px-2.5 py-2 rounded transition-colors group"
         >
           <div class="flex items-start gap-3.5">
             <!-- Timestamp -->
@@ -208,7 +208,7 @@
 
             <!-- Level Badge -->
             <span 
-              class="font-bold shrink-0 w-18 text-[11px] px-1.5 py-0.5 rounded text-center uppercase tracking-wide select-none"
+              class="font-bold shrink-0 w-18 text-[11px] px-2 py-0.5 rounded text-center uppercase tracking-wide select-none"
               :class="getLevelBadgeClass(log.level)"
             >
               {{ log.level }}
@@ -223,7 +223,7 @@
             </span>
 
             <!-- Category/Scope -->
-            <span v-if="log.category && log.category !== log.provider" class="text-purple-400 shrink-0 text-xs font-medium">
+            <span v-if="log.category && log.category !== log.provider" class="text-accent-ink shrink-0 text-xs font-medium">
               [{{ log.category }}]
             </span>
 
@@ -236,7 +236,7 @@
             <button 
               v-if="log.details && Object.keys(log.details).length > 0"
               @click="toggleDetails(log.id)"
-              class="text-gray-500 hover:text-gray-300 text-xs px-1 select-none"
+              class="inline-flex min-h-8 min-w-8 items-center justify-center rounded text-ink-3 hover:bg-elevated hover:text-ink text-xs select-none"
               title="Toggle payload details"
             >
               <span class="material-symbols-outlined text-[14px]">
@@ -248,7 +248,7 @@
           <!-- Expanded Payload Details Viewer -->
           <div 
             v-if="expandedLogs.has(log.id) && log.details"
-            class="mt-2 ml-20 p-2.5 rounded bg-black/40 border border-white/10 text-xs text-emerald-400 overflow-x-auto"
+            class="mt-2 ml-20 p-2.5 rounded bg-lowest border border-line text-xs text-ok overflow-x-auto"
           >
             <pre>{{ JSON.stringify(log.details, null, 2) }}</pre>
           </div>
@@ -522,6 +522,10 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.logs-autoscroll-active {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
 .custom-scrollbar::-webkit-scrollbar {
   width: 8px;
 }

@@ -1,5 +1,5 @@
 <template>
-  <div class="migrate-page h-full min-w-0 flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="migrate-page h-full min-w-0 flex flex-col bg-base overflow-hidden">
 
     <!-- Page Header -->
     <div class="px-4 sm:px-8 pt-6 pb-6 shrink-0">
@@ -14,22 +14,22 @@
             <button @click="showRecentDropdown = !showRecentDropdown" class="btn btn--compact btn--secondary">
               <span class="material-symbols-outlined">history</span>
               Recent migrations
-              <span class="material-symbols-outlined text-gray-400">expand_more</span>
+              <span class="material-symbols-outlined text-ink-3">expand_more</span>
             </button>
-            <div v-if="showRecentDropdown" class="absolute top-full right-0 mt-1 w-64 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-lg shadow-xl z-20 py-2">
-              <div class="px-3 py-2 text-xs font-semibold text-text-secondary uppercase tracking-wide">Recent</div>
+            <div v-if="showRecentDropdown" class="absolute top-full right-0 mt-1 w-64 bg-surface border border-line rounded-lg shadow-xl z-20 py-2">
+              <div class="px-3 py-2 text-xs font-semibold text-ink-2 uppercase tracking-wide">Recent</div>
               <template v-if="recentMigrations.length > 0">
                 <button
                   v-for="item in recentMigrations"
                   :key="item.id"
                   @click="openMigrationDetails(item)"
-                  class="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors flex items-center gap-3"
+                  class="w-full px-4 py-2.5 text-left text-sm hover:bg-elevated transition-colors flex items-center gap-3"
                 >
-                  <span class="text-gray-700 dark:text-gray-300">{{ item.source }} → {{ item.dest }}</span>
-                  <span class="ml-auto text-xs text-text-secondary">{{ item.date }}</span>
+                  <span class="text-ink-2">{{ item.source }} → {{ item.dest }}</span>
+                  <span class="ml-auto text-xs text-ink-2">{{ item.date }}</span>
                 </button>
               </template>
-              <div v-else class="px-4 py-2.5 text-sm text-text-secondary">No migrations yet</div>
+              <div v-else class="px-4 py-2.5 text-sm text-ink-2">No migrations yet</div>
             </div>
           </div>
 
@@ -50,15 +50,15 @@
           </button>
         </template>
       </PageHeader>
-      <div v-if="migration.migrationAudit.value" class="mt-4 rounded-xl border p-4 text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-300' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'">
+      <div v-if="migration.migrationAudit.value" class="mt-4 rounded-xl border p-4 text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-error/30 bg-error/10 text-error'">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 font-semibold">
                   <span class="material-symbols-outlined text-[20px]">{{ migration.migrationAudit.value.schema_ok ? 'check_circle' : 'error' }}</span>
                   <span>{{ migration.migrationAudit.value.schema_ok ? 'Database is healthy and ready for migrations' : 'Database issues detected' }}</span>
                 </div>
-                <span class="text-xs opacity-75 font-mono">v{{ migration.migrationAudit.value.schema_version }}</span>
+                <span class="text-xs font-mono">v{{ migration.migrationAudit.value.schema_version }}</span>
               </div>
-              <p class="mt-1 text-xs opacity-90">
+              <p class="mt-1 text-xs">
                 {{ migration.migrationAudit.value.schema_ok ? 'Verified all required database tables (services, accounts, jobs, items, templates) and credentials.' : 'Some required database tables are missing or require migration.' }}
               </p>
               <div v-if="migration.migrationAudit.value.missing_tables.length > 0" class="mt-2 text-xs font-medium">
@@ -77,19 +77,19 @@
       <div
         v-if="activeInFlightJob"
         data-testid="in-flight-migration-banner"
-        class="w-full mb-6 rounded-2xl border border-primary/30 bg-primary/5 dark:bg-primary/10 p-5 shadow-sm"
+        class="w-full mb-6 rounded-2xl border border-accent/30 bg-accent-soft p-5 shadow-sm"
       >
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
-            <span class="material-symbols-outlined text-3xl text-primary animate-spin">sync</span>
+            <span class="material-symbols-outlined text-3xl text-accent animate-spin">sync</span>
             <div>
               <div class="flex items-center gap-2">
-                <span class="font-bold text-gray-900 dark:text-white">Active Migration in Progress</span>
-                <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-primary/20 text-primary">
+                <span class="font-bold text-ink">Active Migration in Progress</span>
+                <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-accent/20 text-accent">
                   {{ realProgress.total > 0 ? `${realProgress.percent}%` : 'Waiting for total' }}
                 </span>
               </div>
-              <p class="text-xs text-text-secondary mt-1">
+              <p class="text-xs text-ink-2 mt-1">
                 {{ activeInFlightJob.source_service }} → {{ activeInFlightJob.destination_service }}:
                 {{ realProgress.total > 0 ? `${realProgress.current} / ${realProgress.total} tracks` : 'Awaiting track count' }}
                 <template v-if="realProgress.eta && realProgress.eta !== 'calculating...'"> · ETA: {{ realProgress.eta }}</template>
@@ -100,15 +100,15 @@
           <button
             @click="goToRunningTransfer"
             data-testid="view-running-transfer-btn"
-            class="px-4 py-2 text-xs font-semibold rounded-lg bg-primary text-on-accent hover:bg-primary-hover transition-colors shadow-sm"
+            class="px-4 py-2 text-xs font-semibold rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors shadow-sm"
           >
             View Transfer
           </button>
         </div>
         <!-- Progress bar line -->
-        <div class="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full mt-3 overflow-hidden">
+        <div class="w-full bg-elevated h-2 rounded-full mt-3 overflow-hidden">
           <div
-            class="bg-primary h-full transition-all duration-300"
+            class="bg-accent h-full transition-all duration-300"
             :style="{ width: `${realProgress.percent}%` }"
           ></div>
         </div>
@@ -116,18 +116,18 @@
 
       <!-- Transfer Wizard Card -->
       <div class="transfer-wizard w-full min-w-0">
-        <div class="bg-white dark:bg-surface-dark rounded-2xl border border-gray-200 dark:border-border-dark shadow-lg overflow-hidden">
+        <div class="bg-surface rounded-2xl border border-line shadow-lg overflow-hidden">
 
           <!-- Assistant Mode Switch: direct service → service migration or the transfer wizard -->
           <div class="assistant-mode px-4 sm:px-8 pt-6 pb-1">
-            <div class="inline-flex rounded-lg border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-1">
+            <div class="inline-flex rounded-lg border border-line bg-elevated p-1">
               <button
                 data-testid="mode-service-to-service"
                 @click="setAssistantMode('service')"
                 :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
                 :class="[
                   'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
-                  assistantMode === 'service' ? 'bg-primary text-on-accent shadow' : 'text-gray-700 dark:text-gray-300 hover:bg-white dark:hover:bg-surface-dark'
+                  assistantMode === 'service' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
                 ]"
               >
                 <span class="flex items-center gap-2">
@@ -141,7 +141,7 @@
                 :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
                 :class="[
                   'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
-                  assistantMode === 'transfer' ? 'bg-primary text-on-accent shadow' : 'text-gray-700 dark:text-gray-300 hover:bg-white dark:hover:bg-surface-dark'
+                  assistantMode === 'transfer' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
                 ]"
               >
                 <span class="flex items-center gap-2">
@@ -150,31 +150,31 @@
                 </span>
               </button>
             </div>
-            <p class="text-xs text-text-secondary mt-2">{{ assistantModeDescription }}</p>
+            <p class="text-xs text-ink-2 mt-2">{{ assistantModeDescription }}</p>
           </div>
 
           <!-- Step Progress Indicator -->
-          <div class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30">
+          <div class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-elevated">
             <div class="flex items-center justify-between relative">
               <!-- Progress Line Background -->
-              <div class="absolute top-5 left-0 right-0 h-0.5 bg-gray-200 dark:bg-gray-700"></div>
+              <div class="absolute top-5 left-0 right-0 h-0.5 bg-elevated"></div>
               <!-- Progress Line Fill -->
-              <div class="absolute top-5 left-0 h-0.5 bg-primary transition-all duration-500" :style="{ width: progressWidth }"></div>
+              <div class="absolute top-5 left-0 h-0.5 bg-accent transition-all duration-500" :style="{ width: progressWidth }"></div>
 
               <!-- Step Dots -->
               <div v-for="(step, index) in activeSteps" :key="step.id" class="relative z-10 flex flex-col items-center">
                 <div
                   :class="[
                     'w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold transition-all duration-300',
-                    activeStepIndex > index ? 'bg-success text-white' :
-                    activeStepIndex === index ? 'bg-primary text-on-accent ring-4 ring-primary/20' :
-                    'bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
+                    activeStepIndex > index ? 'bg-ok text-on-accent' :
+                    activeStepIndex === index ? 'bg-accent text-on-accent ring-4 ring-accent/20' :
+                    'bg-elevated text-ink-3'
                   ]"
                 >
                   <span v-if="activeStepIndex > index" class="material-symbols-outlined text-[20px]">check</span>
                   <span v-else>{{ index + 1 }}</span>
                 </div>
-                <p :class="['text-xs font-medium mt-2 text-center', activeStepIndex === index ? 'text-primary' : 'text-text-secondary']">{{ step.label }}</p>
+                <p :class="['text-xs font-medium mt-2 text-center', activeStepIndex === index ? 'text-accent-ink' : 'text-ink-2']">{{ step.label }}</p>
               </div>
             </div>
           </div>
@@ -185,8 +185,8 @@
 
               <!-- SERVICE → SERVICE MODE / STEP 1: Source -->
               <div v-if="assistantMode === 'service' && svcStep === 0" key="svc-source" class="wizard-step" data-testid="svc-source-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Select source service</h2>
-                <p class="text-text-secondary mb-8">Your saved tracks from this service are migrated to the destination you pick next</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
+                <p class="text-ink-2 mb-8">Your saved tracks from this service are migrated to the destination you pick next</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button
@@ -197,23 +197,23 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative p-6 rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30' :
-                      svcSource === service.id ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10' :
-                      'border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
+                      'border-line hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
                       <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
-                    <div class="flex items-center justify-center gap-1.5">
-                      <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-success' : 'bg-gray-400']"></span>
-                      <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-success' : 'text-text-secondary']">
+                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
+                    <div class="flex items-center justify-center gap-2">
+                      <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
+                      <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
                         {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
                       </span>
                     </div>
                     <!-- Selected Indicator -->
-                    <div v-if="svcSource === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-primary text-on-accent flex items-center justify-center">
+                    <div v-if="svcSource === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
                       <span class="material-symbols-outlined text-[16px]">check</span>
                     </div>
                   </button>
@@ -221,20 +221,20 @@
 
                 <label v-if="svcSource && accountsForService(svcSource).length > 1" class="block mt-4 text-sm">
                   Source account
-                  <select v-model.number="svcSourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-white dark:bg-surface-dark" data-testid="svc-source-account">
+                  <select v-model.number="svcSourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="svc-source-account">
                     <option v-for="a in accountsForService(svcSource)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
-                <div v-if="sourceServices.length === 0" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-8 text-center">
-                  <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">cloud_off</span>
-                  <p class="text-sm text-text-secondary">No services available. Connect a music service in the Accounts tab first.</p>
+                <div v-if="sourceServices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
+                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
+                  <p class="text-sm text-ink-2">No services available. Connect a music service in the Accounts tab first.</p>
                 </div>
               </div>
 
               <!-- SERVICE → SERVICE MODE / STEP 2: Destination -->
               <div v-else-if="assistantMode === 'service' && svcStep === 1" key="svc-destination" class="wizard-step" data-testid="svc-destination-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Transfer to...</h2>
-                <p class="text-text-secondary mb-8">Pick one destination service — the migration engine adds your saved tracks there</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
+                <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds your saved tracks there</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button
@@ -245,27 +245,27 @@
                     :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative p-6 rounded-xl border-2 transition-all text-center',
-                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'opacity-30 cursor-not-allowed border-gray-200 dark:border-border-dark' :
-                      !isConnected(service.id) ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30' :
-                      svcDestination === service.id ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10' :
-                      'border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                      service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
+                      'border-line hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
                       <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
-                    <div class="flex items-center justify-center gap-1.5">
-                      <span v-if="service.id === svcSource" class="text-xs text-amber-500 font-medium">Source</span>
+                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
+                    <div class="flex items-center justify-center gap-2">
+                      <span v-if="service.id === svcSource" class="text-xs text-warn font-medium">Source</span>
                       <template v-else>
-                        <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-success' : 'bg-gray-400']"></span>
-                        <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-success' : 'text-text-secondary']">
+                        <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
+                        <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
                           {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
                         </span>
                       </template>
                     </div>
                     <!-- Selected Indicator -->
-                    <div v-if="svcDestination === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-primary text-on-accent flex items-center justify-center">
+                    <div v-if="svcDestination === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
                       <span class="material-symbols-outlined text-[16px]">check</span>
                     </div>
                   </button>
@@ -273,20 +273,20 @@
 
                 <label v-if="svcDestination && accountsForService(svcDestination).length > 1" class="block mt-4 text-sm">
                   Destination account
-                  <select v-model.number="svcDestinationAccount" class="block w-full mt-1 rounded-lg border p-2 bg-white dark:bg-surface-dark" data-testid="svc-destination-account">
+                  <select v-model.number="svcDestinationAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="svc-destination-account">
                     <option v-for="a in accountsForService(svcDestination)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
-                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-8 text-center">
-                  <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">cloud_off</span>
-                  <p class="text-sm text-text-secondary">No supported destination services available. The migration engine lists its destinations; connect one of them to continue.</p>
+                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
+                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
+                  <p class="text-sm text-ink-2">No supported destination services available. The migration engine lists its destinations; connect one of them to continue.</p>
                 </div>
               </div>
 
               <!-- SERVICE → SERVICE MODE / STEP 3: Real preview + reviewable matches -->
               <div v-else-if="assistantMode === 'service' && svcStep === 2" key="svc-review" class="wizard-step" data-testid="svc-review-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Review matches</h2>
-                <p class="text-text-secondary mb-6">The preview really matches your {{ getServiceName(svcSource) }} tracks against {{ getServiceName(svcDestination) }} (ISRC and metadata search) without adding anything</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
+                <p class="text-ink-2 mb-6">The preview really matches your {{ getServiceName(svcSource) }} tracks against {{ getServiceName(svcDestination) }} (ISRC and metadata search) without adding anything</p>
 
                 <!-- Preview loading -->
                 <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
@@ -299,45 +299,45 @@
                 <template v-else>
                   <!-- Summary Cards (real preview numbers) -->
                   <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-                    <div class="p-4 rounded-xl bg-primary/5 border border-primary/20">
+                    <div class="p-4 rounded-xl bg-accent-soft border border-accent/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-primary">library_music</span>
+                        <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
+                          <span class="material-symbols-outlined text-accent">library_music</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-gray-900 dark:text-white" data-testid="svc-preview-total">{{ previewSummary.total.toLocaleString() }}</p>
-                          <p class="text-xs text-text-secondary">Total Tracks</p>
+                          <p class="text-xl font-bold text-ink" data-testid="svc-preview-total">{{ previewSummary.total.toLocaleString() }}</p>
+                          <p class="text-xs text-ink-2">Total Tracks</p>
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-success/5 border border-success/20">
+                    <div class="p-4 rounded-xl bg-ok/5 border border-ok/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-success/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-success">verified</span>
+                        <div class="w-10 h-10 rounded-lg bg-ok/10 flex items-center justify-center">
+                          <span class="material-symbols-outlined text-ok">verified</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-success" data-testid="svc-preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
-                          <p class="text-xs text-text-secondary">Matched</p>
+                          <p class="text-xl font-bold text-ok" data-testid="svc-preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
+                          <p class="text-xs text-ink-2">Matched</p>
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
+                    <div class="p-4 rounded-xl bg-warn/5 border border-warn/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-amber-500/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-amber-500">help</span>
+                        <div class="w-10 h-10 rounded-lg bg-warn/10 flex items-center justify-center">
+                          <span class="material-symbols-outlined text-warn">help</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-amber-500" data-testid="svc-preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
-                          <p class="text-xs text-text-secondary">Without Match</p>
+                          <p class="text-xl font-bold text-warn" data-testid="svc-preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
+                          <p class="text-xs text-ink-2">Without Match</p>
                         </div>
                       </div>
                     </div>
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-8 text-center mb-6">
-                    <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">library_music</span>
-                    <p class="text-sm text-text-secondary">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.</p>
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                    <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
+                    <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
 
                   <!-- M04 (#169): dudosos y match manual antes de empezar -->
@@ -353,7 +353,7 @@
 
                   <!-- Reviewable matches: real items of the last migration on this route -->
                   <div v-if="reviewJob" class="mb-2">
-                    <p class="text-xs text-text-secondary mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
+                    <p class="text-xs text-ink-2 mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
                     <div class="flex items-center gap-2 mb-4">
                       <button
                         v-for="filter in matchFilterOptions"
@@ -361,49 +361,49 @@
                         @click="matchFilter = filter.id"
                         :class="[
                           'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                          matchFilter === filter.id ? 'bg-primary text-on-accent' : 'bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                          matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
                         ]"
                       >
                         {{ filter.label }}
-                        <span v-if="filter.count > 0" class="ml-1.5 opacity-70">({{ filter.count }})</span>
+                        <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
                       </button>
                     </div>
-                    <div class="match-preview border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
+                    <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
                       <div
                         v-for="item in visibleReviewItems"
                         :key="item.id"
                         data-testid="svc-review-item-row"
-                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
+                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
                       >
                         <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-purple-500 to-pink-500">
-                            <span class="material-symbols-outlined text-white/50 text-lg">music_note</span>
+                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-accent to-heart">
+                            <span class="material-symbols-outlined text-on-accent text-lg">music_note</span>
                           </div>
                           <div class="min-w-0">
-                            <p class="text-sm font-medium text-gray-900 dark:text-white truncate">
+                            <p class="text-sm font-medium text-ink truncate">
                               {{ item.source_track_title }}
-                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle">{{ item.kind }}</span>
+                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle">{{ item.kind }}</span>
                             </p>
-                            <p v-if="item.kind !== 'artist'" class="text-xs text-text-secondary truncate">{{ item.source_track_artist }}</p>
+                            <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
                           </div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-success/10 text-success">
+                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
                             Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
                           </span>
-                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-amber-500/10 text-amber-500">
+                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
                             No match found
                           </span>
                           <span v-else-if="item.status === 'failed'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-error/10 text-error">
                             Failed
                           </span>
-                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-gray-100 dark:bg-surface-highlight text-text-secondary">
+                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-elevated text-ink-2">
                             {{ item.status }}
                           </span>
                           <button
                             v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
                             @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors"
+                            class="px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors"
                           >
                             Search Manually
                           </button>
@@ -413,19 +413,19 @@
                     <button
                       v-if="filteredReviewItems.length > visibleReviewCount"
                       @click="visibleReviewCount += 25"
-                      class="mt-2 text-sm text-primary hover:text-primary-hover font-medium"
+                      class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
                       Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
                     </button>
                   </div>
 
                   <!-- Honest note when there is no previous migration on this route -->
-                  <div v-else class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-6 mb-6">
-                    <p class="text-sm text-text-secondary">This will be the first migration from {{ getServiceName(svcSource) }} to {{ getServiceName(svcDestination) }}. Track-level matches are recorded as the transfer runs.</p>
+                  <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
+                    <p class="text-sm text-ink-2">This will be the first migration from {{ getServiceName(svcSource) }} to {{ getServiceName(svcDestination) }}. Track-level matches are recorded as the transfer runs.</p>
                   </div>
                 </template>
 
-                <p class="text-sm text-text-secondary mb-4" data-testid="svc-collections">
+                <p class="text-sm text-ink-2 mb-4" data-testid="svc-collections">
                   Collections to transfer: {{ serviceCollections.join(', ') }}.
                 </p>
 
@@ -440,15 +440,17 @@
                 />
 
                 <!-- Skip Toggle -->
-                <div class="flex items-center gap-3 mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+                <div class="flex items-center gap-3 mt-4 pt-4 border-t border-line">
                   <button
                     @click="svcSkipNotFound = !svcSkipNotFound"
                     data-testid="svc-skip-not-found-toggle"
-                    :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', svcSkipNotFound ? 'bg-primary border-primary text-on-accent' : 'border-gray-300 dark:border-gray-600']"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center rounded transition-colors hover:bg-elevated"
                   >
-                    <span v-if="svcSkipNotFound" class="material-symbols-outlined text-[14px]">check</span>
+                    <span :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', svcSkipNotFound ? 'bg-accent border-accent text-on-accent' : 'border-line-strong']">
+                      <span v-if="svcSkipNotFound" class="material-symbols-outlined text-[14px]">check</span>
+                    </span>
                   </button>
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Skip all tracks with no match found<template v-if="unmatchedCountDisplay > 0"> ({{ unmatchedCountDisplay }} tracks)</template></span>
+                  <span class="text-sm text-ink-2">Skip all tracks with no match found<template v-if="unmatchedCountDisplay > 0"> ({{ unmatchedCountDisplay }} tracks)</template></span>
                 </div>
               </div>
 
@@ -473,8 +475,8 @@
 
               <!-- STEP 1: Select Source Service -->
               <div v-else-if="currentStep === 0" key="step1" class="wizard-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Select source service</h2>
-                <p class="text-text-secondary mb-8">Choose where to transfer from</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
+                <p class="text-ink-2 mb-8">Choose where to transfer from</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button
@@ -485,30 +487,30 @@
                     :disabled="!isConnected(service.id)"
                     :class="[
                       'service-card relative p-6 rounded-xl border-2 transition-all text-center',
-                      !isConnected(service.id) ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30' :
-                      sourceService === service.id ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10' :
-                      'border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      sourceService === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
+                      'border-line hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
                       <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
-                    <div class="flex items-center justify-center gap-1.5">
-                      <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-success' : 'bg-gray-400']"></span>
-                      <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-success' : 'text-text-secondary']">
+                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
+                    <div class="flex items-center justify-center gap-2">
+                      <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
+                      <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
                         {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
                       </span>
                     </div>
                     <!-- Selected Indicator -->
-                    <div v-if="sourceService === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-primary text-on-accent flex items-center justify-center">
+                    <div v-if="sourceService === service.id" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
                       <span class="material-symbols-outlined text-[16px]">check</span>
                     </div>
                   </button>
                 </div>
                 <label v-if="sourceService && accountsForService(sourceService).length > 1" class="block mt-4 text-sm">
                   Source account
-                  <select v-model.number="sourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-white dark:bg-surface-dark" data-testid="transfer-source-account">
+                  <select v-model.number="sourceAccount" class="block w-full mt-1 rounded-lg border p-2 bg-surface" data-testid="transfer-source-account">
                     <option v-for="a in accountsForService(sourceService)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
@@ -516,8 +518,8 @@
 
               <!-- STEP 2: Choose Content to Transfer -->
               <div v-else-if="currentStep === 1" key="step2" class="wizard-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">What do you want to transfer?</h2>
-                <p class="text-text-secondary mb-8">Select the content types to transfer from your source library to the destination service</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">What do you want to transfer?</h2>
+                <p class="text-ink-2 mb-8">Select the content types to transfer from your source library to the destination service</p>
 
                 <div class="content-cards grid grid-cols-2 gap-4">
                   <button
@@ -525,26 +527,27 @@
                     :key="content.id"
                     @click="toggleContentType(content.id)"
                     :disabled="content.disabled"
+                    :aria-pressed="selectedContent.includes(content.id)"
                     :class="[
                       'content-card relative p-6 rounded-xl border-2 transition-all text-left',
-                      content.disabled ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-border-dark' :
-                      selectedContent.includes(content.id) ? 'border-primary bg-primary/5' : 'border-gray-200 dark:border-border-dark hover:border-primary/50'
+                      content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line' :
+                      selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
                     ]"
                   >
                     <div class="flex items-start gap-4">
-                      <div :class="['w-14 h-14 rounded-xl flex items-center justify-center', selectedContent.includes(content.id) ? 'bg-primary/10 text-primary' : 'bg-gray-100 dark:bg-surface-highlight text-gray-500']">
+                      <div :class="['w-14 h-14 rounded-xl flex items-center justify-center', selectedContent.includes(content.id) ? 'bg-accent-soft text-accent' : 'bg-elevated text-ink-3']">
                         <span class="material-symbols-outlined text-[28px]">{{ content.icon }}</span>
                       </div>
                       <div class="flex-1">
-                        <h3 class="text-lg font-semibold text-gray-900 dark:text-white">{{ content.label }}</h3>
-                        <p class="text-sm text-text-secondary">{{ content.description }}</p>
-                        <p v-if="content.disabled" class="mt-1 text-xs font-medium text-amber-600 dark:text-amber-400" data-testid="content-unavailable">Not available on any migration destination</p>
+                        <h3 class="text-lg font-semibold text-ink">{{ content.label }}</h3>
+                        <p class="text-sm text-ink-2">{{ content.description }}</p>
+                        <p v-if="content.disabled" class="mt-1 text-xs font-medium text-warn" data-testid="content-unavailable">Not available on any migration destination</p>
                       </div>
                     </div>
                     <!-- Checkbox -->
                     <div v-if="!content.disabled" :class="[
                       'absolute top-4 right-4 w-6 h-6 rounded-md border-2 flex items-center justify-center transition-all',
-                      selectedContent.includes(content.id) ? 'bg-primary border-primary text-on-accent' : 'border-gray-300 dark:border-gray-600'
+                      selectedContent.includes(content.id) ? 'bg-accent border-accent text-on-accent' : 'border-line-strong'
                     ]">
                       <span v-if="selectedContent.includes(content.id)" class="material-symbols-outlined text-[16px]">check</span>
                     </div>
@@ -554,8 +557,8 @@
 
               <!-- STEP 3: Select Destination Services -->
               <div v-else-if="currentStep === 2" key="step3" class="wizard-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Transfer to...</h2>
-                <p class="text-text-secondary mb-8">Select one or more destination services (a separate migration runs for each)</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
+                <p class="text-ink-2 mb-8">Select one or more destination services (a separate migration runs for each)</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                   <button
@@ -566,16 +569,16 @@
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
                       'service-card relative p-6 rounded-xl border-2 transition-all text-center',
-                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'opacity-30 cursor-not-allowed border-gray-200 dark:border-border-dark' :
-                      !isConnected(service.id) ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30' :
-                      destinationServices.includes(service.id) ? 'border-primary bg-primary/5 shadow-lg shadow-primary/10' :
-                      'border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-gray-50 dark:hover:bg-surface-highlight/50'
+                      service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
+                      !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
+                      destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
+                      'border-line hover:border-accent/50 hover:bg-elevated'
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
                       <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
                     </div>
-                    <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-2">{{ service.name }}</h3>
+                    <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
                     <!-- Real capability per destination (M00): declared collections, the rest shown as not available -->
                     <div class="flex flex-wrap items-center justify-center gap-1 mb-2" :data-testid="`capability-chips-${service.id}`">
                       <span
@@ -583,23 +586,23 @@
                         :key="cell.collection"
                         :class="[
                           'text-[10px] px-2 py-0.5 rounded-full border',
-                          cell.supported ? 'text-primary border-primary/30 bg-primary/5 font-medium' : 'text-text-secondary/70 border-gray-200 dark:border-border-dark line-through'
+                          cell.supported ? 'text-accent border-accent/30 bg-accent-soft font-medium' : 'text-ink-3 border-line line-through'
                         ]"
                       >
                         {{ CONTENT_LABELS[cell.collection] ?? cell.collection }}
                       </span>
                     </div>
-                    <div class="flex items-center justify-center gap-1.5">
-                      <span v-if="service.id === sourceService" class="text-xs text-amber-500 font-medium">Source</span>
+                    <div class="flex items-center justify-center gap-2">
+                      <span v-if="service.id === sourceService" class="text-xs text-warn font-medium">Source</span>
                       <template v-else>
-                        <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-success' : 'bg-gray-400']"></span>
-                        <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-success' : 'text-text-secondary']">
+                        <span :class="['w-2 h-2 rounded-full', isConnected(service.id) ? 'bg-ok' : 'bg-ink-3']"></span>
+                        <span :class="['text-xs font-medium', isConnected(service.id) ? 'text-ok' : 'text-ink-2']">
                           {{ isConnected(service.id) ? 'Connected' : 'Not Connected' }}
                         </span>
                       </template>
                     </div>
                     <!-- Checkbox indicator -->
-                    <div v-if="destinationServices.includes(service.id)" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-primary text-on-accent flex items-center justify-center">
+                    <div v-if="destinationServices.includes(service.id)" class="absolute top-3 right-3 w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center">
                       <span class="material-symbols-outlined text-[16px]">check</span>
                     </div>
                   </button>
@@ -607,23 +610,23 @@
 
                 <label v-for="dest in destinationServices.filter(id => accountsForService(id).length > 1)" :key="dest" class="block mt-4 text-sm">
                   Destination account ({{ dest }})
-                  <select v-model.number="destinationAccounts[dest]" class="block w-full mt-1 rounded-lg border p-2 bg-white dark:bg-surface-dark" :data-testid="`transfer-destination-account-${dest}`">
+                  <select v-model.number="destinationAccounts[dest]" class="block w-full mt-1 rounded-lg border p-2 bg-surface" :data-testid="`transfer-destination-account-${dest}`">
                     <option v-for="a in accountsForService(dest)" :key="a.id" :value="a.id">{{ formatAccountLabel(a) }} {{ a.is_active ? '(active)' : '' }}</option>
                   </select>
                 </label>
-                <p v-if="capabilityConflicts.length > 0" class="mt-4 text-sm font-medium text-amber-600 dark:text-amber-400" data-testid="capability-conflict">
+                <p v-if="capabilityConflicts.length > 0" class="mt-4 text-sm font-medium text-warn" data-testid="capability-conflict">
                   {{ capabilityConflictText() }} — deselect the content type or the destination; the engine only starts collections its capability matrix declares.
                 </p>
-                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-8 text-center">
-                  <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">cloud_off</span>
-                  <p class="text-sm text-text-secondary">The migration engine does not support any of your connected services as a destination yet.</p>
+                <div v-if="destinationChoices.length === 0" class="rounded-xl border border-line bg-elevated p-8 text-center">
+                  <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">cloud_off</span>
+                  <p class="text-sm text-ink-2">The migration engine does not support any of your connected services as a destination yet.</p>
                 </div>
               </div>
 
               <!-- STEP 4: Preview & Match Review -->
               <div v-else-if="currentStep === 3" key="step4" class="wizard-step">
-                <h2 class="text-2xl font-bold text-gray-900 dark:text-white mb-2">Review matches</h2>
-                <p class="text-text-secondary mb-6" data-testid="preview-description">{{ previewDescription }}</p>
+                <h2 class="text-2xl font-bold text-ink mb-2">Review matches</h2>
+                <p class="text-ink-2 mb-6" data-testid="preview-description">{{ previewDescription }}</p>
 
                 <!-- Preview loading -->
                 <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
@@ -636,45 +639,45 @@
                 <template v-else>
                   <!-- Summary Cards (real preview numbers) -->
                   <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-                    <div class="p-4 rounded-xl bg-primary/5 border border-primary/20">
+                    <div class="p-4 rounded-xl bg-accent-soft border border-accent/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-primary">library_music</span>
+                        <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
+                          <span class="material-symbols-outlined text-accent">library_music</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-gray-900 dark:text-white" data-testid="preview-total">{{ previewSummary.total.toLocaleString() }}</p>
-                          <p class="text-xs text-text-secondary">Total Items</p>
+                          <p class="text-xl font-bold text-ink" data-testid="preview-total">{{ previewSummary.total.toLocaleString() }}</p>
+                          <p class="text-xs text-ink-2">Total Items</p>
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-success/5 border border-success/20">
+                    <div class="p-4 rounded-xl bg-ok/5 border border-ok/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-success/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-success">verified</span>
+                        <div class="w-10 h-10 rounded-lg bg-ok/10 flex items-center justify-center">
+                          <span class="material-symbols-outlined text-ok">verified</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-success" data-testid="preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
-                          <p class="text-xs text-text-secondary">Matched</p>
+                          <p class="text-xl font-bold text-ok" data-testid="preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
+                          <p class="text-xs text-ink-2">Matched</p>
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
+                    <div class="p-4 rounded-xl bg-warn/5 border border-warn/20">
                       <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-amber-500/10 flex items-center justify-center">
-                          <span class="material-symbols-outlined text-amber-500">help</span>
+                        <div class="w-10 h-10 rounded-lg bg-warn/10 flex items-center justify-center">
+                          <span class="material-symbols-outlined text-warn">help</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-amber-500" data-testid="preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
-                          <p class="text-xs text-text-secondary">Without Match</p>
+                          <p class="text-xl font-bold text-warn" data-testid="preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
+                          <p class="text-xs text-ink-2">Without Match</p>
                         </div>
                       </div>
                     </div>
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-8 text-center mb-6">
-                    <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">library_music</span>
-                    <p class="text-sm text-text-secondary">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                    <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
+                    <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
 
                   <!-- M04 (#169): dudosos y match manual antes de empezar -->
@@ -689,11 +692,11 @@
                   />
 
                   <!-- Playlist previews (real, from the backend preview) -->
-                  <div v-if="previewPlaylists.length > 0" class="border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden mb-6">
-                    <div class="px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight/30 text-xs font-semibold text-text-secondary uppercase tracking-wide">Playlists</div>
-                    <div v-for="playlist in previewPlaylists" :key="playlist.id" class="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0">
-                      <span class="text-sm font-medium text-gray-900 dark:text-white">{{ playlist.name }}</span>
-                      <span class="text-xs text-text-secondary">{{ playlist.matched_count }} / {{ playlist.track_count }} tracks matched</span>
+                  <div v-if="previewPlaylists.length > 0" class="border border-line rounded-xl overflow-hidden mb-6">
+                    <div class="px-4 py-2.5 bg-elevated text-xs font-semibold text-ink-2 uppercase tracking-wide">Playlists</div>
+                    <div v-for="playlist in previewPlaylists" :key="playlist.id" class="flex items-center justify-between px-4 py-3 border-b border-line last:border-0">
+                      <span class="text-sm font-medium text-ink">{{ playlist.name }}</span>
+                      <span class="text-xs text-ink-2">{{ playlist.matched_count }} / {{ playlist.track_count }} tracks matched</span>
                     </div>
                   </div>
 
@@ -705,56 +708,56 @@
                       @click="matchFilter = filter.id"
                       :class="[
                         'px-4 py-2 rounded-full text-sm font-medium transition-all',
-                        matchFilter === filter.id ? 'bg-primary text-on-accent' : 'bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                        matchFilter === filter.id ? 'bg-accent text-on-accent' : 'bg-elevated text-ink-2 hover:bg-highest'
                       ]"
                     >
                       {{ filter.label }}
-                      <span v-if="filter.count > 0" class="ml-1.5 opacity-70">({{ filter.count }})</span>
+                      <span v-if="filter.count > 0" class="ml-2">({{ filter.count }})</span>
                     </button>
                   </div>
 
                   <!-- Match Review List (real items from the last migration on this route) -->
                   <div v-if="reviewJob" class="mb-2">
-                    <p class="text-xs text-text-secondary mb-2">Unmatched and matched items from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
-                    <div class="match-preview border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
+                    <p class="text-xs text-ink-2 mb-2">Unmatched and matched items from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. You can attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
+                    <div class="match-preview border border-line rounded-xl overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar">
                       <div
                         v-for="item in visibleReviewItems"
                         :key="item.id"
                         data-testid="review-item-row"
-                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30"
+                        class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
                       >
                         <!-- Source Track -->
                         <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-purple-500 to-pink-500">
-                            <span class="material-symbols-outlined text-white/50 text-lg">music_note</span>
+                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-accent to-heart">
+                            <span class="material-symbols-outlined text-on-accent text-lg">music_note</span>
                           </div>
                           <div class="min-w-0">
-                            <p class="text-sm font-medium text-gray-900 dark:text-white truncate">
+                            <p class="text-sm font-medium text-ink truncate">
                               {{ item.source_track_title }}
-                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle">{{ item.kind }}</span>
+                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle">{{ item.kind }}</span>
                             </p>
-                            <p v-if="item.kind !== 'artist'" class="text-xs text-text-secondary truncate">{{ item.source_track_artist }}</p>
+                            <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
                           </div>
                         </div>
 
                         <!-- Outcome -->
                         <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-success/10 text-success">
+                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
                             Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
                           </span>
-                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-amber-500/10 text-amber-500">
+                          <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
                             No match found
                           </span>
                           <span v-else-if="item.status === 'failed'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-error/10 text-error">
                             Failed
                           </span>
-                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-gray-100 dark:bg-surface-highlight text-text-secondary">
+                          <span v-else class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-elevated text-ink-2">
                             {{ item.status }}
                           </span>
                           <button
                             v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
                             @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors"
+                            class="px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors"
                           >
                             Search Manually
                           </button>
@@ -764,15 +767,15 @@
                     <button
                       v-if="filteredReviewItems.length > visibleReviewCount"
                       @click="visibleReviewCount += 25"
-                      class="mt-2 text-sm text-primary hover:text-primary-hover font-medium"
+                      class="mt-2 text-sm text-accent hover:text-accent-hover font-medium"
                     >
                       Show more ({{ filteredReviewItems.length - visibleReviewCount }} remaining)
                     </button>
                   </div>
 
                   <!-- Honest note when there is no previous migration on this route -->
-                  <div v-else class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-6 mb-6">
-                    <p class="text-sm text-text-secondary">This will be the first migration from {{ getServiceName(sourceService) }} to {{ destinationNames }}. Track-level matches are computed and reviewed once the transfer starts.</p>
+                  <div v-else class="rounded-xl border border-line bg-elevated p-6 mb-6">
+                    <p class="text-sm text-ink-2">This will be the first migration from {{ getServiceName(sourceService) }} to {{ destinationNames }}. Track-level matches are computed and reviewed once the transfer starts.</p>
                   </div>
                 </template>
 
@@ -787,21 +790,23 @@
                 />
 
                 <!-- Skip Toggle -->
-                <div class="flex items-center gap-3 mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+                <div class="flex items-center gap-3 mt-4 pt-4 border-t border-line">
                   <button
                     @click="skipNotFound = !skipNotFound"
                     data-testid="skip-not-found-toggle"
-                    :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', skipNotFound ? 'bg-primary border-primary text-on-accent' : 'border-gray-300 dark:border-gray-600']"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center rounded transition-colors hover:bg-elevated"
                   >
-                    <span v-if="skipNotFound" class="material-symbols-outlined text-[14px]">check</span>
+                    <span :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', skipNotFound ? 'bg-accent border-accent text-on-accent' : 'border-line-strong']">
+                      <span v-if="skipNotFound" class="material-symbols-outlined text-[14px]">check</span>
+                    </span>
                   </button>
-                  <span class="text-sm text-gray-700 dark:text-gray-300">Skip all tracks with no match found<template v-if="unmatchedCountDisplay > 0"> ({{ unmatchedCountDisplay }} tracks)</template></span>
+                  <span class="text-sm text-ink-2">Skip all tracks with no match found<template v-if="unmatchedCountDisplay > 0"> ({{ unmatchedCountDisplay }} tracks)</template></span>
                 </div>
               </div>
 
               <!-- STEP 5: Transfer in Progress (shared panel, real progress events) -->
               <div v-else-if="currentStep === 4" key="step5" class="wizard-step">
-                <div class="mx-4 sm:mx-8 mt-5 rounded-xl border border-amber-400/40 bg-amber-400/5 p-4 text-sm text-gray-800 dark:text-gray-200" data-testid="transfer-safety-review">
+                <div class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
                   <p class="mt-2">Source: {{ getServiceName(sourceService) }} · account {{ sourceAccount ?? 'service-wide' }}</p>
                   <p v-for="dest in destinationServices" :key="dest" class="mt-1">
@@ -809,7 +814,7 @@
                     · {{ previewedPairMatches(dest) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
                   </p>
                   <p class="mt-2">Content selected: {{ selectedContent.join(', ') }}. Tracks, albums and followed artists are read and matched independently; playlists are mirrored from the transferred tracks. The preview counts tracks only.</p>
-                  <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-amber-700 dark:text-amber-300" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
+                  <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-warn" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
                   <label v-else class="mt-3 flex items-start gap-2 cursor-pointer">
                     <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(destinationServices[0])">
                     <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination account {{ destinationAccounts[destinationServices[0]] ?? 'default' }} after reviewing its preview.</span>
@@ -836,11 +841,11 @@
           </div>
 
           <!-- Wizard Footer / Navigation -->
-          <div class="px-8 py-5 border-t border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 flex items-center justify-between">
+          <div class="px-8 py-5 border-t border-line bg-elevated flex items-center justify-between">
             <button
               v-if="activeStepIndex > 0"
               @click="prevStep"
-              class="flex items-center gap-2 px-5 py-2.5 text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+              class="flex items-center gap-2 px-5 py-2.5 text-ink-2 hover:text-ink transition-colors"
             >
               <span class="material-symbols-outlined text-[20px]">arrow_back</span>
               Back
@@ -853,7 +858,7 @@
               :disabled="!canProceed"
               :class="[
                 'flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold transition-all',
-                canProceed ? 'bg-primary hover:bg-primary-hover text-on-accent shadow-lg shadow-primary/20' : 'bg-gray-200 dark:bg-gray-700 text-gray-500 cursor-not-allowed'
+                canProceed ? 'bg-accent hover:bg-accent-hover text-on-accent shadow-lg shadow-accent/20' : 'bg-elevated text-ink-3 cursor-not-allowed'
               ]"
             >
               Next
@@ -865,25 +870,25 @@
 
       <!-- Info Panel (Collapsible) -->
       <div class="w-full min-w-0 mt-8">
-        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors">
+        <button @click="showInfoPanel = !showInfoPanel" class="w-full flex items-center justify-between px-6 py-4 bg-surface border border-line rounded-xl hover:bg-elevated transition-colors">
           <div class="flex items-center gap-3">
-            <span class="material-symbols-outlined text-primary">help_outline</span>
-            <span class="font-medium text-gray-900 dark:text-white">How migration works</span>
+            <span class="material-symbols-outlined text-accent">help_outline</span>
+            <span class="font-medium text-ink">How migration works</span>
           </div>
-          <span :class="['material-symbols-outlined text-gray-400 transition-transform', showInfoPanel ? 'rotate-180' : '']">expand_more</span>
+          <span :class="['material-symbols-outlined text-ink-3 transition-transform', showInfoPanel ? 'rotate-180' : '']">expand_more</span>
         </button>
 
         <Transition name="expand">
-          <div v-if="showInfoPanel" class="mt-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden">
-            <div v-for="(item, index) in infoItems" :key="item.title" class="border-b border-gray-100 dark:border-border-dark/50 last:border-0">
+          <div v-if="showInfoPanel" class="mt-2 bg-surface border border-line rounded-xl overflow-hidden">
+            <div v-for="(item, index) in infoItems" :key="item.title" class="border-b border-line last:border-0">
               <button
                 @click="toggleInfoItem(index)"
-                class="w-full flex items-center justify-between px-6 py-4 hover:bg-gray-50 dark:hover:bg-surface-highlight/50 transition-colors"
+                class="w-full flex items-center justify-between px-6 py-4 hover:bg-elevated transition-colors"
               >
-                <span class="font-medium text-gray-700 dark:text-gray-300">{{ item.title }}</span>
-                <span :class="['material-symbols-outlined text-gray-400 transition-transform', expandedInfo.includes(index) ? 'rotate-180' : '']">expand_more</span>
+                <span class="font-medium text-ink-2">{{ item.title }}</span>
+                <span :class="['material-symbols-outlined text-ink-3 transition-transform', expandedInfo.includes(index) ? 'rotate-180' : '']">expand_more</span>
               </button>
-              <div v-if="expandedInfo.includes(index)" class="px-6 pb-4 text-sm text-text-secondary">
+              <div v-if="expandedInfo.includes(index)" class="px-6 pb-4 text-sm text-ink-2">
                 {{ item.content }}
               </div>
             </div>
@@ -895,65 +900,65 @@
       <div class="migration-history w-full min-w-0 mt-8">
         <div class="flex items-center justify-between mb-4">
           <div>
-            <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Migration History</h2>
-            <p class="text-xs text-text-secondary mt-0.5">Audit log of previous service-to-service transfers (tracks matched, transferred, or failed). Records transfer operations, not listening history.</p>
+            <h2 class="text-xl font-semibold text-ink">Migration History</h2>
+            <p class="text-xs text-ink-2 mt-0.5">Audit log of previous service-to-service transfers (tracks matched, transferred, or failed). Records transfer operations, not listening history.</p>
           </div>
         </div>
 
-        <div class="bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden">
+        <div class="bg-surface border border-line rounded-xl overflow-hidden">
           <!-- Empty State -->
           <div v-if="combinedHistory.length === 0" class="empty-state flex flex-col items-center justify-center p-12 text-center" data-testid="migration-history-empty">
-            <span class="material-symbols-outlined text-5xl text-gray-300 dark:text-gray-600 mb-3">history</span>
-            <h3 class="text-base font-medium text-gray-700 dark:text-gray-300 mb-1">No migration history</h3>
-            <p class="text-sm text-text-secondary max-w-md">Completed and pending migrations will appear here. Detailed logs of matched, transferred, and skipped tracks will be recorded after running a transfer.</p>
+            <span class="material-symbols-outlined text-5xl text-ink-3 mb-3">history</span>
+            <h3 class="text-base font-medium text-ink-2 mb-1">No migration history</h3>
+            <p class="text-sm text-ink-2 max-w-md">Completed and pending migrations will appear here. Detailed logs of matched, transferred, and skipped tracks will be recorded after running a transfer.</p>
           </div>
 
           <table v-else class="history-table w-full">
             <thead>
-              <tr class="border-b border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30">
-                <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Date</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Migration</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Content</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Status</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Success Rate</th>
-                <th class="px-4 py-3 text-right text-xs font-semibold text-text-secondary uppercase tracking-wide">Actions</th>
+              <tr class="border-b border-line bg-elevated">
+                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Date</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Migration</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Content</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Status</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Success Rate</th>
+                <th class="px-4 py-3 text-right text-xs font-semibold text-ink-2 uppercase tracking-wide">Actions</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="mig in visibleHistory"
                 :key="mig.id"
-                class="border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 transition-colors"
+                class="border-b border-line last:border-0 hover:bg-elevated transition-colors"
               >
-                <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">{{ mig.date }}</td>
+                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.date }}</td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
                     <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.source) }}</span>
-                    <span class="material-symbols-outlined text-gray-400 text-sm">arrow_forward</span>
+                    <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
                     <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.dest) }}</span>
-                    <span class="text-sm text-gray-700 dark:text-gray-300">{{ mig.source }} → {{ mig.dest }}</span>
+                    <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
                   </div>
                 </td>
-                <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">{{ mig.totalCount }} tracks</td>
+                <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
                 <td class="px-4 py-3">
                   <span :class="[
                     'px-2 py-1 rounded-full text-xs font-medium',
-                    mig.status === 'completed' ? 'bg-success/10 text-success' :
-                    mig.status === 'partial' ? 'bg-amber-500/10 text-amber-500' :
+                    mig.status === 'completed' ? 'bg-ok/10 text-ok' :
+                    mig.status === 'partial' ? 'bg-warn/10 text-warn' :
                     'bg-error/10 text-error'
                   ]">
                     {{ mig.status === 'completed' ? 'Completed' : mig.status === 'partial' ? 'Partial' : 'Failed' }}
                   </span>
                 </td>
-                <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                  <span :class="mig.successRate >= 95 ? 'text-success' : mig.successRate >= 80 ? 'text-amber-500' : 'text-error'">{{ mig.successRate }}%</span>
-                  <span class="text-text-secondary ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
+                <td class="px-4 py-3 text-sm text-ink-2">
+                  <span :class="mig.successRate >= 95 ? 'text-ok' : mig.successRate >= 80 ? 'text-warn' : 'text-error'">{{ mig.successRate }}%</span>
+                  <span class="text-ink-2 ml-1">({{ mig.successCount }} / {{ mig.totalCount }})</span>
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex items-center justify-end gap-1">
-                    <button @click="openMigrationDetails(mig)" class="px-2.5 py-1 text-xs text-primary hover:bg-primary/10 rounded transition-colors">Details</button>
-                    <button @click="handleRetryMigration(String(mig.id))" class="px-2.5 py-1 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded transition-colors">Re-run</button>
-                    <button @click="handleDeleteMigration(String(mig.id))" class="p-1 text-gray-400 hover:text-error transition-colors">
+                    <button @click="openMigrationDetails(mig)" class="px-2.5 py-1 text-xs text-accent hover:bg-accent-soft rounded transition-colors">Details</button>
+                    <button @click="handleRetryMigration(String(mig.id))" class="px-2.5 py-1 text-xs text-ink-2 hover:bg-elevated rounded transition-colors">Re-run</button>
+                    <button @click="handleDeleteMigration(String(mig.id))" class="p-1 text-ink-3 hover:text-error transition-colors">
                       <span class="material-symbols-outlined text-[16px]">delete</span>
                     </button>
                   </div>
@@ -963,8 +968,8 @@
           </table>
 
           <!-- Load More (paginates the real history client-side) -->
-          <div v-if="combinedHistory.length > visibleHistoryCount" class="px-4 py-3 border-t border-gray-200 dark:border-border-dark text-center">
-            <button @click="visibleHistoryCount += historyPageSize" data-testid="history-load-more" class="text-sm text-primary hover:text-primary-hover font-medium">
+          <div v-if="combinedHistory.length > visibleHistoryCount" class="px-4 py-3 border-t border-line text-center">
+            <button @click="visibleHistoryCount += historyPageSize" data-testid="history-load-more" class="text-sm text-accent hover:text-accent-hover font-medium">
               Load More ({{ combinedHistory.length - visibleHistoryCount }} remaining)
             </button>
           </div>
@@ -975,37 +980,37 @@
       <div id="saved-templates" class="saved-templates w-full min-w-0 mt-8 mb-8">
         <div class="flex items-center justify-between mb-4">
           <div>
-            <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Saved Migration Presets</h2>
-            <p class="text-xs text-text-secondary mt-0.5">Save frequent transfer routes (source, destination, and options) as reusable presets to repeat transfers with one click.</p>
+            <h2 class="text-xl font-semibold text-ink">Saved Migration Presets</h2>
+            <p class="text-xs text-ink-2 mt-0.5">Save frequent transfer routes (source, destination, and options) as reusable presets to repeat transfers with one click.</p>
           </div>
-          <button @click="openSaveTemplateModal" class="flex items-center gap-2 text-sm text-primary hover:text-primary-hover font-medium">
+          <button @click="openSaveTemplateModal" class="flex items-center gap-2 text-sm text-accent hover:text-accent-hover font-medium">
             <span class="material-symbols-outlined text-[16px]">add</span>
             Create Preset
           </button>
         </div>
 
         <!-- Empty State -->
-        <div v-if="backendTemplates.length === 0" class="bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl p-10 text-center">
-          <span class="material-symbols-outlined text-4xl text-gray-300 dark:text-gray-600 mb-2">bookmark_border</span>
-          <p class="text-sm text-text-secondary">No migration presets saved yet. Configure a transfer in the wizard and save it here as a preset for quick reuse.</p>
+        <div v-if="backendTemplates.length === 0" class="bg-surface border border-line rounded-xl p-10 text-center">
+          <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">bookmark_border</span>
+          <p class="text-sm text-ink-2">No migration presets saved yet. Configure a transfer in the wizard and save it here as a preset for quick reuse.</p>
         </div>
 
         <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           <div
             v-for="template in backendTemplates"
             :key="template.id"
-            class="template-item bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl p-4 hover:border-primary/30 transition-colors"
+            class="template-item bg-surface border border-line rounded-xl p-4 hover:border-accent/30 transition-colors"
           >
             <div class="flex items-start justify-between mb-3">
               <div>
-                <h3 class="font-medium text-gray-900 dark:text-white text-sm">{{ template.name }}</h3>
-                <p class="text-xs text-text-secondary mt-0.5">Updated: {{ new Date(template.updated_at).toLocaleDateString() }}</p>
+                <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
+                <p class="text-xs text-ink-2 mt-0.5">Updated: {{ new Date(template.updated_at).toLocaleDateString() }}</p>
               </div>
               <div class="flex gap-1">
-                <button @click="editTemplate(template)" class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
+                <button @click="editTemplate(template)" class="p-1 text-ink-3 hover:text-ink transition-colors">
                   <span class="material-symbols-outlined text-[16px]">edit</span>
                 </button>
-                <button @click="handleDeleteTemplate(template.id)" class="p-1 text-gray-400 hover:text-error transition-colors">
+                <button @click="handleDeleteTemplate(template.id)" class="p-1 text-ink-3 hover:text-error transition-colors">
                   <span class="material-symbols-outlined text-[16px]">delete</span>
                 </button>
               </div>
@@ -1013,12 +1018,12 @@
 
             <div class="flex items-center gap-2 mb-3">
               <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.source_service) }}</span>
-              <span class="material-symbols-outlined text-gray-400 text-sm">arrow_forward</span>
+              <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
               <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.destination_service) }}</span>
-              <span class="text-xs text-text-secondary ml-1">{{ template.description || 'Migration preset' }}</span>
+              <span class="text-xs text-ink-2 ml-1">{{ template.description || 'Migration preset' }}</span>
             </div>
 
-            <button @click="useTemplate(template)" class="w-full px-3 py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors">
+            <button @click="useTemplate(template)" class="w-full px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors">
               Apply Preset
             </button>
           </div>
@@ -1049,8 +1054,8 @@
             <p class="text-2xl font-bold text-ink">{{ selectedMigration?.totalCount }}</p>
             <p class="form-hint">Total Items</p>
           </div>
-          <div class="text-center p-4 bg-success/5 rounded-xl">
-            <p class="text-2xl font-bold text-success">{{ selectedMigration?.successCount }}</p>
+          <div class="text-center p-4 bg-ok/5 rounded-xl">
+            <p class="text-2xl font-bold text-ok">{{ selectedMigration?.successCount }}</p>
             <p class="form-hint">Successful</p>
           </div>
           <div class="text-center p-4 bg-error/5 rounded-xl">
@@ -1074,7 +1079,7 @@
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
-                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
                 <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
@@ -1097,10 +1102,10 @@
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
-                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-500 align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
-                <p class="text-xs text-amber-500 mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
+                <p class="text-xs text-warn mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
               </div>
               <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
                 Search Manually
@@ -1126,7 +1131,7 @@
               {{ undoBusy ? 'Undoing…' : `Undo created (${undoableJournal.length})` }}
             </button>
           </div>
-          <div v-if="undoReport" class="mb-2 px-4 py-3 rounded-lg text-xs" :class="undoReport.failed + undoReport.unsupported > 0 ? 'bg-amber-500/10 text-amber-600' : 'bg-success/10 text-success'" data-testid="undo-report">
+          <div v-if="undoReport" class="mb-2 px-4 py-3 rounded-lg text-xs" :class="undoReport.failed + undoReport.unsupported > 0 ? 'bg-warn/10 text-warn' : 'bg-ok/10 text-ok'" data-testid="undo-report">
             <p class="font-medium">Undo result: {{ undoReport.undone }} removed · {{ undoReport.failed }} not removed · {{ undoReport.unsupported }} not supported by the provider · {{ undoReport.skipped_preexisting + undoReport.skipped_unknown }} kept because they already existed.</p>
           </div>
           <div class="border border-line rounded-lg overflow-hidden">
@@ -1184,7 +1189,7 @@
         </div>
 
         <!-- Manual match feedback -->
-        <p v-if="manualMatchMessage" class="mb-3 text-sm" :class="manualMatchOk ? 'text-success' : 'text-error'">{{ manualMatchMessage }}</p>
+        <p v-if="manualMatchMessage" class="mb-3 text-sm" :class="manualMatchOk ? 'text-ok' : 'text-error'">{{ manualMatchMessage }}</p>
 
         <!-- Loading -->
         <div v-if="migration.isSearching.value" class="flex items-center justify-center gap-2 py-8 text-ink-2">
@@ -1204,7 +1209,7 @@
               <p class="text-sm font-medium text-ink truncate">{{ result.title }}</p>
               <p class="truncate text-xs text-ink-2">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></p>
             </div>
-            <span v-if="result.quality" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-quality-gold/10 text-quality-gold shrink-0">{{ result.quality }}</span>
+            <span v-if="result.quality" class="px-2 py-0.5 rounded text-[9px] font-bold bg-warn/10 text-warn shrink-0">{{ result.quality }}</span>
             <span class="shrink-0 text-xs text-ink-2">{{ Math.round(result.confidence * 100) }}%</span>
             <button
               @click="applyManualMatch(result)"
@@ -1596,12 +1601,12 @@ function journalStateLabel(entry: MigrationJournalEntry): string {
 }
 
 function journalStateClass(entry: MigrationJournalEntry): string {
-  if (entry.state === 'undone') return 'bg-success/10 text-success'
+  if (entry.state === 'undone') return 'bg-ok/10 text-ok'
   if (entry.state === 'undo_failed') return 'bg-error/10 text-error'
-  if (entry.state === 'undo_unsupported') return 'bg-amber-500/10 text-amber-600'
-  if (entry.preexistence === 'preexisting' || entry.preexistence === 'unknown') return 'bg-gray-500/10 text-gray-500'
-  if (entry.destination_account_id === null) return 'bg-amber-500/10 text-amber-600'
-  return 'bg-primary/10 text-primary'
+  if (entry.state === 'undo_unsupported') return 'bg-warn/10 text-warn'
+  if (entry.preexistence === 'preexisting' || entry.preexistence === 'unknown') return 'bg-elevated text-ink-2'
+  if (entry.destination_account_id === null) return 'bg-warn/10 text-warn'
+  return 'bg-accent-soft text-accent'
 }
 
 async function handleUndoMigration(): Promise<void> {
@@ -1772,12 +1777,12 @@ const progressWidth = computed(() => {
 // data-driven (sources come from the backend's service statuses, destinations
 // from the engine's supported-destination list intersected with connectivity).
 const SERVICE_META: Record<string, { name: string; icon: string; bgClass: string }> = {
-  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-[#1ed760]/10' },
-  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-[#1a8fe3]/10' },
-  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-[#00d4aa]/10' },
-  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-[#ff0092]/10' },
-  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-[#ff5500]/10' },
-  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-[#fa243c]/10' },
+  spotify: { name: 'Spotify', icon: SERVICE_ICON_SYMBOLS.spotify, bgClass: 'bg-provider-spotify/10 text-provider-spotify' },
+  qobuz: { name: 'Qobuz', icon: SERVICE_ICON_SYMBOLS.qobuz, bgClass: 'bg-provider-qobuz/10 text-provider-qobuz' },
+  tidal: { name: 'Tidal', icon: SERVICE_ICON_SYMBOLS.tidal, bgClass: 'bg-provider-tidal/10 text-provider-tidal' },
+  deezer: { name: 'Deezer', icon: SERVICE_ICON_SYMBOLS.deezer, bgClass: 'bg-provider-deezer/10 text-provider-deezer' },
+  soundcloud: { name: 'SoundCloud', icon: SERVICE_ICON_SYMBOLS.soundcloud, bgClass: 'bg-provider-soundcloud/10 text-provider-soundcloud' },
+  apple_music: { name: 'Apple Music', icon: SERVICE_ICON_SYMBOLS.apple_music, bgClass: 'bg-provider-apple/10 text-provider-apple' },
 }
 
 interface ServiceCard {
@@ -1789,7 +1794,7 @@ interface ServiceCard {
 
 function serviceCardMeta(serviceId: string): ServiceCard {
   const meta = SERVICE_META[serviceId.toLowerCase()]
-  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-gray-500/10' }
+  return meta ? { id: serviceId, ...meta } : { id: serviceId, name: serviceId, icon: 'music_note', bgClass: 'bg-elevated text-ink-2' }
 }
 
 function getServiceName(serviceId: string): string {
