@@ -19,7 +19,7 @@
             v-if="backdropArtUrl"
             :src="backdropArtUrl"
             alt=""
-            class="fullscreen-backdrop__img"
+            :class="['fullscreen-backdrop__img', animatedBackdrop ? 'fullscreen-backdrop__img--animated' : '']"
           />
           <div class="fullscreen-backdrop__veil"></div>
         </div>
@@ -38,14 +38,19 @@
             <span>Back to Library</span>
           </button>
 
-          <!-- Center view selector (Stitch 14b pill tablist) -->
-          <div class="filter-tray" role="tablist" aria-label="Full screen player views">
+          <!-- Center view selector (Stitch 14 pill tablist) -->
+          <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
             <button
               type="button"
               role="tab"
               data-testid="tab-lyrics"
               :aria-selected="activeTab === 'lyrics'"
-              class="filter-pill"
+              :class="[
+                'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
+                activeTab === 'lyrics'
+                  ? 'bg-accent-tint border border-accent/40 text-ink'
+                  : 'border border-transparent text-ink-2 hover:text-ink hover:bg-elevated',
+              ]"
               @click="activeTab = 'lyrics'"
             >
               <AppIcon :name="ICONS.nav.lyrics" size="xs" />
@@ -57,7 +62,12 @@
               role="tab"
               data-testid="tab-metadata"
               :aria-selected="activeTab === 'metadata'"
-              class="filter-pill"
+              :class="[
+                'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
+                activeTab === 'metadata'
+                  ? 'bg-accent-tint border border-accent/40 text-ink'
+                  : 'border border-transparent text-ink-2 hover:text-ink hover:bg-elevated',
+              ]"
               @click="activeTab = 'metadata'"
             >
               <AppIcon :name="ICONS.status.info" size="xs" />
@@ -69,7 +79,12 @@
               role="tab"
               data-testid="tab-queue"
               :aria-selected="activeTab === 'queue'"
-              class="filter-pill"
+              :class="[
+                'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
+                activeTab === 'queue'
+                  ? 'bg-accent-tint border border-accent/40 text-ink'
+                  : 'border border-transparent text-ink-2 hover:text-ink hover:bg-elevated',
+              ]"
               @click="activeTab = 'queue'"
             >
               <AppIcon :name="ICONS.nav.playlists" size="xs" />
@@ -82,7 +97,12 @@
               role="tab"
               data-testid="tab-booklet"
               :aria-selected="activeTab === 'booklet'"
-              class="filter-pill"
+              :class="[
+                'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-2 transition-colors target-min',
+                activeTab === 'booklet'
+                  ? 'bg-accent-tint border border-accent/40 text-ink'
+                  : 'border border-transparent text-ink-2 hover:text-ink hover:bg-elevated',
+              ]"
               title="Booklet available"
               @click="activeTab = 'booklet'"
             >
@@ -92,15 +112,28 @@
             </button>
           </div>
 
-          <button
-            type="button"
-            class="btn btn--secondary btn--icon target-min"
-            title="Window fullscreen"
-            aria-label="Window fullscreen"
-            @click="toggleNativeFullscreen"
-          >
-            <AppIcon :name="isNativeFullscreen ? ICONS.nav.fullscreenExit : ICONS.nav.fullscreen" size="md" />
-          </button>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="toggle-ambient-backdrop"
+              class="btn btn--secondary btn--compact target-min"
+              :aria-pressed="animatedBackdrop"
+              :title="animatedBackdrop ? 'Disable ambient backdrop motion' : 'Enable ambient backdrop motion'"
+              @click="animatedBackdrop = !animatedBackdrop"
+            >
+              <AppIcon :name="ICONS.library.animatedCover" size="xs" class="text-accent-ink" />
+              <span>{{ animatedBackdrop ? 'Animated' : 'Static HD' }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn--secondary btn--icon target-min"
+              title="Window fullscreen"
+              aria-label="Window fullscreen"
+              @click="toggleNativeFullscreen"
+            >
+              <AppIcon :name="isNativeFullscreen ? ICONS.nav.fullscreenExit : ICONS.nav.fullscreen" size="md" />
+            </button>
+          </div>
         </header>
 
         <!-- Main stage -->
@@ -194,7 +227,7 @@
                 <div
                   data-testid="fullscreen-cover-container"
                   data-shared-element="now-playing-cover"
-                  class="relative w-full aspect-square max-w-[24rem] sm:max-w-[28rem] rounded-lg overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
+                  class="relative w-full aspect-square max-w-[24rem] sm:max-w-[28rem] rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
                 >
                   <img
                     v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
@@ -267,7 +300,7 @@
 
                   <AppBadge
                     v-if="qualityBadge"
-                    tone="ok"
+                    :tone="isHiResQuality ? 'gold' : 'ok'"
                     :icon="ICONS.settings.processing"
                     data-testid="audio-quality-badge"
                     :title="qualityBadgeTitle"
@@ -311,7 +344,7 @@
                     data-testid="fullscreen-album"
                     class="text-xs text-ink-3 truncate px-2"
                   >
-                    {{ current?.album }}
+                    {{ current?.album }}<span v-if="metadata?.release_year"> · {{ metadata.release_year }}</span>
                   </p>
                 </div>
               </div>
@@ -320,7 +353,7 @@
               <div
                 v-else-if="activeTab === 'metadata'"
                 data-testid="panel-metadata"
-                class="w-full h-full max-h-full rounded-lg bg-surface border border-line flex flex-col min-h-0 overflow-hidden shadow-card"
+                class="w-full h-full max-h-full rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
               >
                 <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
                   <div class="flex items-center gap-2 min-w-0">
@@ -409,9 +442,9 @@
                       <span class="text-ink-2">Format</span>
                       <span class="text-ink font-mono">{{ metadata?.file_format || '—' }}</span>
                       <span class="text-ink-2">Bit depth</span>
-                      <span class="text-ink font-mono">{{ metadata?.bit_depth ? `${metadata.bit_depth}-bit` : '—' }}</span>
+                      <span :class="['font-mono', metadata?.bit_depth && metadata.bit_depth >= 24 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.bit_depth ? `${metadata.bit_depth}-bit` : '—' }}</span>
                       <span class="text-ink-2">Sample rate</span>
-                      <span class="text-ink font-mono">{{ metadata?.sample_rate ? `${(metadata.sample_rate / 1000).toFixed(1)} kHz` : '—' }}</span>
+                      <span :class="['font-mono', metadata?.sample_rate && metadata.sample_rate > 48000 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.sample_rate ? `${(metadata.sample_rate / 1000).toFixed(1)} kHz` : '—' }}</span>
                       <span class="text-ink-2">File size</span>
                       <span class="text-ink font-mono">{{ formatFileSize(metadata?.file_size_bytes) }}</span>
                       <span class="text-ink-2">Downloaded at</span>
@@ -451,8 +484,8 @@
                           <span class="text-ink-2 shrink-0">({{ source.format || 'Audio' }})</span>
                         </div>
                         <div class="flex items-center gap-2 font-mono text-label-md text-ink-2 shrink-0">
-                          <span v-if="source.bitDepth">{{ source.bitDepth }}-bit</span>
-                          <span v-if="source.sampleRate">{{ (source.sampleRate / 1000).toFixed(1) }} kHz</span>
+                          <span v-if="source.bitDepth" :class="source.bitDepth >= 24 ? 'text-quality-gold font-semibold' : ''">{{ source.bitDepth }}-bit</span>
+                          <span v-if="source.sampleRate" :class="source.sampleRate > 48000 ? 'text-quality-gold font-semibold' : ''">{{ (source.sampleRate / 1000).toFixed(1) }} kHz</span>
                           <span v-if="source.qualityScore" class="text-ok">Score: {{ source.qualityScore }}</span>
                         </div>
                       </div>
@@ -471,7 +504,7 @@
               <div
                 v-else-if="activeTab === 'queue'"
                 data-testid="panel-queue"
-                class="w-full h-full max-h-full rounded-lg bg-surface border border-line flex flex-col min-h-0 overflow-hidden shadow-card"
+                class="w-full h-full max-h-full rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
               >
                 <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
                   <div class="flex items-center gap-2 min-w-0">
@@ -624,7 +657,7 @@
 
         <!-- Floating bottom playback dock -->
         <footer class="fixed bottom-4 inset-x-0 z-20 px-6 pointer-events-none flex justify-center">
-          <div class="pointer-events-auto w-full max-w-[780px] rounded-full bg-surface border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
+          <div class="pointer-events-auto w-full max-w-[780px] rounded-full bg-surface/90 backdrop-blur-md border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-xs font-mono text-ink-2 tabular-nums w-10">{{ formatClockTime(positionSec) }}</span>
@@ -826,6 +859,7 @@ if (typeof window !== 'undefined') {
 const activeTab = ref<'lyrics' | 'metadata' | 'booklet' | 'queue'>('lyrics')
 
 // Cover modes: animated vs hd
+const animatedBackdrop = ref(true)
 const coverViewMode = ref<'animated' | 'hd'>('animated')
 const hasAnimatedCover = ref(false)
 const animatedCoverUrl = ref<string | null>(null)
@@ -899,6 +933,12 @@ const qualityBadge = computed<string | null>(() => {
     return bits.join(' · ')
   }
   return null
+})
+
+const isHiResQuality = computed<boolean>(() => {
+  if (streamQuality.value?.qualityTier === 'hires') return true
+  const label = qualityBadge.value ?? ''
+  return /24-bit|24\/|96\s*khz|192\s*khz|hi-?res/i.test(label)
 })
 
 const qualityBadgeTitle = computed(() => {
@@ -1311,6 +1351,15 @@ onUnmounted(() => {
   filter: blur(48px);
 }
 
+.fullscreen-backdrop__img--animated {
+  animation: fullscreen-backdrop-drift 22s ease-in-out infinite alternate;
+}
+
+@keyframes fullscreen-backdrop-drift {
+  from { transform: scale(1.06) translate3d(-1%, -1%, 0); }
+  to { transform: scale(1.12) translate3d(1%, 1%, 0); }
+}
+
 .fullscreen-backdrop__veil {
   position: absolute;
   inset: 0;
@@ -1356,8 +1405,10 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fullscreen-backdrop__img {
+  .fullscreen-backdrop__img,
+  .fullscreen-backdrop__img--animated {
     transform: none;
+    animation: none;
   }
   .fullscreen-fade-enter-active,
   .fullscreen-fade-leave-active {

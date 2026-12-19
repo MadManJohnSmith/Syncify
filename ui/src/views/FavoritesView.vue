@@ -176,6 +176,7 @@ const artistsCountLabel = computed(() =>
 // esto volver desde la ficha de un artista caía otra vez en «Albums».
 type FavoritesTab = 'albums' | 'artists'
 const activeTab = ref<FavoritesTab>(route.query.tab === 'artists' ? 'artists' : 'albums')
+const viewMode = ref<'grid' | 'list'>('grid')
 const scroller = ref<HTMLElement | null>(null)
 const tabs = computed(() => [
   { id: 'albums' as const, label: 'Albums', count: albumsCountLabel.value },
@@ -401,14 +402,41 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       </PageHeader>
     </div>
 
-    <!-- Filtro de servicio: estándar de la tarjeta de 06 · Downloads. -->
+    <!-- Filtro de servicio + vista: tarjeta redondeada (Stitch 04). -->
     <div class="px-8 pt-3 shrink-0">
-      <FilterBar
-        v-model="service"
-        :options="serviceTabs"
-        label="Filter by service"
-        data-testid="favorites-filter-service"
-      />
+      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
+        <FilterBar
+          v-model="service"
+          :options="serviceTabs"
+          label="Filter by service"
+          data-testid="favorites-filter-service"
+          class="flex-1 min-w-0"
+        />
+        <div class="inline-flex rounded-lg border border-line bg-lowest p-0.5 shrink-0" role="group" aria-label="View mode">
+          <button
+            type="button"
+            data-testid="favorites-view-grid"
+            class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
+            :class="viewMode === 'grid' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+            :aria-pressed="viewMode === 'grid'"
+            aria-label="Grid view"
+            @click="viewMode = 'grid'"
+          >
+            <AppIcon :name="ICONS.library.gridView" size="sm" />
+          </button>
+          <button
+            type="button"
+            data-testid="favorites-view-list"
+            class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
+            :class="viewMode === 'list' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+            :aria-pressed="viewMode === 'list'"
+            aria-label="List view"
+            @click="viewMode = 'list'"
+          >
+            <AppIcon :name="ICONS.library.listView" size="sm" />
+          </button>
+        </div>
+      </div>
     </div>
 
     <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
@@ -451,32 +479,42 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         </div>
 
         <template v-else>
-          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          <div
+            :class="viewMode === 'grid'
+              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4'
+              : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
+          >
             <div
               v-for="album in albums"
               :key="album.id"
               data-testid="favorites-album-card"
               :data-album-id="album.id"
-              class="group cursor-pointer"
+              :class="viewMode === 'grid'
+                ? 'group cursor-pointer rounded-xl bg-surface border border-line p-3 hover:border-line-strong transition-colors'
+                : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openAlbum(album.id, $event)"
             >
-              <TrackCover
-                :src="album.cover_art_url"
-                :item-id="album.id"
-                :alt="album.title"
-                size-class="aspect-square w-full"
-                rounded="rounded-lg mb-2"
-                icon="album"
-              />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
-                {{ album.title || 'Untitled album' }}
-              </h4>
-              <p class="text-xs text-ink-2 truncate">
-                {{ album.artist || 'Unknown artist' }}
-                <span v-if="typeof album.total_tracks === 'number' && album.total_tracks > 0"> · {{ album.total_tracks }} tracks</span>
-                <span v-else> · Tracklist not expanded</span>
-              </p>
-              <div class="flex items-center justify-between mt-2">
+              <div :class="viewMode === 'grid' ? 'relative' : 'flex items-center gap-3 min-w-0 flex-1'">
+                <TrackCover
+                  :src="album.cover_art_url"
+                  :item-id="album.id"
+                  :alt="album.title"
+                  :size-class="viewMode === 'grid' ? 'aspect-square w-full' : 'w-11 h-11 shrink-0'"
+                  :rounded="viewMode === 'grid' ? 'rounded-lg mb-2.5' : 'rounded-lg'"
+                  icon="album"
+                />
+                <div :class="viewMode === 'grid' ? 'min-w-0' : 'min-w-0 flex-1'">
+                  <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                    {{ album.title || 'Untitled album' }}
+                  </h4>
+                  <p class="text-xs text-ink-2 truncate">
+                    {{ album.artist || 'Unknown artist' }}
+                    <span v-if="typeof album.total_tracks === 'number' && album.total_tracks > 0"> · {{ album.total_tracks }} tracks</span>
+                    <span v-else> · Tracklist not expanded</span>
+                  </p>
+                </div>
+              </div>
+              <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
                 <AppBadge tone="neutral" data-testid="favorites-album-service">
                   {{ album.service || 'local' }}
                 </AppBadge>
@@ -562,29 +600,37 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         </div>
 
         <template v-else>
-          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          <div
+            :class="viewMode === 'grid'
+              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4'
+              : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
+          >
             <div
               v-for="artist in artists"
               :key="artist.id"
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
-              class="group cursor-pointer text-center"
+              :class="viewMode === 'grid'
+                ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line p-4 hover:border-line-strong transition-colors'
+                : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openArtist(artist.id, $event)"
             >
-              <TrackCover
-                :src="artist.image_url"
-                :item-id="artist.id"
-                :alt="artist.name"
-                size-class="aspect-square w-full"
-                rounded="rounded-full shadow-lg mb-2"
-                icon="person"
-              />
-              <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
-                {{ artist.name || 'Unknown artist' }}
-              </h4>
+              <div :class="viewMode === 'grid' ? '' : 'flex items-center gap-3 min-w-0 flex-1'">
+                <TrackCover
+                  :src="artist.image_url"
+                  :item-id="artist.id"
+                  :alt="artist.name"
+                  :size-class="viewMode === 'grid' ? 'aspect-square w-full' : 'w-11 h-11 shrink-0'"
+                  :rounded="viewMode === 'grid' ? 'rounded-full shadow-card mb-2.5' : 'rounded-full'"
+                  icon="person"
+                />
+                <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">
+                  {{ artist.name || 'Unknown artist' }}
+                </h4>
+              </div>
               <AppBadge
                 tone="neutral"
-                class="mt-1"
+                :class="viewMode === 'grid' ? 'mt-2' : 'shrink-0'"
                 data-testid="favorites-artist-service"
               >{{ artist.service || 'local' }}</AppBadge>
             </div>

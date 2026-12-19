@@ -250,8 +250,11 @@ onMounted(load)
         />
       </div>
 
-      <div v-else class="h-full min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(16rem,22rem)_1fr] gap-5">
-        <aside class="min-h-0 overflow-y-auto custom-scrollbar space-y-2" aria-label="Pending identity reviews">
+      <div v-else class="h-full min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <aside
+          class="lg:col-span-5 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
+          aria-label="Pending identity reviews"
+        >
           <button
             v-for="review in reviews"
             :key="review.id"
@@ -259,10 +262,10 @@ onMounted(load)
             :data-testid="`identity-review-item-${review.id}`"
             :aria-current="review.id === selectedId ? 'true' : undefined"
             :class="[
-              'w-full text-left px-4 py-3 rounded-xl border transition-colors',
+              'w-full text-left px-4 py-3.5 transition-colors',
               review.id === selectedId
-                ? 'border-accent/60 bg-accent-soft'
-                : 'border-line bg-surface hover:border-accent/40'
+                ? 'bg-accent-soft'
+                : 'hover:bg-elevated'
             ]"
             @click="selectReview(review)"
           >
@@ -270,79 +273,79 @@ onMounted(load)
               <p class="font-semibold text-sm text-ink truncate">
                 {{ evidence(review.incoming_title) }}
               </p>
-              <span class="text-[10px] uppercase tracking-wide text-ink-2 shrink-0">
+              <span class="text-label-sm font-mono text-ink-3 shrink-0">
                 #{{ review.id }}
               </span>
             </div>
             <p class="text-xs text-ink-2 truncate mt-0.5">
               {{ evidence(review.incoming_artist) }} · {{ serviceAccountLabel(review) }}
             </p>
-            <p class="text-[11px] text-warn mt-1">
-              {{ review.candidates.length }} local candidate{{ review.candidates.length === 1 ? '' : 's' }}
-            </p>
+            <div class="flex items-center gap-2 mt-2">
+              <AppBadge tone="warn">
+                {{ review.candidates.length }} local candidate{{ review.candidates.length === 1 ? '' : 's' }}
+              </AppBadge>
+            </div>
           </button>
         </aside>
 
         <section
           v-if="selectedReview"
           data-testid="identity-review-detail"
-          class="min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface p-5"
+          class="lg:col-span-7 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface p-5 space-y-4"
           :aria-label="`Identity review ${selectedReview.id}`"
         >
           <div class="flex items-start justify-between gap-4 border-b border-line pb-4">
-            <div>
-              <p class="text-xs uppercase tracking-wide text-ink-2">Review #{{ selectedReview.id }}</p>
-              <h2 class="text-lg font-semibold text-ink mt-0.5">
+            <div class="min-w-0">
+              <p class="text-label-sm font-mono text-accent-ink uppercase tracking-wider">Review #{{ selectedReview.id }}</p>
+              <h2 class="text-lg font-bold text-ink mt-0.5">
                 {{ evidence(selectedReview.incoming_title) }} — {{ evidence(selectedReview.incoming_artist) }}
               </h2>
               <p class="text-xs text-ink-2 mt-1">
                 {{ serviceAccountLabel(selectedReview) }} · item {{ selectedReview.service_track_id }}
               </p>
             </div>
-            <span class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-warn/10 text-warn shrink-0">
-              pending
-            </span>
+            <AppBadge tone="warn" class="shrink-0">pending</AppBadge>
           </div>
 
-          <p class="text-sm text-ink-2 mt-3">
+          <p class="text-sm text-ink-2">
             {{ reasonLabel(selectedReview.reason) }}. Nothing is merged until you confirm it.
           </p>
 
-          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 mt-5">
-            <article class="rounded-xl border border-line p-4 bg-elevated/60">
-              <h3 class="text-xs uppercase tracking-wide text-ink-2 mb-3">Provider item</h3>
-              <dl class="space-y-2 text-sm">
+          <div class="space-y-4">
+            <article class="rounded-xl border border-line p-4 bg-lowest">
+              <h3 class="text-label-sm font-semibold uppercase tracking-wider text-accent-ink mb-3">Provider item</h3>
+              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
                 <div class="flex justify-between gap-3">
-                  <dt class="text-ink-2">Title</dt>
-                  <dd class="text-ink text-right">{{ evidence(selectedReview.incoming_title) }}</dd>
+                  <dt class="text-ink-2 shrink-0">Title</dt>
+                  <dd class="text-ink text-right font-medium truncate">{{ evidence(selectedReview.incoming_title) }}</dd>
                 </div>
                 <div class="flex justify-between gap-3">
-                  <dt class="text-ink-2">Artist</dt>
-                  <dd class="text-ink text-right">{{ evidence(selectedReview.incoming_artist) }}</dd>
+                  <dt class="text-ink-2 shrink-0">Artist</dt>
+                  <dd class="text-ink text-right truncate">{{ evidence(selectedReview.incoming_artist) }}</dd>
                 </div>
                 <div class="flex justify-between gap-3">
-                  <dt class="text-ink-2">Album</dt>
-                  <dd class="text-ink text-right">{{ evidence(selectedReview.incoming_album) }}</dd>
+                  <dt class="text-ink-2 shrink-0">Album</dt>
+                  <dd class="text-ink text-right truncate">{{ evidence(selectedReview.incoming_album) }}</dd>
                 </div>
                 <div class="flex justify-between gap-3">
-                  <dt class="text-ink-2">Duration</dt>
-                  <dd class="text-ink text-right">{{ formatDuration(selectedReview.incoming_duration_ms) }}</dd>
+                  <dt class="text-ink-2 shrink-0">Duration</dt>
+                  <dd class="text-ink text-right font-mono text-xs tabular-nums">{{ formatDuration(selectedReview.incoming_duration_ms) }}</dd>
                 </div>
-                <div class="flex justify-between gap-3">
-                  <dt class="text-ink-2">ISRC</dt>
+                <div class="flex justify-between gap-3 sm:col-span-2">
+                  <dt class="text-ink-2 shrink-0">ISRC</dt>
                   <dd class="text-ink text-right font-mono text-xs">{{ evidence(selectedReview.incoming_isrc) }}</dd>
                 </div>
               </dl>
-              <p v-if="selectedReview.linked_track_id !== null" class="text-[11px] text-ink-2 mt-3">
+              <p v-if="selectedReview.linked_track_id !== null" class="text-xs text-ink-2 mt-3">
                 Imported as track #{{ selectedReview.linked_track_id }}. A merge folds that row into the track you choose.
               </p>
-              <p v-else class="text-[11px] text-ink-2 mt-3">
+              <p v-else class="text-xs text-ink-2 mt-3">
                 This item is no longer linked to a library track; only “Keep separate” or “Dismiss” can close it.
               </p>
             </article>
 
             <article class="rounded-xl border border-line p-4">
-              <h3 class="text-xs uppercase tracking-wide text-ink-2 mb-3">Local candidates</h3>
+              <h3 class="text-label-sm font-semibold uppercase tracking-wider text-accent-ink mb-3">Local candidates</h3>
               <p v-if="selectedReview.candidates.length === 0" class="text-sm text-ink-2">
                 The frozen evidence has no candidates; do not merge it.
               </p>
@@ -351,30 +354,39 @@ onMounted(load)
                   <label
                     :data-testid="`identity-candidate-${candidate.track_id}`"
                     :class="[
-                      'flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer transition-colors',
+                      'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 cursor-pointer transition-colors',
                       candidate.track_id === selectedCandidateId
                         ? 'border-accent/60 bg-accent-soft'
-                        : 'border-line hover:border-accent/40'
+                        : 'border-line bg-lowest/60 hover:border-accent/40'
                     ]"
                   >
-                    <input
-                      v-model="selectedCandidateId"
-                      type="radio"
-                      name="identity-canonical-track"
-                      class="mt-1 accent-accent"
-                      :value="candidate.track_id"
-                    />
-                    <span class="min-w-0 flex-1">
-                      <span class="block text-sm font-medium text-ink truncate">
-                        {{ candidateLabel(candidate) }}
+                    <span class="flex items-start gap-3 min-w-0 flex-1">
+                      <input
+                        v-model="selectedCandidateId"
+                        type="radio"
+                        name="identity-canonical-track"
+                        class="mt-1 accent-accent shrink-0"
+                        :value="candidate.track_id"
+                      />
+                      <span class="min-w-0 flex-1">
+                        <span class="block text-sm font-medium text-ink truncate">
+                          {{ candidateLabel(candidate) }}
+                        </span>
+                        <span class="block text-xs text-ink-2 truncate">
+                          {{ evidence(candidate.album) }} · {{ formatDuration(candidate.duration_ms) }} · track #{{ candidate.track_id }}
+                        </span>
+                        <span v-if="candidate.isrc" class="block text-xs font-mono text-ink-2 mt-0.5">
+                          ISRC {{ candidate.isrc }}
+                        </span>
                       </span>
-                      <span class="block text-xs text-ink-2 truncate">
-                        {{ evidence(candidate.album) }} · {{ formatDuration(candidate.duration_ms) }} · track #{{ candidate.track_id }}
-                      </span>
-                      <span class="block text-[11px] text-ink-2 mt-0.5">
-                        {{ formatDelta(candidate.duration_delta_ms) }}
-                        <template v-if="candidate.isrc"> · ISRC {{ candidate.isrc }}</template>
-                      </span>
+                    </span>
+                    <span
+                      :class="[
+                        'shrink-0 font-mono text-xs tabular-nums px-2 py-0.5 rounded-md border border-line bg-surface',
+                        candidate.duration_delta_ms === 0 ? 'text-ok' : 'text-ink-2',
+                      ]"
+                    >
+                      {{ formatDelta(candidate.duration_delta_ms) }}
                     </span>
                   </label>
                 </li>
@@ -396,42 +408,43 @@ onMounted(load)
               The imported track will be removed after its sources, library memberships, favorites
               and playlist entries move to the chosen track. This cannot be undone from this view.
             </p>
-            <div class="flex gap-2 mt-3">
-              <button
-                type="button"
-                data-testid="identity-confirm-merge"
-                class="min-h-8 px-3 py-1 rounded-lg text-sm font-semibold bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50"
-                :disabled="resolving"
-                @click="applyResolution('merged')"
-              >
-                Confirm merge
-              </button>
+            <div class="flex flex-wrap items-center justify-end gap-2 mt-3 pt-3 border-t border-warn/25">
               <button
                 type="button"
                 data-testid="identity-cancel-merge"
-                class="min-h-8 px-3 py-1 rounded-lg text-sm font-medium bg-elevated hover:bg-highest text-ink-2"
+                class="btn btn--secondary btn--compact target-min"
                 :disabled="resolving"
                 @click="confirmingMerge = false"
               >
                 Cancel
               </button>
+              <button
+                type="button"
+                data-testid="identity-confirm-merge"
+                class="btn btn--primary btn--compact target-min"
+                :disabled="resolving"
+                @click="applyResolution('merged')"
+              >
+                Confirm merge
+              </button>
             </div>
           </div>
 
-          <div v-else class="flex flex-wrap items-center gap-2 mt-5">
+          <div v-else class="pt-4 border-t border-line flex flex-wrap items-center justify-end gap-2">
+            <span v-if="resolving" class="text-xs text-ink-2 mr-auto" role="status">Saving…</span>
             <button
               type="button"
-              data-testid="identity-merge"
-              class="min-h-8 px-3.5 py-2 rounded-lg text-sm font-semibold bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="!canMerge"
-              @click="confirmingMerge = true"
+              data-testid="identity-resolve-dismissed"
+              class="btn btn--ghost btn--compact target-min"
+              :disabled="resolving"
+              @click="applyResolution('dismissed')"
             >
-              Merge into selected track
+              Dismiss evidence
             </button>
             <button
               type="button"
               data-testid="identity-resolve-separate"
-              class="min-h-8 px-3.5 py-2 rounded-lg text-sm font-medium bg-elevated hover:bg-highest text-ink-2 disabled:opacity-50"
+              class="btn btn--secondary btn--compact target-min"
               :disabled="resolving"
               @click="applyResolution('separate')"
             >
@@ -439,14 +452,13 @@ onMounted(load)
             </button>
             <button
               type="button"
-              data-testid="identity-resolve-dismissed"
-              class="min-h-8 px-3.5 py-2 rounded-lg text-sm font-medium bg-transparent border border-line hover:bg-elevated text-ink-2 disabled:opacity-50"
-              :disabled="resolving"
-              @click="applyResolution('dismissed')"
+              data-testid="identity-merge"
+              class="btn btn--primary btn--compact target-min"
+              :disabled="!canMerge"
+              @click="confirmingMerge = true"
             >
-              Dismiss evidence
+              Merge into selected track
             </button>
-            <span v-if="resolving" class="text-xs text-ink-2" role="status">Saving…</span>
           </div>
         </section>
       </div>
