@@ -46,6 +46,47 @@ pub const COMPATIBLE_ENV: [&str; 2] = [
     "WEBKIT_DISABLE_COMPOSITING_MODE",
 ];
 
+/// Límite suave objetivo de descriptores de fichero para procesos GUI y sus
+/// subprocesos WebKitGTK (systemd suele fijar 1024 por defecto).
+pub const TARGET_NOFILE_SOFT_LIMIT: u64 = 65_536;
+
+/// Nuevo límite suave de `RLIMIT_NOFILE` si conviene subirlo sin bajarlo nunca.
+#[must_use]
+pub fn desired_nofile_soft_limit(current_soft: u64, hard_limit: u64, target: u64) -> Option<u64> {
+    if current_soft >= target || current_soft >= hard_limit {
+        return None;
+    }
+    Some(target.min(hard_limit))
+}
+
+/// Eleva el límite suave de `RLIMIT_NOFILE` antes de lanzar subprocesos.
+pub fn raise_nofile_soft_limit() -> Option<(u64, u64)> {
+    let mut rlim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } != 0 {
+        return None;
+    }
+    let current_soft = if rlim.rlim_cur == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        rlim.rlim_cur as u64
+    };
+    let hard_limit = if rlim.rlim_max == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        rlim.rlim_max as u64
+    };
+    let next = desired_nofile_soft_limit(current_soft, hard_limit, TARGET_NOFILE_SOFT_LIMIT)?;
+    rlim.rlim_cur = next as libc::rlim_t;
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) } == 0 {
+        Some((current_soft, next))
+    } else {
+        None
+    }
+}
+
 /// `app_local_data_dir` de Tauri en Linux: `$XDG_DATA_HOME/<identifier>`.
 #[must_use]
 pub fn app_local_data_dir() -> Option<PathBuf> {
@@ -171,8 +212,10 @@ pub struct StartupInputs {
 #[derive(Debug)]
 pub struct StartupRendering {
     pub decision: Decision,
+    fingerprint: String,
     ledger_path: Option<PathBuf>,
     attempt_pending: AtomicBool,
+    runtime_failure_recorded: AtomicBool,
 }
 
 impl StartupRendering {
@@ -194,7 +237,7 @@ impl StartupRendering {
         });
 
         let mut attempt_pending = false;
-        if decision.route == RenderingRoute::Accelerated {
+        if decision.mode == CompositionMode::Auto && decision.route == RenderingRoute::Accelerated {
             ledger.record_failure(&inputs.fingerprint);
             attempt_pending = inputs
                 .ledger_path
@@ -202,8 +245,9 @@ impl StartupRendering {
                 .is_some_and(|path| save_ledger(path, &ledger).is_ok());
             // `Automático` acelera solo con la salida de un fallo asegurada: sin
             // marcador escrito, un abort se repetiría en cada arranque. Un
-            // `Acelerado` explícito es opt-in y sigue (su salida es el override).
-            if !attempt_pending && decision.mode == CompositionMode::Auto {
+            // `Acelerado` explícito es opt-in, no consulta la sonda y no toca
+            // el marcador de `Automático` (su salida es el override).
+            if !attempt_pending {
                 decision = Decision {
                     mode: CompositionMode::Auto,
                     route: RenderingRoute::Compatible,
@@ -214,9 +258,21 @@ impl StartupRendering {
 
         Self {
             decision,
+            fingerprint: inputs.fingerprint,
             ledger_path: inputs.ledger_path,
             attempt_pending: AtomicBool::new(attempt_pending),
+            runtime_failure_recorded: AtomicBool::new(false),
         }
+    }
+
+    /// Solo los arranques acelerados en `Automático` (donde el fingerprint es
+    /// completo y real) escriben o limpian el marcador de fallo. Un `Acelerado`
+    /// explícito omite la sonda (usa un fingerprint mínimo) y no debe pisar el
+    /// historial de `Automático`.
+    #[must_use]
+    pub fn tracks_auto_fallback(&self) -> bool {
+        self.decision.mode == CompositionMode::Auto
+            && self.decision.route == RenderingRoute::Accelerated
     }
 
     /// Variables que el arranque debe fijar, salvo que el operador ya lo hiciera.
@@ -249,8 +305,12 @@ impl StartupRendering {
     }
 
     /// La página principal cargó: el arranque acelerado llegó a la UI y el
-    /// marcador se borra. Idempotente; solo actúa la primera vez.
+    /// marcador se borra. Idempotente; solo actúa la primera vez y nunca pisa
+    /// un fallo de ejecución ya registrado en esta sesión.
     pub fn mark_ui_reached(&self) {
+        if self.runtime_failure_recorded.load(Ordering::SeqCst) {
+            return;
+        }
         if !self.attempt_pending.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -261,6 +321,47 @@ impl StartupRendering {
         ledger.record_success();
         if let Err(error) = save_ledger(path, &ledger) {
             tracing::warn!(%error, "Could not clear the accelerated-start marker");
+        }
+    }
+
+    /// Registra un fallo o bloqueo del WebProcess en ejecución para que el
+    /// siguiente arranque en `Automático` caiga a la ruta compatible.
+    pub fn record_runtime_failure(&self, reason: &str) -> bool {
+        if !self.tracks_auto_fallback() {
+            return false;
+        }
+        self.attempt_pending.store(false, Ordering::SeqCst);
+        if self.runtime_failure_recorded.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let Some(path) = self.ledger_path.as_deref() else {
+            self.runtime_failure_recorded.store(false, Ordering::SeqCst);
+            tracing::warn!(
+                reason,
+                "WebKit runtime failure occurred without ledger path"
+            );
+            return false;
+        };
+        let mut ledger = load_ledger(path);
+        ledger.record_failure(&self.fingerprint);
+        match save_ledger(path, &ledger) {
+            Ok(()) => {
+                tracing::error!(
+                    reason,
+                    fingerprint = %self.fingerprint,
+                    "WebKit runtime failure recorded; next auto launch will use compatible mode"
+                );
+                true
+            }
+            Err(error) => {
+                self.runtime_failure_recorded.store(false, Ordering::SeqCst);
+                tracing::warn!(
+                    %error,
+                    reason,
+                    "Could not record WebKit runtime failure marker"
+                );
+                false
+            }
         }
     }
 }

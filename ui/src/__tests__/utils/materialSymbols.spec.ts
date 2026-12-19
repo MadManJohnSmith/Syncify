@@ -48,4 +48,38 @@ describe('Material Symbols vendorizada', () => {
     expect(seen).toBeGreaterThan(100)
     expect(missing).toEqual([])
   })
+
+  it('mantiene material-symbols-outlined junto a material-symbols-filled e icon-active', () => {
+    const violations: string[] = []
+    const tagRe = /<[a-zA-Z][\w-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?>/g
+    for (const file of vueFiles(SRC)) {
+      const source = fs.readFileSync(file, 'utf8')
+      const template = source.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+      const stripped = template.replace(/<!--[\s\S]*?-->/g, '')
+      for (const match of stripped.matchAll(tagRe)) {
+        const tag = match[0]
+        if (!/\b(?:material-symbols-filled|icon-active)\b/.test(tag)) continue
+        const staticClass = tag.match(/\sclass="([^"]*)"/)?.[1] ?? ''
+        const dynamicClass = tag.match(/:class="([^"]*)"/)?.[1] ?? ''
+        const hasStaticOutlined = /\bmaterial-symbols-outlined\b/.test(staticClass)
+        const hasUnconditionalDynamicOutlined =
+          /\bmaterial-symbols-outlined\b/.test(dynamicClass) &&
+          !/[?:]\s*'[^']*\bmaterial-symbols-outlined\b/.test(dynamicClass)
+        if (!hasStaticOutlined && !hasUnconditionalDynamicOutlined) {
+          violations.push(`${path.relative(SRC, file)}: ${tag}`)
+        }
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('declara font-display: block y comparte font-family con .material-symbols-filled', () => {
+    const fontsCss = fs.readFileSync(path.join(SRC, 'styles/fonts.css'), 'utf8')
+    expect(fontsCss).toMatch(
+      /@font-face\s*\{[^}]*font-family:\s*'Material Symbols Outlined'[^}]*font-display:\s*block;/,
+    )
+    expect(fontsCss).toMatch(
+      /\.material-symbols-outlined,\s*\.material-symbols-filled\s*\{[^}]*font-family:\s*'Material Symbols Outlined';/,
+    )
+  })
 })

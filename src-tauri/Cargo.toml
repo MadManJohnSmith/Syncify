@@ -97,7 +97,7 @@ rfd = { version = "=0.15.4", default-features = false, features = ["common-contr
 # WK-02: el hijo de la sonda enlaza la misma pila GTK 3 + WebKitGTK 4.1 que
 # Tauri. Sin inicializar GL en el padre, puede abortar sin tumbar la app.
 gtk = "=0.18.2"
-webkit2gtk = { version = "=2.0.2", features = ["v2_22"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_34"] }
 javascriptcore-rs = "=1.1.2"
 # Capturas PNG del puente e2e (feature `e2e`); misma versión que trae gtk.
 cairo-rs = { version = "=0.18.5", features = ["png"], optional = true }
