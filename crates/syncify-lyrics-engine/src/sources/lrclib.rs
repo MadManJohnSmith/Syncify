@@ -7,7 +7,7 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::{detect_language_heuristic, parse_lrc_line};
+use syncify_lyrics_domain::{detect_language_heuristic, parse_lrc_line, simplify_track_name};
 
 /// LRCLIB API response
 #[derive(Debug, Deserialize)]
@@ -37,6 +37,30 @@ pub struct LRCLibResponse {
 }
 
 impl LyricsClient {
+    /// Search LRCLIB with exact title, retrying once with `simplify_track_name` on a miss.
+    pub(crate) async fn search_lyrics_for_track(
+        &self,
+        artist: &str,
+        track: &str,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
+        let query = format!("{} {}", artist, track);
+        match self.search_lyrics(&query, duration_sec).await {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_miss =
+                    msg.contains("No lyrics found") || msg.contains("No title/duration matching");
+                let simplified = simplify_track_name(track);
+                if !is_miss || simplified.is_empty() || simplified == track {
+                    return Err(first_err);
+                }
+                let simplified_query = format!("{} {}", artist, simplified);
+                self.search_lyrics(&simplified_query, duration_sec).await
+            }
+        }
+    }
+
     /// Search for lyrics with duration matching
     pub async fn search_lyrics(&self, query: &str, duration_sec: f64) -> Result<LyricsResponse> {
         self.hooks.wait_rate_limit("lrclib").await;

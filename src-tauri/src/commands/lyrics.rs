@@ -245,6 +245,37 @@ async fn load_lyrics_source_credential(
     }
 }
 
+/// Carga las credenciales guardadas de las Fuentes de letras (`settings`).
+/// Si una lectura falla, se registra y se cae a `None` (variable de entorno).
+pub(crate) async fn load_lyrics_source_credentials(
+    db: &crate::DbPool,
+) -> syncify_lyrics_engine::LyricsSourceCredentials {
+    let spotify_sp_dc = match load_lyrics_source_credential(db, "lyrics_source_spotify_sp_dc").await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not read saved Spotify sp_dc credential");
+            None
+        }
+    };
+    let musixmatch_usertoken = match load_lyrics_source_credential(
+        db,
+        "lyrics_source_musixmatch_usertoken",
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not read saved Musixmatch usertoken credential");
+            None
+        }
+    };
+    syncify_lyrics_engine::LyricsSourceCredentials {
+        spotify_sp_dc,
+        musixmatch_usertoken,
+    }
+}
+
 /// Implementación testable del comando: lee la credencial guardada, deja que
 /// el crate aplique el fallback de entorno y devuelve el resultado tipado.
 pub async fn perform_test_lyrics_source(
@@ -475,8 +506,7 @@ pub async fn resolve_track_lyrics(
     file_path: Option<String>,
     track_id: Option<i64>,
 ) -> Result<LyricsResolutionPayload, String> {
-    let config = load_lyrics_engine_config(&state.db).await;
-    let lyrics_client = crate::download::lyrics::lyrics_client_with_config(config);
+    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db).await;
     resolve_track_lyrics_with_client(
         &lyrics_client,
         &state.db,
@@ -1078,14 +1108,16 @@ async fn fetch_lyrics_params(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<Option<SaveLyricsParams>, String> {
-    // Get track info
-    let track: Option<(String, Option<String>, Option<i64>)> = sqlx::query_as(
+    // Get track info (including album title for disambiguation in LyricsPlus V2).
+    let track: Option<(String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
         r#"
         SELECT t.title,
                (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
                 JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id) as artist,
+               al.title as album,
                t.duration_ms
         FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
         WHERE t.id = ?
         "#,
     )
@@ -1094,27 +1126,29 @@ async fn fetch_lyrics_params(
     .await
     .map_err(|e| e.to_string())?;
 
-    let (title, artist, duration_ms) = match track {
-        Some((t, a, d)) => (t, a.unwrap_or_default(), d),
+    let (title, artist, album, duration_ms) = match track {
+        Some((t, a, al, d)) => (t, a.unwrap_or_default(), al, d),
         None => return Err("Track not found".to_string()),
     };
 
-    // Fetch lyrics from online sources using configuration. A standing total
-    // deletion mark is the user's will, not a resolution failure: the fetch is
-    // still attempted (existing behaviour) but never recorded in the negative
-    // cache before the save gate blocks it.
-    let config = load_lyrics_engine_config(db).await;
-    let lyrics_client = crate::download::lyrics::lyrics_client_with_config(config);
+    // Fetch lyrics from online sources using configuration and saved credentials.
+    // A standing total deletion mark is the user's will, not a resolution failure:
+    // the fetch is still attempted (existing behaviour) but never recorded in the
+    // negative cache before the save gate blocks it.
+    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(db).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
     let deletion_mark_standing = lyrics_track_blocked(db, track_id).await?;
 
-    let report = crate::services::lyrics_negative_cache::fetch_with_negative_cache(
+    let report = crate::services::lyrics_negative_cache::fetch_with_negative_cache_and_album(
         db,
         &lyrics_client,
-        Some(track_id),
-        &artist,
-        &title,
-        dur_sec,
+        &crate::services::lyrics_negative_cache::LyricsFetchTarget {
+            track_id: Some(track_id),
+            artist: &artist,
+            title: &title,
+            album: album.as_deref(),
+            duration_sec: dur_sec,
+        },
         deletion_mark_standing,
     )
     .await?;
@@ -1777,8 +1811,7 @@ pub async fn search_lyrics(
 ) -> Result<Vec<LyricsSearchResult>, String> {
     tracing::info!("search_lyrics: {} - {}", artist, title);
 
-    let config = load_lyrics_engine_config(&state.db).await;
-    let lyrics_client = crate::download::lyrics::lyrics_client_with_config(config);
+    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
 
     let responses = lyrics_client
@@ -4114,37 +4147,30 @@ fn s202_sync_level_rank(level: Option<&str>) -> u8 {
     }
 }
 
-/// Rank a freshly-resolved sync type on the same scale.
-fn s202_sync_type_rank(sync_type: &LyricsSyncType) -> u8 {
-    match sync_type {
-        LyricsSyncType::KaraokeWordSynced => 3,
-        LyricsSyncType::LineSynced => 2,
-        _ => 1,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum S202UpgradeDecision {
     /// Track had NO lyrics rows at all — any resolved payload is a fill.
     FillMissing,
     /// Existing lyrics are strictly worse than what we just resolved.
     ApplyUpgrade,
-    /// Equal level (e.g. word == word) — keep the existing row untouched.
+    /// Equal level (e.g. word == word, syllable == syllable) — keep the existing row untouched.
     KeepExisting,
     /// New result is WORSE than what is stored — reject and keep existing.
     RejectDowngrade,
 }
 
 /// Pure NO-DEGRADE decision. `existing_level` is `None` when the track has no
-/// lyrics row at all (row-with-null-level is `Some(None)`).
+/// lyrics row at all (row-with-null-level is `Some(None)`). `new_sync_level` is
+/// the stored level (`"syllable"`, `"word"`, `"line"`, `"none"`), so a `word`
+/// row can upgrade to `syllable` (#818).
 fn s202_decide_upgrade(
     existing_level: Option<Option<&str>>,
-    new_sync_type: &LyricsSyncType,
+    new_sync_level: &str,
 ) -> S202UpgradeDecision {
     let Some(level) = existing_level else {
         return S202UpgradeDecision::FillMissing;
     };
-    let new_rank = s202_sync_type_rank(new_sync_type);
+    let new_rank = s202_sync_level_rank(Some(new_sync_level));
     let cur_rank = s202_sync_level_rank(level);
     if new_rank > cur_rank {
         S202UpgradeDecision::ApplyUpgrade
@@ -4332,8 +4358,7 @@ pub async fn refetch_karaoke_lyrics(
             "",
         );
 
-        let config = load_lyrics_engine_config(&state.db).await;
-        let client = crate::download::lyrics::lyrics_client_with_config(config);
+        let client = crate::download::lyrics::lyrics_client_from_db(&state.db).await;
 
         for (idx, tr) in tracks.into_iter().enumerate() {
             if S202_KARAOKE_REFETCH_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
@@ -4445,9 +4470,10 @@ pub async fn refetch_karaoke_lyrics(
                 continue;
             }
 
+            let new_sync_level = resolution.stored_sync_level();
             let decision = s202_decide_upgrade(
                 existing_level.as_ref().map(|level| Some(level.as_str())),
-                &resolution.sync_type,
+                new_sync_level,
             );
 
             match decision {
@@ -4611,7 +4637,22 @@ pub async fn refetch_karaoke_lyrics(
                     }
 
                     if matches!(decision, S202UpgradeDecision::ApplyUpgrade) {
-                        if resolution.sync_type == LyricsSyncType::KaraokeWordSynced {
+                        if new_sync_level == "syllable" {
+                            result.upgraded_to_word += 1;
+                            let msg = if embedded_ok {
+                                "Mejorado a KARAOKE (sílaba)"
+                            } else {
+                                "Mejorado a sílaba (sin archivo)"
+                            };
+                            s202_emit_karaoke_progress(
+                                &window,
+                                "upgraded_to_word",
+                                current,
+                                total,
+                                &label,
+                                msg,
+                            );
+                        } else if resolution.sync_type == LyricsSyncType::KaraokeWordSynced {
                             result.upgraded_to_word += 1;
                             let msg = if embedded_ok {
                                 "Mejorado a KARAOKE (palabra)"
@@ -5256,50 +5297,56 @@ mod s202_tests {
 
     #[test]
     fn s202_no_degrade_decision_matrix() {
-        use LyricsSyncType::{KaraokeWordSynced, LineSynced, Plain};
-
         // NO-DEGRADE core: stored word-synced must never be replaced by worse levels.
         assert_eq!(
-            s202_decide_upgrade(Some(Some("word")), &LineSynced),
+            s202_decide_upgrade(Some(Some("word")), "line"),
             S202UpgradeDecision::RejectDowngrade
         );
         assert_eq!(
-            s202_decide_upgrade(Some(Some("word")), &Plain),
+            s202_decide_upgrade(Some(Some("word")), "none"),
             S202UpgradeDecision::RejectDowngrade
         );
         assert_eq!(
-            s202_decide_upgrade(Some(Some("word")), &KaraokeWordSynced),
+            s202_decide_upgrade(Some(Some("word")), "word"),
             S202UpgradeDecision::KeepExisting
         );
 
-        // syllable outranks word (finer granularity must be protected too).
+        // syllable outranks word: word upgrades to syllable, syllable keeps equal and rejects word.
         assert_eq!(
-            s202_decide_upgrade(Some(Some("syllable")), &KaraokeWordSynced),
+            s202_decide_upgrade(Some(Some("word")), "syllable"),
+            S202UpgradeDecision::ApplyUpgrade
+        );
+        assert_eq!(
+            s202_decide_upgrade(Some(Some("syllable")), "syllable"),
+            S202UpgradeDecision::KeepExisting
+        );
+        assert_eq!(
+            s202_decide_upgrade(Some(Some("syllable")), "word"),
             S202UpgradeDecision::RejectDowngrade
         );
 
         // Legitimate upgrades apply.
         assert_eq!(
-            s202_decide_upgrade(Some(Some("line")), &KaraokeWordSynced),
+            s202_decide_upgrade(Some(Some("line")), "word"),
             S202UpgradeDecision::ApplyUpgrade
         );
         assert_eq!(
-            s202_decide_upgrade(Some(Some("none")), &KaraokeWordSynced),
+            s202_decide_upgrade(Some(Some("none")), "word"),
             S202UpgradeDecision::ApplyUpgrade
         );
         assert_eq!(
-            s202_decide_upgrade(Some(Some("plain")), &LineSynced),
+            s202_decide_upgrade(Some(Some("plain")), "line"),
             S202UpgradeDecision::ApplyUpgrade
         );
 
         // Row present but NULL level behaves like 'none'.
         assert_eq!(
-            s202_decide_upgrade(Some(None), &LineSynced),
+            s202_decide_upgrade(Some(None), "line"),
             S202UpgradeDecision::ApplyUpgrade
         );
         // No row at all → fill-missing regardless of the found level.
         assert_eq!(
-            s202_decide_upgrade(None, &Plain),
+            s202_decide_upgrade(None, "none"),
             S202UpgradeDecision::FillMissing
         );
 
@@ -5461,5 +5508,24 @@ mod lyrics_source_credentials_tests {
             .unwrap_or(false);
         assert_eq!(status.source, if env_present { "env" } else { "none" });
         assert_ne!(status.masked.as_deref(), Some("mxm_user_token_abcdef"));
+    }
+
+    #[tokio::test]
+    async fn load_lyrics_source_credentials_reads_saved_values() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        perform_save_lyrics_source_credential(&pool, "spotify_color", "sp-dc-saved-token")
+            .await
+            .expect("save spotify");
+        perform_save_lyrics_source_credential(&pool, "musixmatch_richsync", "mxm-saved-token")
+            .await
+            .expect("save musixmatch");
+
+        let creds = load_lyrics_source_credentials(&pool).await;
+        assert_eq!(creds.spotify_sp_dc.as_deref(), Some("sp-dc-saved-token"));
+        assert_eq!(
+            creds.musixmatch_usertoken.as_deref(),
+            Some("mxm-saved-token")
+        );
     }
 }

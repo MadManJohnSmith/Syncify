@@ -1626,9 +1626,11 @@ mod quality_cascade {
         .await;
 
         assert_eq!(provider(&report), "fixture kugou");
-        // Ya hay palabra de Kugou: QQ solo empataría y perdería por prioridad,
-        // y ni LRCLIB ni el texto plano pueden mejorarla.
-        assert_eq!(probed, ["netease_synced", "musixmatch_richsync", "kugou"]);
+        // NetEase y Kugou tienen techo de sílaba (detectan en payload), así que
+        // se sondean antes que richsync; al entregar Kugou palabra (8), richsync
+        // (6) aún podría empatar con mejor prioridad y se prueba, mientras QQ (9),
+        // LRCLIB y plano se saltan.
+        assert_eq!(probed, ["netease_synced", "kugou", "musixmatch_richsync"]);
     }
 
     #[tokio::test]
@@ -1657,10 +1659,10 @@ mod quality_cascade {
         let (report, probed) = run(
             &config,
             &[
-                ("lrclib_synced", 2),
+                ("lrclib_synced", 10),
                 ("musixmatch_richsync", 6),
                 ("kugou", 8),
-                ("lyricsplus", 10),
+                ("lyricsplus", 2),
             ],
             &[
                 ("lrclib_synced", Delivery::Line),
@@ -1693,9 +1695,10 @@ mod quality_cascade {
         )
         .await;
 
-        // LyricsPlus devolvió palabra: no cuenta como sílaba, se sigue con Kugou
-        // y a igual calidad gana la mejor prioridad de usuario.
-        assert_eq!(probed, ["lyricsplus", "kugou"]);
+        // LyricsPlus devolvió palabra (10) y Kugou (8) tiene techo de sílaba y
+        // mejor prioridad: Kugou se sondea primero, ambos devuelven palabra y
+        // gana Kugou por prioridad.
+        assert_eq!(probed, ["kugou", "lyricsplus"]);
         assert_eq!(provider(&report), "fixture kugou");
     }
 
@@ -1782,8 +1785,8 @@ mod quality_cascade {
         let answers: HashMap<String, LyricsResponse> = [
             ("kugou".to_string(), answer("fixture kugou", Delivery::Line)),
             (
-                "netease_synced".to_string(),
-                answer("fixture netease_synced", Delivery::Line),
+                "musixmatch_richsync".to_string(),
+                answer("fixture musixmatch_richsync", Delivery::Line),
             ),
         ]
         .into();
@@ -1794,7 +1797,7 @@ mod quality_cascade {
             vec![
                 setting("kugou", 1),
                 setting("qqmusic", 2),
-                setting("netease_synced", 3),
+                setting("musixmatch_richsync", 3),
             ],
             TITLE,
             &std::collections::HashSet::new(),
@@ -2279,12 +2282,19 @@ fn lyricsplus_request_targets_the_live_v2_api_and_the_dead_host_is_gone() {
         is_lyricsplus_miss, lyricsplus_request_url, LYRICSPLUS_SERVERS,
     };
 
-    let url = lyricsplus_request_url("https://host.example", "Artist & Co", "Song (live)", 232.5);
+    let url = lyricsplus_request_url(
+        "https://host.example",
+        "Artist & Co",
+        "Song (live)",
+        Some("Live Album"),
+        232.5,
+    );
     assert_eq!(
         url,
-        "https://host.example/v2/lyrics/get?title=Song%20%28live%29&artist=Artist%20%26%20Co&duration=232.500"
+        "https://host.example/v2/lyrics/get?title=Song%20%28live%29&artist=Artist%20%26%20Co&album=Live%20Album&duration=232.500"
     );
-    assert!(!lyricsplus_request_url("https://h", "a", "t", 0.0).contains("duration"));
+    assert!(!lyricsplus_request_url("https://h", "a", "t", None, 0.0).contains("duration"));
+    assert!(!lyricsplus_request_url("https://h", "a", "t", Some("   "), 0.0).contains("album"));
 
     assert!(!LYRICSPLUS_SERVERS.is_empty());
     assert!(
@@ -2367,4 +2377,109 @@ async fn musixmatch_without_a_real_usertoken_fails_as_a_credential_problem() {
             LyricsFailureKind::RequiresAuth
         );
     }
+}
+
+#[test]
+fn netease_yrc_parser_preserves_literal_parens_and_detects_syllables() {
+    use crate::sources::netease::parse_netease_yrc;
+
+    let sample = r#"{"t":0,"c":[{"tx":"作词: Test"}]}
+[1000,3000](1000,300,0)Hel(1300,400,0)lo (1700,500,0)(world)
+[5000,2000](5000,400,0)One (5400,400,0)two
+"#;
+    let (lines, elrc, is_syllable) = parse_netease_yrc(sample);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].start_time_ms, 1000);
+    assert_eq!(lines[0].end_time_ms, Some(4000));
+    assert_eq!(lines[0].words, "Hello (world)");
+    assert!(is_syllable, "Hel+lo must mark syllable sync");
+    assert!(elrc.contains("<00:01.00>Hel<00:01.30>lo "), "{elrc}");
+    assert!(elrc.contains("<00:01.70>(world)"), "{elrc}");
+
+    let word_only = "[1000,2000](1000,300,0)Hello (1300,300,0)world\n";
+    let (_, _, is_syl_word) = parse_netease_yrc(word_only);
+    assert!(!is_syl_word);
+}
+
+#[test]
+fn kugou_krc_detects_syllables_and_filters_mismatched_candidates() {
+    use crate::sources::kugou::{parse_krc_to_elrc, select_kugou_candidate};
+
+    let krc_syl = "[1000,2000]<0,300,0>es<300,300,0>press<600,300,0>o\n";
+    let (lines, elrc, is_syl) = parse_krc_to_elrc(krc_syl);
+    assert_eq!(lines.len(), 1);
+    assert!(is_syl);
+    assert!(
+        elrc.contains("<00:01.00>es<00:01.30>press<00:01.60>o"),
+        "{elrc}"
+    );
+
+    let krc_word = "[1000,2000]<0,300,0>Hello <300,300,0>world\n";
+    let (_, _, is_syl_word) = parse_krc_to_elrc(krc_word);
+    assert!(!is_syl_word);
+
+    let candidates = vec![
+        serde_json::json!({"id": "1", "song": "Completely Different", "duration": 180000}),
+        serde_json::json!({"id": "2", "song": "Espresso", "duration": 240000}),
+        serde_json::json!({"id": "3", "song": "Espresso (Radio Edit)", "duration": 176000}),
+    ];
+    let picked = select_kugou_candidate(&candidates, "Espresso", 175.0).expect("should match");
+    assert_eq!(picked["id"], "3");
+}
+
+#[test]
+fn qqmusic_select_song_filters_by_title_and_duration() {
+    use crate::sources::qqmusic::select_qqmusic_song;
+
+    let songs = vec![
+        serde_json::json!({"songmid": "wrong_title", "songname": "Other Song", "interval": 180}),
+        serde_json::json!({"songmid": "wrong_dur", "songname": "Espresso", "interval": 260}),
+        serde_json::json!({"songmid": "ok", "songname": "Espresso", "interval": 176}),
+    ];
+    let picked = select_qqmusic_song(&songs, "Espresso", 175.0).expect("should match");
+    assert_eq!(picked["songmid"], "ok");
+}
+
+#[test]
+fn tekstowo_extractor_supports_modern_and_legacy_links() {
+    use crate::sources::tekstowo::extract_tekstowo_song_path;
+
+    let modern = r#"<a class="title" href="/gloria-gaynor/i-will-survive">I Will Survive</a>"#;
+    assert_eq!(
+        extract_tekstowo_song_path(modern),
+        Some("/gloria-gaynor/i-will-survive")
+    );
+    let modern_rev = r#"<a href="/artist-name/song-title" class="title">Song Title</a>"#;
+    assert_eq!(
+        extract_tekstowo_song_path(modern_rev),
+        Some("/artist-name/song-title")
+    );
+    let legacy = r#"<a href="/piosenka,gloria_gaynor,i_will_survive.html">I Will Survive</a>"#;
+    assert_eq!(
+        extract_tekstowo_song_path(legacy),
+        Some("/piosenka,gloria_gaynor,i_will_survive.html")
+    );
+}
+
+#[tokio::test]
+async fn stored_credentials_are_injected_and_redacted_in_debug() {
+    let creds = crate::LyricsSourceCredentials {
+        spotify_sp_dc: Some("  super-secret-sp-dc  ".to_string()),
+        musixmatch_usertoken: Some("  super-secret-mxm  ".to_string()),
+    };
+    let dbg = format!("{creds:?}");
+    assert!(!dbg.contains("super-secret"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let client = LyricsClient::with_parts_config_and_credentials(
+        reqwest::Client::new(),
+        Arc::new(NoopHooks),
+        LyricsEngineConfig::default(),
+        creds,
+    );
+    assert_eq!(
+        client.spotify_sp_dc.lock().await.as_deref(),
+        Some("super-secret-sp-dc")
+    );
+    assert_eq!(client.mxm_user_token.as_deref(), Some("super-secret-mxm"));
 }

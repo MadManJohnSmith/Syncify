@@ -9,7 +9,7 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::ms_to_lrc_timestamp;
+use syncify_lyrics_domain::{ms_to_lrc_timestamp, simplify_track_name};
 
 /// Musixmatch cached token
 pub(crate) struct MxmToken {
@@ -47,6 +47,15 @@ impl LyricsClient {
     /// token (auto-refreshed, cached for 10 minutes). A placeholder token fails
     /// the source in one cached check instead of two doomed requests per track.
     async fn get_musixmatch_token(&self) -> Result<String> {
+        if let Some(token) = self
+            .mxm_user_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return Ok(token.to_string());
+        }
+
         if let Some(token) = std::env::var("MUSIXMATCH_USER_TOKEN")
             .ok()
             .map(|value| value.trim().to_string())
@@ -123,7 +132,34 @@ impl LyricsClient {
         duration_sec: f64,
     ) -> Result<LyricsResponse> {
         let token = self.get_musixmatch_token().await?;
+        match self
+            .fetch_musixmatch_richsync_with_token(&token, artist, track, duration_sec)
+            .await
+        {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_miss = msg.contains("no tracks found")
+                    || msg.contains("No Musixmatch track with richsync")
+                    || msg.contains("No richsync_body")
+                    || msg.contains("Empty richsync_body");
+                let simplified = simplify_track_name(track);
+                if !is_miss || simplified.is_empty() || simplified == track {
+                    return Err(first_err);
+                }
+                self.fetch_musixmatch_richsync_with_token(&token, artist, &simplified, duration_sec)
+                    .await
+            }
+        }
+    }
 
+    async fn fetch_musixmatch_richsync_with_token(
+        &self,
+        token: &str,
+        artist: &str,
+        track: &str,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
         // Step 1: Search for the track
         let search_url = format!(
             "https://apic-desktop.musixmatch.com/ws/1.1/track.search?app_id=web-desktop-app-v1.0&usertoken={}&q_artist={}&q_track={}&page_size=5&page=1&s_track_rating=desc",

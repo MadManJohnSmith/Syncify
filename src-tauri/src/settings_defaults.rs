@@ -126,20 +126,20 @@ pub const LYRICS_PROVIDER_SEEDS: &[LyricsProviderSeed] = &[
     LyricsProviderSeed {
         provider_id: "lrclib_synced",
         provider_name: "LRCLIB (synced)",
-        priority: 2,
+        priority: 10,
         sync_level: "line",
     },
     LyricsProviderSeed {
         provider_id: "netease_synced",
         provider_name: "NetEase (synced)",
         priority: 3,
-        sync_level: "line",
+        sync_level: "syllable",
     },
     LyricsProviderSeed {
         provider_id: "spotify_color",
         provider_name: "Spotify Color Lyrics",
         priority: 5,
-        sync_level: "word",
+        sync_level: "syllable",
     },
     LyricsProviderSeed {
         provider_id: "musixmatch_richsync",
@@ -157,7 +157,7 @@ pub const LYRICS_PROVIDER_SEEDS: &[LyricsProviderSeed] = &[
         provider_id: "kugou",
         provider_name: "Kugou Karaoke",
         priority: 8,
-        sync_level: "word",
+        sync_level: "syllable",
     },
     LyricsProviderSeed {
         provider_id: "qqmusic",
@@ -168,8 +168,8 @@ pub const LYRICS_PROVIDER_SEEDS: &[LyricsProviderSeed] = &[
     LyricsProviderSeed {
         provider_id: "lyricsplus",
         provider_name: "LyricsPlus",
-        priority: 10,
-        sync_level: "line",
+        priority: 2,
+        sync_level: "syllable",
     },
     LyricsProviderSeed {
         provider_id: "musixmatch_plain",

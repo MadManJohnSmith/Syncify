@@ -161,9 +161,9 @@ async fn upgrade_drops_only_the_negative_cache_evidence_that_stopped_being_true(
     .unwrap();
     assert_eq!(
         left,
-        ["lrclib_synced", "musixmatch_richsync"],
-        "el endpoint nuevo de LyricsPlus y la política de idioma invalidan sus fallos; \
-         lo que depende de cuentas o de la pista sigue valiendo"
+        ["lrclib_synced"],
+        "0150 y 0153 invalidan los fallos de LyricsPlus, política de idioma y \
+         fuentes mejoradas o con credenciales ya cableadas; el fallo de pista de LRCLIB sigue valiendo"
     );
 }
 

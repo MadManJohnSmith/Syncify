@@ -5,12 +5,129 @@ use anyhow::{anyhow, Result};
 use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
-use crate::types::LyricsResponse;
-use syncify_lyrics_domain::{parse_lrc_line, simplify_track_name};
+use crate::quality::tokens_split_words;
+use crate::types::{LyricsLine, LyricsResponse};
+use syncify_lyrics_domain::{
+    ms_to_lrc_timestamp, parse_lrc_line, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+};
+
+fn word_stamp(ms: i64) -> String {
+    let line_stamp = ms_to_lrc_timestamp(ms);
+    format!("<{}>", &line_stamp[1..line_stamp.len() - 1])
+}
+
+/// Parsea el formato `yrc` de NetEase (`[line_ms,dur_ms](word_ms,dur_ms,0)texto...`).
+/// Busca marcadores `(\d+,\d+,\d+)` para no romper paréntesis literales en la letra.
+pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
+    let re_line = match regex::Regex::new(r"^\[(\d+),(\d+)\](.*)$") {
+        Ok(r) => r,
+        Err(_) => return (Vec::new(), String::new(), false),
+    };
+    let re_token = match regex::Regex::new(r"\((\d+),(\d+),\d+\)") {
+        Ok(r) => r,
+        Err(_) => return (Vec::new(), String::new(), false),
+    };
+
+    let mut rows: Vec<(LyricsLine, String)> = Vec::new();
+    let mut syllable_synced = false;
+
+    for raw in yrc.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('{') {
+            continue;
+        }
+        let Some(caps) = re_line.captures(trimmed) else {
+            continue;
+        };
+        let Ok(line_start_ms) = caps[1].parse::<i64>() else {
+            continue;
+        };
+        let line_dur_ms = caps[2].parse::<i64>().ok();
+        let body = caps.get(3).map_or("", |m| m.as_str());
+
+        let matches: Vec<_> = re_token.captures_iter(body).collect();
+        if matches.is_empty() {
+            continue;
+        }
+
+        let mut elrc_line = ms_to_lrc_timestamp(line_start_ms);
+        let mut line_text = String::new();
+        let mut token_texts: Vec<&str> = Vec::with_capacity(matches.len());
+
+        for (idx, cap) in matches.iter().enumerate() {
+            let full = cap.get(0).expect("full match");
+            let text_start = full.end();
+            let text_end = matches
+                .get(idx + 1)
+                .and_then(|next| next.get(0))
+                .map_or(body.len(), |m| m.start());
+            let piece = &body[text_start..text_end];
+            let Ok(word_ms) = cap[1].parse::<i64>() else {
+                continue;
+            };
+            elrc_line.push_str(&word_stamp(word_ms));
+            elrc_line.push_str(piece);
+            line_text.push_str(piece);
+            if !piece.trim().is_empty() {
+                token_texts.push(piece);
+            }
+        }
+
+        let clean_text = line_text.trim();
+        if !clean_text.is_empty() {
+            syllable_synced |= tokens_split_words(token_texts);
+            rows.push((
+                LyricsLine {
+                    start_time_ms: line_start_ms,
+                    words: clean_text.to_string(),
+                    end_time_ms: line_dur_ms.map(|d| line_start_ms + d),
+                },
+                elrc_line,
+            ));
+        }
+    }
+
+    rows.sort_by_key(|(line, _)| line.start_time_ms);
+    let mut elrc_buf = String::new();
+    let mut lines = Vec::with_capacity(rows.len());
+    for (line, elrc_line) in rows {
+        lines.push(line);
+        elrc_buf.push_str(&elrc_line);
+        elrc_buf.push('\n');
+    }
+    (lines, elrc_buf, syllable_synced)
+}
 
 impl LyricsClient {
-    /// Fetch lyrics from NetEase Cloud Music API with duration matching
+    /// Fetch lyrics from NetEase Cloud Music API with duration matching and simplified-title retry.
     pub async fn fetch_netease_lyrics(
+        &self,
+        artist: &str,
+        track: &str,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
+        match self
+            .fetch_netease_lyrics_once(artist, track, duration_sec)
+            .await
+        {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_miss = msg.contains("no songs found")
+                    || msg.contains("no title/duration matching")
+                    || msg.contains("no synced lyrics content")
+                    || msg.contains("parsed 0 lines");
+                let simplified = simplify_track_name(track);
+                if !is_miss || simplified.is_empty() || simplified == track {
+                    return Err(first_err);
+                }
+                self.fetch_netease_lyrics_once(artist, &simplified, duration_sec)
+                    .await
+            }
+        }
+    }
+
+    async fn fetch_netease_lyrics_once(
         &self,
         artist: &str,
         track: &str,
@@ -94,9 +211,9 @@ impl LyricsClient {
             .as_i64()
             .ok_or_else(|| anyhow!("Missing NetEase song id"))?;
 
-        // Fetch lyrics
+        // Fetch lyrics (including yrc syllable timings when available)
         let lyric_url = format!(
-            "https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1",
+            "https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1&yv=-1",
             song_id
         );
 
@@ -116,6 +233,37 @@ impl LyricsClient {
             .json()
             .await
             .map_err(|e| anyhow!("NetEase lyric parse failed: {}", e))?;
+
+        let yrc = l_json["yrc"]["lyric"].as_str().unwrap_or("");
+        if !yrc.trim().is_empty() {
+            let (lines, elrc_buf, syllable_synced) = parse_netease_yrc(yrc);
+            if !lines.is_empty() {
+                info!(
+                    "[NetEase] Found {} yrc lyrics for {} - {} ({} lines)",
+                    if syllable_synced {
+                        "karaoke syllable-synced"
+                    } else {
+                        "karaoke word-synced"
+                    },
+                    artist,
+                    track,
+                    lines.len()
+                );
+                return Ok(LyricsResponse {
+                    lines,
+                    sync_type: if syllable_synced {
+                        KARAOKE_SYLLABLE_SYNC_FORMAT.to_string()
+                    } else {
+                        "KARAOKE_WORD_SYNCED".to_string()
+                    },
+                    instrumental: false,
+                    plain_lyrics: None,
+                    provider: "NetEase Cloud Music".to_string(),
+                    source: "music.163.com".to_string(),
+                    elrc_content: Some(elrc_buf),
+                });
+            }
+        }
 
         let klyric = l_json["klyric"]["lyric"].as_str().unwrap_or("");
         let lrc = l_json["lrc"]["lyric"].as_str().unwrap_or("");

@@ -10,8 +10,11 @@ use flate2::read::ZlibDecoder;
 use tracing::info;
 
 use super::super::client::LyricsClient;
+use crate::quality::tokens_split_words;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::ms_to_lrc_timestamp;
+use syncify_lyrics_domain::{
+    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+};
 
 const KRC_KEY: [u8; 16] = [
     64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105,
@@ -32,16 +35,48 @@ fn decrypt_krc_bytes(raw: &[u8]) -> Option<String> {
     Some(s)
 }
 
-fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String) {
+fn title_overlaps(candidate_title: &str, expected_track: &str) -> bool {
+    let expected = simplify_track_name(expected_track).to_lowercase();
+    let cand = candidate_title.trim().to_lowercase();
+    if expected.is_empty() || cand.is_empty() {
+        return true;
+    }
+    let words: Vec<&str> = expected
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    cand.contains(&expected) || expected.contains(&cand) || words.iter().any(|w| cand.contains(w))
+}
+
+pub(crate) fn select_kugou_candidate<'a>(
+    candidates: &'a [serde_json::Value],
+    track: &str,
+    duration_sec: f64,
+) -> Option<&'a serde_json::Value> {
+    candidates.iter().find(|cand| {
+        let cand_dur_ms = cand["duration"].as_f64().unwrap_or(0.0);
+        if duration_sec > 0.0
+            && cand_dur_ms > 0.0
+            && (cand_dur_ms - duration_sec * 1000.0).abs() > 8000.0
+        {
+            return false;
+        }
+        let cand_title = cand["song"].as_str().unwrap_or("");
+        cand_title.trim().is_empty() || title_overlaps(cand_title, track)
+    })
+}
+
+pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, bool) {
     let mut lines = Vec::new();
     let mut elrc_buf = String::new();
+    let mut syllable_synced = false;
     let re_line = match regex::Regex::new(r"^\[(\d+),(\d+)\](.*)") {
         Ok(r) => r,
-        Err(_) => return (lines, elrc_buf),
+        Err(_) => return (lines, elrc_buf, false),
     };
     let re_syl = match regex::Regex::new(r"<(\d+),(\d+),\d+>([^<]*)") {
         Ok(r) => r,
-        Err(_) => return (lines, elrc_buf),
+        Err(_) => return (lines, elrc_buf, false),
     };
 
     for raw_l in krc_text.lines() {
@@ -53,19 +88,24 @@ fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String) {
             let line_ts = ms_to_lrc_timestamp(start_ms);
             let mut elrc_line = line_ts;
             let mut line_words = String::new();
+            let mut token_texts: Vec<&str> = Vec::new();
 
             for syl_cap in re_syl.captures_iter(body) {
                 let off: i64 = syl_cap[1].parse().unwrap_or(0);
-                let text = &syl_cap[3];
+                let text = syl_cap.get(3).map_or("", |m| m.as_str());
                 let word_ms = start_ms + off;
 
                 let w_mins = word_ms / 60000;
                 let w_secs = (word_ms % 60000) as f64 / 1000.0;
                 elrc_line.push_str(&format!("<{:02}:{:05.2}>{}", w_mins, w_secs, text));
                 line_words.push_str(text);
+                if !text.trim().is_empty() {
+                    token_texts.push(text);
+                }
             }
 
             if !line_words.trim().is_empty() {
+                syllable_synced |= tokens_split_words(token_texts);
                 elrc_buf.push_str(&elrc_line);
                 elrc_buf.push('\n');
                 lines.push(LyricsLine {
@@ -76,12 +116,39 @@ fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String) {
             }
         }
     }
-    (lines, elrc_buf)
+    (lines, elrc_buf, syllable_synced)
 }
 
 impl LyricsClient {
-    /// Fetch official word-by-word Kugou Real Karaoke (KRC) from the open Kugou database (100% Zero-Cookie & Automated)
+    /// Fetch official syllable/word-by-word Kugou Real Karaoke (KRC) from the open Kugou database
     pub async fn fetch_kugou_karaoke(
+        &self,
+        artist: &str,
+        track: &str,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
+        match self
+            .fetch_kugou_karaoke_once(artist, track, duration_sec)
+            .await
+        {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_miss = msg.contains("No candidates")
+                    || msg.contains("No Kugou lyrics candidates")
+                    || msg.contains("no title/duration matching")
+                    || msg.contains("parsed 0 lines");
+                let simplified = simplify_track_name(track);
+                if !is_miss || simplified.is_empty() || simplified == track {
+                    return Err(first_err);
+                }
+                self.fetch_kugou_karaoke_once(artist, &simplified, duration_sec)
+                    .await
+            }
+        }
+    }
+
+    async fn fetch_kugou_karaoke_once(
         &self,
         artist: &str,
         track: &str,
@@ -123,7 +190,13 @@ impl LyricsClient {
             ));
         }
 
-        let first = &candidates[0];
+        let first = select_kugou_candidate(candidates, track, duration_sec).ok_or_else(|| {
+            anyhow!(
+                "Kugou: no title/duration matching candidates for {} - {}",
+                artist,
+                track
+            )
+        })?;
         let c_id = first["id"]
             .as_str()
             .or_else(|| first["id"].as_i64().map(|_| ""))
@@ -166,7 +239,7 @@ impl LyricsClient {
         let krc_text = decrypt_krc_bytes(&raw_bytes)
             .ok_or_else(|| anyhow!("Kugou KRC decompression/decrypt failed"))?;
 
-        let (lines, elrc_buf) = parse_krc_to_elrc(&krc_text);
+        let (lines, elrc_buf, syllable_synced) = parse_krc_to_elrc(&krc_text);
 
         if lines.is_empty() {
             return Err(anyhow!(
@@ -177,7 +250,12 @@ impl LyricsClient {
         }
 
         info!(
-            "[KugouKaraoke] ✓ Acquired word-synced KRC lyrics for {} - {} ({} lines)",
+            "[KugouKaraoke] ✓ Acquired {} KRC lyrics for {} - {} ({} lines)",
+            if syllable_synced {
+                "syllable-synced"
+            } else {
+                "word-synced"
+            },
             artist,
             track,
             lines.len()
@@ -185,7 +263,11 @@ impl LyricsClient {
 
         Ok(LyricsResponse {
             lines,
-            sync_type: "KARAOKE_WORD_SYNCED".to_string(),
+            sync_type: if syllable_synced {
+                KARAOKE_SYLLABLE_SYNC_FORMAT.to_string()
+            } else {
+                "KARAOKE_WORD_SYNCED".to_string()
+            },
             instrumental: false,
             plain_lyrics: None,
             provider: "Kugou Karaoke KRC".to_string(),

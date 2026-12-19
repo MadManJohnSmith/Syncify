@@ -7,6 +7,29 @@ use tracing::info;
 use super::super::client::LyricsClient;
 use crate::types::{LyricsLine, LyricsResponse};
 
+pub(crate) fn extract_tekstowo_song_path(html: &str) -> Option<&str> {
+    let re_legacy = regex::Regex::new(r#"href="(/piosenka,[^"]+)""#).ok()?;
+    if let Some(m) = re_legacy.captures(html).and_then(|c| c.get(1)) {
+        return Some(m.as_str());
+    }
+    let re_modern =
+        regex::Regex::new(r#"<a[^>]+class="[^"]*\btitle\b[^"]*"[^>]+href="(/[^"/?#]+/[^"/?#]+)""#)
+            .ok()?;
+    if let Some(m) = re_modern.captures(html).and_then(|c| c.get(1)) {
+        let path = m.as_str();
+        if !path.starts_with("/szukaj/") {
+            return Some(path);
+        }
+    }
+    let re_modern_rev =
+        regex::Regex::new(r#"href="(/[^"/?#]+/[^"/?#]+)"[^>]+class="[^"]*\btitle\b[^"]*""#).ok()?;
+    re_modern_rev
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+        .filter(|path| !path.starts_with("/szukaj/"))
+}
+
 impl LyricsClient {
     /// Fetch Polish plain-text lyrics from Tekstowo.pl fallback
     pub async fn fetch_tekstowo_plain(&self, artist: &str, track: &str) -> Result<LyricsResponse> {
@@ -29,15 +52,8 @@ impl LyricsClient {
             .await
             .map_err(|e| anyhow!("Tekstowo HTML read failed: {}", e))?;
 
-        let re_link = regex::Regex::new(r#"href="(/piosenka,[^"]+)""#)
-            .map_err(|e| anyhow!("Tekstowo regex error: {}", e))?;
-        let captures = re_link
-            .captures(&html)
+        let song_path = extract_tekstowo_song_path(&html)
             .ok_or_else(|| anyhow!("No song match on Tekstowo.pl for {} - {}", artist, track))?;
-        let song_path = captures
-            .get(1)
-            .map(|m| m.as_str())
-            .ok_or_else(|| anyhow!("Failed to extract song path on Tekstowo.pl"))?;
 
         let song_url = format!("https://www.tekstowo.pl{}", song_path);
         let song_res = self

@@ -43,6 +43,35 @@ pub(crate) const CASCADE_LIMITS: CascadeLimits = CascadeLimits {
     per_source: Duration::from_secs(20),
 };
 
+/// Credenciales guardadas por el usuario en la BD para las Fuentes de letras.
+/// Precedencia: valor guardado > variable de entorno.
+#[derive(Clone, Default)]
+pub struct LyricsSourceCredentials {
+    pub spotify_sp_dc: Option<String>,
+    pub musixmatch_usertoken: Option<String>,
+}
+
+impl std::fmt::Debug for LyricsSourceCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LyricsSourceCredentials")
+            .field(
+                "spotify_sp_dc",
+                &self.spotify_sp_dc.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "musixmatch_usertoken",
+                &self.musixmatch_usertoken.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+fn non_empty_trimmed(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Lyrics client with caching + Musixmatch token management + Spotify Color Lyrics direct access
 pub struct LyricsClient {
     // Campos compartidos con los módulos de fuente: el struct vive aquí pero
@@ -52,6 +81,7 @@ pub struct LyricsClient {
     #[allow(dead_code)]
     // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub(crate) cache: RwLock<HashMap<String, (LyricsResponse, Instant)>>,
+    pub(crate) mxm_user_token: Option<String>,
     pub(crate) mxm_token: TokioMutex<Option<MxmToken>>,
     pub(crate) spotify_sp_dc: TokioMutex<Option<String>>,
     pub(crate) spotify_access_token: TokioMutex<Option<(String, Instant)>>,
@@ -62,7 +92,12 @@ impl LyricsClient {
     /// Motor con cliente HTTP y hooks de infraestructura inyectados por la
     /// fachada (`src-tauri`): limitador global y token de Apple Music.
     pub fn with_parts(client: Client, hooks: Arc<dyn EngineHooks>) -> Self {
-        Self::with_parts_and_config(client, hooks, LyricsEngineConfig::default())
+        Self::with_parts_config_and_credentials(
+            client,
+            hooks,
+            LyricsEngineConfig::default(),
+            LyricsSourceCredentials::default(),
+        )
     }
 
     /// Como `with_parts`, con la configuración persistida por el núcleo.
@@ -71,15 +106,32 @@ impl LyricsClient {
         hooks: Arc<dyn EngineHooks>,
         config: LyricsEngineConfig,
     ) -> Self {
-        let env_sp_dc = std::env::var("SPOTIFY_SP_DC")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
+        Self::with_parts_config_and_credentials(
+            client,
+            hooks,
+            config,
+            LyricsSourceCredentials::default(),
+        )
+    }
+
+    /// Como `with_parts_and_config`, inyectando credenciales guardadas en la BD
+    /// con precedencia «guardada > entorno».
+    pub fn with_parts_config_and_credentials(
+        client: Client,
+        hooks: Arc<dyn EngineHooks>,
+        config: LyricsEngineConfig,
+        credentials: LyricsSourceCredentials,
+    ) -> Self {
+        let sp_dc = non_empty_trimmed(credentials.spotify_sp_dc)
+            .or_else(|| non_empty_trimmed(std::env::var("SPOTIFY_SP_DC").ok()));
+        let mxm_user_token = non_empty_trimmed(credentials.musixmatch_usertoken);
         Self {
             client,
             hooks,
             cache: RwLock::new(HashMap::new()),
+            mxm_user_token,
             mxm_token: TokioMutex::new(None),
-            spotify_sp_dc: TokioMutex::new(env_sp_dc),
+            spotify_sp_dc: TokioMutex::new(sp_dc),
             spotify_access_token: TokioMutex::new(None),
             config: RwLock::new(config),
         }
@@ -160,6 +212,18 @@ impl LyricsClient {
         track: &str,
         duration: f64,
     ) -> Result<LyricsResponse> {
+        self.fetch_source_with_album(id, artist, track, None, duration)
+            .await
+    }
+
+    pub(crate) async fn fetch_source_with_album(
+        &self,
+        id: &str,
+        artist: &str,
+        track: &str,
+        album: Option<&str>,
+        duration: f64,
+    ) -> Result<LyricsResponse> {
         match id {
             "apple_music_ttml" => self.fetch_apple_music_ttml(artist, track, duration).await,
             "spotify_color" => self.fetch_spotify_lyrics(artist, track, duration).await,
@@ -171,11 +235,11 @@ impl LyricsClient {
             "kugou" => self.fetch_kugou_karaoke(artist, track, duration).await,
             "qqmusic" => self.fetch_qqmusic_lyrics(artist, track, duration).await,
             "netease_synced" => self.fetch_netease_lyrics(artist, track, duration).await,
-            "lyricsplus" => self.fetch_lyricsplus(artist, track, duration).await,
-            "lrclib_synced" => {
-                self.search_lyrics(&format!("{} {}", artist, track), duration)
+            "lyricsplus" => {
+                self.fetch_lyricsplus_with_album(artist, track, album, duration)
                     .await
             }
+            "lrclib_synced" => self.search_lyrics_for_track(artist, track, duration).await,
             "musixmatch_plain" => self.fetch_musixmatch_plain(artist, track, duration).await,
             "lrclib_plain" => self.fetch_lrclib_plain(artist, track).await,
             "tekstowo_plain" => self.fetch_tekstowo_plain(artist, track).await,
@@ -237,6 +301,18 @@ impl LyricsClient {
         duration_sec: f64,
         skip: &HashSet<String>,
     ) -> LyricsCascadeReport {
+        self.fetch_all_sources_skipping_with_album(artist, track, None, duration_sec, skip)
+            .await
+    }
+
+    pub async fn fetch_all_sources_skipping_with_album(
+        &self,
+        artist: &str,
+        track: &str,
+        album: Option<&str>,
+        duration_sec: f64,
+        skip: &HashSet<String>,
+    ) -> LyricsCascadeReport {
         let config = self.config();
         Self::run_cascade(
             &config,
@@ -245,7 +321,7 @@ impl LyricsClient {
             skip,
             CASCADE_LIMITS,
             |provider_id: String| async move {
-                self.fetch_source(&provider_id, artist, track, duration_sec)
+                self.fetch_source_with_album(&provider_id, artist, track, album, duration_sec)
                     .await
             },
         )
@@ -414,7 +490,7 @@ impl LyricsClient {
         &self,
         artist: &str,
         track: &str,
-        _album: Option<&str>,
+        album: Option<&str>,
         duration_sec: f64,
         skip: &HashSet<String>,
     ) -> LyricsResolutionReport {
@@ -422,7 +498,7 @@ impl LyricsClient {
 
         // 1. Try full multi-tier priority resolution cascade
         let cascade = self
-            .fetch_all_sources_skipping(artist, track, duration_sec, skip)
+            .fetch_all_sources_skipping_with_album(artist, track, album, duration_sec, skip)
             .await;
         let elapsed_ms = start.elapsed().as_millis() as u64;
 

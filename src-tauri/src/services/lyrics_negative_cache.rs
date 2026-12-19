@@ -220,6 +220,15 @@ pub async fn resolve_with_negative_cache(
     Ok(report)
 }
 
+/// Datos de pista para la ruta batch de la caché negativa.
+pub struct LyricsFetchTarget<'a> {
+    pub track_id: Option<i64>,
+    pub artist: &'a str,
+    pub title: &'a str,
+    pub album: Option<&'a str>,
+    pub duration_sec: f64,
+}
+
 /// Lo mismo para la ruta batch, que consume la respuesta cruda del motor.
 #[allow(clippy::too_many_arguments)]
 pub async fn fetch_with_negative_cache(
@@ -231,6 +240,36 @@ pub async fn fetch_with_negative_cache(
     duration_sec: f64,
     deletion_mark_standing: bool,
 ) -> Result<LyricsCascadeReport, String> {
+    fetch_with_negative_cache_and_album(
+        db,
+        client,
+        &LyricsFetchTarget {
+            track_id,
+            artist,
+            title,
+            album: None,
+            duration_sec,
+        },
+        deletion_mark_standing,
+    )
+    .await
+}
+
+/// Variante de [`fetch_with_negative_cache`] con nombre de álbum para
+/// desambiguar grabaciones en las Fuentes que lo soportan (LyricsPlus V2).
+pub async fn fetch_with_negative_cache_and_album(
+    db: &SqlitePool,
+    client: &LyricsClient,
+    target: &LyricsFetchTarget<'_>,
+    deletion_mark_standing: bool,
+) -> Result<LyricsCascadeReport, String> {
+    let LyricsFetchTarget {
+        track_id,
+        artist,
+        title,
+        album,
+        duration_sec,
+    } = *target;
     let skip = match failing_sources(db, track_id).await {
         Ok(skip) => skip,
         Err(error) => {
@@ -243,7 +282,7 @@ pub async fn fetch_with_negative_cache(
         }
     };
     let report = client
-        .fetch_all_sources_skipping(artist, title, duration_sec, &skip)
+        .fetch_all_sources_skipping_with_album(artist, title, album, duration_sec, &skip)
         .await;
     if let Some(track_id) = track_id {
         let outcome = record_outcome(
