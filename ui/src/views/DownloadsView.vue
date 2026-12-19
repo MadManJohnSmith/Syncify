@@ -293,101 +293,89 @@
       />
     </div>
 
-    <!-- Download Settings Panel (Teleport) -->
-    <Teleport to="body">
-    <Transition name="fade">
-      <div v-if="showSettingsPanel" class="panel-overlay fixed inset-0 bg-black/50 z-50" @click="showSettingsPanel = false"></div>
-    </Transition>
-    <Transition name="slide-right">
-      <div v-if="showSettingsPanel" class="download-settings-panel fixed top-0 right-0 h-full w-[420px] bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark z-50 flex flex-col" role="dialog" aria-modal="true" aria-label="Download Settings" @keydown.esc="showSettingsPanel = false">
-        <!-- Panel Header -->
-        <div class="flex items-center justify-between px-6 py-5 border-b border-gray-200 dark:border-border-dark shrink-0">
-          <h2 class="text-xl font-bold text-gray-900 dark:text-white">Download Settings</h2>
-          <button type="button" aria-label="Close" @click="showSettingsPanel = false" class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
-            <span class="material-symbols-outlined">close</span>
-          </button>
-        </div>
-        
-        <!-- Panel Content (Scrollable) -->
-        <div class="flex-1 overflow-y-auto custom-scrollbar p-6">
-          <!-- Download Behavior Section -->
-          <div class="panel-section mb-8">
-            <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Download Behavior</h3>
-            
-            <div class="space-y-4">
-              <!-- Concurrent Downloads -->
-              <div class="flex items-center justify-between">
-                <label class="text-sm text-gray-700 dark:text-gray-300">Concurrent downloads</label>
-                <select 
-                  :value="currentConcurrency" 
-                  @change="setConcurrency(parseInt(($event.target as HTMLSelectElement).value))"
-                  class="px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
-                >
-                  <option value="1">1 Thread</option>
-                  <option value="2">2 Threads</option>
-                  <option value="3">3 Threads</option>
-                  <option value="4">4 Threads</option>
-                  <option value="5">5 Threads</option>
-                </select>
-              </div>
-              <!-- #197 (SB02): «Auto-download new favorites» oculto — el
-                   disparador no existe (PLAN A-04); reapertura al cablearlo. -->
-            </div>
+    <!-- Download Settings Panel (BaseModal right drawer) -->
+    <BaseModal
+      v-model:open="showSettingsPanel"
+      title="Download Settings"
+      :icon="ICONS.nav.downloads"
+      placement="right"
+      card-class="download-settings-panel"
+      close-label="Close"
+    >
+      <!-- Download Behavior Section -->
+      <div class="panel-section mb-8">
+        <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Download Behavior</h3>
+
+        <div class="space-y-4">
+          <!-- Concurrent Downloads -->
+          <div class="flex items-center justify-between">
+            <label class="text-sm text-gray-700 dark:text-gray-300">Concurrent downloads</label>
+            <select
+              :value="currentConcurrency"
+              @change="setConcurrency(parseInt(($event.target as HTMLSelectElement).value))"
+              class="px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+            >
+              <option value="1">1 Thread</option>
+              <option value="2">2 Threads</option>
+              <option value="3">3 Threads</option>
+              <option value="4">4 Threads</option>
+              <option value="5">5 Threads</option>
+            </select>
           </div>
-          
-          <!-- Storage Section -->
-          <div class="panel-section mb-8">
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider">Storage</h3>
-              <span :class="['text-xs flex items-center gap-1 font-medium', pathStatusBadgeClass]">
-                <span class="material-symbols-outlined text-[14px]">{{ pathStatusIcon }}</span>
-                {{ pathStatusLabel }}
-              </span>
-            </div>
-            
-            <div class="space-y-4">
-              <!-- Download Location -->
-              <div>
-                <label class="text-sm text-gray-700 dark:text-gray-300 mb-2 block">Download location</label>
-                <div class="flex items-center gap-2">
-                  <input 
-                    type="text"
-                    :value="downloadSettings.downloadDto.library_root"
-                    @input="handleInputDownloadPath(($event.target as HTMLInputElement).value)"
-                    placeholder="Select download directory..."
-                    class="flex-1 px-3 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono placeholder-gray-400 focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
-                  />
-                  <button 
-                    type="button"
-                    @click="browseDownloadFolder"
-                    class="px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shrink-0"
-                  >
-                    <span class="material-symbols-outlined text-[18px]">folder_open</span>
-                    <span>Browse...</span>
-                  </button>
-                </div>
-                <div class="mt-2 text-xs text-text-secondary font-mono flex items-center justify-between">
-                  <span>Staging: {{ downloadSettings.downloadDto.staging_root || '.staging' }}</span>
-                  <span v-if="downloadSettings.downloadDto.free_space_bytes">Free: {{ formattedFreeSpace }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        
-        <!-- Panel Footer -->
-        <div class="flex items-center justify-end gap-3 px-6 py-4 border-t border-gray-200 dark:border-border-dark shrink-0">
-          <button type="button" @click="showSettingsPanel = false" :disabled="isProcessing" :class="secondaryButton">
-            Close
-          </button>
-          <button type="button" @click="saveSettings" :disabled="isProcessing" :class="primaryButton">
-            <span v-if="isProcessing">Saving...</span>
-            <span v-else>Save Preferences</span>
-          </button>
+          <!-- #197 (SB02): «Auto-download new favorites» oculto — el
+               disparador no existe (PLAN A-04); reapertura al cablearlo. -->
         </div>
       </div>
-    </Transition>
-    </Teleport>
+
+      <!-- Storage Section -->
+      <div class="panel-section mb-8">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider">Storage</h3>
+          <span :class="['text-xs flex items-center gap-1 font-medium', pathStatusBadgeClass]">
+            <span class="material-symbols-outlined text-[14px]">{{ pathStatusIcon }}</span>
+            {{ pathStatusLabel }}
+          </span>
+        </div>
+
+        <div class="space-y-4">
+          <!-- Download Location -->
+          <div>
+            <label class="text-sm text-gray-700 dark:text-gray-300 mb-2 block">Download location</label>
+            <div class="flex items-center gap-2">
+              <input
+                type="text"
+                :value="downloadSettings.downloadDto.library_root"
+                @input="handleInputDownloadPath(($event.target as HTMLInputElement).value)"
+                placeholder="Select download directory..."
+                class="flex-1 px-3 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono placeholder-gray-400 focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
+              />
+              <button
+                type="button"
+                @click="browseDownloadFolder"
+                class="px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shrink-0"
+              >
+                <span class="material-symbols-outlined text-[18px]">folder_open</span>
+                <span>Browse...</span>
+              </button>
+            </div>
+            <div class="mt-2 text-xs text-text-secondary font-mono flex items-center justify-between">
+              <span>Staging: {{ downloadSettings.downloadDto.staging_root || '.staging' }}</span>
+              <span v-if="downloadSettings.downloadDto.free_space_bytes">Free: {{ formattedFreeSpace }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <button type="button" @click="showSettingsPanel = false" :disabled="isProcessing" :class="secondaryButton">
+          Close
+        </button>
+        <button type="button" @click="saveSettings" :disabled="isProcessing" :class="primaryButton">
+          <span v-if="isProcessing">Saving...</span>
+          <span v-else>Save Preferences</span>
+        </button>
+      </template>
+    </BaseModal>
 
     <!-- Download Favorites Modal -->
     <DownloadFavoritesModal
@@ -422,6 +410,7 @@ import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'

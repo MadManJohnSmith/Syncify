@@ -14,6 +14,7 @@ let openModalCount = 0
 import { computed, onBeforeUnmount, ref, toRef, useId, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
+import { MODAL_DEFAULTS, type ModalPlacement, type ModalSize } from '@/design/system'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 
 // Attributes such as data-testid land on the backdrop, the element the old
@@ -26,21 +27,40 @@ const props = withDefaults(
     subtitle?: string
     /** Icon tile beside the title (accent); a tile in the `icon` slot replaces it. */
     icon?: IconName
-    size?: 'sm' | 'md' | 'lg' | 'xl'
+    size?: ModalSize
+    /** Dialog placement: centered modal, top-anchored search palette, or right drawer. */
+    placement?: ModalPlacement
     /** Esc and the backdrop don't close it; only an explicit button does. */
     persistent?: boolean
     hideClose?: boolean
+    /** Omit the default header when the slot renders its own (e.g. search bar). */
+    hideHeader?: boolean
+    /** Remove default body padding/scroll so the caller manages internal panes. */
+    flushBody?: boolean
     /** Accessible name of the × button, when "Close modal" isn't specific enough. */
     closeLabel?: string
     /** data-testid of the × button, for screens whose tests already name it. */
     closeTestid?: string
+    /** data-testid of the dialog card itself. */
+    cardTestid?: string
     /** Extra class on the card itself, for screens whose tests already name it. */
     cardClass?: string
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
   }>(),
-  { size: 'md', persistent: false, hideClose: false, closeLabel: 'Close modal', closeTestid: 'modal-close', role: 'dialog', layer: 'modal' },
+  {
+    size: MODAL_DEFAULTS.size,
+    placement: MODAL_DEFAULTS.placement,
+    persistent: MODAL_DEFAULTS.persistent,
+    hideClose: MODAL_DEFAULTS.hideClose,
+    hideHeader: MODAL_DEFAULTS.hideHeader,
+    flushBody: MODAL_DEFAULTS.flushBody,
+    closeLabel: MODAL_DEFAULTS.closeLabel,
+    closeTestid: MODAL_DEFAULTS.closeTestid,
+    role: MODAL_DEFAULTS.role,
+    layer: MODAL_DEFAULTS.layer,
+  },
 )
 
 const open = defineModel<boolean>('open', { default: false })
@@ -88,21 +108,23 @@ function onKeydown(event: KeyboardEvent) {
       <div
         v-if="open"
         class="modal-backdrop"
-        :class="{ 'is-dialog-layer': layer === 'dialog' }"
+        :class="[`is-placement-${placement}`, { 'is-dialog-layer': layer === 'dialog' }]"
         v-bind="$attrs"
         :style="{ '--modal-level': level }"
         @click.self="onBackdrop" @keydown="onKeydown">
         <div
           ref="card"
           class="modal-card"
-          :class="[`is-${size}`, cardClass]"
+          :class="[`is-${size}`, `is-placement-${placement}`, cardClass]"
+          :data-testid="cardTestid"
           :role="role"
           aria-modal="true"
-          :aria-labelledby="titleId"
-          :aria-describedby="describedBy"
+          :aria-labelledby="hideHeader ? undefined : titleId"
+          :aria-label="hideHeader ? title : undefined"
+          :aria-describedby="hideHeader ? undefined : describedBy"
           tabindex="-1"
         >
-          <header class="modal-header">
+          <header v-if="!hideHeader" class="modal-header">
             <slot name="icon">
               <span v-if="icon" class="modal-tile" aria-hidden="true"><AppIcon :name="icon" size="md" /></span>
             </slot>
@@ -114,7 +136,7 @@ function onKeydown(event: KeyboardEvent) {
               <AppIcon :name="ICONS.nav.close" size="sm" />
             </button>
           </header>
-          <div class="modal-body">
+          <div class="modal-body" :class="{ 'is-flush': flushBody }">
             <slot />
           </div>
           <footer v-if="$slots.footer" class="modal-footer">
@@ -134,35 +156,53 @@ function onKeydown(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-4);
-  background: rgba(0, 0, 0, 0.55);
+  padding: var(--modal-pad);
+  background: var(--modal-backdrop);
+}
+.modal-backdrop.is-placement-top {
+  align-items: flex-start;
+  padding-top: 10vh;
+}
+.modal-backdrop.is-placement-right {
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 0;
 }
 .modal-backdrop.is-dialog-layer { z-index: calc(var(--z-dialog, 300) + var(--modal-level, 0)); }
 .modal-card {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: calc(100vh - 2 * var(--space-8));
-  border-radius: var(--radius-lg);
+  max-height: var(--modal-max-h);
+  border-radius: var(--modal-radius);
   border: 1px solid var(--border);
   background: var(--surface-1);
   color: var(--text-1);
   box-shadow: var(--shadow-pop);
   outline: none;
 }
-.modal-card.is-sm { max-width: 420px; }
-.modal-card.is-md { max-width: 520px; }
-.modal-card.is-lg { max-width: 640px; }
-.modal-card.is-xl { max-width: 896px; }
-.modal-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) 0; }
+.modal-card.is-sm { max-width: var(--modal-w-sm); }
+.modal-card.is-md { max-width: var(--modal-w-md); }
+.modal-card.is-lg { max-width: var(--modal-w-lg); }
+.modal-card.is-xl { max-width: var(--modal-w-xl); }
+.modal-card.is-placement-right {
+  max-width: var(--drawer-w);
+  height: 100%;
+  max-height: 100vh;
+  border-radius: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
+.modal-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--modal-pad) var(--modal-pad) 0; }
 .modal-heading { flex: 1; min-width: 0; }
 .modal-tile {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: var(--modal-tile-size);
+  height: var(--modal-tile-size);
   border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   background: var(--accent-tint);
@@ -183,22 +223,25 @@ function onKeydown(event: KeyboardEvent) {
 }
 .modal-close:hover { background: var(--surface-2); color: var(--text-1); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.modal-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); font-size: 12px; line-height: 1.5; }
+.modal-body { flex: 1; min-height: 0; overflow: auto; padding: var(--modal-pad); font-size: 12px; line-height: 1.5; }
+.modal-body.is-flush { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 .modal-footer {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
-  padding: 0 var(--space-4) var(--space-4);
+  padding: 0 var(--modal-pad) var(--modal-pad);
 }
 .modal-enter-active,
-.modal-leave-active { transition: opacity 0.15s ease; }
+.modal-leave-active { transition: opacity var(--motion-fast) var(--motion-ease); }
 .modal-enter-active .modal-card,
-.modal-leave-active .modal-card { transition: transform 0.15s ease; }
+.modal-leave-active .modal-card { transition: transform var(--motion-fast) var(--motion-ease); }
 .modal-enter-from,
 .modal-leave-to { opacity: 0; }
 .modal-enter-from .modal-card,
 .modal-leave-to .modal-card { transform: scale(0.97) translateY(8px); }
+.modal-enter-from .modal-card.is-placement-right,
+.modal-leave-to .modal-card.is-placement-right { transform: translateX(24px); }
 @media (prefers-reduced-motion: reduce) {
   .modal-enter-active, .modal-leave-active,
   .modal-enter-active .modal-card, .modal-leave-active .modal-card { transition: none; }

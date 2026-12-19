@@ -16,6 +16,10 @@ const OFF_STEP = new Set(['1.5'])
 const EXTRA_PX = new Set([10, 14])
 const RADIUS_OK = new Set([0, 4, 8, 12])
 const COLOR_ARBITRARY = /^-?[a-z][a-z-]*-\[(#|rgba?\(|hsla?\(|oklch\(|color-mix\()/i
+const RAW_PALETTE =
+  /^(bg|text|border|ring|outline|fill|stroke|from|via|to|divide|placeholder|accent|caret|decoration)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?:\/|$)/
+const LEGACY_TOKEN =
+  /^(bg|text|border|ring|outline|divide|from|via|to|placeholder)-(primary|primary-hover|background-light|background-dark|surface-dark|surface-light|surface-highlight|border-dark|sidebar|text-secondary|success|warning|purple)(?:\/|$)/
 const TEXT_ALPHA = /^text-(?!\[)[a-z][a-z0-9-]*\/(\d+|\[[^\]]+\])$/
 const DISABLED_VARIANTS = /(^|:)(disabled|aria-disabled|group-disabled|peer-disabled|group-aria-disabled)$/
 const INTERACTIVE_TAGS = new Set(['button', 'a', 'router-link', 'routerlink', 'select', 'textarea', 'summary'])
@@ -117,6 +121,9 @@ const designScale = {
       smallText: '`{{ token }}`: texto clicable de menos de 12px. Lo clicable usa text-xs (12px) o mas; text-label-* es solo para metadatos.',
       smallTarget: '`{{ token }}`: objetivo de clic de menos de 32px. Usa h-8 / size-8 o mas, o agrega la clase target-min.',
       fadedText: '`{{ token }}`: texto atenuado con opacidad. El texto secundario usa text-ink-2 a opacidad completa.',
+      darkVariant: '`{{ token }}`: no uses la variante `dark:`. Los temas se aplican con `[data-theme]` y tokens semánticos en main.css.',
+      rawPalette: '`{{ token }}`: color de paleta cruda de Tailwind. Usa tokens semánticos (bg-surface, text-ink-2, border-line, bg-accent...).',
+      legacyToken: '`{{ token }}`: alias legacy. Usa el token semántico equivalente (bg-surface, bg-base, border-line, text-ink-2, bg-accent, text-ok, text-warn).',
     },
   },
   create(context) {
@@ -142,6 +149,9 @@ const designScale = {
           const { variants, base } = splitVariants(token)
           const report = (messageId) => context.report({ node: at, messageId, data: { token } })
           if (COLOR_ARBITRARY.test(base)) report('color')
+          if (variants && variants.split(':').includes('dark')) report('darkVariant')
+          if (RAW_PALETTE.test(base)) report('rawPalette')
+          if (LEGACY_TOKEN.test(base)) report('legacyToken')
           const sp = SPACING_PREFIX.exec(base)
           if (sp) {
             const value = base.slice(sp[0].length)

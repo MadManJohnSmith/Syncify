@@ -1,17 +1,17 @@
 <template>
-  <Teleport to="body">
-    <div
-      class="fixed inset-0 z-[400] bg-black/60 backdrop-blur-sm flex items-start justify-center pt-[10vh] px-4"
-      data-testid="search-modal-backdrop"
-      @click.self="close"
-    >
-      <div
-        class="w-full max-w-3xl max-h-[75vh] flex flex-col bg-white dark:bg-surface-dark rounded-2xl shadow-2xl border border-gray-200 dark:border-border-dark overflow-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Search"
-        data-testid="search-modal"
-      >
+  <BaseModal
+    :open="true"
+    title="Search"
+    size="xl"
+    placement="top"
+    hide-header
+    flush-body
+    layer="dialog"
+    data-testid="search-modal-backdrop"
+    card-testid="search-modal"
+    card-class="max-w-3xl max-h-[75vh] overflow-hidden"
+    @close="close"
+  >
         <!-- Query -->
         <div class="flex items-center gap-3 px-5 py-4 border-b border-gray-200 dark:border-border-dark shrink-0">
           <span class="material-symbols-outlined text-[24px] text-gray-400 shrink-0">search</span>
@@ -215,9 +215,7 @@
             />
           </div>
         </div>
-      </div>
-    </div>
-  </Teleport>
+  </BaseModal>
 </template>
 
 <script setup lang="ts">
@@ -242,6 +240,7 @@ import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'
 import CatalogArtistDetail from '@/components/search/CatalogArtistDetail.vue'

@@ -52,7 +52,7 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       class="view-tab"
     >{{ tab.label }}</RouterLink>
   </nav>
-  <nav v-else class="library-tabs px-8 flex items-center gap-1 border-b border-gray-200 dark:border-border-dark shrink-0" data-testid="library-tabs" aria-label="Library sections">
+  <nav v-else class="library-tabs px-8 flex items-center gap-1 border-b border-line shrink-0" data-testid="library-tabs" aria-label="Library sections">
     <RouterLink
       v-for="tab in tabs"
       :key="tab.id"
@@ -62,8 +62,8 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       :class="[
         'px-3 py-2 text-sm font-semibold border-b-2 -mb-px transition-colors',
         isCurrent(tab)
-          ? 'border-primary text-primary'
-          : 'border-transparent text-text-secondary hover:text-ink'
+          ? 'border-accent text-accent'
+          : 'border-transparent text-ink-2 hover:text-ink'
       ]"
     >{{ tab.label }}</RouterLink>
   </nav>

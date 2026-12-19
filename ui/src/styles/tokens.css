@@ -48,6 +48,33 @@
   --sidebar-rail-w: 72px;
   --popover-w: 296px;
 
+  /* Modals & drawers: single source for BaseModal and ConfirmDialog. */
+  --modal-backdrop: rgba(0, 0, 0, 0.58);
+  --modal-w-sm: 420px;
+  --modal-w-md: 520px;
+  --modal-w-lg: 640px;
+  --modal-w-xl: 896px;
+  --modal-max-h: calc(100vh - 2 * var(--space-8));
+  --modal-pad: var(--space-4);
+  --modal-radius: var(--radius-lg);
+  --modal-tile-size: 36px;
+  --drawer-w: 420px;
+
+  /* Toasts, popovers, banners & selection bar. */
+  --toast-w: 360px;
+  --toast-radius: var(--radius-md);
+  --toast-offset-right: var(--space-4);
+  --toast-offset-bottom: calc(var(--shell-status-h) + var(--space-3));
+  --popover-radius: var(--radius-lg);
+  --popover-pad: var(--space-4);
+  --selection-bar-radius: var(--radius-lg);
+  --progress-track-h: 6px;
+  --progress-track-h-sm: 4px;
+
+  /* Multi-pane workspaces (Playlists, Reviews, Metadata, Lyrics, Settings). */
+  --split-rail-w: 288px;
+  --split-inspector-w: 360px;
+
   /* Layers (States & Modals): popovers under modals; toasts above modals so an
      error raised from inside a modal is still read; the confirm/alert queue
      above everything. */

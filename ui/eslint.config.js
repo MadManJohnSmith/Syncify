@@ -6,6 +6,7 @@
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
 import syncifyLocal from './eslint-local/index.js'
+import { CURRENT_SCREENS } from './eslint-local/screen-registry.js'
 
 export default [
   { ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'bench/**'] },
@@ -80,16 +81,11 @@ export default [
   },
   {
     // Escala del sistema de diseno Syncify Default (tokens en
-    // src/styles/tokens.css): colores por token, espaciado 4/8/12/16/20/24/32,
-    // radios 4/8/12, texto clicable >= 12px, objetivos >= 32px y sin texto
-    // atenuado con opacidad. Rige en las pantallas ya rediseñadas en Tinta; cada
-    // pantalla que se rediseña se suma a esta lista.
-    files: [
-      'src/components/shell/**/*.vue',
-      'src/components/StatusBar.vue',
-      'src/components/LibraryTabs.vue',
-      'src/views/DashboardView.vue',
-    ],
+    // src/styles/tokens.css): colores por token, sin dark: / paletas crudas /
+    // alias legacy, espaciado 4/8/10/12/14/16/20/24/32, radios 4/8/12, texto
+    // clicable >= 12px, objetivos >= 32px y sin texto atenuado con opacidad.
+    // La lista canónica vive en eslint-local/screen-registry.js.
+    files: CURRENT_SCREENS,
     plugins: { syncify: syncifyLocal },
     rules: { 'syncify/design-scale': 'error' },
   },

@@ -65,4 +65,24 @@ describe('syncify/design-scale', () => {
   it('lee :class con cadenas y objetos', () => {
     expect(lint(`<button :class="['h-6', { 'text-[10px]': on }]">x</button>`)).toHaveLength(2)
   })
+
+  it('rechaza variantes dark:', () => {
+    expect(lint('<div class="dark:bg-surface"></div>')).toHaveLength(1)
+    expect(lint('<div class="hover:dark:text-ink"></div>')).toHaveLength(1)
+  })
+
+  it('rechaza paletas crudas de Tailwind y permite tokens semánticos', () => {
+    expect(lint('<div class="bg-slate-900"></div>')).toHaveLength(1)
+    expect(lint('<span class="text-gray-400">hola</span>')).toHaveLength(1)
+    expect(lint('<span class="text-white">hola</span>')).toHaveLength(1)
+    expect(lint('<div class="bg-black/50"></div>')).toHaveLength(1)
+    expect(lint('<div class="bg-surface text-ink-2 border-line bg-accent text-on-accent"></div>')).toEqual([])
+  })
+
+  it('rechaza alias legacy', () => {
+    expect(lint('<div class="bg-surface-dark"></div>')).toHaveLength(1)
+    expect(lint('<div class="border-border-dark"></div>')).toHaveLength(1)
+    expect(lint('<span class="text-text-secondary">hola</span>')).toHaveLength(1)
+    expect(lint('<div class="bg-primary"></div>')).toHaveLength(1)
+  })
 })
