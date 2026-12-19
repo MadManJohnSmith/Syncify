@@ -94,6 +94,6 @@ describe('serviceBadges (compartidas con Biblioteca)', () => {
   it('la calidad entregada de Descargas recibe el mismo color que la de Biblioteca', () => {
     expect(getQualityStyle('FLAC 24-bit / 96.0kHz')).toContain('quality-gold')
     expect(getQualityStyle('FLAC 16-bit / 44.1kHz')).toContain('quality-silver')
-    expect(getQualityStyle('AAC 320 kbps')).toContain('amber')
+    expect(getQualityStyle('AAC 320 kbps')).toContain('warn')
   })
 })
