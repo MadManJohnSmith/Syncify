@@ -699,7 +699,7 @@
                 <div class="flex gap-2">
                   <div class="flex-1">
                     <label class="block text-xs text-ink-2 mb-1">ISRC</label>
-                    <input type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink-3 cursor-not-allowed">
+                    <input type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink-2 cursor-not-allowed">
                   </div>
                   <button @click="fetchFromMusicBrainz" :disabled="!currentTrack" class="self-end px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-40">
                     Fetch from MusicBrainz

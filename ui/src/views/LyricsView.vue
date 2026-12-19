@@ -950,7 +950,7 @@
           <div class="px-6 py-4 border-b border-line flex items-center justify-between bg-shell">
             <div class="flex items-center gap-4">
               <h3 class="text-lg font-semibold text-ink">Advanced Sync Editor</h3>
-              <span class="text-sm text-ink-3">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
+              <span class="text-sm text-ink-2">{{ currentTrack?.title }} - {{ currentTrack?.artist }}</span>
             </div>
             <div class="flex items-center gap-2">
               <button @click="showSyncEditor = false" class="px-4 py-2 text-ink-2 hover:bg-elevated rounded-lg font-medium transition-colors">
@@ -979,7 +979,7 @@
             <div class="absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(playbackPosition) + '%' }"></div>
             <!-- Time ruler -->
             <div class="absolute bottom-0 left-0 right-0 h-6 flex items-center px-4 pointer-events-none">
-              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-[10px] text-ink-3">{{ formatClock(t) }}</span>
+              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-[10px] text-ink-2">{{ formatClock(t) }}</span>
             </div>
           </div>
           
@@ -994,26 +994,26 @@
                   @click="syncSelectedIdx = index"
                   :class="['flex items-center gap-3 p-3 rounded-lg transition-colors group cursor-pointer', syncSelectedIdx === index ? 'bg-accent-soft ring-1 ring-accent/40' : 'hover:bg-elevated']"
                 >
-                  <span class="w-6 text-center text-xs text-ink-3">{{ index + 1 }}</span>
+                  <span class="w-6 text-center text-xs text-ink-2">{{ index + 1 }}</span>
                   <input 
                     type="text" 
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
-                    class="w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    class="w-24 px-2 py-1 bg-elevated border border-line rounded text-sm font-mono text-accent-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
                   <input 
                     type="text" 
                     v-model="line.text"
                     class="flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"
                   >
-                  <button @click.stop="markLineAtPlayhead(index)" class="p-2 text-ink-3 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Mark at current position (Space)">
+                  <button @click.stop="markLineAtPlayhead(index)" class="p-2 text-ink-2 hover:text-accent hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Mark at current position (Space)">
                     <span class="material-symbols-outlined text-[18px]">play_arrow</span>
                   </button>
-                  <button @click.stop="clearLineTimestamp(index)" class="p-2 text-ink-3 hover:text-error hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Remove timestamp">
+                  <button @click.stop="clearLineTimestamp(index)" class="p-2 text-ink-2 hover:text-error hover:bg-elevated rounded transition-colors opacity-0 group-hover:opacity-100" title="Remove timestamp">
                     <span class="material-symbols-outlined text-[18px]">delete</span>
                   </button>
                 </div>
-                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-3 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
+                <button @click="addSyncLine" class="w-full py-2 border border-dashed border-line rounded-lg text-ink-2 hover:text-accent hover:border-accent transition-colors flex items-center justify-center gap-2">
                   <span class="material-symbols-outlined text-[18px]">add</span>
                   Add Line
                 </button>
@@ -1022,7 +1022,7 @@
             
             <!-- Tools Sidebar -->
             <div class="w-64 border-l border-line bg-shell p-4 overflow-y-auto custom-scrollbar">
-              <h5 class="text-sm font-medium text-ink-3 mb-4">Tools</h5>
+              <h5 class="text-sm font-medium text-ink-2 mb-4">Tools</h5>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
                   <input v-model.number="shiftSeconds" type="number" step="0.1" class="w-20 px-2 py-2 bg-elevated border border-line rounded text-sm text-ink text-center focus:outline-none focus:ring-2 focus:ring-accent/50">
@@ -1045,31 +1045,31 @@
                 </button>
               </div>
               
-              <h5 class="text-sm font-medium text-ink-3 mt-6 mb-3">Keyboard Shortcuts</h5>
+              <h5 class="text-sm font-medium text-ink-2 mt-6 mb-3">Keyboard Shortcuts</h5>
               <div class="space-y-2 text-xs">
-                <div class="flex justify-between text-ink-3">
+                <div class="flex justify-between text-ink-2">
                   <span>Mark timestamp</span>
-                  <span class="text-ink-3">Space</span>
+                  <span class="text-ink font-medium">Space</span>
                 </div>
-                <div class="flex justify-between text-ink-3">
+                <div class="flex justify-between text-ink-2">
                   <span>Next line</span>
-                  <span class="text-ink-3">Enter</span>
+                  <span class="text-ink font-medium">Enter</span>
                 </div>
-                <div class="flex justify-between text-ink-3">
+                <div class="flex justify-between text-ink-2">
                   <span>Remove last mark</span>
-                  <span class="text-ink-3">Backspace</span>
+                  <span class="text-ink font-medium">Backspace</span>
                 </div>
-                <div class="flex justify-between text-ink-3">
+                <div class="flex justify-between text-ink-2">
                   <span>Navigate</span>
-                  <span class="text-ink-3">↑↓</span>
+                  <span class="text-ink font-medium">↑↓</span>
                 </div>
-                <div class="flex justify-between text-ink-3">
+                <div class="flex justify-between text-ink-2">
                   <span>Save</span>
-                  <span class="text-ink-3">Ctrl+S</span>
+                  <span class="text-ink font-medium">Ctrl+S</span>
                 </div>
               </div>
 
-              <p class="mt-6 text-[11px] text-ink-3 leading-relaxed">
+              <p class="mt-6 text-[11px] text-ink-2 leading-relaxed">
                 Mark each line with Space while the downloaded track plays. If nothing is playing, marks use the current player position.
               </p>
             </div>
@@ -1083,9 +1083,9 @@
             <div class="flex-1">
               <input type="range" :value="progressPercent" min="0" max="100" step="0.1" @input="onSeekPercent(($event.target as HTMLInputElement).valueAsNumber)" class="w-full cursor-pointer">
             </div>
-            <span class="text-sm font-mono text-ink-3 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
+            <span class="text-sm font-mono text-ink-2 w-24 text-right">{{ currentTimeLabel }} / {{ totalTimeLabel }}</span>
             <div class="flex items-center gap-2">
-              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-3 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
+              <button v-for="r in [0.5, 1, 1.5]" :key="r" :class="['min-h-8 px-2 py-1 rounded text-xs font-medium transition-colors', playbackRateValue === r ? 'bg-accent text-on-accent' : 'text-ink-2 hover:text-ink']" @click="player.setRate(r)">{{ r }}x</button>
             </div>
           </div>
         </div>

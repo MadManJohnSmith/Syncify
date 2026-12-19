@@ -103,9 +103,9 @@ export function getLevelBadgeClass(level: string): string {
         case 'warning': return 'bg-warn/20 text-warn border border-warn/30'
         case 'success': return 'bg-ok/20 text-ok border border-ok/30'
         case 'info': return 'bg-info/20 text-info border border-info/30'
-        case 'debug': return 'bg-accent-soft text-accent border border-accent/30'
-        case 'trace': return 'bg-elevated text-ink-3 border border-line'
-        default: return 'bg-elevated text-ink-3 border border-line'
+        case 'debug': return 'bg-accent-soft text-accent-ink border border-accent/30'
+        case 'trace': return 'bg-elevated text-ink-2 border border-line'
+        default: return 'bg-elevated text-ink-2 border border-line'
     }
 }
 
@@ -122,7 +122,7 @@ export function getProviderBadgeClass(provider: string): string {
     if (p.includes('soundcloud')) return 'bg-provider-soundcloud/10 text-provider-soundcloud border border-provider-soundcloud/20'
     if (p.includes('musicbrainz') || p.includes('enrichment')) return 'bg-warn/10 text-warn border border-warn/20'
     if (p.includes('lastfm') || p.includes('security')) return 'bg-error/10 text-error border border-error/20'
-    if (p.includes('download') || p.includes('worker') || p.includes('lyrics')) return 'bg-accent-soft text-accent border border-accent/20'
+    if (p.includes('download') || p.includes('worker') || p.includes('lyrics')) return 'bg-accent-soft text-accent-ink border border-accent/20'
     if (p.includes('database') || p.includes('filesystem')) return 'bg-info/10 text-info border border-info/20'
     return 'bg-elevated text-ink-2 border border-line'
 }

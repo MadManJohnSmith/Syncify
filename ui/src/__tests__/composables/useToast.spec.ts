@@ -3,7 +3,7 @@
  * Tests auto-dismiss, pauseToast, and resumeToast timing logic.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useToast } from '@/composables/useToast'
+import { useToast, MAX_VISIBLE_TOASTS } from '@/composables/useToast'
 
 describe('useToast pauseToast & resumeToast', () => {
   beforeEach(() => {
@@ -15,6 +15,22 @@ describe('useToast pauseToast & resumeToast', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('keeps history unread when auto-evicted past MAX_VISIBLE_TOASTS and marks read on explicit dismiss', () => {
+    const { error, info, toasts, history, dismiss } = useToast()
+    const firstId = error('Download failed', 'Timeout')
+    for (let i = 0; i < MAX_VISIBLE_TOASTS; i++) {
+      info(`Info ${i + 1}`)
+    }
+
+    expect(toasts.value.length).toBe(MAX_VISIBLE_TOASTS)
+    expect(toasts.value.some(t => t.id === firstId)).toBe(false)
+    expect(history.value.find(h => h.id === firstId)?.read).toBe(false)
+
+    const visibleId = toasts.value[0].id
+    dismiss(visibleId)
+    expect(history.value.find(h => h.id === visibleId)?.read).toBe(true)
   })
 
   it('pauses auto-dismiss timer and freezes remaining time', () => {

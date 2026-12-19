@@ -249,7 +249,7 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         }
         if (toasts.value.length > MAX_VISIBLE_TOASTS) {
             const oldest = toasts.value[toasts.value.length - 1]
-            dismissToast(oldest.id)
+            evictToast(oldest.id)
         }
         return id
     }
@@ -294,7 +294,7 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
     // Prune past the on-screen cap
     if (toasts.value.length > MAX_VISIBLE_TOASTS) {
         const oldest = toasts.value[toasts.value.length - 1]
-        dismissToast(oldest.id)
+        evictToast(oldest.id)
     }
 
     return id
@@ -319,6 +319,11 @@ function logToHistory(entry: {
     if (history.value.length > MAX_HISTORY) {
         history.value.length = MAX_HISTORY
     }
+}
+
+function evictToast(id: string) {
+    clearTimer(id)
+    toasts.value = toasts.value.filter(t => t.id !== id)
 }
 
 function dismissToast(id: string) {

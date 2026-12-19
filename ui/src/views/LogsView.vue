@@ -223,7 +223,7 @@
             </span>
 
             <!-- Category/Scope -->
-            <span v-if="log.category && log.category !== log.provider" class="text-accent shrink-0 text-xs font-medium">
+            <span v-if="log.category && log.category !== log.provider" class="text-accent-ink shrink-0 text-xs font-medium">
               [{{ log.category }}]
             </span>
 
@@ -524,7 +524,7 @@ onMounted(async () => {
 <style scoped>
 .logs-autoscroll-active {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .custom-scrollbar::-webkit-scrollbar {
   width: 8px;

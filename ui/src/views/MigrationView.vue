@@ -174,7 +174,7 @@
                   <span v-if="activeStepIndex > index" class="material-symbols-outlined text-[20px]">check</span>
                   <span v-else>{{ index + 1 }}</span>
                 </div>
-                <p :class="['text-xs font-medium mt-2 text-center', activeStepIndex === index ? 'text-accent' : 'text-ink-2']">{{ step.label }}</p>
+                <p :class="['text-xs font-medium mt-2 text-center', activeStepIndex === index ? 'text-accent-ink' : 'text-ink-2']">{{ step.label }}</p>
               </div>
             </div>
           </div>
