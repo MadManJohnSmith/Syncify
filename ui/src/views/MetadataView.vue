@@ -766,7 +766,7 @@
                         </span>
                         <div>
                           <p class="font-medium text-ink capitalize">{{ src.serviceName }}</p>
-                          <p class="text-ink-3 font-mono text-label-sm">ID: {{ src.serviceTrackId }}</p>
+                          <p class="text-ink-2 font-mono text-label-sm">ID: {{ src.serviceTrackId }}</p>
                         </div>
                       </div>
 
@@ -1346,11 +1346,11 @@
 
           <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div class="rounded-lg bg-surface border border-line px-3 py-2">
-              <p class="text-label-sm uppercase tracking-wider text-ink-3">Local value</p>
+              <p class="text-label-sm uppercase tracking-wider text-ink-2">Local value</p>
               <p data-testid="metadata-review-local" class="mt-1 text-sm text-ink break-words">{{ metadataValue(review.local_value) }}</p>
             </div>
             <div class="rounded-lg bg-surface border border-line px-3 py-2">
-              <p class="text-label-sm uppercase tracking-wider text-ink-3">Provider value</p>
+              <p class="text-label-sm uppercase tracking-wider text-ink-2">Provider value</p>
               <p data-testid="metadata-review-provider" class="mt-1 text-sm text-ink break-words">{{ metadataValue(review.provider_value) }}</p>
             </div>
           </div>

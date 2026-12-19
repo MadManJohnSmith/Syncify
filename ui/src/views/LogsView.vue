@@ -204,7 +204,7 @@
         >
           <div class="flex items-start gap-3.5">
             <!-- Timestamp -->
-            <span class="text-ink-3 shrink-0 w-20 text-xs tabular-nums select-none">{{ log.time }}</span>
+            <span class="text-ink-2 shrink-0 w-20 text-xs tabular-nums select-none">{{ log.time }}</span>
 
             <!-- Level Badge -->
             <span 
