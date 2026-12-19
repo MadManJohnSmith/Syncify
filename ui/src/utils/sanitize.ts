@@ -42,7 +42,7 @@ export function highlightMatch(text: string, query: string): string {
   if (!q) return escapedText
   const safeQuery = escapeRegExp(escapeHtml(q))
   const regex = new RegExp(`(${safeQuery})`, 'gi')
-  return escapedText.replace(regex, (_match, p1) => `<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">${p1}</mark>`)
+  return escapedText.replace(regex, (_match, p1) => `<mark class="rounded bg-accent-soft px-0.5 text-accent-ink">${p1}</mark>`)
 }
 
 const DANGEROUS_TAGS = ['script', 'iframe', 'object', 'embed', 'style', 'svg']

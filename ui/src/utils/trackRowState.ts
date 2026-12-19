@@ -15,7 +15,7 @@ export interface TrackRowState {
 
 export function trackRowBackground(state: TrackRowState): string {
   if (state.selected) return 'bg-accent-soft'
-  if (state.highlighted) return 'bg-primary/10 ring-1 ring-inset ring-primary'
-  if (state.playing) return 'bg-primary/5'
+  if (state.highlighted) return 'bg-accent/10 ring-1 ring-inset ring-accent'
+  if (state.playing) return 'bg-accent/5'
   return state.odd ? 'bg-surface/30' : ''
 }

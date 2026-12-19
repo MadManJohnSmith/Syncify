@@ -281,7 +281,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
         const row = document.querySelector('[data-track-id="1"]');
         expect(row).not.toBeNull();
-        expect(row!.classList.contains('bg-primary/10')).toBe(true);
+        expect(row!.classList.contains('bg-accent/10')).toBe(true);
         expect(router.currentRoute.value.query.track).toBeUndefined();
         // Y el panel de esa pista abierto con UNA llamada.
         expect(document.querySelector('[data-testid="track-detail-panel"]')).not.toBeNull();

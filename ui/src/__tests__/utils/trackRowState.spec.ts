@@ -16,7 +16,7 @@ describe('trackRowBackground', () => {
 
   it('sin selección conserva el rayado y los demás estados', () => {
     expect(trackRowBackground({ ...base, odd: true })).toBe('bg-surface/30')
-    expect(trackRowBackground({ ...base, playing: true, odd: true })).toBe('bg-primary/5')
+    expect(trackRowBackground({ ...base, playing: true, odd: true })).toBe('bg-accent/5')
     expect(trackRowBackground({ ...base })).toBe('')
   })
 })
