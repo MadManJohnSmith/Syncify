@@ -1,10 +1,12 @@
 // Keeps the code's design tokens (styles/tokens.css and the Tinta block of
 // styles/main.css) on the scales of the design system (Syncify Default · Tinta).
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { themeVars } from '../helpers/themeTokens'
 import { THEME_PALETTES } from '@/utils/dynamicAccent'
+// @ts-expect-error registro local en JS plano, sin declaraciones de tipos
+import { CURRENT_SCREENS, LEGACY_VIEWS, MAX_LEGACY_VIEWS } from '../../../eslint-local/screen-registry.js'
 
 const SRC = resolve(__dirname, '../..')
 const TOKENS = readFileSync(join(SRC, 'styles/tokens.css'), 'utf8')
@@ -136,6 +138,25 @@ describe('design tokens: scales', () => {
   it('main.css loads the tokens', () => {
     expect(MAIN).toMatch(/@import\s+['"]\.\/tokens\.css['"]/)
   })
+
+  it('centralizes modal, drawer, toast, and workspace-split tokens', () => {
+    const required = [
+      '--modal-backdrop',
+      '--modal-w-sm',
+      '--modal-w-md',
+      '--modal-w-lg',
+      '--modal-w-xl',
+      '--modal-pad',
+      '--modal-radius',
+      '--drawer-w',
+      '--toast-w',
+      '--split-rail-w',
+      '--split-inspector-w',
+    ]
+    for (const token of required) {
+      expect(rootTokens.get(token), token).toBeDefined()
+    }
+  })
 })
 
 describe('design tokens: Tinta colors match the design system', () => {
@@ -166,9 +187,13 @@ describe('design tokens: Tinta colors match the design system', () => {
   })
 })
 
-// The redesigned screens take every color from the tokens. The list grows with
-// each redesigned screen (same list as the design-scale rule in eslint.config.js).
-const REDESIGNED = ['components/shell', 'components/StatusBar.vue', 'components/LibraryTabs.vue', 'views/DashboardView.vue']
+function resolvePattern(pattern: string): string[] {
+  const clean = pattern.replace(/^src\//, '')
+  if (clean.endsWith('/**/*.vue')) {
+    return vueFiles(clean.slice(0, -'/**/*.vue'.length))
+  }
+  return vueFiles(clean)
+}
 
 function vueFiles(path: string): string[] {
   const full = join(SRC, path)
@@ -176,11 +201,44 @@ function vueFiles(path: string): string[] {
   return readdirSync(full).flatMap((f) => vueFiles(join(path, f))).filter((f) => f.endsWith('.vue'))
 }
 
+function viewFilesExcludingPrototypes(dir = 'views'): string[] {
+  const full = join(SRC, dir)
+  const out: string[] = []
+  for (const entry of readdirSync(full)) {
+    if (dir === 'views' && entry === '__prototype__') continue
+    const rel = join(dir, entry)
+    if (statSync(join(SRC, rel)).isDirectory()) out.push(...viewFilesExcludingPrototypes(rel))
+    else if (entry.endsWith('.vue')) out.push(`src/${rel.replace(/\\/g, '/')}`)
+  }
+  return out.sort()
+}
+
 describe('redesigned screens', () => {
   it('have no hex or rgb colors in their templates', () => {
-    for (const file of REDESIGNED.flatMap(vueFiles)) {
+    for (const file of (CURRENT_SCREENS as string[]).flatMap(resolvePattern)) {
       const template = (readFileSync(file, 'utf8').match(/<template>([\s\S]*)<\/template>/)?.[1] ?? '').replace(/<!--[\s\S]*?-->/g, '')
       expect(template.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g), file).toBeNull()
     }
+  })
+
+  it('tracks every non-prototype view in either CURRENT_SCREENS or LEGACY_VIEWS', () => {
+    const currentSet = new Set(
+      (CURRENT_SCREENS as string[])
+        .flatMap(resolvePattern)
+        .map((file) => `src/${relative(SRC, file).replace(/\\/g, '/')}`),
+    )
+    const legacySet = new Set(LEGACY_VIEWS as string[])
+
+    expect(legacySet.size).toBe((LEGACY_VIEWS as string[]).length)
+    for (const file of viewFilesExcludingPrototypes()) {
+      const inCurrent = currentSet.has(file)
+      const inLegacy = legacySet.has(file)
+      expect(inCurrent !== inLegacy, `${file}: current=${inCurrent}, legacy=${inLegacy}`).toBe(true)
+    }
+  })
+
+  it('keeps the legacy views quarantine ratchet tight', () => {
+    expect((LEGACY_VIEWS as string[]).length).toBeLessThanOrEqual(MAX_LEGACY_VIEWS)
+    expect((LEGACY_VIEWS as string[]).length).toBe(MAX_LEGACY_VIEWS)
   })
 })

@@ -139,6 +139,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast, type ToastAction } from '@/composables/useToast'
 import { useCopy, fullMessage } from '@/composables/useCopy'
+import { TOAST_POLICY } from '@/design/system'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
@@ -147,7 +148,7 @@ const { activeDialog, dialogValue, resolveDialog } = useDialog()
 const visibleToasts = computed(() => toasts.value.slice(0, MAX_VISIBLE_TOASTS))
 
 /** Text past this length (or with line breaks) starts clamped to 3 lines. */
-const LONG_TEXT = 140
+const LONG_TEXT = TOAST_POLICY.longTextThreshold
 /** What the card helpers read; the store hands out readonly toasts. */
 type ToastView = Pick<Toast, 'id' | 'type' | 'title' | 'description'> & { actions?: readonly unknown[] }
 const expanded = ref(new Set<string>())
@@ -181,7 +182,7 @@ function toggleExpanded(id: string) {
 async function copyToast(toast: ToastView) {
   if (await copy(fullMessage(toast.title, toast.description))) {
     copiedId.value = toast.id
-    setTimeout(() => { if (copiedId.value === toast.id) copiedId.value = null }, 1600)
+    setTimeout(() => { if (copiedId.value === toast.id) copiedId.value = null }, TOAST_POLICY.copiedFeedbackMs)
   }
 }
 
@@ -236,9 +237,9 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 <style scoped>
 .toast-system {
   position: fixed;
-  right: var(--space-4, 16px);
-  /* Sits above the 48px status bar. */
-  bottom: calc(var(--shell-status-h, 48px) + var(--space-3, 12px));
+  right: var(--toast-offset-right);
+  /* Sits above the status bar. */
+  bottom: var(--toast-offset-bottom);
   z-index: var(--z-toast, 100);
   display: flex;
   flex-direction: column-reverse;
@@ -246,8 +247,8 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 }
 
 .toast {
-  width: min(360px, calc(100vw - 32px));
-  border-radius: var(--radius-md, 8px);
+  width: min(var(--toast-w), calc(100vw - 2 * var(--space-4)));
+  border-radius: var(--toast-radius);
   border: 1px solid var(--border);
   background: var(--surface-1);
   color: var(--text-1);
@@ -292,8 +293,8 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 .toast-meta { margin-top: 2px; font-size: 12px; color: var(--text-2); }
 
 .toast-progress { margin-top: var(--space-2, 8px); }
-.toast-progress-track { height: 6px; border-radius: 9999px; background: var(--surface-lowest); overflow: hidden; }
-.toast-progress-fill { height: 100%; border-radius: 9999px; background: var(--accent); transition: width 0.3s ease; }
+.toast-progress-track { height: var(--progress-track-h); border-radius: 9999px; background: var(--surface-lowest); overflow: hidden; }
+.toast-progress-fill { height: 100%; border-radius: 9999px; background: var(--accent); transition: width var(--motion-progress) var(--motion-ease); }
 .toast-progress-labels { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-2); }
 
 .toast-close {
@@ -353,7 +354,7 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 /* Toast Animations */
 .toast-enter-active,
 .toast-leave-active {
-  transition: all 0.2s ease;
+  transition: opacity var(--motion-density) var(--motion-ease), transform var(--motion-density) var(--motion-ease);
 }
 
 .toast-enter-from,
@@ -363,7 +364,7 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 }
 
 .toast-move {
-  transition: transform 0.15s ease;
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
 
 /* Spin Animation */

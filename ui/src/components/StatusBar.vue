@@ -241,7 +241,7 @@ Open Accounts to Sync
         />
         <!-- Hover affordance: overlay with expand icon -->
         <div
-          class="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white"
+          class="absolute inset-0 bg-shell/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-ink"
           data-testid="cover-expand-hint"
         >
           <span class="material-symbols-outlined text-[14px]">open_in_full</span>
@@ -257,7 +257,7 @@ Open Accounts to Sync
       >
         <span class="font-medium text-ink truncate">{{ current.title }}</span>
         <span class="text-ink-3 shrink-0">·</span>
-        <span class="text-text-secondary truncate text-[11px]">{{ current.artist }}</span>
+        <span class="text-ink-2 truncate text-[11px]">{{ current.artist }}</span>
       </button>
 
       <!-- Mini transport: prev, play/pause, next -->
