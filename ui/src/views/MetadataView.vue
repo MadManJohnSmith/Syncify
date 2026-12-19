@@ -66,13 +66,12 @@
           <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
 
           <!-- S158: Tidal Repair Dry-Run Review Button -->
-          <button @click="showTidalRepairModal = true" class="p-2 bg-info/10 text-info hover:bg-info/20 rounded-lg transition-colors" title="Review Tidal Repair Dry-Run Plan">
+          <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
             <span class="material-symbols-outlined text-[20px]">build_circle</span>
           </button>
 
-
           <!-- S163: Applied Repairs History Button -->
-          <button @click="showRepairHistoryModal = true" class="p-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg transition-colors" title="View Applied Repairs History">
+          <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
             <span class="material-symbols-outlined text-[20px]">history_edu</span>
           </button>
 
@@ -80,7 +79,7 @@
           <button
             @click="openMetadataReviews"
             data-testid="open-metadata-reviews"
-            class="relative p-2 bg-warn/10 text-warn hover:bg-warn/20 rounded-lg transition-colors"
+            class="btn btn--icon btn--secondary relative text-warn"
             title="Review metadata contradictions"
             aria-label="Review metadata contradictions"
           >
@@ -88,7 +87,7 @@
             <span
               v-if="pendingMetadataReviewCount > 0"
               data-testid="metadata-review-count"
-              class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-warn text-on-accent text-[10px] font-semibold leading-4 text-center"
+              class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-warn text-on-accent text-label-sm font-semibold leading-4 text-center tabular-nums"
             >{{ pendingMetadataReviewCount }}</span>
           </button>
         </div>
@@ -99,19 +98,19 @@
             <div class="flex items-center justify-between">
               <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
               <div class="flex items-center gap-2">
-                <button @click="showAutoFixPanel = !showAutoFixPanel" class="flex items-center gap-2 px-3 py-2 bg-accent/20 text-accent hover:bg-accent/30 rounded-lg text-xs font-medium transition-colors">
+                <button @click="showAutoFixPanel = !showAutoFixPanel" class="btn btn--compact btn--secondary text-accent-ink">
                   <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
                   Auto-Fix
                 </button>
-                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="btn btn--compact btn--secondary text-ok">
                   <span :class="['material-symbols-outlined text-[14px]', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
                   Fetch Art
                 </button>
-                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50" title="TASK-84: reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
+                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="btn btn--compact btn--secondary text-info" title="TASK-84: reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
                   <span :class="['material-symbols-outlined text-[14px]', isReconcilingMbTags && 'animate-spin']">{{ isReconcilingMbTags ? 'progress_activity' : 'sync' }}</span>
                   Reconcile MB
                 </button>
-                <button @click="exportSelectedMetadata" :disabled="isExportingMetadata" class="flex items-center gap-2 px-3 py-2 bg-info/20 text-info hover:bg-info/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50">
+                <button @click="exportSelectedMetadata" :disabled="isExportingMetadata" class="btn btn--compact btn--secondary text-info">
                   <span :class="['material-symbols-outlined text-[14px]', isExportingMetadata && 'animate-spin']">{{ isExportingMetadata ? 'progress_activity' : 'download' }}</span>
                   Export
                 </button>
@@ -127,7 +126,7 @@
       <!-- Library metadata completeness strip (real get_metadata_stats data) -->
       <div
         v-if="metadataStats"
-        class="mx-4 mt-3 shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-elevated border border-line px-4 py-2 text-[11px] text-ink-2"
+        class="mx-4 mt-3 shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl bg-lowest border border-line px-4 py-2 text-label-sm text-ink-2 tabular-nums"
       >
         <span class="font-medium text-ink">{{ metadataStats.total_tracks }} tracks</span>
         <span :class="statPct(metadataStats.with_isrc, metadataStats.total_tracks) >= 90 ? 'text-ok' : ''">ISRC {{ statPct(metadataStats.with_isrc, metadataStats.total_tracks) }}%</span>
@@ -193,9 +192,9 @@
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-elevated shrink-0 overflow-hidden">
+              <div class="w-10 h-10 rounded bg-lowest border border-line/60 shrink-0 overflow-hidden">
                 <img v-if="track.coverUrl" :src="track.coverUrl" :alt="track.album" class="w-full h-full object-cover" loading="lazy">
-                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
                 </div>
               </div>
@@ -218,13 +217,11 @@
                       transform="rotate(-90 18 18)"
                     />
                   </svg>
-                  <span class="text-[10px] font-bold">{{ track.score }}%</span>
+                  <span class="text-label-sm font-bold tabular-nums">{{ track.score }}%</span>
                 </div>
 
                 <!-- Issues Badge -->
-                <span v-if="track.issues > 0" class="px-2 py-0.5 bg-error/10 text-error text-[10px] font-medium rounded">
-                  {{ track.issues }}
-                </span>
+                <AppBadge v-if="track.issues > 0" tone="error">{{ track.issues }}</AppBadge>
 
                 <!-- Inline Action Menu -->
                 <div class="relative group/menu">
@@ -256,45 +253,45 @@
 
           <div class="p-4 grid grid-cols-2 gap-3">
             <!-- MusicBrainz Lookup -->
-            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-info/10 text-info flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">database</span>
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">MusicBrainz Lookup</h5>
-                  <p class="text-xs text-ink-2 mt-0.5">Fetch canonical metadata using ISRC</p>
+                  <p class="text-xs text-ink-2 mt-1">Fetch canonical metadata using ISRC</p>
                   <p class="text-xs text-ok mt-1">Available for {{ tracksWithIsrcNoMb }} tracks with ISRC</p>
                 </div>
               </div>
               <button
                 @click="runMusicBrainzEnrichment"
                 :disabled="isEnriching || tracksWithIsrcNoMb === 0"
-                class="w-full mt-3 px-3 py-2 bg-info/10 text-info hover:bg-info/20 disabled:opacity-50 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
+                class="btn btn--secondary btn--compact w-full mt-3 text-info"
               >
                 <span v-if="isEnriching" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isEnriching ? 'Enriching...' : 'Fix Selected' }}
               </button>
               <div v-if="enrichProgress && enrichProgress.total > 0" class="mt-2">
-                <div class="flex justify-between text-[10px] text-ink-2 mb-1">
+                <div class="flex justify-between text-label-sm text-ink-2 mb-1 tabular-nums">
                   <span class="truncate">{{ enrichProgress.currentTrack || 'Enriching…' }}</span>
                   <span>{{ enrichProgress.current }}/{{ enrichProgress.total }}</span>
                 </div>
-                <div class="h-1 bg-elevated rounded-full overflow-hidden">
+                <div class="h-1 bg-lowest rounded-full overflow-hidden">
                   <div class="h-full bg-accent rounded-full transition-all" :style="{ width: Math.round((enrichProgress.current / enrichProgress.total) * 100) + '%' }"></div>
                 </div>
               </div>
             </div>
 
             <!-- AcoustID Fingerprint -->
-            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-ok/10 text-ok flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">fingerprint</span>
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">AcoustID Fingerprint</h5>
-                  <p class="text-xs text-ink-2 mt-0.5">Identify tracks using audio fingerprint</p>
+                  <p class="text-xs text-ink-2 mt-1">Identify tracks using audio fingerprint</p>
                   <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-warn' : 'text-ok']">
                     {{ unidentifiedWithFiles }} track(s) without MBID with a local file
                   </p>
@@ -303,7 +300,7 @@
               <button
                 @click="batchIdentifyAcoustID"
                 :disabled="isBatchIdentifying || unidentifiedWithFiles === 0"
-                class="w-full mt-3 px-3 py-2 bg-ok/10 text-ok hover:bg-ok/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
+                class="btn btn--secondary btn--compact w-full mt-3 text-ok"
               >
                 <span v-if="isBatchIdentifying" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isBatchIdentifying ? `Identifying ${batchIdentifyProgress.done}/${batchIdentifyProgress.total}…` : 'Analyze Selected' }}
@@ -311,14 +308,14 @@
             </div>
 
             <!-- Last.fm Tags -->
-            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-error/10 text-error flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">sell</span>
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">Last.fm Tags</h5>
-                  <p class="text-xs text-ink-2 mt-0.5">Fetch community genre tags</p>
+                  <p class="text-xs text-ink-2 mt-1">Fetch community genre tags</p>
                   <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-warn' : 'text-ok'">
                     {{ tracksWithoutGenre }} track(s) without genre · only fills empty ones
                   </p>
@@ -327,14 +324,14 @@
               <button
                 @click="runLastfmEnrichment"
                 :disabled="isLastfmRunning || tracksWithoutGenre === 0"
-                class="w-full mt-3 px-3 py-2 bg-error/10 text-error hover:bg-error/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1"
+                class="btn btn--secondary btn--compact w-full mt-3 text-error"
               >
                 <span v-if="isLastfmRunning" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isLastfmRunning ? 'Fetching…' : 'Fetch Tags' }}
               </button>
               <!-- S200: API key management (DB first, then env) -->
-              <div class="mt-3 pt-3 border-t border-line">
-                <label class="block text-[11px] text-ink-2 mb-1">Last.fm API key</label>
+              <div class="mt-3 pt-3 border-t border-line rounded-lg bg-lowest p-3">
+                <label class="block text-label-sm text-ink-2 mb-1">Last.fm API key</label>
                 <div class="flex gap-2">
                   <input
                     v-model="lastfmKeyInput"
@@ -346,15 +343,15 @@
                   <button
                     @click="saveLastfmKey"
                     :disabled="isSavingLastfmKey || !lastfmKeyInput.trim()"
-                    class="px-2.5 py-2 bg-error/10 text-error hover:bg-error/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 shrink-0"
+                    class="btn btn--secondary btn--compact text-error shrink-0"
                   >
                     {{ isSavingLastfmKey ? '…' : 'Save' }}
                   </button>
                 </div>
-                <p v-if="lastfmKeyStatus?.configured" class="text-[11px] text-ok mt-1">
+                <p v-if="lastfmKeyStatus?.configured" class="text-label-sm text-ok mt-1">
                   Configured ({{ lastfmKeyStatus.source === 'env' ? 'environment variable' : 'saved in the app' }})
                 </p>
-                <p v-else class="text-[11px] text-ink-2 mt-1">
+                <p v-else class="text-label-sm text-ink-2 mt-1">
                   Get one free at last.fm/api — required for genres.
                 </p>
               </div>
@@ -505,9 +502,9 @@
           <!-- Album Art -->
           <div class="flex items-start gap-6 mb-6">
             <div class="album-art-picker relative group">
-              <div class="w-48 h-48 rounded-xl bg-elevated overflow-hidden shadow-lg">
+              <div class="w-48 h-48 rounded-xl bg-lowest border border-line/60 overflow-hidden">
                 <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
-                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-6xl text-ink-3">album</span>
                 </div>
               </div>
@@ -764,12 +761,12 @@
                       class="flex items-center justify-between p-2.5 bg-surface border border-line rounded-lg text-xs"
                     >
                       <div class="flex items-center gap-2.5">
-                        <span :class="['w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px]', getServiceBadgeClass(src.serviceName)]">
+                        <span :class="['w-6 h-6 rounded-full flex items-center justify-center font-bold text-label-sm', getServiceBadgeClass(src.serviceName)]">
                           {{ src.serviceName.charAt(0).toUpperCase() }}
                         </span>
                         <div>
                           <p class="font-medium text-ink capitalize">{{ src.serviceName }}</p>
-                          <p class="text-ink-3 font-mono text-[10px]">ID: {{ src.serviceTrackId }}</p>
+                          <p class="text-ink-3 font-mono text-label-sm">ID: {{ src.serviceTrackId }}</p>
                         </div>
                       </div>
 
@@ -777,7 +774,7 @@
                         <span v-if="src.format" class="text-ink-3 font-mono">
                           {{ src.format }} {{ src.bitDepth ? src.bitDepth + 'b' : '' }} {{ src.sampleRate ? (src.sampleRate / 1000) + 'kHz' : '' }}
                         </span>
-                        <span :class="['px-2 py-0.5 rounded-full font-medium text-[10px] border', getAvailabilityBadgeClass(src.availabilityStatus)]" :title="src.availabilityReason || src.availabilityStatus">
+                        <span :class="['px-2 py-0.5 rounded-full font-medium text-label-sm border', getAvailabilityBadgeClass(src.availabilityStatus)]" :title="src.availabilityReason || src.availabilityStatus">
                           {{ formatAvailabilityLabel(src.availabilityStatus) }}
                         </span>
                       </div>
@@ -1162,7 +1159,7 @@
               <td class="px-4 py-3 font-medium text-ink">{{ row.field }}</td>
               <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
                 {{ row.dbDisplay || '—' }}
-                <span v-if="row.adoptedFromFile" class="ml-2 px-2 py-0.5 bg-accent-soft text-accent text-[10px] rounded">from file</span>
+                <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
               </td>
               <td :class="['px-4 py-3', row.differs ? 'text-warn font-medium' : 'text-ink-2']">
                 {{ row.fileDisplay || '—' }}
@@ -1332,12 +1329,12 @@
               <span class="text-xs text-ink-2">Track #{{ review.track_id }}</span>
             </div>
             <span
-              :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-warn/10 text-warn' : 'bg-elevated text-ink-2']"
+              :class="['px-2 py-0.5 rounded-full text-label-sm font-medium', review.status === 'pending' ? 'bg-warn/10 text-warn' : 'bg-elevated text-ink-2']"
               data-testid="metadata-review-status"
             >{{ metadataStatusLabel(review.status) }}</span>
           </div>
 
-          <p class="mt-1 text-[11px] text-ink-2">
+          <p class="mt-1 text-label-sm text-ink-2">
             <span>{{ review.service_name }}</span>
             <template v-if="review.account_name">
               <span> · {{ review.account_name }}</span>
@@ -1349,19 +1346,19 @@
 
           <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div class="rounded-lg bg-surface border border-line px-3 py-2">
-              <p class="text-[10px] uppercase tracking-wide text-ink-2">Local value</p>
-              <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-ink break-words">{{ metadataValue(review.local_value) }}</p>
+              <p class="text-label-sm uppercase tracking-wider text-ink-3">Local value</p>
+              <p data-testid="metadata-review-local" class="mt-1 text-sm text-ink break-words">{{ metadataValue(review.local_value) }}</p>
             </div>
             <div class="rounded-lg bg-surface border border-line px-3 py-2">
-              <p class="text-[10px] uppercase tracking-wide text-ink-2">Provider value</p>
-              <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-ink break-words">{{ metadataValue(review.provider_value) }}</p>
+              <p class="text-label-sm uppercase tracking-wider text-ink-3">Provider value</p>
+              <p data-testid="metadata-review-provider" class="mt-1 text-sm text-ink break-words">{{ metadataValue(review.provider_value) }}</p>
             </div>
           </div>
 
           <div
             v-if="review.status !== 'pending'"
             data-testid="metadata-review-trace"
-            class="mt-3 rounded-lg bg-elevated px-3 py-2 text-[11px] text-ink-2"
+            class="mt-3 rounded-lg bg-lowest border border-line px-3 py-2 text-label-sm text-ink-2"
           >
             <span class="font-medium text-ink">Decision: {{ metadataStatusLabel(review.status) }}</span>
             <span v-if="review.resolved_value"> · Value: {{ review.resolved_value }}</span>
@@ -1404,7 +1401,7 @@
         >
           <div class="px-3 py-2 border-b border-line mb-1">
             <p class="text-xs font-semibold text-ink truncate max-w-[160px]">{{ contextMenu.track?.title }}</p>
-            <p class="text-[10px] text-ink-2 truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
+            <p class="text-label-sm text-ink-2 truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
           </div>
 
           <button @click="fetchFromMusicBrainz" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">

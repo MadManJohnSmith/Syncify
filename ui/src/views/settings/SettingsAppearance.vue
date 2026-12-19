@@ -64,6 +64,22 @@
           >check_circle</span>
         </div>
 
+        <!-- Stitch 12 mini layout preview reading the card's own theme variables -->
+        <div
+          class="mt-3 h-16 rounded-lg border border-line p-2 flex flex-col justify-between"
+          style="background: var(--bg-base)"
+          aria-hidden="true"
+        >
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full" style="background: var(--accent)"></span>
+            <span class="h-1 w-10 rounded-full opacity-60" style="background: var(--text-1)"></span>
+          </div>
+          <div class="rounded px-2 py-1 flex items-center justify-between" style="background: var(--surface-1)">
+            <span class="h-1 w-12 rounded-full opacity-80" style="background: var(--text-1)"></span>
+            <span class="h-2.5 w-6 rounded-sm" style="background: var(--accent)"></span>
+          </div>
+        </div>
+
         <!-- Mini palette: chips read each theme's real tokens because
              the card itself carries its data-theme (zero duplicated hex here). -->
         <div class="flex gap-2 mt-3" aria-hidden="true">
@@ -176,6 +192,22 @@
               class="material-symbols-outlined text-accent-ink text-[20px] shrink-0"
               title="Active theme"
             >check_circle</span>
+          </div>
+
+          <!-- Stitch 12 mini layout preview reading the card's own theme variables -->
+          <div
+            class="mt-3 h-16 rounded-lg border border-line p-2 flex flex-col justify-between"
+            style="background: var(--bg-base)"
+            aria-hidden="true"
+          >
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full" style="background: var(--accent)"></span>
+              <span class="h-1 w-10 rounded-full opacity-60" style="background: var(--text-1)"></span>
+            </div>
+            <div class="rounded px-2 py-1 flex items-center justify-between" style="background: var(--surface-1)">
+              <span class="h-1 w-12 rounded-full opacity-80" style="background: var(--text-1)"></span>
+              <span class="h-2.5 w-6 rounded-sm" style="background: var(--accent)"></span>
+            </div>
           </div>
 
           <!-- Service mini palette -->

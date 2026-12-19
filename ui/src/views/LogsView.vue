@@ -27,7 +27,7 @@
         </template>
         <template #subtitle>
           <span>Structured diagnostic events across workers, sync engines, and audio output</span>
-          <span v-if="enrichmentStatus" class="ml-2 font-mono">
+          <span v-if="enrichmentStatus" class="ml-2 font-mono tabular-nums">
             · Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong>
             · Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
           </span>
@@ -171,10 +171,10 @@
     </div>
 
     <!-- Logs Console Output -->
-    <div 
-      ref="logContainerRef" 
+    <div
+      ref="logContainerRef"
       @scroll="handleScroll"
-      class="flex-1 overflow-y-auto custom-scrollbar p-6 bg-shell font-mono text-sm"
+      class="flex-1 overflow-y-auto custom-scrollbar mx-6 my-4 rounded-xl border border-line bg-surface font-mono text-sm"
     >
       <!-- Initial Loading State -->
       <SkeletonRows v-if="isLoadingLogs" :count="10" label="Loading system logs…" />
@@ -196,19 +196,19 @@
       </div>
 
       <!-- Live Logs List -->
-      <div v-else class="flex flex-col gap-2">
+      <div v-else class="divide-y divide-line/60 bg-lowest/40">
         <div 
           v-for="log in filteredLogs" 
           :key="log.id"
-          class="flex flex-col hover:bg-elevated px-2.5 py-2 rounded transition-colors group"
+          class="flex flex-col hover:bg-elevated px-3.5 py-2.5 transition-colors group"
         >
           <div class="flex items-start gap-3.5">
             <!-- Timestamp -->
-            <span class="text-ink-3 shrink-0 w-20 text-xs select-none">{{ log.time }}</span>
+            <span class="text-ink-3 shrink-0 w-20 text-xs tabular-nums select-none">{{ log.time }}</span>
 
             <!-- Level Badge -->
             <span 
-              class="font-bold shrink-0 w-18 text-[11px] px-2 py-0.5 rounded text-center uppercase tracking-wide select-none"
+              class="font-bold shrink-0 w-18 text-label-sm px-2 py-0.5 rounded text-center uppercase tracking-wide select-none"
               :class="getLevelBadgeClass(log.level)"
             >
               {{ log.level }}
