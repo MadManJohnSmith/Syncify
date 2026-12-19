@@ -176,19 +176,28 @@
         setMobileNav(false, false);
       }
     });
+    const desktopMq = window.matchMedia("(min-width: 1025px)");
+    const onDesktopChange = (event) => {
+      if (event.matches && !mobileNav.hidden) setMobileNav(false, false);
+    };
+    if (desktopMq.addEventListener) desktopMq.addEventListener("change", onDesktopChange);
+    else if (desktopMq.addListener) desktopMq.addListener(onDesktopChange);
   }
 
   /* ---------- OS Recommendation Highlight in Install ---------- */
   function detectDesktopOS() {
-    const raw = (
+    const ua = (navigator.userAgent || "").toLowerCase();
+    if ((navigator.userAgentData && navigator.userAgentData.mobile) || /android|iphone|ipad|ipod/.test(ua)) {
+      return null;
+    }
+    const platform = (
       (navigator.userAgentData && navigator.userAgentData.platform) ||
       navigator.platform ||
-      navigator.userAgent ||
-      ""
+      ua
     ).toLowerCase();
-    if (/android|iphone|ipad|ipod|mac/.test(raw)) return null;
-    if (raw.includes("win")) return "windows";
-    if (raw.includes("linux")) return "linux";
+    if (/mac|android|iphone|ipad|ipod/.test(platform)) return null;
+    if (platform.includes("win")) return "windows";
+    if (platform.includes("linux")) return "linux";
     return null;
   }
 

@@ -96,6 +96,6 @@ so official `v1.0.0` can remove them cleanly without rewriting layout or copy:
 - [ ] Confirm zero remaining markers with:
 
 ```bash
-git grep -n "BETA-TAG"
+git grep -n "BETA-TAG" -- ':!docs/RELEASE_NOTES_v1.0.0_DRAFT.md'
 ```
 
