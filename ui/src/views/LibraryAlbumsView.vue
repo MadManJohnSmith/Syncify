@@ -23,17 +23,14 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { queryLibraryAlbums } from '@/api/library'
-import { getAccounts, getServices } from '@/api/accounts'
 import type {
   Account,
   AlbumCoverageFilter,
   LibraryAlbumQuery,
   LibraryAlbumRow,
   LibraryAlbumSortKey,
-  LibraryAlbumsResult,
   Service,
   SortDirection,
 } from '@/api/types'
@@ -41,14 +38,20 @@ import LibraryTabs from '@/components/LibraryTabs.vue'
 import TrackCover from '@/components/TrackCover.vue'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useScrollMemory } from '@/composables/useScrollMemory'
-import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
+import { pageQueryKey } from '@/composables/usePagedQueryCache'
+import {
+  getSharedAccounts,
+  getSharedServices,
+  sharedAlbumPages,
+} from '@/composables/libraryTabCaches'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { useLibraryCacheInvalidation } from '@/composables/useLibraryCacheInvalidation'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
+import { useDensity } from '@/composables/useDensity'
 
 defineOptions({ name: 'LibraryAlbumsView' })
 
 const PAGE_SIZE = 100
-const ROW_HEIGHT = 76
 const OVERSCAN = 8
 const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
@@ -121,21 +124,27 @@ function buildQuery(offset: number): LibraryAlbumQuery {
   }
 }
 
-// L13 (#110): caché de páginas por clave y deduplicación de peticiones en
-// vuelo. La invalidación es explícita por evento; no hay TTL.
-const albumPages = usePagedQueryCache<LibraryAlbumQuery, LibraryAlbumsResult>({
-  keyOf: pageQueryKey,
-  fetchPage: queryLibraryAlbums,
-})
+const { density } = useDensity()
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.album[density.value])
+
+const albumPages = sharedAlbumPages
 useLibraryCacheInvalidation()
 
+let isActive = true
+let dirtyWhileInactive = false
+let lastSyncedFilterKey = ''
+let suppressFilterWatch = false
 let requestSeq = 0
 
-async function loadPage(refresh: boolean): Promise<void> {
+function currentFilterKey(): string {
+  return JSON.stringify([appliedText.value, accountId.value, serviceId.value, coverage.value, sort.value, direction.value])
+}
+
+async function loadPage(refresh: boolean, options?: { silent?: boolean }): Promise<void> {
   const seq = ++requestSeq
   const offset = refresh ? 0 : albums.value.length
   if (refresh) {
-    loading.value = true
+    if (!options?.silent) loading.value = true
     error.value = null
   } else {
     loadingMore.value = true
@@ -149,6 +158,7 @@ async function loadPage(refresh: boolean): Promise<void> {
     albums.value = refresh ? result.page.albums : albums.value.concat(result.page.albums)
     total.value = result.page.total
     hasMore.value = result.page.hasMore
+    lastSyncedFilterKey = currentFilterKey()
   } catch (e) {
     if (seq !== requestSeq) return
     error.value = e instanceof Error ? e.message : String(e)
@@ -165,13 +175,17 @@ function loadMore(): void {
   void loadPage(false)
 }
 
-function reload(): void {
-  resetVirtualScroll()
-  void loadPage(true)
+function reload(options?: { silent?: boolean }): void {
+  if (!options?.silent) resetVirtualScroll()
+  void loadPage(true, options)
 }
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 function scheduleReload(): void {
+  if (!isActive) {
+    dirtyWhileInactive = true
+    return
+  }
   if (reloadTimer) clearTimeout(reloadTimer)
   reloadTimer = setTimeout(() => {
     reloadTimer = null
@@ -185,14 +199,16 @@ const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
 })
 
 onUnmounted(() => {
+  isActive = false
   offLibraryInvalidated()
   if (reloadTimer) clearTimeout(reloadTimer)
+  if (textTimer) clearTimeout(textTimer)
 })
 
 /** Texto y orden comparten URL con la pestaña de pistas (L03). Cuenta,
  * servicio y cobertura son propios de esta lista y no se escriben. */
 function syncUrl(): void {
-  if (!route) return
+  if (!route || !isActive || route.path !== '/library/albums') return
   const query: Record<string, string> = {}
   if (appliedText.value) query.q = appliedText.value
   if (sort.value !== 'dateAdded') query.sort = sort.value
@@ -202,6 +218,7 @@ function syncUrl(): void {
 
 let textTimer: ReturnType<typeof setTimeout> | null = null
 watch(text, (value) => {
+  if (suppressFilterWatch) return
   if (textTimer) clearTimeout(textTimer)
   textTimer = setTimeout(() => {
     textTimer = null
@@ -210,6 +227,7 @@ watch(text, (value) => {
 })
 
 watch([appliedText, accountId, serviceId, coverage, sort, direction], () => {
+  if (suppressFilterWatch || !isActive) return
   syncUrl()
   reload()
 })
@@ -222,7 +240,7 @@ const {
   handleScroll,
   reset: resetVirtualScroll,
 } = useVirtualWindow(albums, {
-  rowHeight: ROW_HEIGHT,
+  rowHeight,
   overscan: OVERSCAN,
   footerHeight: () => (hasMore.value ? 0 : END_OF_LIST_FOOTER_PX),
   scrollThrottleMs: SCROLL_THROTTLE_MS,
@@ -265,25 +283,75 @@ function serviceLabel(service: Service): string {
   return service.display_name || service.name
 }
 
+function reconcileQueryFromRoute(): boolean {
+  if (!route || route.path !== '/library/albums') return false
+  const nextText = firstQueryValue(route.query.q)
+  const nextApplied = nextText.trim()
+  const nextSort = initialSort()
+  const nextDir: SortDirection = firstQueryValue(route.query.dir) === 'asc' ? 'asc' : 'desc'
+  const changed = nextApplied !== appliedText.value || nextSort !== sort.value || nextDir !== direction.value
+  if (changed) {
+    suppressFilterWatch = true
+    text.value = nextText
+    appliedText.value = nextApplied
+    sort.value = nextSort
+    direction.value = nextDir
+    suppressFilterWatch = false
+  }
+  return changed
+}
+
 onMounted(async () => {
   // La URL es la fuente del texto/orden compartidos; se normaliza al montar
   // (un sort de pistas que no aplica a álbumes cae a fecha añadida).
   syncUrl()
-  // Las facetas de filtro son opcionales: si fallan, la lista sigue
-  // funcionando sin esos selects (no se inventan valores).
-  void getAccounts()
+  void getSharedAccounts()
     .then((rows) => {
       accounts.value = rows
     })
     .catch(() => undefined)
-  void getServices()
+  void getSharedServices()
     .then((rows) => {
       services.value = rows
     })
     .catch(() => undefined)
+  const cached = albumPages.peek(buildQuery(0))
+  if (cached) {
+    albums.value = cached.albums
+    total.value = cached.total
+    hasMore.value = cached.hasMore
+    loading.value = false
+    lastSyncedFilterKey = currentFilterKey()
+    await nextTick()
+    restoreScrollPosition()
+    return
+  }
   await loadPage(true)
   // #602: volver del detalle remonta la vista; devolver el scroll guardado.
   restoreScrollPosition()
+})
+
+onActivated(() => {
+  isActive = true
+  const queryChanged = reconcileQueryFromRoute()
+  if (queryChanged || dirtyWhileInactive || currentFilterKey() !== lastSyncedFilterKey) {
+    dirtyWhileInactive = false
+    syncUrl()
+    void loadPage(true, { silent: albums.value.length > 0 })
+  }
+  restoreScrollPosition()
+})
+
+onDeactivated(() => {
+  isActive = false
+  if (reloadTimer) {
+    clearTimeout(reloadTimer)
+    reloadTimer = null
+  }
+  if (textTimer) {
+    clearTimeout(textTimer)
+    textTimer = null
+  }
 })
 </script>
 
@@ -397,15 +465,15 @@ onMounted(async () => {
             :key="album.albumId"
             data-testid="album-row"
             :data-album-id="album.albumId"
-            :style="{ height: ROW_HEIGHT + 'px' }"
-            class="album-row flex items-center gap-3 px-6 py-2 border-b border-line box-border cursor-pointer hover:bg-surface"
+            :style="{ height: rowHeight + 'px' }"
+            :class="['album-row flex items-center gap-3 px-6 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
           >
             <TrackCover
               :src="album.coverArtUrl"
               :item-id="album.albumId"
               :alt="album.title"
-              size-class="w-12 h-12"
+              :size-class="density === 'compact' ? 'w-10 h-10' : 'w-12 h-12'"
               rounded="rounded-lg"
               icon="album"
             />

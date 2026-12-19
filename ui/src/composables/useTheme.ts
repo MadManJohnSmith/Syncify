@@ -17,7 +17,7 @@ export const STANDARD_THEMES: ThemeMeta[] = [
   { id: "tinta", name: "Ink", description: "Monochrome: the only color comes from the cover art." },
   { id: "camaleon", name: "Chameleon", description: "The interface takes on the color of the playing album." },
   { id: "consola", name: "Console", description: "Amber on neutral charcoal." },
-  { id: "riso", name: "Riso", description: "Cool paper with two inks: blue and pink." },
+  { id: "riso", name: "Riso", description: "Warm paper with two inks: cobalt blue and pink." },
 ];
 
 export const SERVICE_THEMES: ThemeMeta[] = [

@@ -41,6 +41,8 @@
 export const KEEP_ALIVE_INCLUDE: string[] = [
   'DashboardView',
   'LibraryView',
+  'LibraryAlbumsView',
+  'LibraryArtistsView',
   'DownloadsView',
   'SettingsView',
 ]

@@ -3,10 +3,12 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import App from '@/App.vue'
 import AppHeader from '@/components/shell/AppHeader.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import { NAV_GROUPS, breadcrumbFor, isItemActive, locate } from '@/components/shell/navigation'
 import { resetMocks } from '../setup'
+import { resetDensityForTests } from '@/composables/useDensity'
 
 const Blank = { template: '<div />' }
 
@@ -48,7 +50,10 @@ describe('navigation map', () => {
 })
 
 describe('AppHeader', () => {
-  beforeEach(() => resetMocks())
+  beforeEach(() => {
+    resetMocks()
+    resetDensityForTests()
+  })
 
   async function mountHeader(path: string, overlay = false) {
     const router = makeRouter()
@@ -88,10 +93,76 @@ describe('AppHeader', () => {
     expect(wrapper.find('[data-testid="header-nav-back"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="header-nav-forward"]').attributes('disabled')).toBeDefined()
   })
+
+  it('switches spacing density between cozy and compact from the header toggle', async () => {
+    const { wrapper } = await mountHeader('/dashboard')
+    expect(document.documentElement.dataset.density).toBe('cozy')
+    await wrapper.find('[data-testid="density-compact"]').trigger('click')
+    expect(document.documentElement.dataset.density).toBe('compact')
+    expect(document.documentElement.classList.contains('density-compact')).toBe(true)
+    await wrapper.find('[data-testid="density-cozy"]').trigger('click')
+    expect(document.documentElement.dataset.density).toBe('cozy')
+    expect(document.documentElement.classList.contains('density-compact')).toBe(false)
+  })
+})
+
+describe('App global contextmenu policy', () => {
+  beforeEach(() => {
+    resetMocks()
+    resetDensityForTests()
+  })
+
+  it('prevents native context menu on non-editable targets and allows it on text inputs', async () => {
+    const router = makeRouter()
+    await router.push('/dashboard')
+    await router.isReady()
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: {
+          SplashScreen: true,
+          StatusBar: true,
+          AppHeader: true,
+          AppSidebar: true,
+          ToastNotifications: true,
+          CommandPalette: true,
+          KeyboardShortcuts: true,
+          SearchView: true,
+          OnboardingWizard: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const divEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    wrapper.element.dispatchEvent(divEvent)
+    expect(divEvent.defaultPrevented).toBe(true)
+
+    const input = document.createElement('input')
+    input.type = 'text'
+    document.body.appendChild(input)
+    const inputEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    input.dispatchEvent(inputEvent)
+    expect(inputEvent.defaultPrevented).toBe(false)
+
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    const textareaEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    textarea.dispatchEvent(textareaEvent)
+    expect(textareaEvent.defaultPrevented).toBe(false)
+
+    input.remove()
+    textarea.remove()
+    wrapper.unmount()
+  })
 })
 
 describe('AppSidebar', () => {
-  beforeEach(() => resetMocks())
+  beforeEach(() => {
+    resetMocks()
+    resetDensityForTests()
+  })
 
   async function mountSidebar(routePath: string, collapsed = false) {
     const router = makeRouter()

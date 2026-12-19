@@ -13,7 +13,9 @@
  * llama al comando. Deshacer pregunta primero al backend si algo cambió después; si hay
  * bloqueos los muestra y no fuerza la restauración.
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { duplicatesSnapshot, invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import {
   applyTrackMergeProposals,
@@ -105,12 +107,14 @@ async function confirmProposals(): Promise<void> {
     })))
     notice.value = `Merged ${folded} ${folded === 1 ? 'row' : 'rows'}. The audio files were not touched.`
     proposalConfirmation.value = null
+    invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
     // La lista pudo cambiar bajo la vista previa: se vuelve a leer para que
     // la siguiente confirmación sea sobre lo que hay.
     const message = e instanceof Error ? e.message : String(e)
     proposalConfirmation.value = null
+    invalidateDuplicatesSnapshot()
     await reload()
     error.value = message
   } finally {
@@ -201,6 +205,7 @@ async function confirmMerge(): Promise<void> {
     const merge = await mergeTrackDuplicates(confirmation.source.id, confirmation.target.id)
     notice.value = `Merged track ${merge.sourceTrackId} into ${merge.targetTrackId}. The audio files were not touched.`
     mergeConfirmation.value = null
+    invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -240,6 +245,7 @@ async function confirmUndo(): Promise<void> {
     await undoTrackMerge(merge.id)
     notice.value = `Merge ${merge.id} undone: the source track is restored.`
     undoConfirmation.value = null
+    invalidateDuplicatesSnapshot()
     await reload()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -248,8 +254,8 @@ async function confirmUndo(): Promise<void> {
   }
 }
 
-async function reload(): Promise<void> {
-  loading.value = true
+async function reload(options?: { silent?: boolean }): Promise<void> {
+  if (!options?.silent) loading.value = true
   error.value = null
   try {
     const [nextClusters, nextMerges, nextProposals] = await Promise.all([
@@ -260,6 +266,10 @@ async function reload(): Promise<void> {
     proposals.value = nextProposals
     clusters.value = nextClusters
     merges.value = nextMerges
+    duplicatesSnapshot.loaded = true
+    duplicatesSnapshot.clusters = nextClusters
+    duplicatesSnapshot.merges = nextMerges
+    duplicatesSnapshot.proposals = nextProposals
     diffByCluster.value = {}
     for (const cluster of nextClusters) initializeSelection(cluster)
   } catch (e) {
@@ -299,8 +309,25 @@ function itemActionCount(merge: TrackMerge, action: string): number {
   return merge.items.filter((item) => item.action === action).length
 }
 
+const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
+  invalidateDuplicatesSnapshot()
+})
+
 onMounted(() => {
+  if (duplicatesSnapshot.loaded) {
+    clusters.value = duplicatesSnapshot.clusters
+    merges.value = duplicatesSnapshot.merges
+    proposals.value = duplicatesSnapshot.proposals
+    for (const cluster of clusters.value) initializeSelection(cluster)
+    loading.value = false
+    void reload({ silent: true })
+    return
+  }
   void reload()
+})
+
+onUnmounted(() => {
+  offLibraryInvalidated()
 })
 </script>
 

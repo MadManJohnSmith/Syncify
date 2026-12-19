@@ -774,6 +774,7 @@
       <Transition name="fade">
         <div 
           v-if="contextMenu.visible" 
+          ref="contextMenuRef"
           class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
           :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
           @click.stop
@@ -820,7 +821,13 @@
               <span class="text-[10px] text-ink-3 mr-1">D</span>
               <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
             </button>
-            <div class="absolute left-full top-0 ml-1 w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+            <div
+              :class="[
+                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
+                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
+                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
+              ]"
+            >
               <button @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Best Quality</button>
               <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleDownloadFromService(contextMenu.track!, 'qobuz')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Qobuz (24/96)</button>
               <div v-if="contextMenu.track?.services.includes('Tidal')" class="menu-item-submenu relative group">
@@ -828,7 +835,13 @@
                   <span class="flex-1 text-left">From Tidal</span>
                   <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
                 </button>
-                <div class="absolute left-full top-0 ml-1 w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                <div
+                  :class="[
+                    'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
+                    contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
+                    contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
+                  ]"
+                >
                   <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HI_RES_LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Hi-Res FLAC (24-bit)</button>
                   <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">FLAC (16/44.1)</button>
                   <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HIGH')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">AAC 320 (m4a)</button>
@@ -847,11 +860,18 @@
               <span class="flex-1 text-left">Add to Playlist</span>
               <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
             </button>
-            <div class="absolute left-full top-0 ml-1 w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+            <div
+              :class="[
+                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
+                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
+                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
+              ]"
+            >
               <button class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors flex items-center gap-2 target-min" @click="libraryApi.createPlaylist(1, 'New Playlist'); loadPlaylists()">
                 <span class="material-symbols-outlined text-[14px]">add</span> New Playlist...
               </button>
               <div class="h-px bg-line my-1"></div>
+              <div class="max-h-64 overflow-y-auto custom-scrollbar">
               <button 
                 v-for="playlist in playlists" 
                 :key="playlist.id" 
@@ -859,6 +879,7 @@
                 @click="addTrackToPlaylist(playlist.id, contextMenu.track?.id ?? 0)"
               ><span class="material-symbols-outlined text-[14px] align-middle mr-1" aria-hidden="true">queue_music</span>{{ playlist.name }}</button>
               <p v-if="!playlists || playlists.length === 0" class="px-4 py-2 text-xs text-ink-3 italic">No playlists yet</p>
+              </div>
             </div>
           </div>
 
@@ -1123,9 +1144,10 @@
                 @click="handleTrackClick(track, $event)"
                 @dblclick="handleTrackPlay(track)"
                 @contextmenu.prevent="openContextMenu($event, track)"
-                :style="{ height: ROW_HEIGHT + 'px' }"
+                :style="{ height: rowHeight + 'px' }"
                 :class="[
-                  'track-row flex items-center gap-2 px-3 py-2 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
+                  'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
+                  density === 'compact' ? 'py-1' : 'py-2',
                   track.isPlaying ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
                   trackRowBackground({
@@ -1159,7 +1181,7 @@
                   :src="track.coverUrl"
                   :item-id="track.id"
                   :alt="track.album || track.title"
-                  size-class="h-9 w-9 rounded-[8px] border border-line"
+                  :size-class="density === 'compact' ? 'h-8 w-8 rounded-[8px] border border-line' : 'h-9 w-9 rounded-[8px] border border-line'"
                 />
                 <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
                   <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
@@ -1751,6 +1773,9 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
+import { useDensity } from '@/composables/useDensity'
+import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1973,15 +1998,20 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
 const showShortcutsModal = ref(false)
 
 // Context menu state
+const contextMenuRef = ref<HTMLElement | null>(null)
 const contextMenu = ref<{
   visible: boolean
   x: number
   y: number
+  openSubmenuLeft: boolean
+  openSubmenuUp: boolean
   track: Track | null
 }>({
   visible: false,
   x: 0,
   y: 0,
+  openSubmenuLeft: false,
+  openSubmenuUp: false,
   track: null
 })
 
@@ -2879,7 +2909,9 @@ function restoreVirtualScrollOnVisible() {
 // (ADR-0025); aquí queda la config congelada de esta vista (filas de 56 px,
 // overscan 10, throttle de 120 ms, footer de fin de lista de 48 px).
 // ==============================================
-const ROW_HEIGHT = 56 // px per table row (40px cover + py-2 padding + 1px border)
+const { density } = useDensity()
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.track[density.value])
+const groupTrackHeight = computed(() => DENSITY_ROW_HEIGHTS.trackGroup[density.value])
 const OVERSCAN = 10   // extra rows above and below visible area
 const SCROLL_THROTTLE_MS = 120
 // Reserva vertical del indicador "Showing all N tracks" al acabar la lista.
@@ -3557,22 +3589,39 @@ function clearSelection() {
   selection.clear()
 }
 
-// Context menu with viewport bounds protection
+// Context menu with measured viewport bounds protection
 function openContextMenu(event: MouseEvent, track: Track) {
-  const menuWidth = 240
-  const menuHeight = 360
-  const padding = 8
-  const maxX = Math.max(padding, (window.innerWidth || 1200) - menuWidth - padding)
-  const maxY = Math.max(padding, (window.innerHeight || 800) - menuHeight - padding)
-  const x = Math.min(Math.max(padding, event.clientX), maxX)
-  const y = Math.min(Math.max(padding, event.clientY), maxY)
+  const initial = clampContextMenuPosition({
+    anchorX: event.clientX,
+    anchorY: event.clientY,
+    menuWidth: 224,
+    menuHeight: 360,
+    viewportWidth: (window.innerWidth || 1200),
+    viewportHeight: (window.innerHeight || 800),
+    padding: 8,
+  })
 
   contextMenu.value = {
     visible: true,
-    x,
-    y,
-    track
+    ...initial,
+    track,
   }
+
+  void nextTick(() => {
+    if (!contextMenu.value.visible || contextMenu.value.track !== track) return
+    const clamped = measureAndClampContextMenu(
+      contextMenuRef.value,
+      event.clientX,
+      event.clientY,
+      224,
+      360,
+      8,
+    )
+    contextMenu.value = {
+      ...contextMenu.value,
+      ...clamped,
+    }
+  })
 }
 
 function closeContextMenu() {
@@ -3861,7 +3910,7 @@ const {
   handleScroll,
   reset: resetVirtualScroll,
 } = useVirtualWindow(tracks, {
-  rowHeight: ROW_HEIGHT,
+  rowHeight,
   overscan: OVERSCAN,
   footerHeight: () => (!hasMore.value && tracks.value.length > 0 ? END_OF_LIST_FOOTER_PX : 0),
   scrollThrottleMs: SCROLL_THROTTLE_MS,
@@ -4031,7 +4080,6 @@ const groupSections = computed<GroupSection[]>(() => {
 // expandido, una fila por pista. Alturas fijas por tipo: el kernel variable
 // usa los prefijos acumulados para saber qué ventana pintar.
 const GROUP_HEADER_HEIGHT = 64
-const GROUP_TRACK_HEIGHT = 52
 const GROUP_OVERSCAN = 8
 
 interface GroupDisplayRow {
@@ -4063,7 +4111,7 @@ const groupDisplayRows = computed<GroupDisplayRow[]>(() => {
           rowType: 'track',
           groupKind: section.kind,
           groupKey: section.key,
-          height: GROUP_TRACK_HEIGHT,
+          height: groupTrackHeight.value,
           track,
           trackIndex,
         })
@@ -4082,8 +4130,8 @@ const {
   handleScroll: handleGroupScroll,
   reset: resetGroupScroll,
 } = useVirtualWindow(groupDisplayRows, {
-  rowHeight: GROUP_TRACK_HEIGHT,
-  rowHeightFor: (index) => groupDisplayRows.value[index]?.height ?? GROUP_TRACK_HEIGHT,
+  rowHeight: groupTrackHeight,
+  rowHeightFor: (index) => groupDisplayRows.value[index]?.height ?? groupTrackHeight.value,
   overscan: GROUP_OVERSCAN,
   scrollThrottleMs: SCROLL_THROTTLE_MS,
   onScrollMeasured: maybeLoadMore,
@@ -4350,7 +4398,7 @@ async function focusTrackFromQuery() {
 
   const trackIdx = tracks.value.findIndex(t => t.id === trackId)
   if (trackIdx >= 0 && listContainerRef.value) {
-    listContainerRef.value.scrollTop = Math.max(0, trackIdx * ROW_HEIGHT - (libraryViewportHeight.value / 2))
+    listContainerRef.value.scrollTop = Math.max(0, trackIdx * rowHeight.value - (libraryViewportHeight.value / 2))
     libraryScrollTop.value = listContainerRef.value.scrollTop
   }
 
@@ -4623,6 +4671,7 @@ onMounted(async () => {
   // Si el viewport cambia de ancho, las columnas del grid cambian: el kernel
   // recalcula la ventana con el nuevo alto de fila.
   window.addEventListener('resize', updateGridMetrics)
+  window.addEventListener('resize', closeContextMenu)
 
   // L03 (#100): la URL es la fuente del estado inicial (deep-linking).
   // applyUrlState asigna sin disparar watchers suprimidos; la carga única
@@ -4768,6 +4817,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', restoreVirtualScrollOnVisible)
   document.removeEventListener('visibilitychange', restoreVirtualScrollOnVisible)
   window.removeEventListener('resize', updateGridMetrics)
+  window.removeEventListener('resize', closeContextMenu)
   offLibraryInvalidated()
   stopQueueStatsInterval()
   if (searchDebounceTimer) {

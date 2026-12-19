@@ -53,7 +53,7 @@ export const THEME_PALETTES: Record<string, ThemePalette> = {
     onAccent: "#221503",
     progIsAccent: true,
   },
-  riso: { surfaces: solid("#f1f2f0", "#ffffff", "#e7e9e5"), onAccent: "#ffffff", progIsAccent: false },
+  riso: { surfaces: solid("#f5efe3", "#fffaf0", "#f1e7d7"), onAccent: "#fffaf0", progIsAccent: false },
   spotify: { surfaces: solid("#101713", "#19241c", "#263b2b"), onAccent: "#06120a", progIsAccent: true },
   apple_music: { surfaces: solid("#171014", "#261a22", "#382632"), onAccent: "#23070d", progIsAccent: true },
   tidal: { surfaces: solid("#071619", "#10272b", "#1a3b40"), onAccent: "#042124", progIsAccent: true },

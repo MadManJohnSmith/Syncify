@@ -107,7 +107,7 @@
                la sonda de navegación mide ambos regímenes.
                El detalle de param por vista (AlbumDetail/ArtistDetail) queda
                excluido del include en keepAliveViews.ts. -->
-          <transition name="view" mode="out-in">
+          <transition :name="viewTransitionName" mode="out-in">
             <KeepAlive :include="KEEP_ALIVE_INCLUDE" :max="KEEP_ALIVE_MAX">
               <component :is="Component" />
             </KeepAlive>
@@ -170,6 +170,46 @@ const route = useRoute()
 // tests). Deriving the path here keeps the template from breaking on render.
 const routePath = computed(() => route?.path ?? '')
 const router = useRouter()
+
+const LIBRARY_TAB_PATHS = new Set([
+  '/library',
+  '/library/albums',
+  '/library/artists',
+  '/library/duplicates',
+])
+const isLibraryTabSwap = ref(false)
+const viewTransitionName = computed(() => (isLibraryTabSwap.value ? 'view-instant' : 'view'))
+let unregisterBeforeEach: (() => void) | null = null
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'radio',
+  'submit',
+  'reset',
+  'range',
+  'color',
+  'file',
+])
+
+function isEditableContextTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : (target as Node | null)?.parentElement ?? null
+  if (!el) return false
+  if (el.closest('.allow-native-contextmenu')) return true
+  const editable = el.closest('input, textarea, [contenteditable=""], [contenteditable="true"]')
+  if (!editable) return false
+  if (editable.tagName === 'INPUT') {
+    const inputType = ((editable as HTMLInputElement).type || 'text').toLowerCase()
+    return !NON_TEXT_INPUT_TYPES.has(inputType)
+  }
+  return true
+}
+
+function handleGlobalContextMenu(event: MouseEvent): void {
+  if (event.defaultPrevented) return
+  if (isEditableContextTarget(event.target)) return
+  event.preventDefault()
+}
 const toast = useToast()
 const { startListening: startNotificationListening, stopListening: stopNotificationListening } = useNotificationListener()
 const { initLogListeners } = useLogs()
@@ -508,8 +548,14 @@ onMounted(async () => {
     console.warn('Failed to listen for tray-open-settings:', err)
   }
 
-  // Listen for Ctrl+K
+  // Listen for Ctrl+K and restrict native context menus to editable targets
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('contextmenu', handleGlobalContextMenu)
+  if (router?.beforeEach) {
+    unregisterBeforeEach = router.beforeEach((to, from) => {
+      isLibraryTabSwap.value = LIBRARY_TAB_PATHS.has(from.path) && LIBRARY_TAB_PATHS.has(to.path)
+    })
+  }
 
   // Start reactive initialization cycle
   await initializeApp()
@@ -523,7 +569,10 @@ onUnmounted(() => {
   stopNotificationListening()
   window.removeEventListener('resize', handleViewportResize)
   window.removeEventListener(NAVIGATE_EVENT, onNotificationNavigate)
+  window.removeEventListener('contextmenu', handleGlobalContextMenu)
   document.removeEventListener('keydown', handleKeydown)
+  unregisterBeforeEach?.()
+  unregisterBeforeEach = null
 })
 
 defineExpose({
@@ -548,11 +597,16 @@ defineExpose({
   opacity: 0;
 }
 
-/* Cambio de vista: fundido, y la que entra sube unos píxeles (con movimiento
-   reducido el token deja solo el fundido). */
+/* Cambio de vista: fundido rápido, y la que entra sube unos píxeles (con
+   movimiento reducido el token deja solo el fundido). */
 .view-enter-active,
 .view-leave-active {
-  transition: opacity var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
+  transition: opacity var(--motion-press) var(--motion-ease), transform var(--motion-press) var(--motion-ease);
+}
+
+.view-instant-enter-active,
+.view-instant-leave-active {
+  transition: none;
 }
 
 .view-enter-from,

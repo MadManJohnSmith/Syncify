@@ -8,6 +8,7 @@ import { createRouter, createMemoryHistory } from 'vue-router';
 import LibraryView from '@/views/LibraryView.vue';
 import { usePlayer } from '@/composables/usePlayer';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
+import { clampContextMenuPosition } from '@/composables/useContextMenuPosition';
 import { mockInvoke, resetMocks } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 
@@ -745,5 +746,41 @@ describe('LibraryView: la selección sobrevive al refresco de la lista (#825)', 
         await wrapper.findAll('.track-row')[3].trigger('click', { shiftKey: true });
         expect(checkedIds(wrapper)).toEqual(['2', '3', '4']);
         wrapper.unmount();
+    });
+});
+
+describe('clampContextMenuPosition', () => {
+    it('clamps near the bottom-right edge and flips submenus inward', () => {
+        const pos = clampContextMenuPosition({
+            anchorX: 1180,
+            anchorY: 790,
+            menuWidth: 224,
+            menuHeight: 360,
+            viewportWidth: 1200,
+            viewportHeight: 800,
+            padding: 8,
+        });
+        expect(pos.x).toBeGreaterThanOrEqual(8);
+        expect(pos.y).toBeGreaterThanOrEqual(8);
+        expect(pos.x + 224).toBeLessThanOrEqual(1192);
+        expect(pos.y + 360).toBeLessThanOrEqual(792);
+        expect(pos.openSubmenuLeft).toBe(true);
+        expect(pos.openSubmenuUp).toBe(true);
+    });
+
+    it('clamps near the top-left edge and opens submenus outward', () => {
+        const pos = clampContextMenuPosition({
+            anchorX: 2,
+            anchorY: 3,
+            menuWidth: 224,
+            menuHeight: 360,
+            viewportWidth: 1200,
+            viewportHeight: 800,
+            padding: 8,
+        });
+        expect(pos.x).toBe(8);
+        expect(pos.y).toBe(8);
+        expect(pos.openSubmenuLeft).toBe(false);
+        expect(pos.openSubmenuUp).toBe(false);
     });
 });

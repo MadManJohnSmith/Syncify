@@ -9,6 +9,17 @@
 
 export const DESIGN_SYSTEM_DEFAULT_THEME = 'syncify' as const
 
+export const DENSITY_MODES = ['cozy', 'compact'] as const
+export type DensityMode = (typeof DENSITY_MODES)[number]
+export const DESIGN_SYSTEM_DEFAULT_DENSITY: DensityMode = 'cozy'
+
+export const DENSITY_ROW_HEIGHTS = {
+  track: { cozy: 56, compact: 40 },
+  trackGroup: { cozy: 52, compact: 40 },
+  album: { cozy: 76, compact: 58 },
+  artist: { cozy: 76, compact: 58 },
+} as const
+
 export const MODAL_SIZES = {
   sm: 'var(--modal-w-sm)',
   md: 'var(--modal-w-md)',

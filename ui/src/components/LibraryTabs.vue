@@ -22,6 +22,23 @@ const route = useRoute()
 
 const tabs = LIBRARY_TABS
 
+const prefetchedTabs = new Set<LibraryTabId>()
+const TAB_PREFETCHERS: Partial<Record<LibraryTabId, () => Promise<unknown>>> = {
+  albums: () => import('@/views/LibraryAlbumsView.vue'),
+  artists: () => import('@/views/LibraryArtistsView.vue'),
+  duplicates: () => import('@/views/LibraryDuplicatesView.vue'),
+}
+
+function prefetchTab(tabId: LibraryTabId): void {
+  if (prefetchedTabs.has(tabId)) return
+  const load = TAB_PREFETCHERS[tabId]
+  if (!load) return
+  prefetchedTabs.add(tabId)
+  void load().catch(() => {
+    prefetchedTabs.delete(tabId)
+  })
+}
+
 function targetFor(tab: (typeof LIBRARY_TABS)[number]) {
   // La pestaña de pistas hace round-trip del query completo (es su propio
   // estado); las demás solo se llevan los filtros compatibles.
@@ -50,6 +67,8 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       :data-testid="`library-tab-${tab.id}`"
       :aria-current="isCurrent(tab) ? 'page' : undefined"
       class="view-tab"
+      @pointerenter="prefetchTab(tab.id)"
+      @focus="prefetchTab(tab.id)"
     >{{ tab.label }}</RouterLink>
   </nav>
   <nav v-else class="library-tabs px-8 flex items-center gap-1 border-b border-line shrink-0" data-testid="library-tabs" aria-label="Library sections">
@@ -65,6 +84,8 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
           ? 'border-accent text-accent'
           : 'border-transparent text-ink-2 hover:text-ink'
       ]"
+      @pointerenter="prefetchTab(tab.id)"
+      @focus="prefetchTab(tab.id)"
     >{{ tab.label }}</RouterLink>
   </nav>
 </template>

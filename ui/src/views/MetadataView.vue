@@ -1398,6 +1398,7 @@
     <Teleport to="body">
       <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
         <div
+          ref="contextMenuRef"
           class="absolute bg-surface rounded-lg shadow-xl border border-line py-1 min-w-[180px]"
           :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
         >
@@ -1430,7 +1431,8 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1650,6 +1652,7 @@ function metadataValue(value: string | null | undefined): string {
 }
 
 // Context Menu
+const contextMenuRef = ref<HTMLElement | null>(null)
 const contextMenu = reactive({
   visible: false,
   x: 0,
@@ -1971,15 +1974,25 @@ onUnmounted(() => {
     unlistenBg()
     unlistenBg = null
   }
+  window.removeEventListener('resize', closeContextMenu)
+  window.removeEventListener('keydown', onContextMenuKeydown)
   if (coverSweepUnlisten) {
     coverSweepUnlisten()
     coverSweepUnlisten = null
   }
 })
 
+function onContextMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && contextMenu.visible) {
+    closeContextMenu()
+  }
+}
+
 // Initialize on mount
 onMounted(async () => {
   isMounted = true
+  window.addEventListener('resize', closeContextMenu)
+  window.addEventListener('keydown', onContextMenuKeydown)
   try {
     await Promise.all([loadTracks(), loadMetadataStats(), loadScoreWeights()])
   } catch (err) {
@@ -2923,17 +2936,33 @@ function fetchFromMusicBrainz() {
 
 function openActionMenu(track: MetadataTrack, event: MouseEvent) {
   event.preventDefault()
-  const menuWidth = 180
-  const menuHeight = 240
-  const padding = 8
-  const maxX = Math.max(padding, (window.innerWidth || 1200) - menuWidth - padding)
-  const maxY = Math.max(padding, (window.innerHeight || 800) - menuHeight - padding)
+  const initial = clampContextMenuPosition({
+    anchorX: event.clientX,
+    anchorY: event.clientY,
+    menuWidth: 200,
+    menuHeight: 160,
+    viewportWidth: window.innerWidth || 1200,
+    viewportHeight: window.innerHeight || 800,
+    padding: 8,
+  })
   contextMenu.track = track
-  // L-13: anchor against the viewport (vertical flip) so the menu is not
-  // clipped at the bottom edge of the screen.
-  contextMenu.x = Math.min(Math.max(padding, event.clientX), maxX)
-  contextMenu.y = Math.min(Math.max(padding, event.clientY), maxY)
+  contextMenu.x = initial.x
+  contextMenu.y = initial.y
   contextMenu.visible = true
+
+  void nextTick(() => {
+    if (!contextMenu.visible || contextMenu.track !== track) return
+    const clamped = measureAndClampContextMenu(
+      contextMenuRef.value,
+      event.clientX,
+      event.clientY,
+      200,
+      160,
+      8,
+    )
+    contextMenu.x = clamped.x
+    contextMenu.y = clamped.y
+  })
 }
 
 // Close context menu on click outside
