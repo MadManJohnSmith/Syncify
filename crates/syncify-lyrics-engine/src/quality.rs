@@ -31,17 +31,15 @@ pub enum SyncQuality {
 /// no de la respuesta: la conversión TTML → ELRC no conserva las fronteras de
 /// sílaba, así que no se puede deducir del contenido.
 ///
-/// `lyricsplus` agrega Apple Music, Spotify, Deezer, QQ y Musixmatch: su techo
-/// es sílaba, pero lo que entrega depende del backend que respondió y se
-/// detecta en el payload (`KARAOKE_SYLLABLE_SYNCED`, #818).
-///
-/// `netease_synced` y `qqmusic` entregan sobre todo línea, pero su respuesta
-/// puede traer palabra (klyric / karaoke), así que se sondean en el escalón de
-/// palabra; si solo devuelven línea, empatan con LRCLIB y gana la prioridad.
+/// `lyricsplus` agrega Apple Music, Spotify, Deezer, QQ y Musixmatch; `spotify_color`,
+/// `kugou` y `netease_synced` (vía `yrc`) también pueden entregar marcas por sílaba.
+/// En todas ellas el nivel real se detecta en el payload (`KARAOKE_SYLLABLE_SYNCED`):
+/// un payload de palabra no detiene la cascada mientras quede otra fuente de sílaba.
 pub fn source_best_quality(provider_id: &str) -> SyncQuality {
     match provider_id {
-        "apple_music_ttml" | "ultrastar" | "spotify_color" | "lyricsplus" => SyncQuality::Syllable,
-        "musixmatch_richsync" | "kugou" | "qqmusic" | "netease_synced" => SyncQuality::Word,
+        "apple_music_ttml" | "ultrastar" | "spotify_color" | "lyricsplus" | "kugou"
+        | "netease_synced" => SyncQuality::Syllable,
+        "musixmatch_richsync" | "qqmusic" => SyncQuality::Word,
         "lrclib_synced" => SyncQuality::Line,
         _ => SyncQuality::Plain,
     }
@@ -50,7 +48,32 @@ pub fn source_best_quality(provider_id: &str) -> SyncQuality {
 /// Fuentes cuyo payload dice por sí mismo si es de sílaba: su techo es sílaba
 /// pero un payload de palabra sigue siendo de palabra.
 fn detects_syllables_in_payload(provider_id: &str) -> bool {
-    provider_id == "lyricsplus"
+    matches!(
+        provider_id,
+        "lyricsplus" | "spotify_color" | "kugou" | "netease_synced"
+    )
+}
+
+/// `true` si dos tokens consecutivos de una línea van pegados, sin espacio
+/// entre ellos (`es`+`press`+`o`): el token parte una palabra, es decir, la
+/// letra está sincronizada por sílaba. Solo cuenta el pegado de letra con
+/// letra: un signo suelto (`(`, `,`, `'t`) no es una sílaba.
+pub(crate) fn tokens_split_words<'a>(tokens: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut previous: Option<&str> = None;
+    for token in tokens {
+        if let Some(before) = previous {
+            let glued = before
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+                && token.chars().next().is_some_and(char::is_alphanumeric);
+            if glued {
+                return true;
+            }
+        }
+        previous = Some(token);
+    }
+    false
 }
 
 /// Calidad de lo que la Fuente entregó. Un payload de palabra de una Fuente
@@ -181,10 +204,10 @@ mod tests {
             ("spotify_color", Syllable),
             ("ultrastar", Syllable),
             ("musixmatch_richsync", Word),
-            ("kugou", Word),
+            ("kugou", Syllable),
             ("lyricsplus", Syllable),
             ("qqmusic", Word),
-            ("netease_synced", Word),
+            ("netease_synced", Syllable),
             ("lrclib_synced", Line),
             ("musixmatch_plain", Plain),
             ("lrclib_plain", Plain),
@@ -207,6 +230,18 @@ mod tests {
         assert_eq!(
             delivered_quality("kugou", SyncLevel::Word, false),
             SyncQuality::Word
+        );
+        assert_eq!(
+            delivered_quality("kugou", SyncLevel::Word, true),
+            SyncQuality::Syllable
+        );
+        assert_eq!(
+            delivered_quality("spotify_color", SyncLevel::Word, false),
+            SyncQuality::Word
+        );
+        assert_eq!(
+            delivered_quality("netease_synced", SyncLevel::Word, true),
+            SyncQuality::Syllable
         );
         // Una fuente de sílaba que solo entrega línea no sube de nivel.
         assert_eq!(
@@ -256,12 +291,12 @@ mod tests {
         assert_eq!(
             ids(&planned),
             [
+                "netease_synced",
                 "spotify_color",
                 "ultrastar",
-                "lyricsplus",
-                "netease_synced",
-                "musixmatch_richsync",
                 "kugou",
+                "lyricsplus",
+                "musixmatch_richsync",
                 "qqmusic",
                 "lrclib_synced",
                 "musixmatch_plain",

@@ -14,8 +14,11 @@ use serde_json::Value;
 use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
+pub(crate) use crate::quality::tokens_split_words;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::{ms_to_lrc_timestamp, KARAOKE_SYLLABLE_SYNC_FORMAT};
+use syncify_lyrics_domain::{
+    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+};
 
 /// Servidores del backend en orden de preferencia. Solo se pasa al siguiente
 /// cuando el anterior no responde con un veredicto (transporte, 5xx, túnel de
@@ -36,17 +39,72 @@ const MAX_DURATION_DRIFT_SEC: f64 = 8.0;
 const MIN_LINES: usize = 4;
 
 impl LyricsClient {
-    /// Fetch lyrics from the LyricsPlus V2 API
+    /// Fetch lyrics from the LyricsPlus V2 API without album disambiguation.
     pub async fn fetch_lyricsplus(
         &self,
         artist: &str,
         track: &str,
         duration_sec: f64,
     ) -> Result<LyricsResponse> {
+        self.fetch_lyricsplus_with_album(artist, track, None, duration_sec)
+            .await
+    }
+
+    /// Fetch lyrics from the LyricsPlus V2 API, retrying once with a simplified
+    /// title (and without album) when the exact lookup returns a clean miss.
+    pub async fn fetch_lyricsplus_with_album(
+        &self,
+        artist: &str,
+        track: &str,
+        album: Option<&str>,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
+        let clean_album = album.map(str::trim).filter(|a| !a.is_empty());
+        match self
+            .fetch_lyricsplus_once(artist, track, clean_album, duration_sec)
+            .await
+        {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_retryable_miss = msg.starts_with("No lyrics found on LyricsPlus")
+                    || msg.contains("duration mismatch")
+                    || msg.contains("insufficient lines")
+                    || msg.contains("not synchronized");
+                if !is_retryable_miss {
+                    return Err(first_err);
+                }
+                let simplified = simplify_track_name(track);
+                let retry_title = if !simplified.is_empty() && simplified != track {
+                    simplified.as_str()
+                } else {
+                    track
+                };
+                if retry_title == track && clean_album.is_none() {
+                    return Err(first_err);
+                }
+                debug!(
+                    "[LyricsPlus] Retrying '{}' - '{}' with simplified title '{}' (no album)",
+                    artist, track, retry_title
+                );
+                self.fetch_lyricsplus_once(artist, retry_title, None, duration_sec)
+                    .await
+            }
+        }
+    }
+
+    async fn fetch_lyricsplus_once(
+        &self,
+        artist: &str,
+        track: &str,
+        album: Option<&str>,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
         let mut last_failure = String::from("no server answered");
 
         for base in LYRICSPLUS_SERVERS {
-            let url = lyricsplus_request_url(base, artist, track, duration_sec);
+            self.hooks.wait_rate_limit("lyricsplus").await;
+            let url = lyricsplus_request_url(base, artist, track, album, duration_sec);
             let response = tokio::time::timeout(
                 SERVER_TIMEOUT,
                 self.client
@@ -91,6 +149,16 @@ impl LyricsClient {
             }
 
             if status == StatusCode::TOO_MANY_REQUESTS {
+                let delay_secs = res
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(3)
+                    .clamp(1, 3);
+                self.hooks
+                    .penalize_rate_limit("lyricsplus", Duration::from_secs(delay_secs))
+                    .await;
                 return Err(anyhow!("LyricsPlus search failed: HTTP {}", status));
             }
 
@@ -120,6 +188,7 @@ pub(crate) fn lyricsplus_request_url(
     base: &str,
     artist: &str,
     track: &str,
+    album: Option<&str>,
     duration_sec: f64,
 ) -> String {
     let mut url = format!(
@@ -128,6 +197,9 @@ pub(crate) fn lyricsplus_request_url(
         urlencoding::encode(track),
         urlencoding::encode(artist)
     );
+    if let Some(album_name) = album.map(str::trim).filter(|a| !a.is_empty()) {
+        url.push_str(&format!("&album={}", urlencoding::encode(album_name)));
+    }
     if duration_sec > 0.0 {
         url.push_str(&format!("&duration={:.3}", duration_sec));
     }
@@ -295,26 +367,4 @@ fn elrc_line(start_ms: i64, syllabus: Option<&[Value]>) -> Option<(String, bool)
         line.push_str(piece);
     }
     Some((line.trim_end().to_string(), splits_words))
-}
-
-/// `true` si dos tokens consecutivos de una línea van pegados, sin espacio
-/// entre ellos (`es`+`press`+`o`): el token parte una palabra, es decir, la
-/// letra está sincronizada por sílaba. Solo cuenta el pegado de letra con
-/// letra: un signo suelto (`(`, `,`, `'t`) no es una sílaba.
-pub(crate) fn tokens_split_words<'a>(tokens: impl IntoIterator<Item = &'a str>) -> bool {
-    let mut previous: Option<&str> = None;
-    for token in tokens {
-        if let Some(before) = previous {
-            let glued = before
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-                && token.chars().next().is_some_and(char::is_alphanumeric);
-            if glued {
-                return true;
-            }
-        }
-        previous = Some(token);
-    }
-    false
 }

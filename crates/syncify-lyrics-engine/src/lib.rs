@@ -18,7 +18,7 @@ pub mod sources;
 pub mod types;
 
 pub use cache::{clear_lyrics_cache, set_cached_lyrics};
-pub use client::{is_valid_lyrics, LyricsClient};
+pub use client::{is_valid_lyrics, LyricsClient, LyricsSourceCredentials};
 pub use config::{
     unavailable_source_reason, LyricsEngineConfig, LyricsSourceSetting, LyricsStoragePolicy,
     LYRICS_SOURCE_IDS, UNAVAILABLE_SOURCES,

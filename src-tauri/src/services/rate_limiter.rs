@@ -106,6 +106,16 @@ pub fn default_rate_limits() -> HashMap<String, RateLimitConfig> {
         RateLimitConfig::per_second(30).with_min_delay(Duration::from_millis(50)),
     );
 
+    // LyricsPlus (YouLy+): public limit is 20 req / 10s per IP; keep margin.
+    limits.insert(
+        "lyricsplus".to_string(),
+        RateLimitConfig {
+            requests_per_window: 18,
+            window_duration: Duration::from_secs(10),
+            min_delay: Some(Duration::from_millis(550)),
+        },
+    );
+
     // Amazon: 9 requests per minute (7s delay)
     limits.insert(
         "amazon".to_string(),
