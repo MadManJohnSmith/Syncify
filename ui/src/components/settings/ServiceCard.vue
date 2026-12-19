@@ -6,7 +6,7 @@
     class="service-card service-card--compact flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2.5 transition-colors hover:border-accent/50"
     :data-testid="`service-card-${currentServiceId}`"
   >
-    <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+    <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
       <span :class="isIconText ? 'font-extrabold text-base italic' : 'material-symbols-outlined text-[20px]'" aria-hidden="true">{{ icon }}</span>
     </div>
     <div class="min-w-0 flex-1">
@@ -30,7 +30,7 @@
     :data-testid="`service-card-${currentServiceId}`"
   >
     <div class="flex items-center gap-3 mb-3">
-      <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+      <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
         <span :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'" aria-hidden="true">{{ icon }}</span>
       </div>
       <div class="min-w-0 flex-1">
@@ -117,7 +117,7 @@ export interface ServiceCardProps {
   serviceId?: string
   name: string
   icon: string
-  color: string
+  color?: string
   isConnected: boolean
   hasAccount?: boolean
   user?: string
@@ -133,6 +133,7 @@ export interface ServiceCardProps {
 const props = withDefaults(defineProps<ServiceCardProps>(), {
   id: undefined,
   serviceId: undefined,
+  color: undefined,
   user: undefined,
   hasAccount: false,
   status: undefined,
@@ -161,6 +162,22 @@ const currentServiceId = computed<string>(() => {
     return String(props.id)
   }
   return props.name.toLowerCase()
+})
+
+const PROVIDER_ICON_CLASSES: Record<string, string> = {
+  spotify: 'bg-provider-spotify/10 text-provider-spotify',
+  apple: 'bg-provider-apple/10 text-provider-apple',
+  apple_music: 'bg-provider-apple/10 text-provider-apple',
+  qobuz: 'bg-provider-qobuz/10 text-provider-qobuz',
+  tidal: 'bg-provider-tidal/10 text-provider-tidal',
+  deezer: 'bg-provider-deezer/10 text-provider-deezer',
+  soundcloud: 'bg-provider-soundcloud/10 text-provider-soundcloud',
+}
+
+const providerIconClass = computed<string>(() => {
+  const byId = currentServiceId.value.toLowerCase().replace(/[\s-]+/g, '_')
+  const byName = props.name.toLowerCase().replace(/[\s-]+/g, '_')
+  return PROVIDER_ICON_CLASSES[byId] ?? PROVIDER_ICON_CLASSES[byName] ?? 'bg-elevated text-ink-2'
 })
 
 function onConnect() {
