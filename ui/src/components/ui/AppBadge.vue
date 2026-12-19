@@ -9,7 +9,7 @@ import type { IconName } from '@/design/icons'
 
 withDefaults(
   defineProps<{
-    tone?: 'neutral' | 'accent' | 'ok' | 'warn' | 'error' | 'info'
+    tone?: 'neutral' | 'accent' | 'ok' | 'warn' | 'error' | 'info' | 'gold'
     icon?: IconName | null
     /** A pulsing dot for live states such as "File Logging Active". */
     live?: boolean
@@ -48,6 +48,7 @@ withDefaults(
 .app-badge--warn { --badge-bg: color-mix(in srgb, var(--warn) 15%, transparent); --badge-border: color-mix(in srgb, var(--warn) 30%, transparent); --badge-fg: var(--warn); }
 .app-badge--error { --badge-bg: color-mix(in srgb, var(--error) 15%, transparent); --badge-border: color-mix(in srgb, var(--error) 30%, transparent); --badge-fg: var(--error); }
 .app-badge--info { --badge-bg: color-mix(in srgb, var(--info) 15%, transparent); --badge-border: color-mix(in srgb, var(--info) 30%, transparent); --badge-fg: var(--info); }
+.app-badge--gold { --badge-bg: color-mix(in srgb, var(--quality-gold) 15%, transparent); --badge-border: color-mix(in srgb, var(--quality-gold) 36%, transparent); --badge-fg: var(--quality-gold); }
 .app-badge__dot {
   width: 6px;
   height: 6px;
