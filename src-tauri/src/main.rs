@@ -31,6 +31,11 @@ fn main() {
     // Endurecimiento de seguridad TASK-112: umask estricto en sistemas Unix
     crate::crypto::set_secure_process_umask();
 
+    // Elevar RLIMIT_NOFILE antes del hijo de la sonda, Tokio y WebKitGTK para
+    // evitar GWakeup "Too many open files" cuando la sesión hereda soft=1024.
+    #[cfg(target_os = "linux")]
+    let raised_nofile = webkit_probe::startup::raise_nofile_soft_limit();
+
     // WK-02: el modo hijo solo ejecuta GTK/WebKit y escribe su evidencia. Debe
     // salir antes de .env, de los defaults compatibles y de crear Tauri.
     #[cfg(target_os = "linux")]
@@ -242,6 +247,10 @@ fn main() {
                 log_dir = %log_config.log_dir.display(),
                 "Syncify starting..."
             );
+            #[cfg(target_os = "linux")]
+            if let Some((from, to)) = raised_nofile {
+                tracing::info!(from, to, "Raised RLIMIT_NOFILE soft limit");
+            }
 
             #[cfg(feature = "e2e")]
             syncify_tauri_lib::e2e_bridge::start_from_env(app.handle().clone());
@@ -263,6 +272,30 @@ fn main() {
             // registra su veredicto, que la política de #54 ya consumió.
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
+            #[cfg(target_os = "linux")]
+            if startup_rendering.decision.route
+                == webkit_probe::policy::RenderingRoute::Accelerated
+            {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let term_rendering = startup_rendering.clone();
+                    let resp_rendering = startup_rendering.clone();
+                    if let Err(error) = main_window.with_webview(move |webview| {
+                        use webkit2gtk::WebViewExt;
+                        let inner = webview.inner();
+                        inner.connect_web_process_terminated(move |_, reason| {
+                            term_rendering
+                                .record_runtime_failure(&format!("web-process-terminated:{reason:?}"));
+                        });
+                        inner.connect_is_web_process_responsive_notify(move |web_view| {
+                            if !web_view.is_web_process_responsive() {
+                                resp_rendering.record_runtime_failure("web-process-unresponsive");
+                            }
+                        });
+                    }) {
+                        tracing::warn!(%error, "Could not attach WebProcess health hooks");
+                    }
+                }
+            }
             #[cfg(target_os = "linux")]
             premigration_report.log();
 

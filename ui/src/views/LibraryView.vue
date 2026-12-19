@@ -1153,7 +1153,7 @@
                        S194): no native audio crate, asset protocol disabled,
                        no provider stream commands exist yet. -->
                   <div v-if="col.id === 'index'" :class="['track-cell w-10 text-center shrink-0 text-xs text-ink-3 tabular-nums', col.hideBreakpoint || '']">
-                    <span v-if="track.isPlaying" class="material-symbols-filled text-[18px] text-accent animate-pulse">equalizer</span>
+                    <span v-if="track.isPlaying" class="material-symbols-outlined material-symbols-filled text-[18px] text-accent animate-pulse" aria-hidden="true">equalizer</span>
                     <span v-else>{{ virtualStartIndex + index + 1 }}</span>
                   </div>
 
@@ -1306,7 +1306,7 @@
                 ]"
                 :title="track.isFavorite ? 'Remove from local favorites' : 'Add to local favorites'"
               >
-                <span :class="['text-[18px]', track.isFavorite ? 'material-symbols-filled' : 'material-symbols-outlined']" aria-hidden="true">favorite</span>
+                <span :class="['material-symbols-outlined text-[18px]', track.isFavorite ? 'material-symbols-filled' : '']" aria-hidden="true">favorite</span>
               </button>
               <button v-if="track.downloadStatus !== 'downloaded'" @click.stop="handleDownload(track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-surface-2 transition-colors" title="Download" :aria-label="`Download ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span></button>
               <button @click.stop="openContextMenu($event, track)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-ink hover:bg-surface-2 transition-colors" title="More options" :aria-label="`More options for ${track.title}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span></button>
