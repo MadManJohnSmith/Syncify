@@ -2,8 +2,8 @@
   <section class="migration-preview-panel mt-6" data-testid="migration-preview-panel">
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <div>
-        <h3 class="text-lg font-bold text-gray-900 dark:text-white">Paged preview</h3>
-        <p class="text-xs text-text-secondary mt-1">
+        <h3 class="text-lg font-bold text-ink">Paged preview</h3>
+        <p class="text-xs text-ink-2 mt-1">
           {{ sourceLabel }} → {{ destinationLabel }} · counts by collection and destination, read without writing anything
         </p>
       </div>
@@ -12,7 +12,7 @@
           v-if="blockedReason"
           data-testid="preview-retry-preflight"
           type="button"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
           @click="reload"
         >
           Re-check
@@ -21,7 +21,7 @@
           data-testid="preview-cancel"
           type="button"
           :disabled="cancelled || (!loadingPage && !checkingPreflight && pages.length === 0)"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg bg-error/10 text-error hover:bg-error/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-error/10 text-error hover:bg-error/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="cancelPreview"
         >
           Cancel preview
@@ -39,8 +39,8 @@
         <span class="material-symbols-outlined text-error text-[22px]">block</span>
         <div class="min-w-0">
           <p class="text-sm font-semibold text-error">Migration blocked by preflight</p>
-          <p class="text-xs text-error/90 mt-1 break-words" data-testid="preview-preflight-reason">{{ blockedReason }}</p>
-          <p class="text-xs text-text-secondary mt-2">The job cannot start until every reason above is resolved.</p>
+          <p class="text-xs text-error mt-1 break-words" data-testid="preview-preflight-reason">{{ blockedReason }}</p>
+          <p class="text-xs text-ink-2 mt-2">The job cannot start until every reason above is resolved.</p>
         </div>
       </div>
     </div>
@@ -48,16 +48,16 @@
     <div
       v-else-if="checkingPreflight"
       data-testid="preview-preflight-checking"
-      class="flex items-center gap-2 rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-3 mb-4 text-xs text-text-secondary"
+      class="flex items-center gap-2 rounded-xl border border-line bg-elevated p-3 mb-4 text-xs text-ink-2"
     >
-      <span class="material-symbols-outlined animate-spin text-primary text-[18px]">progress_activity</span>
+      <span class="material-symbols-outlined animate-spin text-accent text-[18px]">progress_activity</span>
       Checking schema, accounts and destination capabilities...
     </div>
 
     <div
       v-else-if="preflight && preflight.ready"
       data-testid="preview-preflight-ready"
-      class="flex items-center gap-2 rounded-xl border border-success/30 bg-success/5 p-3 mb-4 text-xs text-success"
+      class="flex items-center gap-2 rounded-xl border border-ok/30 bg-ok/5 p-3 mb-4 text-xs text-ok"
     >
       <span class="material-symbols-outlined text-[18px]">check_circle</span>
       Preflight passed (schema v{{ preflight.schema_version }}): the job may start.
@@ -69,11 +69,11 @@
         v-for="count in sourceCounts"
         :key="count.collection"
         :data-testid="`preview-collection-count-${count.collection}`"
-        class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-3"
+        class="rounded-xl border border-line bg-surface p-3"
       >
-        <p class="text-xs text-text-secondary uppercase tracking-wide">{{ collectionLabel(count.collection) }}</p>
-        <p class="text-xl font-bold text-gray-900 dark:text-white">{{ count.total.toLocaleString() }}</p>
-        <p class="text-[11px] text-text-secondary">in the source library</p>
+        <p class="text-xs text-ink-2 uppercase tracking-wide">{{ collectionLabel(count.collection) }}</p>
+        <p class="text-xl font-bold text-ink">{{ count.total.toLocaleString() }}</p>
+        <p class="text-[11px] text-ink-2">in the source library</p>
       </div>
     </div>
 
@@ -82,30 +82,30 @@
         v-for="destination in destinationCounts"
         :key="destination.destination_service"
         :data-testid="`preview-destination-${destination.destination_service}`"
-        class="rounded-xl border border-gray-200 dark:border-border-dark overflow-hidden bg-white dark:bg-surface-dark"
+        class="rounded-xl border border-line overflow-hidden bg-surface"
       >
-        <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-gray-50 dark:bg-surface-highlight/30">
-          <span class="text-sm font-semibold text-gray-900 dark:text-white">
+        <div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-elevated">
+          <span class="text-sm font-semibold text-ink">
             {{ destination.destination_service }}
-            <span class="text-xs font-normal text-text-secondary">· account {{ destination.destination_account_id ?? 'default' }}</span>
+            <span class="text-xs font-normal text-ink-2">· account {{ destination.destination_account_id ?? 'default' }}</span>
           </span>
-          <span class="text-sm font-bold text-primary" :data-testid="`preview-destination-total-${destination.destination_service}`">
+          <span class="text-sm font-bold text-accent" :data-testid="`preview-destination-total-${destination.destination_service}`">
             {{ destination.total.toLocaleString() }} items
           </span>
         </div>
-        <div class="divide-y divide-gray-100 dark:divide-border-dark/50">
+        <div class="divide-y divide-line">
           <div
             v-for="cell in destination.collections"
             :key="cell.collection"
             :data-testid="`preview-destination-${destination.destination_service}-${cell.collection}`"
             class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs"
           >
-            <span class="font-medium text-gray-700 dark:text-gray-300 w-20">{{ collectionLabel(cell.collection) }}</span>
-            <span class="text-text-secondary">{{ cell.total.toLocaleString() }}</span>
-            <span v-if="!cell.supported" class="px-2 py-0.5 rounded-full bg-gray-100 dark:bg-surface-highlight text-text-secondary">not supported</span>
-            <span v-else-if="!cell.requested" class="px-2 py-0.5 rounded-full bg-gray-100 dark:bg-surface-highlight text-text-secondary">not selected</span>
-            <span v-else class="px-2 py-0.5 rounded-full bg-success/10 text-success">included</span>
-            <span v-if="cell.reason" class="text-amber-600 dark:text-amber-400">{{ cell.reason }}</span>
+            <span class="font-medium text-ink-2 w-20">{{ collectionLabel(cell.collection) }}</span>
+            <span class="text-ink-2">{{ cell.total.toLocaleString() }}</span>
+            <span v-if="!cell.supported" class="px-2 py-0.5 rounded-full bg-elevated text-ink-2">not supported</span>
+            <span v-else-if="!cell.requested" class="px-2 py-0.5 rounded-full bg-elevated text-ink-2">not selected</span>
+            <span v-else class="px-2 py-0.5 rounded-full bg-ok/10 text-ok">included</span>
+            <span v-if="cell.reason" class="text-warn">{{ cell.reason }}</span>
           </div>
         </div>
       </div>
@@ -117,40 +117,40 @@
       <button
         type="button"
         data-testid="preview-retry-page"
-        class="mt-2 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary text-on-accent hover:bg-primary-hover transition-colors"
+        class="mt-2 min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors"
         @click="reload"
       >
         Retry
       </button>
     </div>
 
-    <div v-else-if="cancelled" data-testid="preview-cancelled" class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30 p-4 mb-4 text-sm text-text-secondary">
+    <div v-else-if="cancelled" data-testid="preview-cancelled" class="rounded-xl border border-line bg-elevated p-4 mb-4 text-sm text-ink-2">
       Preview cancelled. No further pages will load; the library was not modified.
     </div>
 
-    <div v-else-if="loadingPage" data-testid="preview-page-loading" class="flex items-center gap-2 py-6 text-sm text-text-secondary">
-      <span class="material-symbols-outlined animate-spin text-primary text-[18px]">progress_activity</span>
+    <div v-else-if="loadingPage" data-testid="preview-page-loading" class="flex items-center gap-2 py-6 text-sm text-ink-2">
+      <span class="material-symbols-outlined animate-spin text-accent text-[18px]">progress_activity</span>
       Loading preview page...
     </div>
 
     <!-- Current page items -->
     <div v-else-if="activePage" data-testid="preview-page">
-      <div v-if="activePage.items.length > 0" class="border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden max-h-[320px] overflow-y-auto custom-scrollbar bg-white dark:bg-surface-dark">
+      <div v-if="activePage.items.length > 0" class="border border-line rounded-xl overflow-hidden max-h-[320px] overflow-y-auto custom-scrollbar bg-surface">
         <div
           v-for="item in activePage.items"
           :key="`${item.collection}-${item.external_id}`"
           data-testid="preview-page-item"
-          class="flex items-center gap-3 px-4 py-2.5 border-b border-gray-100 dark:border-border-dark/50 last:border-0"
+          class="flex items-center gap-3 px-4 py-2.5 border-b border-line last:border-0"
         >
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-primary/10 text-primary shrink-0">{{ item.collection }}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-accent-soft text-accent shrink-0">{{ item.collection }}</span>
           <div class="min-w-0">
-            <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ item.title }}</p>
-            <p v-if="item.subtitle" class="text-xs text-text-secondary truncate">{{ item.subtitle }}</p>
-            <p v-if="item.playlist_name" class="text-[11px] text-text-secondary truncate">playlist: {{ item.playlist_name }}</p>
+            <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
+            <p v-if="item.subtitle" class="text-xs text-ink-2 truncate">{{ item.subtitle }}</p>
+            <p v-if="item.playlist_name" class="text-[11px] text-ink-2 truncate">playlist: {{ item.playlist_name }}</p>
           </div>
         </div>
       </div>
-      <p v-else data-testid="preview-page-empty" class="text-sm text-text-secondary py-4">
+      <p v-else data-testid="preview-page-empty" class="text-sm text-ink-2 py-4">
         No items in this preview for the selected collections.
       </p>
 
@@ -159,19 +159,19 @@
           type="button"
           data-testid="preview-previous-page"
           :disabled="!canPreviousPage"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg border border-line text-ink-2 hover:bg-elevated hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="previousPage"
         >
           Earlier page
         </button>
-        <span class="text-xs text-text-secondary" data-testid="preview-page-status">
+        <span class="text-xs text-ink-2" data-testid="preview-page-status">
           Page {{ pageIndex + 1 }} · {{ activePage.items.length }} items on this page
         </span>
         <button
           type="button"
           data-testid="preview-next-page"
           :disabled="!canNextPage"
-          class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary text-on-accent hover:bg-primary-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="nextPage"
         >
           Later page

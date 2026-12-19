@@ -1,13 +1,13 @@
 <template>
-  <div class="py-12 text-text-secondary" data-testid="preview-loading">
+  <div class="py-12 text-ink-2" data-testid="preview-loading">
     <div class="flex items-center justify-center gap-3">
-      <span class="material-symbols-outlined animate-spin text-primary text-2xl">sync</span>
+      <span class="material-symbols-outlined animate-spin text-accent text-2xl">sync</span>
       <span data-testid="preview-progress-text">{{ text }}</span>
     </div>
-    <div v-if="progress && progress.total > 0" class="mx-auto mt-4 h-2 w-full max-w-md overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+    <div v-if="progress && progress.total > 0" class="mx-auto mt-4 h-2 w-full max-w-md overflow-hidden rounded-full bg-elevated">
       <div
         data-testid="preview-progress-bar"
-        class="h-full rounded-full bg-primary transition-all duration-300"
+        class="h-full rounded-full bg-accent transition-all duration-300"
         :style="{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }"
       ></div>
     </div>

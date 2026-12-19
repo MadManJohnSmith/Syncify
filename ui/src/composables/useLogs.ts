@@ -98,14 +98,14 @@ export function normalizeProviderName(raw?: string): string {
  */
 export function getLevelBadgeClass(level: string): string {
     switch (level.toLowerCase()) {
-        case 'error': return 'bg-red-500/20 text-red-400 border border-red-500/30'
+        case 'error': return 'bg-error/20 text-error border border-error/30'
         case 'warn':
-        case 'warning': return 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-        case 'success': return 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-        case 'info': return 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-        case 'debug': return 'bg-purple-500/20 text-purple-400 border border-purple-500/30'
-        case 'trace': return 'bg-gray-500/20 text-gray-400 border border-gray-500/30'
-        default: return 'bg-gray-500/20 text-gray-400'
+        case 'warning': return 'bg-warn/20 text-warn border border-warn/30'
+        case 'success': return 'bg-ok/20 text-ok border border-ok/30'
+        case 'info': return 'bg-info/20 text-info border border-info/30'
+        case 'debug': return 'bg-accent-soft text-accent border border-accent/30'
+        case 'trace': return 'bg-elevated text-ink-3 border border-line'
+        default: return 'bg-elevated text-ink-3 border border-line'
     }
 }
 
@@ -114,22 +114,17 @@ export function getLevelBadgeClass(level: string): string {
  */
 export function getProviderBadgeClass(provider: string): string {
     const p = (provider || '').toLowerCase()
-    if (p.includes('spotify')) return 'bg-[#1ed760]/10 text-[#1ed760] border border-[#1ed760]/20'
-    if (p.includes('qobuz')) return 'bg-[#1a8fe3]/10 text-[#1a8fe3] border border-[#1a8fe3]/20'
-    if (p.includes('tidal')) return 'bg-[#00d4aa]/10 text-[#00d4aa] border border-[#00d4aa]/20'
-    if (p.includes('deezer')) return 'bg-[#ff0092]/10 text-[#ff0092] border border-[#ff0092]/20'
-    if (p.includes('apple')) return 'bg-[#fa2d48]/10 text-[#fa2d48] border border-[#fa2d48]/20'
-    if (p.includes('soundcloud')) return 'bg-[#ff5500]/10 text-[#ff5500] border border-[#ff5500]/20'
-    if (p.includes('musicbrainz')) return 'bg-amber-400/10 text-amber-300 border border-amber-400/20'
-    if (p.includes('lastfm')) return 'bg-red-400/10 text-red-300 border border-red-400/20'
-    if (p.includes('download')) return 'bg-primary/10 text-primary border border-primary/20'
-    if (p.includes('enrichment')) return 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-    if (p.includes('database')) return 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20'
-    if (p.includes('filesystem')) return 'bg-teal-500/10 text-teal-400 border border-teal-500/20'
-    if (p.includes('worker')) return 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-    if (p.includes('security')) return 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-    if (p.includes('lyrics')) return 'bg-violet-500/10 text-violet-400 border border-violet-500/20'
-    return 'bg-gray-500/10 text-gray-400 border border-gray-500/20'
+    if (p.includes('spotify')) return 'bg-provider-spotify/10 text-provider-spotify border border-provider-spotify/20'
+    if (p.includes('qobuz')) return 'bg-provider-qobuz/10 text-provider-qobuz border border-provider-qobuz/20'
+    if (p.includes('tidal')) return 'bg-provider-tidal/10 text-provider-tidal border border-provider-tidal/20'
+    if (p.includes('deezer')) return 'bg-provider-deezer/10 text-provider-deezer border border-provider-deezer/20'
+    if (p.includes('apple')) return 'bg-provider-apple/10 text-provider-apple border border-provider-apple/20'
+    if (p.includes('soundcloud')) return 'bg-provider-soundcloud/10 text-provider-soundcloud border border-provider-soundcloud/20'
+    if (p.includes('musicbrainz') || p.includes('enrichment')) return 'bg-warn/10 text-warn border border-warn/20'
+    if (p.includes('lastfm') || p.includes('security')) return 'bg-error/10 text-error border border-error/20'
+    if (p.includes('download') || p.includes('worker') || p.includes('lyrics')) return 'bg-accent-soft text-accent border border-accent/20'
+    if (p.includes('database') || p.includes('filesystem')) return 'bg-info/10 text-info border border-info/20'
+    return 'bg-elevated text-ink-2 border border-line'
 }
 
 /**

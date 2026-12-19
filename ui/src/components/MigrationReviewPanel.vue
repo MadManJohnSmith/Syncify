@@ -1,22 +1,22 @@
 <template>
-  <section data-testid="migration-review-panel" class="mt-6 rounded-xl border border-amber-400/40 bg-amber-400/5 overflow-hidden">
-    <div class="px-4 py-3 border-b border-amber-400/30">
+  <section data-testid="migration-review-panel" class="mt-6 rounded-xl border border-warn/40 bg-warn/5 overflow-hidden">
+    <div class="px-4 py-3 border-b border-warn/30">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">Review doubtful matches</h3>
-          <p class="text-xs text-text-secondary mt-0.5">
+          <h3 class="text-sm font-semibold text-ink">Review doubtful matches</h3>
+          <p class="text-xs text-ink-2 mt-0.5">
             Only items without a match or below the {{ Math.round(threshold * 100) }}% threshold enter review.
             Everything else migrates automatically. Accept a destination or skip the item; the next migration applies it.
           </p>
         </div>
-        <span v-if="queue" data-testid="review-progress" class="text-xs text-text-secondary">
+        <span v-if="queue" data-testid="review-progress" class="text-xs text-ink-2">
           Scanned {{ queue.scanned }} of {{ queue.total.toLocaleString() }}
         </span>
       </div>
     </div>
 
-    <div v-if="loading && !queue" data-testid="review-panel-loading" class="flex items-center gap-2 px-4 py-4 text-sm text-text-secondary">
-      <span class="material-symbols-outlined animate-spin text-primary text-[18px]">progress_activity</span>
+    <div v-if="loading && !queue" data-testid="review-panel-loading" class="flex items-center gap-2 px-4 py-4 text-sm text-ink-2">
+      <span class="material-symbols-outlined animate-spin text-accent text-[18px]">progress_activity</span>
       Looking for doubtful matches...
     </div>
 
@@ -25,19 +25,19 @@
       <button
         type="button"
         data-testid="review-retry"
-        class="mt-2 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary text-on-accent hover:bg-primary-hover transition-colors"
+        class="mt-2 min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors"
         @click="reload"
       >
         Retry
       </button>
     </div>
 
-    <div v-else-if="queue && queue.items.length === 0 && !queue.next_offset" data-testid="review-panel-empty" class="px-4 py-4 text-sm text-success flex items-center gap-2">
+    <div v-else-if="queue && queue.items.length === 0 && !queue.next_offset" data-testid="review-panel-empty" class="px-4 py-4 text-sm text-ok flex items-center gap-2">
       <span class="material-symbols-outlined text-[18px]">check_circle</span>
       No doubtful matches in the scanned source. The migration can proceed automatically.
     </div>
 
-    <div v-else-if="queue" data-testid="review-panel-items" class="divide-y divide-amber-400/20">
+    <div v-else-if="queue" data-testid="review-panel-items" class="divide-y divide-warn/20">
       <div
         v-for="item in queue.items"
         :key="item.source_external_id"
@@ -46,8 +46,8 @@
       >
         <div class="flex flex-wrap items-center gap-3">
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ item.title }}</p>
-            <p class="text-xs text-text-secondary truncate">
+            <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
+            <p class="text-xs text-ink-2 truncate">
               {{ item.artist }}<template v-if="item.album"> · {{ item.album }}</template>
               <template v-if="item.playlist_name"> · {{ item.playlist_name }}</template>
             </p>
@@ -56,7 +56,7 @@
           <span
             data-testid="review-confidence"
             class="px-2 py-1 rounded-full text-xs font-bold"
-            :class="item.suggested_destination_track_id ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-error/10 text-error'"
+            :class="item.suggested_destination_track_id ? 'bg-warn/10 text-warn' : 'bg-error/10 text-error'"
           >
             {{ item.suggested_destination_track_id ? `${Math.round(item.match_confidence * 100)}%` : 'No match' }}
           </span>
@@ -65,7 +65,7 @@
             v-if="item.decision_action"
             data-testid="review-decision"
             class="px-2 py-1 rounded-full text-xs font-bold"
-            :class="item.decision_action === 'match' ? 'bg-success/10 text-success' : 'bg-gray-200 dark:bg-surface-highlight text-text-secondary'"
+            :class="item.decision_action === 'match' ? 'bg-ok/10 text-ok' : 'bg-elevated text-ink-2'"
           >
             {{ item.decision_action === 'match' ? 'Accepted' : 'Skipped' }}
           </span>
@@ -76,7 +76,7 @@
               type="button"
               data-testid="review-use-suggestion"
               :disabled="busyId !== null"
-              class="px-3 py-1.5 bg-success/10 text-success hover:bg-success/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-3 py-1 bg-ok/10 text-ok hover:bg-ok/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'match', item.suggested_destination_track_id)"
             >
               Use suggestion
@@ -85,7 +85,7 @@
               type="button"
               data-testid="review-search-toggle"
               :disabled="busyId !== null"
-              class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-3 py-1 bg-accent-soft text-accent hover:bg-accent/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="toggleSearch(item)"
             >
               Search manually
@@ -95,7 +95,7 @@
               type="button"
               data-testid="review-skip"
               :disabled="busyId !== null"
-              class="px-3 py-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-3 py-1 bg-warn/10 text-warn hover:bg-warn/20 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'skip')"
             >
               Skip
@@ -105,7 +105,7 @@
               type="button"
               data-testid="review-clear"
               :disabled="busyId !== null"
-              class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight text-text-secondary hover:bg-gray-200 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+              class="min-h-8 px-3 py-1 bg-elevated text-ink-2 hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
               @click="decide(item, 'clear')"
             >
               Undo
@@ -113,13 +113,13 @@
           </div>
         </div>
 
-        <div v-if="searchingFor === item.source_external_id" data-testid="review-search" class="mt-3 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-3">
+        <div v-if="searchingFor === item.source_external_id" data-testid="review-search" class="mt-3 rounded-lg border border-line bg-surface p-3">
           <div class="flex items-center gap-2">
             <input
               v-model="searchQuery"
               data-testid="review-search-input"
               type="text"
-              class="flex-1 min-w-0 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-3 py-1.5 text-sm"
+              class="flex-1 min-w-0 min-h-8 rounded-lg border border-line bg-surface text-ink px-3 py-2 text-sm"
               :placeholder="`Search ${destinationService} for this track...`"
               @keyup.enter="runSearch(item)"
             />
@@ -127,7 +127,7 @@
               type="button"
               data-testid="review-search-submit"
               :disabled="!searchQuery.trim() || searching"
-              class="px-3 py-1.5 bg-primary text-on-accent disabled:opacity-40 rounded-lg text-xs font-medium"
+              class="min-h-8 px-3 py-1 bg-accent text-on-accent disabled:opacity-40 rounded-lg text-xs font-medium"
               @click="runSearch(item)"
             >
               {{ searching ? 'Searching...' : 'Search' }}
@@ -141,30 +141,30 @@
               type="button"
               data-testid="review-search-result"
               :disabled="busyId !== null"
-              class="w-full text-left px-3 py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-40 transition-colors"
+              class="w-full min-h-8 text-left px-3 py-2 rounded-lg hover:bg-elevated disabled:opacity-40 transition-colors"
               @click="decide(item, 'match', result.track_id)"
             >
-              <span class="block text-sm font-medium text-gray-900 dark:text-white truncate">{{ result.title }}</span>
-              <span class="block text-xs text-text-secondary truncate">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></span>
+              <span class="block text-sm font-medium text-ink truncate">{{ result.title }}</span>
+              <span class="block text-xs text-ink-2 truncate">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></span>
             </button>
           </div>
-          <p v-else-if="searched && !searching" class="mt-2 text-xs text-text-secondary" data-testid="review-search-empty">
+          <p v-else-if="searched && !searching" class="mt-2 text-xs text-ink-2" data-testid="review-search-empty">
             No results for "{{ searchQuery }}" on {{ destinationService }}.
           </p>
         </div>
       </div>
     </div>
 
-    <div v-if="decisionMessage" data-testid="review-decision-message" class="px-4 py-2 text-xs text-success border-t border-amber-400/20">
+    <div v-if="decisionMessage" data-testid="review-decision-message" class="px-4 py-2 text-xs text-ok border-t border-warn/20">
       {{ decisionMessage }}
     </div>
 
-    <div v-if="queue?.next_offset !== null && queue?.next_offset !== undefined" class="px-4 py-3 border-t border-amber-400/20">
+    <div v-if="queue?.next_offset !== null && queue?.next_offset !== undefined" class="px-4 py-3 border-t border-warn/20">
       <button
         type="button"
         data-testid="review-scan-more"
         :disabled="loading"
-        class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 hover:bg-gray-200 disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
+        class="min-h-8 px-3 py-1 bg-elevated text-ink-2 hover:bg-highest hover:text-ink disabled:opacity-40 rounded-lg text-xs font-medium transition-colors"
         @click="scanMore"
       >
         {{ loading ? 'Scanning...' : `Scan next ${pageSize} tracks` }}
