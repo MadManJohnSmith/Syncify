@@ -8,7 +8,35 @@ use tracing::info;
 
 use super::super::client::LyricsClient;
 use crate::types::LyricsResponse;
-use syncify_lyrics_domain::parse_lrc_line;
+use syncify_lyrics_domain::{parse_lrc_line, simplify_track_name};
+
+fn title_overlaps(candidate_title: &str, expected_track: &str) -> bool {
+    let expected = simplify_track_name(expected_track).to_lowercase();
+    let cand = candidate_title.trim().to_lowercase();
+    if expected.is_empty() || cand.is_empty() {
+        return true;
+    }
+    let words: Vec<&str> = expected
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    cand.contains(&expected) || expected.contains(&cand) || words.iter().any(|w| cand.contains(w))
+}
+
+pub(crate) fn select_qqmusic_song<'a>(
+    songs: &'a [serde_json::Value],
+    track: &str,
+    duration_sec: f64,
+) -> Option<&'a serde_json::Value> {
+    songs.iter().find(|song| {
+        let interval = song["interval"].as_f64().unwrap_or(0.0);
+        if duration_sec > 0.0 && interval > 0.0 && (interval - duration_sec).abs() > 8.0 {
+            return false;
+        }
+        let song_name = song["songname"].as_str().unwrap_or("");
+        song_name.trim().is_empty() || title_overlaps(song_name, track)
+    })
+}
 
 impl LyricsClient {
     /// Fetch synced lyrics from QQ Music API (Word-Synced & Line-Synced)
@@ -16,7 +44,34 @@ impl LyricsClient {
         &self,
         artist: &str,
         track: &str,
-        _duration_sec: f64,
+        duration_sec: f64,
+    ) -> Result<LyricsResponse> {
+        match self
+            .fetch_qqmusic_lyrics_once(artist, track, duration_sec)
+            .await
+        {
+            Ok(lyrics) => Ok(lyrics),
+            Err(first_err) => {
+                let msg = first_err.to_string();
+                let is_miss = msg.contains("No songs found")
+                    || msg.contains("0 matches")
+                    || msg.contains("no title/duration matching")
+                    || msg.contains("parsed 0 lines");
+                let simplified = simplify_track_name(track);
+                if !is_miss || simplified.is_empty() || simplified == track {
+                    return Err(first_err);
+                }
+                self.fetch_qqmusic_lyrics_once(artist, &simplified, duration_sec)
+                    .await
+            }
+        }
+    }
+
+    async fn fetch_qqmusic_lyrics_once(
+        &self,
+        artist: &str,
+        track: &str,
+        duration_sec: f64,
     ) -> Result<LyricsResponse> {
         let query = format!("{} {}", artist, track);
         let search_url = format!(
@@ -46,7 +101,14 @@ impl LyricsClient {
             return Err(anyhow!("QQMusic: 0 matches for {} - {}", artist, track));
         }
 
-        let song_mid = songs[0]["songmid"]
+        let song = select_qqmusic_song(songs, track, duration_sec).ok_or_else(|| {
+            anyhow!(
+                "QQMusic: no title/duration matching songs for {} - {}",
+                artist,
+                track
+            )
+        })?;
+        let song_mid = song["songmid"]
             .as_str()
             .ok_or_else(|| anyhow!("Missing songmid in QQMusic result"))?;
 

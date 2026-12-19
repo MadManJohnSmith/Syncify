@@ -12,7 +12,8 @@ pub use syncify_lyrics_engine::{
     clear_lyrics_cache, compete_with_native, generate_sidecar_lrc, is_valid_lyrics,
     parse_tidal_native_payload, set_cached_lyrics, validate_and_embed_flac_lyrics, LRCLibResponse,
     LyricsClient, LyricsEngineConfig, LyricsLine, LyricsPipelineService, LyricsResponse,
-    LyricsSourceSetting, LYRICS_SOURCE_IDS, TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE,
+    LyricsSourceCredentials, LyricsSourceSetting, LYRICS_SOURCE_IDS, TIDAL_NATIVE_PROVIDER,
+    TIDAL_NATIVE_SOURCE,
 };
 
 // El contrato de dominio sigue expuesto por la misma ruta que antes de la extracción.
@@ -32,8 +33,20 @@ struct CoreHooks;
 impl EngineHooks for CoreHooks {
     fn wait_rate_limit<'a>(&'a self, service: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            crate::download::http_client::LRCLIB_LIMITER
-                .wait(service)
+            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
+                .acquire(service)
+                .await
+        })
+    }
+
+    fn penalize_rate_limit<'a>(
+        &'a self,
+        service: &'a str,
+        duration: std::time::Duration,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
+                .penalize_service(service, duration)
                 .await
         })
     }
@@ -65,13 +78,25 @@ pub fn lyrics_client_with_config(config: LyricsEngineConfig) -> LyricsClient {
     )
 }
 
+/// Motor con la configuración persistida y credenciales guardadas en la BD.
+pub async fn lyrics_client_from_db(db: &crate::DbPool) -> LyricsClient {
+    let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
+    let credentials = crate::commands::lyrics::load_lyrics_source_credentials(db).await;
+    LyricsClient::with_parts_config_and_credentials(
+        crate::download::http_client::create_http_client(),
+        std::sync::Arc::new(CoreHooks),
+        config,
+        credentials,
+    )
+}
+
 /// Servicio de integración para pipelines de descarga con configuración por defecto.
 pub fn pipeline_default() -> LyricsPipelineService {
     LyricsPipelineService::with_client(new_lyrics_client())
 }
 
-/// Download callers must use this constructor to consume the persisted source policy.
+/// Download callers must use this constructor to consume the persisted source policy
+/// and stored lyrics source credentials.
 pub async fn pipeline_from_db(db: &crate::DbPool) -> LyricsPipelineService {
-    let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
-    LyricsPipelineService::with_client(lyrics_client_with_config(config))
+    LyricsPipelineService::with_client(lyrics_client_from_db(db).await)
 }

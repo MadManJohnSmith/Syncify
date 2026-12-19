@@ -7,8 +7,11 @@ use anyhow::{anyhow, Result};
 use tracing::info;
 
 use super::super::client::LyricsClient;
+use crate::quality::tokens_split_words;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::{ms_to_lrc_timestamp, simplify_track_name};
+use syncify_lyrics_domain::{
+    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+};
 
 impl LyricsClient {
     /// Obtain a Spotify Web Player access token using the user's sp_dc cookie
@@ -167,48 +170,14 @@ impl LyricsClient {
             return Err(anyhow!("Spotify Color Lyrics lines array is empty"));
         }
 
-        let mut lines = Vec::new();
-        let mut elrc_buf = String::new();
-        let mut has_syllables = false;
-
-        for line_item in lines_array {
-            let start_ms: i64 = line_item["startTimeMs"]
-                .as_str()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let words = line_item["words"].as_str().unwrap_or("").to_string();
-
-            let syllables = line_item["syllables"].as_array();
-            if let Some(syl_list) = syllables {
-                if !syl_list.is_empty() {
-                    has_syllables = true;
-                    let line_ts = ms_to_lrc_timestamp(start_ms);
-                    let mut elrc_line = line_ts.clone();
-                    for syl in syl_list {
-                        let syl_ms: i64 = syl["startTimeMs"]
-                            .as_i64()
-                            .or_else(|| syl["startTimeMs"].as_str().and_then(|s| s.parse().ok()))
-                            .unwrap_or(start_ms);
-                        let syl_text = syl["text"].as_str().unwrap_or("");
-                        let w_mins = syl_ms / 60000;
-                        let w_secs = (syl_ms % 60000) as f64 / 1000.0;
-                        elrc_line.push_str(&format!("<{:02}:{:05.2}>{}", w_mins, w_secs, syl_text));
-                    }
-                    elrc_buf.push_str(&elrc_line);
-                    elrc_buf.push('\n');
-                }
-            }
-
-            lines.push(LyricsLine {
-                start_time_ms: start_ms,
-                words,
-                end_time_ms: None,
-            });
-        }
+        let (lines, elrc_buf, has_syllables, syllable_synced) =
+            parse_spotify_color_lines(lines_array);
 
         info!(
             "[SpotifyLyrics] ✓ Acquired {} lyrics for {} - {} ({} lines)",
-            if has_syllables {
+            if has_syllables && syllable_synced {
+                "Karaoke syllable-synced"
+            } else if has_syllables {
                 "Karaoke word-synced"
             } else {
                 "line-synced"
@@ -220,7 +189,9 @@ impl LyricsClient {
 
         Ok(LyricsResponse {
             lines,
-            sync_type: if has_syllables {
+            sync_type: if has_syllables && syllable_synced {
+                KARAOKE_SYLLABLE_SYNC_FORMAT.to_string()
+            } else if has_syllables {
                 "KARAOKE_WORD_SYNCED".to_string()
             } else {
                 "LINE_SYNCED".to_string()
@@ -232,4 +203,55 @@ impl LyricsClient {
             elrc_content: if has_syllables { Some(elrc_buf) } else { None },
         })
     }
+}
+
+pub(crate) fn parse_spotify_color_lines(
+    lines_array: &[serde_json::Value],
+) -> (Vec<LyricsLine>, String, bool, bool) {
+    let mut lines = Vec::new();
+    let mut elrc_buf = String::new();
+    let mut has_syllables = false;
+    let mut syllable_synced = false;
+
+    for line_item in lines_array {
+        let start_ms: i64 = line_item["startTimeMs"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let words = line_item["words"].as_str().unwrap_or("").to_string();
+
+        let syllables = line_item["syllables"].as_array();
+        if let Some(syl_list) = syllables {
+            if !syl_list.is_empty() {
+                has_syllables = true;
+                let line_ts = ms_to_lrc_timestamp(start_ms);
+                let mut elrc_line = line_ts.clone();
+                let mut token_texts: Vec<&str> = Vec::with_capacity(syl_list.len());
+                for syl in syl_list {
+                    let syl_ms: i64 = syl["startTimeMs"]
+                        .as_i64()
+                        .or_else(|| syl["startTimeMs"].as_str().and_then(|s| s.parse().ok()))
+                        .unwrap_or(start_ms);
+                    let syl_text = syl["text"].as_str().unwrap_or("");
+                    if !syl_text.is_empty() {
+                        token_texts.push(syl_text);
+                    }
+                    let w_mins = syl_ms / 60000;
+                    let w_secs = (syl_ms % 60000) as f64 / 1000.0;
+                    elrc_line.push_str(&format!("<{:02}:{:05.2}>{}", w_mins, w_secs, syl_text));
+                }
+                syllable_synced |= tokens_split_words(token_texts);
+                elrc_buf.push_str(&elrc_line);
+                elrc_buf.push('\n');
+            }
+        }
+
+        lines.push(LyricsLine {
+            start_time_ms: start_ms,
+            words,
+            end_time_ms: None,
+        });
+    }
+
+    (lines, elrc_buf, has_syllables, syllable_synced)
 }

@@ -6,18 +6,24 @@ use std::sync::RwLock;
 
 use syncify_lyrics_domain::LyricsResolution;
 
-/// Identity-level in-memory lyrics cache
-// En `src-tauri` el mismo tipo estaba cubierto por `type_complexity = "allow"`.
-#[allow(clippy::type_complexity)]
-pub(crate) static LYRICS_CACHE: RwLock<
-    Option<HashMap<String, (LyricsResolution, Option<String>)>>,
-> = RwLock::new(None);
+/// Identity-level in-memory lyrics cache guarded by a monotonically increasing
+/// generation so in-flight resolutions started before invalidation never
+/// repopulate the cache after a credential or settings change.
+pub(crate) struct LyricsCacheStore {
+    pub(crate) generation: u64,
+    pub(crate) entries: Option<HashMap<String, (LyricsResolution, Option<String>)>>,
+}
 
-/// Clear in-memory lyrics cache (useful for testing)
-#[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
+pub(crate) static LYRICS_CACHE: RwLock<LyricsCacheStore> = RwLock::new(LyricsCacheStore {
+    generation: 0,
+    entries: None,
+});
+
+/// Clear in-memory lyrics cache and advance its invalidation generation.
 pub fn clear_lyrics_cache() {
     if let Ok(mut guard) = LYRICS_CACHE.write() {
-        *guard = Some(HashMap::new());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.entries = Some(HashMap::new());
     }
 }
 
@@ -37,7 +43,7 @@ pub fn set_cached_lyrics(
         album.unwrap_or("").to_lowercase().trim()
     );
     if let Ok(mut guard) = LYRICS_CACHE.write() {
-        let cache = guard.get_or_insert_with(HashMap::new);
+        let cache = guard.entries.get_or_insert_with(HashMap::new);
         cache.insert(cache_key, (resolution, sidecar));
     }
 }

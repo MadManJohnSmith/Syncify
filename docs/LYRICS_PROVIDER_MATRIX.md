@@ -60,9 +60,12 @@ UltraStar USDB, Kugou, QQ Music, NetEase, LyricsPlus, LRCLIB y Tekstowo.pl.
   `sílaba > palabra > línea > plano`; ya no se detiene en `min_sync_level` (con el valor por
   defecto `line` la cascada paraba en LRCLIB, prioridad 2, y las fuentes de palabra y sílaba
   nunca se sondeaban). El orden de sondeo es el **techo de calidad** de cada fuente
-  (`source_best_quality`: sílaba para `apple_music_ttml`, `ultrastar` y `spotify_color`; palabra
-  para `musixmatch_richsync`, `kugou`, `lyricsplus`, `qqmusic` y `netease_synced`; línea para
-  `lrclib_synced`; plano el resto) y, dentro de un mismo techo, la prioridad del usuario. Una
+  (`source_best_quality`: sílaba para `apple_music_ttml`, `ultrastar`, `spotify_color`,
+  `lyricsplus`, `kugou` y `netease_synced`; palabra para `musixmatch_richsync` y `qqmusic`;
+  línea para `lrclib_synced`; plano el resto) y, dentro de un mismo techo, la prioridad del usuario.
+  En `lyricsplus`, `spotify_color`, `kugou` y `netease_synced` (`yrc`), el payload decide si es
+  sílaba (`KARAOKE_SYLLABLE_SYNCED`) o palabra (`KARAOKE_WORD_SYNCED`) para que un payload de
+  palabra no detenga la cascada mientras quede otra fuente de sílaba. Una
   fuente solo se salta si, en el mejor de los casos, empataría y perdería por prioridad
   (`QualitySelection::can_improve`); la mejor candidata gana por calidad entregada
   (`delivered_quality`) y, a igual calidad, por **prioridad del usuario**, no por orden de
@@ -120,28 +123,28 @@ La prioridad y el habilitado/deshabilitado son **ajustes de usuario**, no consta
 | `provider_id` | priority | sync_level | Origen |
 | :--- | :---: | :---: | :--- |
 | `apple_music_ttml` | 1 | syllable | 0013 (como `apple_music`), renombrado en 0100 |
-| `lrclib_synced` | 2 | line | 0013 (como `lrclib`), renombrado en 0100 |
-| `netease_synced` | 3 | line | 0013 (como `netease`), renombrado en 0100 |
+| `lyricsplus` | 2 | syllable | 0100, promovida en 0153 |
+| `netease_synced` | 3 | syllable | 0013 (como `netease`), renombrado en 0100, `yrc` en 0153 |
 | — | 4 | — | hueco: era `genius`, retirado en 0100 |
-| `spotify_color` | 5 | word | 0100 |
+| `spotify_color` | 5 | syllable | 0100, actualizado en 0153 |
 | `musixmatch_richsync` | 6 | word | 0100 |
 | `ultrastar` | 7 | syllable | 0100 |
-| `kugou` | 8 | word | 0100 |
+| `kugou` | 8 | syllable | 0100, actualizado en 0153 |
 | `qqmusic` | 9 | line | 0100 |
-| `lyricsplus` | 10 | line | 0100 |
+| `lrclib_synced` | 10 | line | 0013 (como `lrclib`), renombrado en 0100, movida en 0153 |
 | `musixmatch_plain` | 11 | none | 0100 |
 | `lrclib_plain` | 12 | none | 0100 |
 | `tekstowo_plain` | 13 | none | 0100 |
 
 La migración 0100 preserva las decisiones del usuario en las filas existentes (los renombres son
-`UPDATE`, no borrados) y declara su criterio en la cabecera: «retire Genius (no fetcher)».
+`UPDATE`, no borrados) y declara su criterio en la cabecera: «retire Genius (no fetcher)». La
+migración 0153 intercambia `lyricsplus` (2) y `lrclib_synced` (10) solo cuando siguen en sus
+valores de fábrica anteriores, para no pisar reordenaciones manuales del usuario.
 
 La columna `sync_level` es solo informativa (la muestra la UI): el motor no la lee. El techo de
 calidad con el que ordena el sondeo vive en `source_best_quality`
-(`crates/syncify-lyrics-engine/src/quality.rs`, §2.1), y por eso difiere en `qqmusic`,
-`netease_synced` y `lyricsplus`, que la tabla anota como `line` y el motor trata como palabra
-porque entregan marcaje por palabra cuando el proveedor lo tiene. La columna no se ha tocado en
-esta revisión.
+(`crates/syncify-lyrics-engine/src/quality.rs`, §2.1). `qqmusic` figura en la tabla como `line`
+y el motor la trata como palabra porque entrega marcaje por palabra cuando el proveedor lo tiene.
 
 ## 3. Las 12 fuentes
 
@@ -151,17 +154,17 @@ contra el árbol el 2026-11-14 y con la forma de respuesta documentada):
 | Fuente (`provider_id`) | Fetcher | Red | Mecanismo | Credencial | Entrega |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `apple_music_ttml` | `fetch_apple_music_ttml` | Apple Music | búsqueda por storefront (`gb`, `us`, `de`, `fr`, `mx`) en `https://amp-api.music.apple.com/v1/catalog/{sf}/search` (`types=songs`) y letra en `/v1/catalog/{sf}/songs/{id}/lyrics`; TTML → elrc (`parse_ttml_to_elrc`) | token Bearer WebPlayKid extraído dinámicamente (`extract_apple_music_token`, caché de sesión centralizada en `src-tauri/src/services/animated_cover.rs`) | `KARAOKE_WORD_SYNCED` + elrc |
-| `spotify_color` | `fetch_spotify_lyrics` | Spotify | cookie sp_dc (variable de entorno `SPOTIFY_SP_DC`, leída al construir el cliente) → token web player vía `open.spotify.com/get_access_token` → búsqueda en `api.spotify.com/v1/search` → `https://spclient.wg.spotify.com/color-lyrics/v2/track/{id}?format=json&market=from_token` | `SPOTIFY_SP_DC` | `KARAOKE_WORD_SYNCED` si hay sílabas; si no `LINE_SYNCED`; elrc si sílabas |
+| `spotify_color` | `fetch_spotify_lyrics` | Spotify | cookie sp_dc (`lyrics_source_spotify_sp_dc` en BD o `SPOTIFY_SP_DC` en entorno, BD > entorno) → token web player vía `open.spotify.com/get_access_token` → búsqueda en `api.spotify.com/v1/search` → `https://spclient.wg.spotify.com/color-lyrics/v2/track/{id}?format=json&market=from_token` | `sp_dc` | `KARAOKE_SYLLABLE_SYNCED` si hay tokens pegados sin espacio; `KARAOKE_WORD_SYNCED` si solo palabras; si no `LINE_SYNCED`; elrc si sílabas/palabras |
 | `musixmatch_richsync` | `fetch_musixmatch_richsync` | Musixmatch | usertoken desktop auto (`token.get`, caché de 10 min) + `track.search` (artista/título) + `track.richsync.get` en `apic-desktop.musixmatch.com` (por `commontrack_id`) | usertoken auto | `KARAOKE_WORD_SYNCED` + elrc |
 | `ultrastar` | `fetch_ultrastar_karaoke` | UltraStar USDB | `https://usdb.animux.de/api/v1/songs` (búsqueda) + `index.php?link=gettxt` (TXT); TXT → elrc (`parse_ultrastar_to_elrc`) | ninguna | `KARAOKE_WORD_SYNCED` + elrc |
-| `kugou` | `fetch_kugou_karaoke` | Kugou | `http://lyrics.kugou.com/search` + `http://lyrics.kugou.com/download` (`fmt=krc`); KRC descifrado con clave embebida + zlib | ninguna | `KARAOKE_WORD_SYNCED` + elrc |
-| `qqmusic` | `fetch_qqmusic_lyrics` | QQ Music | búsqueda en `https://c.y.qq.com/soso/fcgi-bin/client_search_cp` + letra en `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg` (por `songmid`) | ninguna | `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED`; elrc si karaoke |
-| `netease_synced` | `fetch_netease_lyrics` | NetEase | búsqueda en `https://music.163.com/api/search/get` + **una sola** llamada a `https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1`; prefiere klyric y si no lrc; karaoke si la letra trae marcaje `<mm:ss.xx>` | ninguna (Referer `music.163.com`) | `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED`; elrc si karaoke |
-| `lyricsplus` | `fetch_lyricsplus` | LyricsPlus (backend de YouLy+) | **API V2 (#792):** `GET {servidor}/v2/lyrics/get?title=&artist=&duration=` (duración en segundos) contra `https://lyricsplus.binimum.org` y, si no responde (error de red, timeout, 5xx o 404 sin cuerpo JSON), los espejos `lyricsplus.prjktla.my.id` y `lyricsplus.prjktla.workers.dev`; 8 s por servidor. Un 404 **con** `{"error": …}` es un fallo definitivo de la pista y no prueba más servidores; 429 se informa como rate-limit. La respuesta (`type` `Word`/`Line`/`None`, `lyrics[].syllabus[]` con tiempos absolutos en ms) pasa a elrc en `parse_lyricsplus_v2`; se rechaza si la duración que reporta el servidor difiere más de 8 s de la pedida y exige ≥ 4 líneas. Agrega Apple, Spotify, Deezer, QQ y Musixmatch, de modo que cubre en la práctica el hueco de `apple_music_ttml` | ninguna | `KARAOKE_SYLLABLE_SYNCED` + elrc si `type` es `Word` y alguna línea tiene dos tokens pegados sin espacio (`es`+`press`+`o`, letras de Apple por sílaba, #818); `KARAOKE_WORD_SYNCED` + elrc si son palabras completas; si no `LINE_SYNCED`. Su techo en la cascada es sílaba, pero solo la marca de sílaba detiene la cascada |
+| `kugou` | `fetch_kugou_karaoke` | Kugou | `http://lyrics.kugou.com/search` + `http://lyrics.kugou.com/download` (`fmt=krc`); valida título/duración (±8 s) con reintento simplificado; KRC descifrado con clave embebida + zlib | ninguna | `KARAOKE_SYLLABLE_SYNCED` si parte palabras, si no `KARAOKE_WORD_SYNCED` + elrc |
+| `qqmusic` | `fetch_qqmusic_lyrics` | QQ Music | búsqueda en `https://c.y.qq.com/soso/fcgi-bin/client_search_cp` (valida título/duración ±8 s, con reintento simplificado) + letra en `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg` (por `songmid`) | ninguna | `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED`; elrc si karaoke |
+| `netease_synced` | `fetch_netease_lyrics` | NetEase | búsqueda en `https://music.163.com/api/search/get` (con reintento simplificado) + **una sola** llamada a `https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1&yv=-1`; prefiere `yrc` (sílaba/palabra), luego `klyric` y si no `lrc` | ninguna (Referer `music.163.com`) | `KARAOKE_SYLLABLE_SYNCED` si `yrc` parte palabras; `KARAOKE_WORD_SYNCED` si karaoke; si no `LINE_SYNCED` |
+| `lyricsplus` | `fetch_lyricsplus` | LyricsPlus (backend de YouLy+) | **API V2 (#792):** `GET {servidor}/v2/lyrics/get?title=&artist=&album=&duration=` (duración en segundos, `album` opcional y reintento simplificado sin álbum tras fallo limpio; rate limiter `lyricsplus` a 18 req/10 s) contra `https://lyricsplus.binimum.org` y, si no responde (error de red, timeout, 5xx o 404 sin cuerpo JSON), los espejos `lyricsplus.prjktla.my.id` y `lyricsplus.prjktla.workers.dev`; 8 s por servidor. Un 404 **con** `{"error": …}` es un fallo definitivo de la pista y no prueba más servidores; 429 penaliza el limitador global y se informa como rate-limit. La respuesta (`type` `Word`/`Line`/`None`, `lyrics[].syllabus[]` con tiempos absolutos en ms) pasa a elrc en `parse_lyricsplus_v2`; se rechaza si la duración que reporta el servidor difiere más de 8 s de la pedida y exige ≥ 4 líneas. Agrega Apple, Spotify, Deezer, QQ y Musixmatch, de modo que cubre en la práctica el hueco de `apple_music_ttml` | ninguna | `KARAOKE_SYLLABLE_SYNCED` + elrc si `type` es `Word` y alguna línea tiene dos tokens pegados sin espacio (`es`+`press`+`o`, letras de Apple por sílaba, #818); `KARAOKE_WORD_SYNCED` + elrc si son palabras completas; si no `LINE_SYNCED`. Su techo en la cascada es sílaba, pero solo la marca de sílaba detiene la cascada |
 | `lrclib_synced` | `search_lyrics` | LRCLIB | **una sola búsqueda puntuada** en `https://lrclib.net/api/search?q=` (rate-limit `LRCLIB_LIMITER`, definido en `src-tauri/src/download/http_client.rs`): +100 sincronizada, +30 título exacto, duración (±3 s fuerte, ±8 s débil, fuera de tolerancia descartada), +60 idioma preferido; elrc si la letra sincronizada trae marcaje por palabra | ninguna | `KARAOKE_WORD_SYNCED` / `LINE_SYNCED` (o `UNSYNCED` si solo hay texto) |
 | `musixmatch_plain` | `fetch_musixmatch_plain` | Musixmatch | `track.search` (artista/título) + `track.lyrics.get` en `apic-desktop.musixmatch.com`; dos llamadas | usertoken auto | `UNSYNCED` |
 | `lrclib_plain` | `fetch_lrclib_plain` | LRCLIB | `https://lrclib.net/api/get?artist_name={}&track_name={}`; una llamada | ninguna | `UNSYNCED` |
-| `tekstowo_plain` | `fetch_tekstowo_plain` | Tekstowo.pl | `https://www.tekstowo.pl/szukaj,wykonawca,{},tytul,{}.html` + página de la canción (scraping). **2026-11-14:** la búsqueda responde tras 301 al nuevo formato `/szukaj/wykonawca,...`, pero los enlaces de canción son hoy `/artysta/tytul` (p. ej. `/gloria-gaynor/i-will-survive`): la regex del motor que busca `/piosenka,` ya no encuentra nada (§4) | ninguna | `UNSYNCED` |
+| `tekstowo_plain` | `fetch_tekstowo_plain` | Tekstowo.pl | `https://www.tekstowo.pl/szukaj,wykonawca,{},tytul,{}.html` + página de la canción (scraping); extrae tanto el formato nuevo `/artysta/tytul` (`class="title"`) como el antiguo `/piosenka,` | ninguna | `UNSYNCED` |
 
 Estado a 2026-12-11 (§4.4): `lyricsplus` **reparada**; `apple_music_ttml` y `ultrastar`
 **no disponibles** (en `UNAVAILABLE_SOURCES`: nunca se sondean); `musixmatch_richsync` y
@@ -328,8 +331,8 @@ idioma `en` por defecto. Sondeos con `curl` y solo APIs públicas, sin ninguna c
 | `lyricsplus` | **reparada** | El backend de la extensión YouLy+ (repositorio público `ibratabian17/LyricsPlus` en GitHub, documento de endpoints) sigue vivo en `GET https://lyricsplus.binimum.org/v2/lyrics/get?title=&artist=&duration=` (segundos): **200** con `{"type":"Word"\|"Line"\|"None","metadata":…,"lyrics":[{"time","duration","text","syllabus":[{"time","duration","text","isBackground"?}],"element"}],"processingTime":{"winnerSource","selectedSongMetadata":{"duration"}}}`, tiempos absolutos en ms; una pista sin letra es **404** con `{"error":…}`; límite de 20 peticiones por 10 s y por IP. De los servidores que lista la extensión, solo `lyricsplus.binimum.org` respondía: `lyricsplus.prjktla.my.id` devolvía Cloudflare 1033/530, `lyricsplus.prjktla.workers.dev` 404 «error code: 1042» y `lyricsplus.atomix.one` tenía un certificado TLS inválido. El servidor no impone la duración enviada, así que el parser la contrasta con la que reporta. `parse_lyricsplus_v2` y los tres servidores en `crates/syncify-lyrics-engine/src/sources/lyricsplus.rs`; la sonda real es el test `#[ignore]` `lyricsplus_live_backend_returns_synced_lyrics` |
 | `apple_music_ttml` | **no disponible** (en `UNAVAILABLE_SOURCES`) | La extracción del token web (WebPlayKid) y la búsqueda siguen funcionando sin cuenta (esta última con 429 intermitentes), pero `/v1/catalog/{sf}/songs/{id}/lyrics` y `/syllable-lyrics` responden **404** `code 40403` «No related resources found for lyrics» con un id de canción conocido. Hace falta el `media-user-token` de una cuenta con suscripción, que este carril no puede ni debe usar. LyricsPlus agrega los datos de Apple |
 | `ultrastar` | **no disponible** (en `UNAVAILABLE_SOURCES`) | `GET /api/v1/songs`: **404** (API retirada); la búsqueda y `gettxt` exigen sesión iniciada. No hay endpoint público que sustituya al retirado |
-| `musixmatch_richsync` / `musixmatch_plain` | **sin camino anónimo**; fallo rápido | `token.get` devuelve un usertoken marcador (56 caracteres idénticos) y `track.search` con él devuelve pistas ajenas a la consulta. `is_placeholder_usertoken` lo detecta (`crates/syncify-lyrics-engine/src/sources/musixmatch.rs`) y las dos fuentes fallan en la comprobación local como `requires_auth` (sin red por pista; el marcador se cachea 10 min). Un usertoken real se acepta por la variable de entorno `MUSIXMATCH_USER_TOKEN`; la credencial guardada en la base de datos **no** está cableada a estos fetchers |
-| `spotify_color` | sin cambios | `requires_auth` (cookie `sp_dc`) es lo esperado y no se toca |
+| `musixmatch_richsync` / `musixmatch_plain` | **sin camino anónimo**; fallo rápido | `token.get` devuelve un usertoken marcador (56 caracteres idénticos) y `track.search` con él devuelve pistas ajenas a la consulta. `is_placeholder_usertoken` lo detecta (`crates/syncify-lyrics-engine/src/sources/musixmatch.rs`) y las dos fuentes fallan en la comprobación local como `requires_auth` (sin red por pista; el marcador se cachea 10 min). Un usertoken real guardado en Ajustes → Letras (`lyrics_source_musixmatch_usertoken`) se inyecta con precedencia sobre la variable de entorno `MUSIXMATCH_USER_TOKEN` vía `lyrics_client_from_db` |
+| `spotify_color` | sin cambios | `requires_auth` (cookie `sp_dc`); la credencial guardada en Ajustes → Letras (`lyrics_source_spotify_sp_dc`) se inyecta con precedencia sobre `SPOTIFY_SP_DC` vía `lyrics_client_from_db` |
 
 `UNAVAILABLE_SOURCES` (`crates/syncify-lyrics-engine/src/config.rs`) lo consulta
 `ordered_sources`, por la que pasan la cascada automática y la búsqueda interactiva: una

@@ -139,6 +139,7 @@ async fn upgrade_drops_only_the_negative_cache_evidence_that_stopped_being_true(
         ("kugou", "policy_rejected"),
         ("musixmatch_richsync", "requires_auth"),
         ("lrclib_synced", "not_found"),
+        ("lrclib_plain", "not_found"),
     ] {
         sqlx::query(
             "INSERT INTO lyrics_resolution_failures (track_id, provider_id, reason, expires_at) \
@@ -161,9 +162,73 @@ async fn upgrade_drops_only_the_negative_cache_evidence_that_stopped_being_true(
     .unwrap();
     assert_eq!(
         left,
-        ["lrclib_synced", "musixmatch_richsync"],
-        "el endpoint nuevo de LyricsPlus y la política de idioma invalidan sus fallos; \
-         lo que depende de cuentas o de la pista sigue valiendo"
+        ["lrclib_plain"],
+        "0150 y 0153 invalidan los fallos de LyricsPlus, política de idioma, \
+         LRCLIB synced (nuevo retry por título) y fuentes mejoradas o con credenciales ya cableadas; \
+         el fallo de LRCLIB plain sigue valiendo"
+    );
+}
+
+#[tokio::test]
+async fn migration_0153_swaps_only_the_factory_pair_and_updates_sync_levels() {
+    // 1. Default factory order swaps cleanly.
+    let pool = pool_before_language_migration().await;
+    MIGRATOR.run(&pool).await.unwrap();
+
+    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT provider_id, priority, sync_level FROM lyrics_provider_settings \
+         WHERE provider_id IN ('lyricsplus', 'lrclib_synced', 'kugou', 'netease_synced', 'spotify_color') \
+         ORDER BY provider_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("kugou".into(), 8, "syllable".into()),
+            ("lrclib_synced".into(), 10, "line".into()),
+            ("lyricsplus".into(), 2, "syllable".into()),
+            ("netease_synced".into(), 3, "syllable".into()),
+            ("spotify_color".into(), 5, "syllable".into()),
+        ]
+    );
+
+    // 2. Custom order preserves priorities while still updating LyricsPlus capability metadata.
+    let custom_pool = pool_before_language_migration().await;
+    sqlx::query("UPDATE lyrics_provider_settings SET priority = 2 WHERE provider_id = 'qqmusic'")
+        .execute(&custom_pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE lyrics_provider_settings SET priority = 3 WHERE provider_id = 'lrclib_synced'",
+    )
+    .execute(&custom_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE lyrics_provider_settings SET priority = 10 WHERE provider_id = 'lyricsplus'",
+    )
+    .execute(&custom_pool)
+    .await
+    .unwrap();
+    MIGRATOR.run(&custom_pool).await.unwrap();
+
+    let custom_rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT provider_id, priority, sync_level FROM lyrics_provider_settings \
+         WHERE provider_id IN ('qqmusic', 'lrclib_synced', 'lyricsplus') \
+         ORDER BY provider_id",
+    )
+    .fetch_all(&custom_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        custom_rows,
+        vec![
+            ("lrclib_synced".into(), 3, "line".into()),
+            ("lyricsplus".into(), 10, "syllable".into()),
+            ("qqmusic".into(), 2, "line".into()),
+        ]
     );
 }
 
