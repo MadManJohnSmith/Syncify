@@ -863,6 +863,7 @@
     <Teleport to="body">
       <div
         v-if="playlistMenu"
+        ref="playlistMenuRef"
         class="fixed z-[300] w-50 rounded-xl border border-line bg-elevated py-1 shadow-xl"
         :style="{ left: `${playlistMenu.x}px`, top: `${playlistMenu.y}px` }"
         data-testid="playlist-options-menu"
@@ -951,6 +952,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
@@ -1304,6 +1306,7 @@ onUnmounted(() => {
   cancelPendingPlaylistPlayback()
   document.removeEventListener('click', closePlaylistMenu)
   document.removeEventListener('keydown', onMenuKeydown)
+  window.removeEventListener('resize', closePlaylistMenu)
 })
 
 // Methods
@@ -1503,6 +1506,7 @@ onMounted(() => {
   void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
   document.addEventListener('keydown', onMenuKeydown)
+  window.addEventListener('resize', closePlaylistMenu)
 })
 
 // Item 46: the "New Playlist" quick action (App.handleNewPlaylist) navigates to
@@ -2297,6 +2301,7 @@ async function playPlaylist(playlist: any) {
 }
 
 // Sidebar options menu: opening it never deletes anything on its own.
+const playlistMenuRef = ref<HTMLElement | null>(null)
 const playlistMenu = ref<{ playlist: any; x: number; y: number } | null>(null)
 
 function openPlaylistMenu(event: MouseEvent, playlist: any) {
@@ -2309,14 +2314,40 @@ function openPlaylistMenu(event: MouseEvent, playlist: any) {
   const anchor = target?.getBoundingClientRect()
   const width = 200
   const height = 208
-  const x = anchor ? anchor.right - width : event.clientX
-  const y = anchor ? anchor.bottom + 4 : event.clientY
+  const anchorX = anchor ? anchor.right - width : event.clientX
+  const anchorY = anchor ? anchor.bottom + 4 : event.clientY
+  const initial = clampContextMenuPosition({
+    anchorX,
+    anchorY,
+    menuWidth: width,
+    menuHeight: height,
+    viewportWidth: window.innerWidth || 1200,
+    viewportHeight: window.innerHeight || 800,
+    padding: 8,
+  })
 
   playlistMenu.value = {
     playlist,
-    x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
-    y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    x: initial.x,
+    y: initial.y,
   }
+
+  void nextTick(() => {
+    if (!playlistMenu.value || playlistMenu.value.playlist !== playlist) return
+    const clamped = measureAndClampContextMenu(
+      playlistMenuRef.value,
+      anchorX,
+      anchorY,
+      width,
+      height,
+      8,
+    )
+    playlistMenu.value = {
+      playlist,
+      x: clamped.x,
+      y: clamped.y,
+    }
+  })
 }
 
 function closePlaylistMenu() {

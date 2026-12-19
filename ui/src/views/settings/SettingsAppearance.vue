@@ -4,6 +4,42 @@
       The theme applies immediately and is saved for future sessions.
     </p>
 
+    <!-- Spacing density selector synced with header toggle -->
+    <div
+      class="flex items-center justify-between gap-4 p-4 rounded-xl bg-surface border border-line"
+      data-testid="settings-density-card"
+    >
+      <div class="space-y-0.5 min-w-0">
+        <h2 class="text-sm font-semibold text-ink">Spacing density</h2>
+        <p class="text-xs text-ink-2">
+          Switch between Cozy spacing and a Compact high-density layout across the app.
+        </p>
+      </div>
+      <div
+        class="inline-flex items-center bg-base border border-line rounded-lg p-0.5 shrink-0"
+        role="group"
+        aria-label="Spacing density"
+        data-testid="settings-density-toggle"
+      >
+        <button
+          type="button"
+          data-testid="settings-density-cozy"
+          class="min-h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          :class="density === 'cozy' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+          :aria-pressed="density === 'cozy'"
+          @click="setDensity('cozy')"
+        >Cozy</button>
+        <button
+          type="button"
+          data-testid="settings-density-compact"
+          class="min-h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          :class="density === 'compact' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+          :aria-pressed="density === 'compact'"
+          @click="setDensity('compact')"
+        >Compact</button>
+      </div>
+    </div>
+
     <!-- Standard system themes (G-02: default Ink) -->
     <section class="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="appearance-themes">
       <article
@@ -173,6 +209,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useTheme } from '@/composables/useTheme'
+import { useDensity } from '@/composables/useDensity'
 import { tintIntensity, setTintIntensity } from '@/composables/useTint'
 
 const PALETTE_TOKENS = [
@@ -193,6 +230,8 @@ const {
   dynamicCoverEnabled,
   setDynamicCover,
 } = useTheme()
+
+const { density, setDensity } = useDensity()
 
 const tintPercent = computed(() => Math.round(tintIntensity.value * 100))
 

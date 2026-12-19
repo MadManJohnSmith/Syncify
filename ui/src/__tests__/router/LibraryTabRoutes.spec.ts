@@ -15,6 +15,7 @@ import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import { defineComponent, h } from 'vue'
 import { routes } from '@/main'
 import { mockInvoke, resetMocks } from '../setup'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryTrack } from '@/api/types'
 
 function createTestTrack(id: number): LibraryTrack {
@@ -95,6 +96,7 @@ async function waitForNavigation(router: ReturnType<typeof createRouter>, path: 
 describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
     beforeEach(() => {
         resetMocks()
+        resetLibraryTabCachesForTests()
         mockInvoke(libraryHandler())
         document.body.innerHTML = ''
     })

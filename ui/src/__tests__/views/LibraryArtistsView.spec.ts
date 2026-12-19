@@ -15,6 +15,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryArtistRow } from '@/api/types'
 
 function artistRow(id: number, overrides: Partial<LibraryArtistRow> = {}): LibraryArtistRow {
@@ -66,6 +67,7 @@ async function mountArtists(query: Record<string, string> = {}) {
 describe('LibraryArtistsView — pestaña de artistas (L08 #105)', () => {
     beforeEach(() => {
         resetMocks()
+        resetLibraryTabCachesForTests()
         document.body.innerHTML = ''
     })
 

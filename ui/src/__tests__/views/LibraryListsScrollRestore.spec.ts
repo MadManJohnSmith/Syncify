@@ -14,6 +14,7 @@ import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
 import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { resetScrollMemoryForTests } from '@/composables/useScrollMemory'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryAlbumRow, LibraryArtistRow } from '@/api/types'
 
 const ROW_HEIGHT = 76
@@ -113,6 +114,7 @@ function scrollElement(wrapper: ReturnType<typeof mount>, testid: string): HTMLE
 beforeEach(() => {
   resetMocks()
   resetScrollMemoryForTests()
+  resetLibraryTabCachesForTests()
   document.body.innerHTML = ''
 })
 

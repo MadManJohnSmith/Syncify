@@ -95,6 +95,31 @@
         <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">⌘F</kbd>
       </button>
 
+      <!-- Spacing density toggle (Cozy / Compact) -->
+      <div
+        class="hidden md:inline-flex items-center bg-surface border border-line rounded-lg p-0.5 shrink-0"
+        role="group"
+        aria-label="Spacing density"
+        data-testid="header-density-toggle"
+      >
+        <button
+          type="button"
+          data-testid="density-cozy"
+          class="min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          :class="density === 'cozy' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+          :aria-pressed="density === 'cozy'"
+          @click="setDensity('cozy')"
+        >Cozy</button>
+        <button
+          type="button"
+          data-testid="density-compact"
+          class="min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          :class="density === 'compact' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+          :aria-pressed="density === 'compact'"
+          @click="setDensity('compact')"
+        >Compact</button>
+      </div>
+
       <div class="relative">
         <button
           type="button"
@@ -207,6 +232,7 @@ import BrandMark from '@/components/ui/BrandMark.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '../../composables/useToast'
+import { useDensity } from '@/composables/useDensity'
 import { breadcrumbFor } from './navigation'
 
 defineProps<{
@@ -241,6 +267,7 @@ function goBack() { router?.back() }
 function goForward() { router?.forward() }
 
 const toast = useToast()
+const { density, setDensity } = useDensity()
 const { unreadCount, history: notificationHistory, markAsRead, markAllAsRead, clearAllHistory, runHistoryAction } = toast
 const showNotifications = ref(false)
 const historyFilter = ref<'all' | 'unread'>('all')

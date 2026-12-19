@@ -17,6 +17,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
 import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryAlbumRow, LibraryArtistRow } from '@/api/types'
 
 function albumRow(id: number, overrides: Partial<LibraryAlbumRow> = {}): LibraryAlbumRow {
@@ -126,6 +127,7 @@ interface PaginationCase {
 describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
     beforeEach(() => {
         resetMocks()
+        resetLibraryTabCachesForTests()
         document.body.innerHTML = ''
     })
 
@@ -258,6 +260,7 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
 describe('#656: el texto diferido no sobrevive al desmontaje', () => {
     beforeEach(() => {
         resetMocks()
+        resetLibraryTabCachesForTests()
         document.body.innerHTML = ''
     })
 

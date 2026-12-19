@@ -66,6 +66,10 @@ export function emitMockEvent(eventName: string, payload: unknown): void {
 export function resetMocks(): void {
     invokeHandler = defaultInvokeHandler;
     listeners.clear();
+    if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.dataset.density = 'cozy';
+        document.documentElement.classList.remove('density-compact');
+    }
 }
 
 // Mock @tauri-apps/api/core

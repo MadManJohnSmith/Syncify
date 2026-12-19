@@ -16,6 +16,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryDuplicatesView from '@/views/LibraryDuplicatesView.vue'
 import { mockInvoke, resetMocks } from '../setup'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 
 interface RawTrack {
     id: number
@@ -165,6 +166,7 @@ async function mountView() {
 describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)', () => {
     beforeEach(() => {
         resetMocks()
+        resetLibraryTabCachesForTests()
         document.body.innerHTML = ''
     })
 

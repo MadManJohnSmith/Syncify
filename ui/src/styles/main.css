@@ -171,36 +171,35 @@
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55);
 }
 
-/* ---------- Riso: cold paper, two inks (interactive blue / now-playing pink) ---------- */
+/* ---------- Riso: warm paper, two inks (cobalt blue / now-playing pink) ---------- */
 [data-theme="riso"] {
   color-scheme: light;
-  --bg-base: #f1f2f0;
-  --bg-shell: #f1f2f0;
-  --surface-1: #ffffff;
-  --surface-2: #e7e9e5;
-  --border: #d5d8d3;
-  --border-strong: rgba(20, 22, 26, 0.35);
-  --text-1: #14161a;
-  --text-2: #5c625e;
-  --text-3: #9ba19c;
-  --accent: #2b3ff2;
-  --accent-hover: #1f2fd0;
-  --accent-soft: rgba(43, 63, 242, 0.09);
-  --on-accent: #ffffff;
+  --bg-base: #f5efe3;
+  --bg-shell: #efe6d6;
+  --surface-1: #fffaf0;
+  --surface-2: #f1e7d7;
+  --border: rgba(27, 36, 56, 0.14);
+  --border-strong: rgba(27, 36, 56, 0.34);
+  --text-1: #1b2438;
+  --text-2: #576074;
+  --text-3: #6e7688;
+  --accent: #2f5bff;
+  --accent-hover: #244ae0;
+  --accent-ink: #244ae0;
+  --accent-soft: rgba(47, 91, 255, 0.10);
+  --on-accent: #fffaf0;
   --ok: #0a7f4f;
-  --warn: #c2410c;
-  --error: #dc2626;
-  --info: #2563eb;
-  --heart: #ff48b0;
-  --aura: linear-gradient(90deg, #2b3ff2, #ff48b0);
+  --warn: #b43b0b;
+  --error: #c81e1e;
+  --info: #244ae0;
+  --heart: #ff4f8b;
+  --aura: linear-gradient(90deg, #2f5bff, #ff4f8b);
   --glow: none;
-  --prog: #ff48b0;
+  --prog: #ff4f8b;
   --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
-  /* On paper the brand's sky facet fades (2.1:1); a deeper sky keeps the
-     mark at 3:1 or more. The seam and name already turn dark with text-1. */
   --logo-facet-b: #0284c7;
-  --shadow-card: 0 2px 0 rgba(20, 22, 26, 0.08);
-  --shadow-pop: 0 16px 40px rgba(20, 22, 26, 0.16);
+  --shadow-card: 0 2px 0 rgba(63, 48, 24, 0.10);
+  --shadow-pop: 0 16px 40px rgba(63, 48, 24, 0.18);
 }
 
 /* Service palettes: their own surface, ink and accent, without silently
