@@ -3,21 +3,21 @@
        nombre, estado y «Connect». -->
   <div
     v-if="compact"
-    class="service-card service-card--compact flex items-center gap-3 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-3 py-2.5 transition-colors hover:border-primary/50"
+    class="service-card service-card--compact flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2.5 transition-colors hover:border-accent/50"
     :data-testid="`service-card-${currentServiceId}`"
   >
-    <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+    <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
       <span :class="isIconText ? 'font-extrabold text-base italic' : 'material-symbols-outlined text-[20px]'" aria-hidden="true">{{ icon }}</span>
     </div>
     <div class="min-w-0 flex-1">
-      <h4 class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ name }}</h4>
-      <span class="text-[10px] font-medium text-text-secondary">Not Connected</span>
+      <h4 class="truncate text-sm font-medium text-ink">{{ name }}</h4>
+      <span class="text-[10px] font-medium text-ink-2">Not Connected</span>
     </div>
     <button
       type="button"
       @click="onConnect"
       data-testid="service-card-connect"
-      class="shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors"
+      class="shrink-0 min-h-8 whitespace-nowrap rounded px-3 py-1 text-xs bg-accent-soft text-accent hover:bg-accent hover:text-on-accent transition-colors"
     >
       Connect
     </button>
@@ -26,36 +26,36 @@
   <!-- Completa: una tarjeta por servicio con todo lo suyo dentro (#790). -->
   <div
     v-else
-    class="service-card relative flex h-full flex-col rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-4 transition-colors hover:border-primary/50"
+    class="service-card relative flex h-full flex-col rounded-xl border border-line bg-surface p-4 transition-colors hover:border-accent/50"
     :data-testid="`service-card-${currentServiceId}`"
   >
     <div class="flex items-center gap-3 mb-3">
-      <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+      <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
         <span :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'" aria-hidden="true">{{ icon }}</span>
       </div>
       <div class="min-w-0 flex-1">
-        <h4 class="truncate font-medium text-gray-900 dark:text-white">{{ name }}</h4>
-        <div v-if="isConnected" class="flex items-center gap-1.5 mt-0.5" data-testid="service-card-status">
-          <span class="inline-flex h-2 w-2 shrink-0 rounded-full" :class="statusType === 'success' ? 'bg-success' : statusType === 'error' ? 'bg-error' : 'bg-warning'"></span>
-          <span class="truncate text-[10px] font-medium text-text-secondary">{{ status || 'Connected' }}</span>
+        <h4 class="truncate font-medium text-ink">{{ name }}</h4>
+        <div v-if="isConnected" class="flex items-center gap-2 mt-0.5" data-testid="service-card-status">
+          <span class="inline-flex h-2 w-2 shrink-0 rounded-full" :class="statusType === 'success' ? 'bg-ok' : statusType === 'error' ? 'bg-error' : 'bg-warn'"></span>
+          <span class="truncate text-[10px] font-medium text-ink-2">{{ status || 'Connected' }}</span>
         </div>
-        <span v-else class="text-[10px] font-medium text-text-secondary" data-testid="service-card-status">Not Connected</span>
+        <span v-else class="text-[10px] font-medium text-ink-2" data-testid="service-card-status">Not Connected</span>
       </div>
     </div>
 
-    <div v-if="isConnected || hasAccount" class="mb-3 flex flex-wrap gap-x-4 gap-y-1.5">
-      <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+    <div v-if="isConnected || hasAccount" class="mb-3 flex flex-wrap gap-x-4 gap-y-2">
+      <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
         <input
           type="checkbox"
           :checked="enabled"
           @change="onEnabledChange"
           data-testid="service-card-enabled"
-          class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
+          class="rounded accent-accent focus:ring-accent bg-elevated border-transparent cursor-pointer"
         >
         Enable for downloads
       </label>
       <label
-        class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer"
+        class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer"
         title="Import this service's favorite tracks as soon as you connect an account"
       >
         <input
@@ -63,7 +63,7 @@
           :checked="autoImport"
           @change="onAutoImportChange"
           data-testid="service-card-auto-import"
-          class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
+          class="rounded accent-accent focus:ring-accent bg-elevated border-transparent cursor-pointer"
         >
         Auto-import favorites
       </label>
@@ -82,7 +82,7 @@
           type="button"
           @click="onReauth"
           data-testid="service-card-reauth"
-          class="whitespace-nowrap py-1.5 px-3 bg-gray-100 dark:bg-surface-highlight rounded hover:bg-gray-200 dark:hover:bg-white/10 transition-colors text-gray-700 dark:text-gray-300"
+          class="min-h-8 whitespace-nowrap py-1 px-3 bg-elevated rounded hover:bg-highest transition-colors text-ink-2"
         >
           Re-authenticate
         </button>
@@ -91,7 +91,7 @@
           type="button"
           @click="onConnect"
           data-testid="service-card-connect"
-          class="whitespace-nowrap py-1.5 px-3 bg-primary/10 text-primary rounded hover:bg-primary hover:text-white transition-colors"
+          class="min-h-8 whitespace-nowrap py-1 px-3 bg-accent-soft text-accent rounded hover:bg-accent hover:text-on-accent transition-colors"
         >
           Connect
         </button>
@@ -100,7 +100,7 @@
           type="button"
           @click="onDisconnect"
           data-testid="service-card-disconnect"
-          class="whitespace-nowrap py-1.5 px-3 text-error hover:bg-error/10 rounded transition-colors"
+          class="min-h-8 whitespace-nowrap py-1 px-3 text-error hover:bg-error/10 rounded transition-colors"
         >
           Disconnect
         </button>
@@ -117,7 +117,7 @@ export interface ServiceCardProps {
   serviceId?: string
   name: string
   icon: string
-  color: string
+  color?: string
   isConnected: boolean
   hasAccount?: boolean
   user?: string
@@ -133,6 +133,7 @@ export interface ServiceCardProps {
 const props = withDefaults(defineProps<ServiceCardProps>(), {
   id: undefined,
   serviceId: undefined,
+  color: undefined,
   user: undefined,
   hasAccount: false,
   status: undefined,
@@ -161,6 +162,24 @@ const currentServiceId = computed<string>(() => {
     return String(props.id)
   }
   return props.name.toLowerCase()
+})
+
+const PROVIDER_ICON_CLASSES: Record<string, string> = {
+  spotify: 'bg-provider-spotify/10 text-provider-spotify',
+  apple: 'bg-provider-apple/10 text-provider-apple',
+  apple_music: 'bg-provider-apple/10 text-provider-apple',
+  qobuz: 'bg-provider-qobuz/10 text-provider-qobuz',
+  tidal: 'bg-provider-tidal/10 text-provider-tidal',
+  deezer: 'bg-provider-deezer/10 text-provider-deezer',
+  soundcloud: 'bg-provider-soundcloud/10 text-provider-soundcloud',
+  musix: 'bg-provider-musixmatch/10 text-provider-musixmatch',
+  musixmatch: 'bg-provider-musixmatch/10 text-provider-musixmatch',
+}
+
+const providerIconClass = computed<string>(() => {
+  const byId = currentServiceId.value.toLowerCase().replace(/[\s-]+/g, '_')
+  const byName = props.name.toLowerCase().replace(/[\s-]+/g, '_')
+  return PROVIDER_ICON_CLASSES[byId] ?? PROVIDER_ICON_CLASSES[byName] ?? 'bg-elevated text-ink-2'
 })
 
 function onConnect() {

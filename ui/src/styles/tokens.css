@@ -90,6 +90,15 @@
   --danger-solid-hover: #b91c1c;
   --on-danger: #ffffff;
 
+  /* Provider brand colors (theme-independent identities). */
+  --provider-spotify: #1ed760;
+  --provider-qobuz: #1a8fe3;
+  --provider-tidal: #00d4aa;
+  --provider-deezer: #ff0092;
+  --provider-apple: #fa243c;
+  --provider-soundcloud: #ff5500;
+  --provider-musixmatch: #ff5a00;
+
   /* Minimum interactive target: 32px, 44px on touch. */
   --target-min: 32px;
   --target-touch: 44px;

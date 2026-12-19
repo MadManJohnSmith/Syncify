@@ -25,13 +25,13 @@
             :disabled="isConnecting"
             :class="getButtonClass('spotify')"
           >
-            <div v-if="connectingService === 'spotify'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'spotify'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-[#1ed760]/10 text-[#1ed760] group-hover:bg-[#1ed760] group-hover:text-white transition-colors">
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-spotify/10 text-provider-spotify group-hover:bg-provider-spotify/20 transition-colors">
               <span class="material-symbols-outlined text-[32px]">library_music</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">Spotify</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Spotify</span>
           </button>
 
           <!-- Apple Music -->
@@ -40,13 +40,13 @@
             :disabled="isConnecting"
             :class="getButtonClass('apple_music')"
           >
-            <div v-if="connectingService === 'apple_music'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'apple_music'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-[#fa243c]/10 text-[#fa243c] group-hover:bg-[#fa243c] group-hover:text-white transition-colors">
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-apple/10 text-provider-apple group-hover:bg-provider-apple/20 transition-colors">
               <span class="material-symbols-outlined text-[32px]">music_note</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">Apple Music</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Apple Music</span>
           </button>
 
           <!-- Tidal -->
@@ -55,14 +55,14 @@
             :disabled="isConnecting"
             :class="getButtonClass('tidal')"
           >
-            <div v-if="connectingService === 'tidal'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'tidal'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="absolute top-3 left-3 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent border border-primary/20">Hi-Fi</div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-white dark:bg-black text-black dark:text-white group-hover:ring-2 ring-primary transition-all">
+            <div class="absolute top-3 left-3 rounded bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent border border-accent/20">Hi-Fi</div>
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-tidal/10 text-provider-tidal group-hover:bg-provider-tidal/20 group-hover:ring-2 ring-accent transition-all">
               <span class="font-extrabold text-2xl tracking-tighter italic">T</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">Tidal</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Tidal</span>
           </button>
 
           <!-- Qobuz -->
@@ -71,13 +71,13 @@
             :disabled="isConnecting"
             :class="getButtonClass('qobuz')"
           >
-            <div v-if="connectingService === 'qobuz'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'qobuz'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-blue-900/10 text-blue-900 dark:bg-blue-500/10 dark:text-blue-400 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-qobuz/10 text-provider-qobuz group-hover:bg-provider-qobuz/20 transition-colors">
               <span class="material-symbols-outlined text-[32px]">album</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">Qobuz</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Qobuz</span>
           </button>
 
           <!-- Deezer -->
@@ -86,13 +86,13 @@
             :disabled="isConnecting"
             :class="getButtonClass('deezer')"
           >
-            <div v-if="connectingService === 'deezer'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'deezer'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-purple-900/10 text-purple-900 dark:bg-purple-500/10 dark:text-purple-400 group-hover:bg-purple-600 group-hover:text-white transition-colors">
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-deezer/10 text-provider-deezer group-hover:bg-provider-deezer/20 transition-colors">
               <span class="material-symbols-outlined text-[32px]">graphic_eq</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">Deezer</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Deezer</span>
           </button>
 
           <!-- SoundCloud -->
@@ -101,13 +101,13 @@
             :disabled="isConnecting"
             :class="getButtonClass('soundcloud')"
           >
-            <div v-if="connectingService === 'soundcloud'" class="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-black/80 rounded-xl">
+            <div v-if="connectingService === 'soundcloud'" class="absolute inset-0 flex items-center justify-center bg-surface/85 rounded-xl">
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
-            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-[#ff5500]/10 text-[#ff5500] group-hover:bg-[#ff5500] group-hover:text-white transition-colors">
+            <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-soundcloud/10 text-provider-soundcloud group-hover:bg-provider-soundcloud/20 transition-colors">
               <span class="material-symbols-outlined text-[32px]">cloud</span>
             </div>
-            <span class="text-sm font-semibold text-ink group-hover:text-primary transition-colors">SoundCloud</span>
+            <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">SoundCloud</span>
           </button>
         </div>
       </div>

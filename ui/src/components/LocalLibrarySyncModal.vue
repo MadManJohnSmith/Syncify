@@ -17,7 +17,7 @@
         @secondary="error = null" />
       <div class="flex flex-col gap-5">
         <!-- Directory path input -->
-        <div class="flex flex-col gap-1.5">
+        <div class="flex flex-col gap-2">
           <label class="form-label">
             Music Folder Path
           </label>
@@ -39,7 +39,7 @@
         </div>
 
         <!-- Options -->
-        <div class="flex flex-col sm:flex-row gap-4 p-3.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-line text-xs">
+        <div class="flex flex-col sm:flex-row gap-4 p-3.5 rounded-xl bg-elevated border border-line text-xs">
           <label class="form-check text-ink">
             <input
               type="checkbox"
@@ -57,9 +57,9 @@
         </div>
 
         <!-- Sync Progress / Result Panel -->
-        <div v-if="lastReport" class="p-4 rounded-xl bg-accent-tint border border-primary/20 flex flex-col gap-2.5">
+        <div v-if="lastReport" class="p-4 rounded-xl bg-accent-tint border border-accent/20 flex flex-col gap-2.5">
           <div class="flex items-center justify-between text-xs font-bold text-ink">
-            <span class="flex items-center gap-1.5 text-accent">
+            <span class="flex items-center gap-2 text-accent">
               <span class="material-symbols-outlined text-[16px]">check_circle</span>
               Sync Report
             </span>
@@ -72,20 +72,20 @@
               <div class="text-[10px] text-ink-2 uppercase tracking-wide">Files Scanned</div>
             </div>
             <div class="p-2 rounded-lg bg-surface border border-line">
-              <div class="text-lg font-bold text-green-600 dark:text-green-400">{{ lastReport.imported }}</div>
+              <div class="text-lg font-bold text-ok">{{ lastReport.imported }}</div>
               <div class="text-[10px] text-ink-2 uppercase tracking-wide">Imported</div>
             </div>
             <div class="p-2 rounded-lg bg-surface border border-line">
-              <div class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ lastReport.duplicates_matched }}</div>
+              <div class="text-lg font-bold text-warn">{{ lastReport.duplicates_matched }}</div>
               <div class="text-[10px] text-ink-2 uppercase tracking-wide">Streaming Linked</div>
             </div>
             <div class="p-2 rounded-lg bg-surface border border-line">
-              <div class="text-lg font-bold text-blue-600 dark:text-blue-400">{{ lastReport.duplicates_skipped }}</div>
+              <div class="text-lg font-bold text-info">{{ lastReport.duplicates_skipped }}</div>
               <div class="text-[10px] text-ink-2 uppercase tracking-wide">Skipped Existing</div>
             </div>
           </div>
 
-          <div v-if="lastReport.errors && lastReport.errors.length > 0" class="text-[11px] text-red-600 dark:text-red-400">
+          <div v-if="lastReport.errors && lastReport.errors.length > 0" class="text-[11px] text-error">
             <span class="font-semibold">Notices:</span> {{ lastReport.errors.join('; ') }}
           </div>
         </div>
