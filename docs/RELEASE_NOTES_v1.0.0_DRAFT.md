@@ -82,12 +82,10 @@ centralized Stitch design system across eleven runtime themes.
 Every temporary beta indicator is wrapped in `<!-- BETA-TAG:START --> ... <!-- BETA-TAG:END -->`
 so official `v1.0.0` can remove them cleanly without rewriting layout or copy:
 
-- [ ] [`README.md`](../README.md): remove the 3 `BETA-TAG` blocks (Public Beta
-  badge, beta FAQ `<details>`, and `v0.6.5` line under Verification and
-  limitations).
-- [ ] [`README.es.md`](../README.es.md): remove the 3 `BETA-TAG` blocks (Beta
-  pública badge, beta FAQ `<details>`, and `v0.6.5` line under Verificación y
-  limitaciones).
+- [ ] [`README.md`](../README.md): remove the 2 `BETA-TAG` blocks (Public Beta
+  badge and `v0.6.5` line under Verification and limitations).
+- [ ] [`README.es.md`](../README.es.md): remove the 2 `BETA-TAG` blocks (Beta
+  pública badge and `v0.6.5` line under Verificación y limitaciones).
 - [ ] [`website/index.html`](../website/index.html): remove the `BETA-TAG`
   block (`<span class="beta-tag">[BETA]</span>` inside the hero eyebrow).
 - [ ] External profile repo `MadManJohnSmith/MadManJohnSmith`: remove the
