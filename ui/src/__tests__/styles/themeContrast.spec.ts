@@ -10,7 +10,6 @@ import { THEMES } from '@/composables/useTheme'
 import { resolveColor, resolveSurfaces } from '../helpers/themeTokens'
 
 const NORMAL_TEXT = 4.5
-const WHITE = { r: 255, g: 255, b: 255 }
 const LARGE_TEXT_OR_CONTROL = 3
 
 /** Chameleon recomputes its tokens from the cover's hue (--tint-h) and intensity (--tint-k). */
@@ -73,21 +72,33 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
   })
 })
 
-// #893: the `dark:` variant paints `dark:text-white` (471 uses). It may only
-// match themes whose surfaces carry white text; Riso is light paper (1.12:1).
-describe('dark: variant follows the theme brightness (#893)', () => {
-  const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
-  const variant = css.match(/@custom-variant\s+dark\s*\([^;]*;/)?.[0] ?? ''
-  const darkThemes = new Set([...variant.matchAll(/\[data-theme="([\w-]+)"\]/g)].map((m) => m[1]))
+// #893: every screen themes via `[data-theme]` semantic tokens; neither
+// `@custom-variant dark` nor the removed legacy color aliases may return.
+const REMOVED_LEGACY_ALIASES = [
+  '--color-primary',
+  '--color-primary-hover',
+  '--color-background-light',
+  '--color-background-dark',
+  '--color-surface-dark',
+  '--color-surface-light',
+  '--color-surface-highlight',
+  '--color-border-dark',
+  '--color-sidebar',
+  '--color-text-secondary',
+  '--color-success',
+  '--color-warning',
+  '--color-purple',
+]
 
-  it('main.css declares the dark: variant by theme', () => {
-    expect(darkThemes.size).toBeGreaterThan(0)
+describe('no dark: variant or legacy color aliases in main.css (#893)', () => {
+  const css = readFileSync(resolve(__dirname, '../../styles/main.css'), 'utf8')
+
+  it('main.css no longer declares @custom-variant dark', () => {
+    expect(css).not.toMatch(/@custom-variant\s+dark\b/)
   })
 
-  it.each(THEMES.map((t) => [t.id] as const))('%s: in dark: only if white text is legible on its surfaces', (id) => {
-    const s = resolveSurfaces(id)
-    const whiteLegible = Object.values(s).every((bg) => contrastRatio(WHITE, bg) >= NORMAL_TEXT)
-    expect(darkThemes.has(id), `white over ${id} surfaces legible: ${whiteLegible}`).toBe(whiteLegible)
+  it.each(REMOVED_LEGACY_ALIASES)('main.css no longer declares %s', (alias) => {
+    expect(css).not.toMatch(new RegExp(`${alias}\\s*:`))
   })
 
   it('the shell never paints unconditional white text on hover or active items', () => {

@@ -20,10 +20,6 @@
    Themes: syncify (default) · tinta · camaleon · consola · riso · servicios
    ========================================================================== */
 
-/* dark: follows the app theme (the dark ones), not the operating system.
-   Riso is light and must stay out (#893): dark:text-white on its paper is 1.12:1. */
-@custom-variant dark (&:where([data-theme="syncify"] *, [data-theme="camaleon"] *, [data-theme="tinta"] *, [data-theme="consola"] *, [data-theme="spotify"] *, [data-theme="apple_music"] *, [data-theme="tidal"] *, [data-theme="qobuz"] *, [data-theme="deezer"] *, [data-theme="soundcloud"] *));
-
 /* ---------- Chameleon: tints with the playing cover art (also the :root fallback) ---------- */
 :root,
 [data-theme="camaleon"] {
@@ -284,20 +280,7 @@
   --color-provider-apple: var(--provider-apple);
   --color-provider-soundcloud: var(--provider-soundcloud);
   --color-provider-musixmatch: var(--provider-musixmatch);
-  /* alias legacy: los usos existentes siguen vivos y ahora teman */
-  --color-primary: var(--accent);
-  --color-primary-hover: var(--accent-hover);
-  --color-background-light: var(--bg-base);
-  --color-background-dark: var(--bg-base);
-  --color-surface-dark: var(--surface-1);
-  --color-surface-light: var(--surface-1);
-  --color-surface-highlight: var(--surface-2);
-  --color-border-dark: var(--border);
-  --color-sidebar: var(--bg-shell);
-  --color-text-secondary: var(--text-2);
-  --color-success: var(--ok);
-  --color-warning: var(--warn);
-  --color-purple: #8b5cf6;
+  /* audio quality badges (utils/serviceBadges.ts) */
   --color-quality-gold: #fbbf24;
   --color-quality-silver: #e2e8f0;
   --color-quality-gray: #64748b;

@@ -17,9 +17,9 @@ al vuelo, porque las utilidades de Tailwind referencian variables CSS
   `VALID_SERVICE` y `THEMES` (clave `syncify.theme`)
 - Anti-FOUC: script inline en `ui/index.html` que fija el tema guardado antes
   del primer paint; su lista `validos` contiene los 11 ids
-- Variante `dark:`: `@custom-variant dark` en `main.css` cubre solo los 10 temas
-  oscuros (`riso` queda fuera por ser claro). Es compatibilidad temporal mientras
-  existan vistas en cuarentena legacy; las pantallas actuales no usan `dark:`.
+- Variante `dark:`: eliminada de `ui/src/styles/main.css` (`@custom-variant dark`
+  ya no existe); todas las vistas y componentes usan tokens semánticos bajo
+  `[data-theme]`.
 - Tinte Camaleón: `ui/src/composables/useTint.ts` publica `--tint-h` (matiz
   dominante de la carátula) y `--tint-k` (intensidad, clave `syncify.tint`)
 
@@ -84,13 +84,13 @@ servicio. Se definen igual que los estándar (bloque `[data-theme]` en
 | `--prog` | `background: var(--prog)` | Relleno de barras de progreso |
 | `--shadow-card` / `--shadow-pop` | `box-shadow: var(--shadow-card)` | Elevaciones |
 
-Los alias legacy (`bg-primary`, `bg-surface-dark`, `bg-background-dark`,
-`border-border-dark`, `text-text-secondary`, `text-success`…) solo se toleran en
-`LEGACY_VIEWS` y subcomponentes fuera de `CURRENT_SCREENS`. Se eliminan de
-`main.css` junto con `@custom-variant dark` únicamente cuando
-`MAX_LEGACY_VIEWS` llegue a 0 **y** todos los subcomponentes compartidos bajo
-`ui/src/components/` estén también cubiertos por `syncify/design-scale` (no solo
-las vistas).
+`MAX_LEGACY_VIEWS` ya llegó a `0`, `CURRENT_SCREENS` cubre todo
+`ui/src/components/**/*.vue` y todas las vistas no-prototipo de `ui/src/views/`,
+y los alias legacy (`bg-primary`, `bg-surface-dark`, `bg-background-dark`,
+`border-border-dark`, `text-text-secondary`, `text-success`…) junto con
+`@custom-variant dark` fueron eliminados de `ui/src/styles/main.css`. Solo se
+conservan los tokens de dominio `quality-gold/silver/gray` para las insignias
+de calidad de audio (`ui/src/utils/serviceBadges.ts`).
 
 ## Migración de pantallas (cuarentena Option A)
 
@@ -106,7 +106,7 @@ las vistas).
 
 1. **Tokens**: añade un bloque `[data-theme="mi-tema"] { ... }` en
    `ui/src/styles/main.css` con TODAS las variables de un tema existente
-   (`color-scheme` incluido) y añádelo a `@custom-variant dark` solo si es oscuro.
+   (`color-scheme` incluido).
 2. **Registro**: añade su `id` a `VALID_STANDARD` o `VALID_SERVICE` y su metadato
    a `THEMES` en `ui/src/composables/useTheme.ts`.
 3. **Anti-FOUC**: añade el `id` a la lista `validos` del script inline de

@@ -241,4 +241,15 @@ describe('redesigned screens', () => {
     expect((LEGACY_VIEWS as string[]).length).toBeLessThanOrEqual(MAX_LEGACY_VIEWS)
     expect((LEGACY_VIEWS as string[]).length).toBe(MAX_LEGACY_VIEWS)
   })
+
+  it('covers every component under src/components/ with CURRENT_SCREENS', () => {
+    const currentSet = new Set(
+      (CURRENT_SCREENS as string[])
+        .flatMap(resolvePattern)
+        .map((file) => `src/${relative(SRC, file).replace(/\\/g, '/')}`),
+    )
+    for (const file of vueFiles('components').map((f) => `src/${relative(SRC, f).replace(/\\/g, '/')}`)) {
+      expect(currentSet.has(file), `${file} is not covered by CURRENT_SCREENS`).toBe(true)
+    }
+  })
 })

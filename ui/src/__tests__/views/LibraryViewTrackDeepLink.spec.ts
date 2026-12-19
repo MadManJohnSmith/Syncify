@@ -84,7 +84,7 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         // Scroll hasta la fila
         expect(row!.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
         // Resaltada
-        expect(row!.classList.contains('bg-primary/10')).toBe(true)
+        expect(row!.classList.contains('bg-accent/10')).toBe(true)
         // El query se consumió
         expect(router.currentRoute.value.query.track).toBeUndefined()
         wrapper.unmount()
