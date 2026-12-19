@@ -19,7 +19,7 @@
         <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-center space-y-3">
           <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
           <p class="text-sm font-medium text-ink">Computing disambiguation repair plan...</p>
-          <p class="text-xs text-text-secondary">Hashing candidate files and correlating duplicate album tracks</p>
+          <p class="text-xs text-ink-2">Hashing candidate files and correlating duplicate album tracks</p>
         </div>
 
         <!-- Error State -->
@@ -41,28 +41,28 @@
         <!-- Plan Summary -->
         <div v-else class="space-y-4">
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div class="p-3 rounded-xl bg-elevated border border-gray-200/60 dark:border-border-dark/60">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Candidates</span>
+            <div class="p-3 rounded-xl bg-elevated border border-line/60">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Candidates</span>
               <p class="text-xl font-bold text-ink">{{ plan?.total_candidates ?? 0 }}</p>
             </div>
-            <div class="p-3 rounded-xl bg-elevated border border-gray-200/60 dark:border-border-dark/60">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Renamed</span>
-              <p class="text-xl font-bold text-green-600 dark:text-green-400">{{ plan?.total_renamed ?? 0 }}</p>
+            <div class="p-3 rounded-xl bg-elevated border border-line/60">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Renamed</span>
+              <p class="text-xl font-bold text-ok">{{ plan?.total_renamed ?? 0 }}</p>
             </div>
-            <div class="p-3 rounded-xl bg-elevated border border-gray-200/60 dark:border-border-dark/60">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Skipped</span>
-              <p class="text-xl font-bold text-amber-600 dark:text-amber-400">{{ plan?.total_skipped ?? 0 }}</p>
+            <div class="p-3 rounded-xl bg-elevated border border-line/60">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Skipped</span>
+              <p class="text-xl font-bold text-warn">{{ plan?.total_skipped ?? 0 }}</p>
             </div>
-            <div class="p-3 rounded-xl bg-elevated border border-gray-200/60 dark:border-border-dark/60">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Ready</span>
+            <div class="p-3 rounded-xl bg-elevated border border-line/60">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Ready</span>
               <p class="text-xl font-bold text-accent">{{ readyCount }}</p>
             </div>
           </div>
 
           <!-- Report-level errors -->
-          <div v-if="plan && plan.errors.length > 0" class="p-4 rounded-xl bg-red-500/10 border border-red-500/30 space-y-2">
-            <h4 class="text-xs font-bold text-red-600 dark:text-red-400">Skipped candidates</h4>
-            <p v-for="(err, idx) in plan.errors" :key="idx" class="text-xs text-red-700 dark:text-red-300 font-mono break-all">{{ err }}</p>
+          <div v-if="plan && plan.errors.length > 0" class="p-4 rounded-xl bg-error/10 border border-error/30 space-y-2">
+            <h4 class="text-xs font-bold text-error">Skipped candidates</h4>
+            <p v-for="(err, idx) in plan.errors" :key="idx" class="text-xs text-error font-mono break-all">{{ err }}</p>
           </div>
 
           <div
@@ -75,7 +75,7 @@
                 <p class="text-sm font-semibold text-ink truncate" :title="item.display_title">
                   {{ item.display_title || '(untitled)' }}
                 </p>
-                <p class="text-[11px] text-text-secondary">
+                <p class="text-[11px] text-ink-2">
                   Track #{{ item.track_id }}
                   <span v-if="item.isrc"> · ISRC {{ item.isrc }}</span>
                   <span v-if="item.file_disambiguator"> · {{ item.file_disambiguator }}</span>
@@ -91,11 +91,11 @@
 
             <!-- Audio rename -->
             <div class="grid md:grid-cols-2 gap-2.5">
-              <div class="p-2.5 rounded-lg bg-surface border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Current audio</span>
+              <div class="p-2.5 rounded-lg bg-surface border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Current audio</span>
                 <p class="text-xs text-ink font-mono break-all">{{ item.current_audio_path }}</p>
               </div>
-              <div class="p-2.5 rounded-lg bg-accent-tint border border-primary/20 space-y-1">
+              <div class="p-2.5 rounded-lg bg-accent-tint border border-accent/20 space-y-1">
                 <span class="font-bold text-accent uppercase tracking-wider text-[10px]">Target audio</span>
                 <p class="text-xs text-ink font-mono break-all">{{ item.target_audio_path }}</p>
               </div>
@@ -103,35 +103,35 @@
 
             <!-- LRC sidecar rename -->
             <div class="grid md:grid-cols-2 gap-2.5">
-              <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-                <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">Current LRC</span>
+              <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+                <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">Current LRC</span>
                 <p class="text-xs text-ink font-mono break-all">{{ item.current_lrc_path || '—' }}</p>
               </div>
-              <div class="p-2.5 rounded-lg bg-accent-tint border border-primary/20 space-y-1">
+              <div class="p-2.5 rounded-lg bg-accent-tint border border-accent/20 space-y-1">
                 <span class="font-bold text-accent uppercase tracking-wider text-[10px]">Target LRC</span>
                 <p class="text-xs text-ink font-mono break-all">{{ item.target_lrc_path || '—' }}</p>
               </div>
             </div>
 
             <!-- Integrity hashes -->
-            <div class="p-2.5 rounded-lg bg-elevated border border-gray-200/60 dark:border-border-dark/60 space-y-1">
-              <span class="font-bold text-text-secondary uppercase tracking-wider text-[10px]">SHA-256 before</span>
+            <div class="p-2.5 rounded-lg bg-elevated border border-line/60 space-y-1">
+              <span class="font-bold text-ink-2 uppercase tracking-wider text-[10px]">SHA-256 before</span>
               <p class="text-xs text-ink font-mono break-all">{{ item.sha256_before || '—' }}</p>
               <p v-if="item.output_hashes?.file_hash_after" class="text-xs text-ink font-mono break-all">
                 SHA-256 after: {{ item.output_hashes.file_hash_after }}
               </p>
             </div>
 
-            <div v-if="item.applied_actions.length > 0" class="p-2.5 rounded-lg bg-green-500/5 border border-green-500/20 space-y-1">
-              <span class="font-bold text-green-700 dark:text-green-400 uppercase tracking-wider text-[10px]">Applied actions</span>
-              <p v-for="(action, idx) in item.applied_actions" :key="idx" class="text-xs text-green-700 dark:text-green-300 font-mono break-all">
+            <div v-if="item.applied_actions.length > 0" class="p-2.5 rounded-lg bg-ok/10 border border-ok/20 space-y-1">
+              <span class="font-bold text-ok uppercase tracking-wider text-[10px]">Applied actions</span>
+              <p v-for="(action, idx) in item.applied_actions" :key="idx" class="text-xs text-ok font-mono break-all">
                 {{ action }}
               </p>
             </div>
 
-            <div v-if="item.rollback_state" class="p-2.5 rounded-lg bg-red-500/5 border border-red-500/20 space-y-1">
-              <span class="font-bold text-red-600 dark:text-red-400 uppercase tracking-wider text-[10px]">Rollback</span>
-              <p class="text-xs text-red-700 dark:text-red-300 font-mono break-all">{{ item.rollback_state }}</p>
+            <div v-if="item.rollback_state" class="p-2.5 rounded-lg bg-error/10 border border-error/20 space-y-1">
+              <span class="font-bold text-error uppercase tracking-wider text-[10px]">Rollback</span>
+              <p class="text-xs text-error font-mono break-all">{{ item.rollback_state }}</p>
             </div>
           </div>
         </div>
@@ -139,7 +139,7 @@
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-2">
-        <div class="text-xs text-text-secondary">
+        <div class="text-xs text-ink-2">
           <span v-if="readyCount > 0">{{ readyCount }} rename{{ readyCount > 1 ? 's' : '' }} ready to apply</span>
           <span v-else-if="items.length > 0">No pending renames for this plan</span>
         </div>
@@ -232,15 +232,15 @@ function statusLabel(status: string): string {
 function statusBadgeClass(status: string): string {
   switch (status) {
     case 'repaired_success':
-      return 'bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20';
+      return 'bg-ok/10 text-ok border-ok/20';
     case 'already_disambiguated':
-      return 'bg-gray-500/10 text-gray-600 dark:text-gray-300 border-gray-500/20';
+      return 'bg-highest text-ink-2 border-line';
     case 'repair_input_changed':
-      return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20';
+      return 'bg-warn/10 text-warn border-warn/20';
     case 'file_not_found':
-      return 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20';
+      return 'bg-error/10 text-error border-error/20';
     default:
-      return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20';
+      return 'bg-info/10 text-info border-info/20';
   }
 }
 

@@ -4,15 +4,15 @@
     :type="interactive ? 'button' : undefined"
     :aria-pressed="interactive ? active : undefined"
     :class="[
-      'status-pill flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark text-gray-700 dark:text-gray-300',
-      active ? 'border-primary/40 bg-primary/15' : 'border-gray-200 dark:border-border-dark',
-      interactive ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-surface-highlight' : '',
+      'status-pill flex items-center gap-2 min-h-8 px-3 py-1 rounded-lg border text-xs font-semibold shadow-xs bg-surface text-ink-2',
+      active ? 'border-accent/40 bg-accent-soft' : 'border-line',
+      interactive ? 'cursor-pointer hover:bg-elevated' : '',
     ]"
     :title="title"
   >
     <span :class="['material-symbols-outlined text-[15px]', iconClass]" aria-hidden="true">{{ icon }}</span>
     <span>{{ label }}:</span>
-    <strong class="font-bold text-gray-900 dark:text-white tabular-nums">{{ value.toLocaleString() }}</strong>
+    <strong class="font-bold text-ink tabular-nums">{{ value.toLocaleString() }}</strong>
   </component>
 </template>
 
@@ -31,7 +31,7 @@ withDefaults(defineProps<{
   interactive?: boolean
   active?: boolean
 }>(), {
-  iconClass: 'text-primary',
+  iconClass: 'text-accent',
   title: undefined,
   interactive: false,
   active: false,

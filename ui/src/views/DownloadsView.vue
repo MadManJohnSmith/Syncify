@@ -1,5 +1,5 @@
 <template>
-  <div class="downloads-page h-full flex flex-col overflow-hidden bg-background-light dark:bg-background-dark text-gray-900 dark:text-white">
+  <div class="downloads-page h-full flex flex-col overflow-hidden bg-base text-ink">
     <div class="downloads-header px-8 pt-6 pb-2 shrink-0">
       <PageHeader
         :icon="ICONS.nav.downloads"
@@ -13,16 +13,16 @@
         <template #actions>
           <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
             <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
-            <StatusPill icon="schedule" icon-class="text-amber-500" label="Queued" :value="queuedTotal" title="Queued tracks" />
-            <StatusPill icon="check_circle" icon-class="text-success" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
+            <StatusPill icon="schedule" icon-class="text-warn" label="Queued" :value="queuedTotal" title="Queued tracks" />
+            <StatusPill icon="check_circle" icon-class="text-ok" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
             <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
             <div
               v-if="activeDownloads.length > 0"
-              class="queue-speed-pill flex items-center justify-center gap-1.5 min-w-[14rem] whitespace-nowrap px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
+              class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] whitespace-nowrap px-3 py-2 rounded-lg border text-xs font-semibold shadow-xs bg-surface border-line text-ink-2 tabular-nums"
               data-testid="queue-speed"
               title="Current speed and estimated time for the whole queue"
             >
-              <span class="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">bolt</span>
+              <span class="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">bolt</span>
               {{ formattedThroughput }} · ETA {{ formattedEta }}
             </div>
           </div>
@@ -33,10 +33,10 @@
     <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
       <span class="flex-1"></span>
 
-      <div class="flex items-center bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark text-xs font-semibold" title="Parallel downloads (1-10)">
-        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="px-3 py-2 rounded-l-xl hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
+      <div class="flex items-center bg-surface rounded-xl border border-line text-xs font-semibold" title="Parallel downloads (1-10)">
+        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="min-h-8 px-3 py-1 rounded-l-xl hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
         <span class="tabular-nums px-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</span>
-        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="px-3 py-2 rounded-r-xl hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
+        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="min-h-8 px-3 py-1 rounded-r-xl hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
       </div>
 
       <button type="button" data-testid="queue-pause" :class="compactSecondaryButton" :disabled="isProcessing" @click="togglePause">
@@ -62,14 +62,14 @@
         <div
           v-show="showSecondaryMenu"
           role="menu"
-          class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark py-1 text-xs font-semibold shadow-lg"
+          class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-line bg-surface py-1 text-xs font-semibold shadow-lg"
           @click="showSecondaryMenu = false"
         >
           <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
           <button type="button" role="menuitem" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
           <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
           <button type="button" role="menuitem" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
-          <div class="my-1 border-t border-gray-200 dark:border-border-dark" role="separator"></div>
+          <div class="my-1 border-t border-line" role="separator"></div>
           <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
           <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
         </div>
@@ -127,7 +127,7 @@
       @action="runGroupAction"
     />
 
-    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-gray-200 dark:border-border-dark px-8 py-2 text-[11px] text-text-secondary" data-testid="queue-report">
+    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line px-8 py-2 text-[11px] text-ink-2" data-testid="queue-report">
       <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
@@ -159,9 +159,9 @@
       @select="toggleJobFilter"
     />
 
-    <div class="flex min-h-0 flex-1 border-t border-gray-200 dark:border-border-dark">
+    <div class="flex min-h-0 flex-1 border-t border-line">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="queue-grid h-8 shrink-0 border-b border-gray-200 dark:border-border-dark text-[11px] font-bold uppercase tracking-wider text-text-secondary bg-shell/50" aria-hidden="true">
+        <div class="queue-grid h-8 shrink-0 border-b border-line text-[11px] font-bold uppercase tracking-wider text-ink-2 bg-shell/50" aria-hidden="true">
           <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
@@ -169,8 +169,8 @@
         <div v-if="loadError" class="flex flex-col items-center justify-center text-center py-12 px-6" data-testid="downloads-load-error" role="alert">
           <span class="material-symbols-outlined text-[60px] text-error mb-4" aria-hidden="true">error</span>
           <h3 class="text-xl font-bold text-ink mb-2">Could not load the download queue</h3>
-          <p class="text-text-secondary mb-2 max-w-md">Your downloads are still there — the app could not read them just now.</p>
-          <p class="select-text text-xs text-text-secondary mb-6 max-w-md break-words">{{ loadError }}</p>
+          <p class="text-ink-2 mb-2 max-w-md">Your downloads are still there — the app could not read them just now.</p>
+          <p class="select-text text-xs text-ink-2 mb-6 max-w-md break-words">{{ loadError }}</p>
           <button type="button" :class="primaryButton" @click="fetchData">
             <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
             Retry
@@ -192,7 +192,7 @@
               <div
                 v-for="row in visibleRows"
                 :key="row.id"
-                :class="['queue-grid queue-row h-9 cursor-pointer border-b border-gray-100 dark:border-border-dark/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary', ROW_CLASS[row.status], selectedId === row.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
+                :class="['queue-grid queue-row h-9 cursor-pointer border-b border-line/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
                 :data-row-id="row.id"
                 :draggable="row.status === 'queued'"
@@ -207,13 +207,13 @@
                 @dragover.prevent
                 @drop="onDrop(row)"
               >
-                <span :class="['flex items-center gap-1.5 font-semibold', STATUS_CLASS[row.status]]">
+                <span :class="['flex items-center gap-2 font-semibold', STATUS_CLASS[row.status]]">
                   <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ STATUS_ICON[row.status] }}</span>
                   {{ row.statusLabel }}
                 </span>
-                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-text-secondary">· {{ row.artist }}</span></span>
-                <span class="truncate text-text-secondary" :title="row.album">{{ row.album }}</span>
-                <span class="flex min-w-0 items-center gap-1.5" :title="row.serviceLabel">
+                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-ink-2">· {{ row.artist }}</span></span>
+                <span class="truncate text-ink-2" :title="row.album">{{ row.album }}</span>
+                <span class="flex min-w-0 items-center gap-2" :title="row.serviceLabel">
                   <span
                     v-if="row.serviceLabel !== 'Auto'"
                     :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceStyle(row.serviceLabel)]"
@@ -225,38 +225,38 @@
                 <span class="flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
                   <span
                     v-if="row.deliveredLabel"
-                    :class="['truncate text-[11px] tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-amber-500/10 text-amber-500 border-amber-500/20 font-medium' : getQualityStyle(row.deliveredLabel)]"
+                    :class="['truncate text-[11px] tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-warn/10 text-warn border-warn/20 font-medium' : getQualityStyle(row.deliveredLabel)]"
                     data-testid="delivered-badge"
                   >{{ row.deliveredLabel }}</span>
-                  <span v-else class="text-gray-400 font-mono">—</span>
+                  <span v-else class="text-ink-3 font-mono">—</span>
                 </span>
                 <span class="flex min-w-0 items-center gap-2">
                   <template v-if="row.status === 'downloading'">
                     <span
-                      class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700"
+                      class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-highest"
                       role="progressbar"
                       :aria-label="`Download progress for ${row.title}`"
                       aria-valuemin="0"
                       aria-valuemax="100"
                       :aria-valuenow="row.percent !== null ? Math.round(row.percent) : undefined"
                     >
-                      <span v-if="row.percent !== null" class="block h-full rounded-full bg-primary" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
+                      <span v-if="row.percent !== null" class="block h-full rounded-full bg-accent" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
                       <span v-else class="indeterminate block h-full" data-testid="progress-indeterminate"></span>
                     </span>
                     <span class="w-10 shrink-0 text-right font-mono tabular-nums">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
                   </template>
-                  <span class="min-w-0 flex-1 truncate text-text-secondary" :title="row.note">{{ row.note }}</span>
+                  <span class="min-w-0 flex-1 truncate text-ink-2" :title="row.note">{{ row.note }}</span>
                   <button v-if="row.failure" type="button" :class="rowActionClass" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
                     {{ actionLabel(row.failure.actions[0], row) }}
                   </button>
                   <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
-                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
+                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
                       <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
-                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
+                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
                       <span class="material-symbols-outlined text-[18px]">folder_open</span>
                     </button>
-                    <button type="button" class="text-text-secondary hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
+                    <button type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
                       <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                   </span>
@@ -266,13 +266,13 @@
           </div>
         </div>
 
-        <div v-if="historyFooter.length > 0" class="flex shrink-0 px-8 border-t border-gray-200 dark:border-border-dark">
+        <div v-if="historyFooter.length > 0" class="flex shrink-0 px-8 border-t border-line">
           <button
             v-for="more in historyFooter"
             :key="more.status"
             type="button"
             :data-testid="`show-more-${more.status}`"
-            class="flex-1 py-2 text-xs font-semibold text-primary hover:bg-gray-50 dark:hover:bg-surface-highlight"
+            class="flex-1 min-h-8 py-2 text-xs font-semibold text-accent hover:bg-elevated"
             @click="showMoreHistory(more.status)"
           >
             Show more {{ more.label }} ({{ more.remaining.toLocaleString() }} remaining)
@@ -304,16 +304,16 @@
     >
       <!-- Download Behavior Section -->
       <div class="panel-section mb-8">
-        <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider mb-4">Download Behavior</h3>
+        <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wider mb-4">Download Behavior</h3>
 
         <div class="space-y-4">
           <!-- Concurrent Downloads -->
           <div class="flex items-center justify-between">
-            <label class="text-sm text-gray-700 dark:text-gray-300">Concurrent downloads</label>
+            <label class="text-sm text-ink-2">Concurrent downloads</label>
             <select
               :value="currentConcurrency"
               @change="setConcurrency(parseInt(($event.target as HTMLSelectElement).value))"
-              class="px-3 py-2 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+              class="min-h-8 px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
             >
               <option value="1">1 Thread</option>
               <option value="2">2 Threads</option>
@@ -330,7 +330,7 @@
       <!-- Storage Section -->
       <div class="panel-section mb-8">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-sm font-semibold text-text-secondary uppercase tracking-wider">Storage</h3>
+          <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wider">Storage</h3>
           <span :class="['text-xs flex items-center gap-1 font-medium', pathStatusBadgeClass]">
             <span class="material-symbols-outlined text-[14px]">{{ pathStatusIcon }}</span>
             {{ pathStatusLabel }}
@@ -340,25 +340,25 @@
         <div class="space-y-4">
           <!-- Download Location -->
           <div>
-            <label class="text-sm text-gray-700 dark:text-gray-300 mb-2 block">Download location</label>
+            <label class="text-sm text-ink-2 mb-2 block">Download location</label>
             <div class="flex items-center gap-2">
               <input
                 type="text"
                 :value="downloadSettings.downloadDto.library_root"
                 @input="handleInputDownloadPath(($event.target as HTMLInputElement).value)"
                 placeholder="Select download directory..."
-                class="flex-1 px-3 py-2.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white font-mono placeholder-gray-400 focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-all"
+                class="flex-1 min-h-8 px-3 py-2.5 bg-elevated border border-line rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 focus:ring-accent focus:border-accent outline-none transition-all"
               />
               <button
                 type="button"
                 @click="browseDownloadFolder"
-                class="px-4 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shrink-0"
+                class="px-4 py-2.5 bg-surface border border-line hover:bg-elevated text-ink-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shrink-0"
               >
                 <span class="material-symbols-outlined text-[18px]">folder_open</span>
                 <span>Browse...</span>
               </button>
             </div>
-            <div class="mt-2 text-xs text-text-secondary font-mono flex items-center justify-between">
+            <div class="mt-2 text-xs text-ink-2 font-mono flex items-center justify-between">
               <span>Staging: {{ downloadSettings.downloadDto.staging_root || '.staging' }}</span>
               <span v-if="downloadSettings.downloadDto.free_space_bytes">Free: {{ formattedFreeSpace }}</span>
             </div>
@@ -504,12 +504,12 @@ const ROW_CLASS: Record<RowStatus, string> = {
 }
 
 const STATUS_CLASS: Record<RowStatus, string> = {
-  downloading: 'text-primary',
-  queued: 'text-text-secondary',
+  downloading: 'text-accent',
+  queued: 'text-ink-2',
   failed: 'text-error',
-  complete: 'text-emerald-500',
-  skipped: 'text-amber-500',
-  cancelled: 'text-text-secondary',
+  complete: 'text-ok',
+  skipped: 'text-warn',
+  cancelled: 'text-ink-2',
 }
 
 const STATUS_ICON: Record<RowStatus, string> = {
@@ -522,7 +522,7 @@ const STATUS_ICON: Record<RowStatus, string> = {
 }
 
 /** El botón de acción de una fila fallida: pequeño, de la familia secundaria. */
-const rowActionClass = 'shrink-0 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2.5 py-0.5 font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight'
+const rowActionClass = 'shrink-0 min-h-8 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated'
 
 // Event bus for real-time updates
 const { on } = useEventBus()
@@ -2012,11 +2012,11 @@ const pathStatusLabel = computed(() => {
 
 const pathStatusBadgeClass = computed(() => {
   switch (downloadSettings.downloadDto.path_status) {
-    case 'valid': return 'text-emerald-500 dark:text-emerald-400'
-    case 'missing': return 'text-amber-500 dark:text-amber-400'
-    case 'not_writable': return 'text-red-500 dark:text-red-400'
-    case 'unavailable': return 'text-red-500 dark:text-red-400'
-    default: return 'text-text-secondary'
+    case 'valid': return 'text-ok'
+    case 'missing': return 'text-warn'
+    case 'not_writable': return 'text-error'
+    case 'unavailable': return 'text-error'
+    default: return 'text-ink-2'
   }
 })
 
@@ -2156,6 +2156,7 @@ onUnmounted(() => {
 .more-item {
   display: block;
   width: 100%;
+  min-height: 32px;
   padding: 6px 12px;
   text-align: left;
 }

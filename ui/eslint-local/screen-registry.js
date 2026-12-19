@@ -17,8 +17,13 @@ export const CURRENT_SCREENS = [
   'src/components/search/**/*.vue',
   'src/components/AccountsSummary.vue',
   'src/components/CommandPalette.vue',
+  'src/components/DisambiguationRepairReviewModal.vue',
+  'src/components/DownloadDetailPanel.vue',
+  'src/components/DownloadFailureGroups.vue',
   'src/components/DownloadFavoritesModal.vue',
+  'src/components/DownloadJobPanel.vue',
   'src/components/DownloadJobStatusList.vue',
+  'src/components/DownloadsEmptyState.vue',
   'src/components/EdicionesDePista.vue',
   'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
@@ -27,13 +32,20 @@ export const CURRENT_SCREENS = [
   'src/components/PlaylistCover.vue',
   'src/components/PlaylistDuplicatesDialog.vue',
   'src/components/QualitySplitButton.vue',
+  'src/components/RepairHistoryModal.vue',
   'src/components/StatusBar.vue',
+  'src/components/StatusPill.vue',
+  'src/components/TidalRepairReviewModal.vue',
   'src/components/ToastNotifications.vue',
   'src/components/TrackCover.vue',
+  'src/components/UserReportsModal.vue',
+  'src/components/UuidRenameRevertModal.vue',
   'src/views/AlbumDetailView.vue',
   'src/views/ArtistDetailView.vue',
   'src/views/DashboardView.vue',
+  'src/views/DownloadsView.vue',
   'src/views/FavoritesView.vue',
+  'src/views/IdentityReviewsView.vue',
   'src/views/LibraryAlbumsView.vue',
   'src/views/LibraryArtistsView.vue',
   'src/views/LibraryDuplicatesView.vue',
@@ -44,8 +56,6 @@ export const CURRENT_SCREENS = [
 
 export const LEGACY_VIEWS = [
   'src/views/AccountsView.vue',
-  'src/views/DownloadsView.vue',
-  'src/views/IdentityReviewsView.vue',
   'src/views/LogsView.vue',
   'src/views/LyricsView.vue',
   'src/views/MetadataView.vue',
@@ -67,4 +77,4 @@ export const LEGACY_VIEWS = [
   'src/views/settings/SliderInput.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 22
+export const MAX_LEGACY_VIEWS = 20
