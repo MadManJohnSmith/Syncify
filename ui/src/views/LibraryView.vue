@@ -1102,7 +1102,7 @@
           </template>
 
           <!-- Actions Header spacer -->
-          <div class="w-32 shrink-0 text-right pr-1">Actions</div>
+          <div class="w-44 shrink-0 text-right pr-1">Actions</div>
         </div>
 
         <!-- Scrollable List (Virtual Scroller for 23,000+ Items - PR-02) -->
@@ -1164,16 +1164,9 @@
                 <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
                   <span class="font-medium text-ink truncate text-sm group-hover:text-accent transition-colors">{{ track.title }}</span>
                   <!-- #491: la fila virtual mide ROW_HEIGHT (dos líneas); «Known origins»
-                       vive en la línea del artista para no desbordar sobre la vecina. -->
+                       vive en track-actions para no desbordar sobre la vecina. -->
                   <div class="flex items-center gap-2 text-xs text-ink-2 min-w-0">
                     <span class="truncate">{{ track.artist }} · {{ track.album }}</span>
-                    <button
-                      type="button"
-                      class="shrink-0 inline-flex items-center justify-center target-min text-ink-3 hover:text-accent"
-                      :aria-label="`Show known origins for ${track.title}`"
-                      title="Known origins"
-                      @click.stop="provenanceTrack = track"
-                    ><span class="material-symbols-outlined text-[14px] leading-none">account_tree</span></button>
                     <span v-if="track.bpm" class="px-2 py-0.5 text-[9px] font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
                     <!-- L09 (#457/#466): badge bajo `only`/`include`; en el
                          defecto `exclude` la cuarentena no se lista. -->
@@ -1290,7 +1283,14 @@
             <!-- Actions Cell -->
             <!-- S194: fixed row actions (always visible, dimmed when idle) —
                  the hover-only floating buttons rendered unreliably. -->
-            <div class="track-cell track-actions w-32 shrink-0 flex justify-end items-center gap-0.5">
+            <div class="track-cell track-actions w-44 shrink-0 flex justify-end items-center gap-0.5">
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors"
+                :aria-label="`Show known origins for ${track.title}`"
+                title="Known origins"
+                @click.stop="provenanceTrack = track"
+              ><span class="material-symbols-outlined text-[18px]" aria-hidden="true">account_tree</span></button>
               <button @click.stop="openTrackDetail(track.id)" class="w-8 h-8 flex items-center justify-center rounded-[8px] text-ink-3 hover:text-accent hover:bg-elevated transition-colors" title="Track detail" :aria-label="`Track detail for ${track.title}`" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">right_panel_open</span></button>
               <button
                 @click.stop="handleToggleFavorite(track)"
@@ -1562,7 +1562,7 @@
         card-testid="track-detail-panel"
         @close="closeTrackDetail"
       >
-        <div class="sticky top-0 z-10 bg-surface border-b border-line px-4 py-3 flex items-start justify-between gap-2 text-ink">
+        <div class="shrink-0 bg-surface border-b border-line px-4 py-3 flex items-start justify-between gap-2 text-ink">
           <div class="min-w-0">
             <h2 class="font-semibold text-sm truncate" data-testid="track-detail-title">{{ detailData?.track.display_title || detailData?.track.title || 'Track detail' }}</h2>
             <p class="text-xs text-ink-2 truncate">{{ detailData?.track.artist_name || 'Unknown Artist' }} · {{ detailData?.track.album_name || 'Unknown Album' }}</p>
@@ -1572,7 +1572,7 @@
           </button>
         </div>
 
-        <div class="text-ink">
+        <div class="flex-1 min-h-0 overflow-y-auto custom-scrollbar text-ink">
           <div v-if="detailLoading" class="px-4 py-8 flex items-center justify-center gap-2 text-ink-2" data-testid="track-detail-loading">
             <AppIcon :name="ICONS.status.loading" size="lg" class="animate-spin" />
             <span class="text-sm">Loading detail…</span>
