@@ -1,0 +1,28 @@
+name: Feature request
+description: Propose an enhancement or new capability (triaged as post-beta per ADR-0002).
+title: "[Feature]: "
+labels: ["enhancement", "post-beta", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: Until `v1.0.0` closes the beta (see `docs/adr/0002-alcance-beta.md`), new features are labeled `post-beta` and queued after the beta-exit checklist completes.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What user problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you expect the feature to work.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or other approaches you considered.

@@ -10,7 +10,7 @@
     tinta: { name: "Ink", description: "Monochrome: the only color comes from the cover art." },
     camaleon: { name: "Chameleon", description: "The interface takes on the color of the playing album." },
     consola: { name: "Console", description: "Amber on neutral charcoal." },
-    riso: { name: "Riso", description: "Cool paper with two inks: blue and pink." },
+    riso: { name: "Riso", description: "Warm paper with two inks: cobalt blue and pink." },
     spotify: { name: "Spotify", description: "Vibrant green on jet black." },
     apple_music: { name: "Apple Music", description: "Crimson red on polished midnight gray." },
     tidal: { name: "Tidal", description: "High-resolution cyan on pure black." },
@@ -159,13 +159,13 @@
      phase 1 puts them on one axis. It follows the scroll through its scene
      and is complete a little before the scene ends. */
   const SCATTER = [
-    { dx: -4, dy: -16, deg: -22 },
-    { dx: -6, dy: 34, deg: 26 },
-    { dx: 8, dy: -54, deg: -30 },
-    { dx: 0, dy: 76, deg: 34 },
-    { dx: -10, dy: -98, deg: -38 },
-    { dx: 10, dy: 120, deg: 42 },
-    { dx: 14, dy: -142, deg: -46 }
+    { dx: -4, dy: -14, deg: -18 },
+    { dx: -4, dy: 20, deg: 20 },
+    { dx: 6, dy: -26, deg: -22 },
+    { dx: 0, dy: 30, deg: 24 },
+    { dx: -6, dy: -32, deg: -24 },
+    { dx: 6, dy: 34, deg: 26 },
+    { dx: 8, dy: -28, deg: -22 }
   ];
   const glyphs = Array.from(document.querySelectorAll(".glyph"));
   const axisLine = document.getElementById("axis-line");
@@ -207,7 +207,7 @@
       scene.el.style.setProperty("--p", p.toFixed(4));
       scene.el.style.setProperty("--sp", sp.toFixed(4));
       setStep(scene, step);
-      if (scene.el.classList.contains("scene-axis")) setPhase(p / 0.8);
+      if (scene.el.classList.contains("scene-hero")) setPhase(p / 0.42);
     }
   }
 
@@ -272,9 +272,53 @@
     setPhase(1);
   }
 
+  /* ---------- Mobile / Tablet Navigation ---------- */
+  const navToggle = document.getElementById("nav-toggle");
+  const mobileNav = document.getElementById("mobile-nav");
+  function setMobileNav(open) {
+    if (!navToggle || !mobileNav) return;
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    mobileNav.hidden = !open;
+    document.body.classList.toggle("nav-open", open);
+  }
+  if (navToggle && mobileNav) {
+    navToggle.addEventListener("click", () => {
+      setMobileNav(navToggle.getAttribute("aria-expanded") !== "true");
+    });
+    for (const link of mobileNav.querySelectorAll("a")) {
+      link.addEventListener("click", () => setMobileNav(false));
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !mobileNav.hidden) setMobileNav(false);
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 960 && !mobileNav.hidden) setMobileNav(false);
+    });
+  }
+
+  /* ---------- Active category link highlight ---------- */
+  const navLinks = Array.from(document.querySelectorAll('.nav-links a[href^="#"], .mobile-nav a[href^="#"]'));
+  function updateActiveNav() {
+    const mid = window.scrollY + window.innerHeight * 0.35;
+    let activeId = "";
+    for (const scene of scenes) {
+      if (!scene.el.id) continue;
+      const top = window.scrollY + scene.el.getBoundingClientRect().top;
+      if (mid >= top) activeId = scene.el.id;
+    }
+    for (const link of navLinks) {
+      const target = link.getAttribute("href")?.slice(1) || "";
+      link.classList.toggle("is-current", Boolean(activeId) && target === activeId);
+    }
+  }
+
   /* ---------- Header and footer ---------- */
   if (header) {
-    const updateHeader = () => header.classList.toggle("is-scrolled", window.scrollY > 8);
+    const updateHeader = () => {
+      header.classList.toggle("is-scrolled", window.scrollY > 8);
+      updateActiveNav();
+    };
     updateHeader();
     window.addEventListener("scroll", updateHeader, { passive: true });
   }

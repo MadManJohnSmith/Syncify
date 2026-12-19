@@ -143,7 +143,7 @@ against the code.
     post-beta (proposed).
 - `APP_FLOW.en.md`: an end-to-end walkthrough of the current flow, from
   connecting an account through library import to a verified download on disk.
-- `design-system.md`: the 10 themes (4 standard + 6 service), CSS tokens and
+- `design-system.md`: the 11 themes (5 standard + 6 service), CSS tokens and
   the anti-FOUC rules (Spanish).
 
 ## Living matrices and plans
@@ -167,6 +167,7 @@ against the code.
   branches, adjustment matrix) and where the latest dated handoff lives
   (`historico/HANDOFF-*.md`, Spanish).
 - `CHECKLIST_SALIDA_BETA.md`: the user journeys the owner checks on each release candidate to leave beta (ADR-0002, 2026-12-02 amendment).
+- `RELEASE_NOTES_v1.0.0_DRAFT.md`: draft release notes for `v1.0.0` (pending final desktop checklist sign-off and refreshed screenshots).
 - `PLAN_MEJORA_POST_BETA.md`: the post-beta waiting list (not a work queue).
   Note: its IDs `C-01…C-06` and `D-01/D-02` are **its own** namespace and do
   not match the debt register's.

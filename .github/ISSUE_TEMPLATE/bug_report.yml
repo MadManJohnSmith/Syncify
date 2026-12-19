@@ -1,0 +1,76 @@
+name: Bug report
+description: Report a reproducible bug in Syncify (desktop app, sync, downloads, lyrics, or player).
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never** include real credentials, cookies, tokens (`sp_dc`, `usertoken`, OAuth), emails, or unredacted databases/logs. Use `tools/debug-snapshot.sh` to generate a redacted `SUMMARY.md`.
+  - type: input
+    id: version
+    attributes:
+      label: Syncify version / candidate
+      description: Release tag, commit SHA, or AppImage/installer filename.
+      placeholder: v0.6.5 / Syncify_0.6.5_amd64.AppImage
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system & package
+      options:
+        - Linux (AppImage)
+        - Linux (DEB)
+        - Linux (tarball)
+        - Windows (NSIS installer)
+        - Windows (Portable zip)
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Accounts & Login
+        - Library & Sync
+        - Downloads & Quality
+        - Playlists & Migration
+        - Lyrics
+        - Metadata & Covers
+        - Player & MPRIS
+        - Settings & Appearance
+        - Startup / Shutdown / Crash
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: What you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or diagnostic summary
+      description: Paste relevant lines from `SUMMARY.md` or the Logs view (redacted).
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I confirm this report contains no personal tokens, cookies, API keys, emails, or unredacted databases/logs.
+          required: true

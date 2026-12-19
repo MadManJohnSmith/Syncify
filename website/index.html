@@ -37,10 +37,12 @@
 
     <nav class="nav-links" aria-label="Primary">
       <a href="#services">Services</a>
+      <a href="#downloads">Downloads</a>
       <a href="#library">Library</a>
       <a href="#player">Player</a>
       <a href="#themes">Themes</a>
       <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
       <a href="https://github.com/MadManJohnSmith/Syncify" rel="noreferrer">GitHub</a>
     </nav>
 
@@ -50,9 +52,28 @@
         <span class="swatch" aria-hidden="true"></span>
         <select id="theme-select" aria-label="Theme"><optgroup label="Standard"><option value="syncify">Syncify</option><option value="tinta">Ink</option><option value="camaleon">Chameleon</option><option value="consola">Console</option><option value="riso">Riso</option></optgroup><optgroup label="Service"><option value="spotify">Spotify</option><option value="apple_music">Apple Music</option><option value="tidal">Tidal</option><option value="qobuz">Qobuz</option><option value="deezer">Deezer</option><option value="soundcloud">SoundCloud</option></optgroup></select>
       </label>
-      <a class="btn btn-small btn-primary" href="#install">Download</a>
+      <a class="btn btn-small btn-primary nav-download" href="#install">Download</a>
+      <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="menu-open" d="M4 7h16M4 12h16M4 17h16"/><path class="menu-close" d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
   </header>
+
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden>
+    <div class="mobile-nav-grid">
+      <a href="#services">Services</a>
+      <a href="#downloads">Downloads</a>
+      <a href="#library">Library</a>
+      <a href="#player">Player</a>
+      <a href="#themes">Themes</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/MadManJohnSmith/Syncify" rel="noreferrer">GitHub</a>
+    </div>
+    <div class="mobile-nav-actions">
+      <a class="btn btn-primary" href="#install">Download Syncify</a>
+    </div>
+  </nav>
 
   <main id="main">
     <!-- Every section is a scene: it stays fixed on screen while you scroll,
@@ -60,24 +81,35 @@
          data-step on the scene and is-on / is-done / is-in on the parts that
          carry data-at, data-from or data-until. -->
 
-    <section class="scene scene-hero" id="top" data-steps="3" style="--steps:3" aria-labelledby="hero-title">
+    <section class="scene scene-hero" id="top" data-steps="4" style="--steps:4" aria-labelledby="hero-title">
       <div class="scene-pin">
         <div class="hero-core">
-          <div class="hero-mark-wrap"><svg class="hero-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false" style="--seam-w:1.6"><path class="mk-a" d="M 44 12 C 30 9, 17 15, 19 25 C 21 33, 36 33, 36 33 L 28 33 C 28 33, 41 34, 41 42 C 41 49, 29 53, 18 49 C 28 50, 34 46, 33 41 L 23 31 L 34 31 C 25 27, 25 18, 44 12 Z"/><path class="mk-b" d="M 46 14 C 35 16, 29 24, 34 30 L 45 30 L 25 53 C 38 52, 46 45, 44 37 C 42 30, 31 30, 31 24 C 31 18, 39 15, 46 14 Z"/><path class="mk-seam" d="M 45 13 L 28 31 L 36 31 L 19 50"/></svg></div>
+          <div class="hero-brand-stage" aria-hidden="true">
+            <div class="hero-mark-wrap"><svg class="hero-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false" style="--seam-w:1.8"><path class="mk-a" d="M 44 12 C 30 9, 17 15, 19 25 C 21 33, 36 33, 36 33 L 28 33 C 28 33, 41 34, 41 42 C 41 49, 29 53, 18 49 C 28 50, 34 46, 33 41 L 23 31 L 34 31 C 25 27, 25 18, 44 12 Z"/><path class="mk-b" d="M 46 14 C 35 16, 29 24, 34 30 L 45 30 L 25 53 C 38 52, 46 45, 44 37 C 42 30, 31 30, 31 24 C 31 18, 39 15, 46 14 Z"/><path class="mk-seam" d="M 45 13 L 28 31 L 36 31 L 19 50"/></svg></div>
+            <svg class="axis" viewBox="0 100 840 200" aria-hidden="true" focusable="false">
+              <g class="guides">
+                <line id="axis-line" x1="36" y1="200" x2="804" y2="200"/>
+              </g>
+              <g class="glyph" data-i="0"><path class="g-bone" d="M80.13 235.22Q69.67 235.22 62.4 232.17Q55.14 229.12 51.38 223.21Q47.63 217.29 47.63 208.81H67.58Q67.74 211.86 69.34 214.04Q70.94 216.23 73.75 217.39Q76.57 218.56 80.38 218.56Q83.73 218.56 86.22 217.72Q88.71 216.89 90.11 215.39Q91.5 213.89 91.5 211.91Q91.5 210.08 90.18 208.71Q88.86 207.34 86.12 206.32Q83.38 205.31 79.11 204.5L71.6 203.07Q60.63 200.99 54.84 195.36Q49.05 189.72 49.05 181.29Q49.05 174.08 52.96 168.64Q56.87 163.21 63.83 160.16Q70.78 157.12 79.97 157.12Q89.42 157.12 96.22 160.11Q103.03 163.11 106.79 168.75Q110.54 174.38 110.8 182.3H91.4Q91.04 178.34 88.07 176.06Q85.1 173.77 80.38 173.77Q77.44 173.77 75.15 174.61Q72.87 175.45 71.57 176.9Q70.28 178.34 70.28 180.27Q70.28 182.1 71.44 183.37Q72.61 184.64 75.12 185.58Q77.64 186.52 81.55 187.23L87.64 188.35Q94.14 189.57 98.84 191.45Q103.54 193.32 106.53 196.02Q109.53 198.71 110.95 202.26Q112.37 205.82 112.37 210.34Q112.37 218.26 108.59 223.82Q104.81 229.38 97.6 232.3Q90.38 235.22 80.13 235.22Z"/><circle class="pivot pivot-b" cx="80" cy="200" r="4"/></g><g class="glyph" data-i="1"><path class="g-primary" d="M182.2 234V208.2L154.02 158.34H178.19L189.05 179.56Q190.38 182.2 191.62 184.84Q192.86 187.48 194.08 190.12H191.09Q192.2 187.48 193.35 184.84Q194.49 182.2 195.76 179.56L205.96 158.34H229.98L202.61 208.2V234Z"/><circle class="pivot pivot-a" cx="192" cy="200" r="4"/></g><g class="glyph" data-i="2"><path class="g-bone" d="M269.67 234V158.34H291.2L309.64 188.04Q310.86 189.97 312.71 193.3Q314.56 196.62 316.62 200.43Q318.68 204.24 320.45 207.59L317.91 213.48Q317.66 209.37 317.51 204.12Q317.36 198.86 317.28 193.96Q317.2 189.06 317.2 186.06V158.34H338.33V234H316.8L299.58 206.38Q298.06 203.89 295.8 200Q293.54 196.12 290.97 191.34Q288.41 186.57 285.82 181.59L289.98 180.38Q290.39 185.71 290.57 190.84Q290.75 195.96 290.77 200.03Q290.8 204.09 290.8 206.38V234Z"/><circle class="pivot pivot-b" cx="304" cy="200" r="4"/></g><g class="glyph" data-i="3"><path class="g-secondary" d="M420.86 235.22Q410.55 235.22 402.2 230.7Q393.85 226.18 388.97 217.47Q384.1 208.76 384.1 196.22Q384.1 183.57 388.97 174.84Q393.85 166.11 402.2 161.61Q410.55 157.12 420.86 157.12Q428.12 157.12 434.22 159.25Q440.31 161.38 444.91 165.29Q449.5 169.2 452.37 174.69Q455.24 180.17 456 186.88H434.73Q434.27 184.18 433.13 182.05Q431.98 179.92 430.26 178.45Q428.53 176.97 426.27 176.19Q424.01 175.4 421.27 175.4Q416.14 175.4 412.61 177.84Q409.08 180.27 407.25 184.92Q405.43 189.57 405.43 196.22Q405.43 202.82 407.23 207.44Q409.03 212.06 412.59 214.5Q416.14 216.94 421.27 216.94Q424.01 216.94 426.25 216.18Q428.48 215.41 430.21 213.92Q431.93 212.42 433.08 210.31Q434.22 208.2 434.73 205.56H456Q455.19 212.27 452.35 217.72Q449.5 223.18 444.88 227.09Q440.26 231 434.19 233.11Q428.12 235.22 420.86 235.22Z"/><circle class="pivot pivot-a" cx="420" cy="200" r="4"/></g><g class="glyph" data-i="4"><path class="g-primary" d="M538.56 158.34V234H517.44V158.34Z"/><circle class="pivot pivot-b" cx="528" cy="200" r="4"/></g><g class="glyph" data-i="5"><path class="g-bone" d="M604.6 234V158.34H661.43V176.21H625.73V189.62H659.4V206.78H625.73V234Z"/><circle class="pivot pivot-a" cx="632" cy="200" r="4"/></g><g class="glyph" data-i="6"><path class="g-primary" d="M742.2 234V208.2L714.02 158.34H738.19L749.05 179.56Q750.38 182.2 751.62 184.84Q752.86 187.48 754.08 190.12H751.09Q752.2 187.48 753.35 184.84Q754.49 182.2 755.76 179.56L765.96 158.34H789.98L762.61 208.2V234Z"/><circle class="pivot pivot-b" cx="752" cy="200" r="4"/></g>
+            </svg>
+          </div>
           <p class="eyebrow"><span class="pulse"></span> Local-first music library</p>
-          <h1 id="hero-title">Your music, <em>finally yours.</em></h1>
-          <p class="lede" data-from="1">Sync six services, download the best quality available, and keep a real, organized library that works with the players you already love.</p>
-          <div class="cta-row" data-from="1">
+          <div class="hero-headline-slot">
+            <p class="hero-tagline" data-at="0">Your music, scattered across services — scroll to align onto one axis.</p>
+            <h1 id="hero-title" data-from="1">Your music, <em>finally yours.</em></h1>
+          </div>
+          <p class="lede" data-from="2">Sync six services, download the best quality available, and keep a real, organized library that works with the players you already love.</p>
+          <div class="cta-row" data-from="2">
             <a class="btn btn-primary" href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">Download for free</a>
             <a class="btn btn-ghost" href="#services">See what it does <span aria-hidden="true">→</span></a>
           </div>
-          <dl class="stats" data-at="1">
+          <dl class="stats" data-at="2">
             <div><dt>6</dt><dd>services connected</dd></div>
             <div><dt>Lossless</dt><dd>when available</dd></div>
             <div><dt>11</dt><dd>themes included</dd></div>
           </dl>
         </div>
-        <div class="hero-visual" data-from="2">
+        <div class="hero-visual" data-from="3">
           <div class="app-window win-dashboard" role="img" aria-label="Syncify dashboard drawn in HTML, with library stats, recent activity and library health"><div class="app-bar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div><div class="ui" aria-hidden="true"><aside class="ui-side"><div class="ui-brand"><svg class="ui-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false" style="--seam-w:2.2"><use href="#mark"/></svg><span class="ui-word">Sync<span>ify</span></span></div><nav class="ui-nav"><span class="ui-item is-active"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-dashboard"/></svg><span>Dashboard</span></span><span class="ui-group">Collection</span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-library"/></svg><span>Library</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-playlist"/></svg><span>Playlists</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-heart"/></svg><span>Favorites</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-reviews"/></svg><span>Reviews</span><b class="ui-count">4</b></span><span class="ui-group">Sync &amp; Transfer</span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-download"/></svg><span>Downloads</span><b class="ui-count">12</b></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-migrate"/></svg><span>Migrate</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-accounts"/></svg><span>Accounts</span></span><span class="ui-group">Enrichment</span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-metadata"/></svg><span>Metadata</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-lyrics"/></svg><span>Lyrics</span></span><span class="ui-group">Utility</span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-logs"/></svg><span>Logs</span></span><span class="ui-item"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-settings"/></svg><span>Settings</span></span></nav><div class="ui-mini"><div class="ui-mini-row"><span class="ui-cover c2"></span><span class="ui-mini-txt"><b>Glass Harbor</b><span>Low Orbit</span></span></div><div class="ui-progress"><i style="width:38%"></i></div><div class="ui-mini-ctl"><span>1:32</span><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-prev"/></svg><span class="ui-play"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-play"/></svg></span><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-next"/></svg><span>4:05</span></div></div></aside><main class="ui-main"><header class="ui-head"><div><span class="ui-crumb">Overview</span><b class="ui-title">Dashboard</b></div><div class="ui-head-actions"><span class="ui-search"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg><span>Search library</span></span></div></header><div class="ui-body"><div class="ui-stats"><div class="ui-stat"><span>Tracks</span><b>18,432</b><small>+214 this week</small></div><div class="ui-stat"><span>Lossless</span><b>71%</b><small>13,087 files</small></div><div class="ui-stat"><span>In queue</span><b>12</b><small>3 downloading</small></div><div class="ui-stat"><span>Needs review</span><b>4</b><small>2 duplicates</small></div></div><div class="ui-cols"><section class="ui-card"><div class="ui-card-head"><b>Recent activity</b><span class="ui-link">View logs</span></div><ul class="ui-list"><li class="ui-act"><span class="ui-act-ic ok"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-download"/></svg></span><span class="ui-act-txt"><b>Glass Harbor</b><span>Qobuz · 24-bit / 96 kHz FLAC verified</span></span><small>2 min</small></li><li class="ui-act"><span class="ui-act-ic info"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg></span><span class="ui-act-txt"><b>Spotify sync</b><span>38 tracks matched, 2 sent to Reviews</span></span><small>14 min</small></li><li class="ui-act"><span class="ui-act-ic warn"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-alert"/></svg></span><span class="ui-act-txt"><b>Night Ferry</b><span>Source locked on Tidal, retrying on Qobuz</span></span><small>31 min</small></li><li class="ui-act"><span class="ui-act-ic ok"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-metadata"/></svg></span><span class="ui-act-txt"><b>Paper Comets</b><span>Covers and credits filled for 11 tracks</span></span><small>1 h</small></li></ul></section><section class="ui-card"><div class="ui-card-head"><b>Library health</b></div><div class="ui-ring"><svg viewBox="0 0 36 36"><circle class="ring-bg" cx="18" cy="18" r="15"/><circle class="ring-fg" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="94 100"/></svg><b>94%</b></div><span class="ui-mini-label">Sources</span><div class="ui-split"><span style="--w:42%;--c:var(--accent)" title="Qobuz"></span><span style="--w:27%;--c:var(--accent-2)" title="Tidal"></span><span style="--w:19%;--c:var(--muted)" title="Spotify"></span><span style="--w:12%;--c:var(--border-strong)" title="Other"></span></div><ul class="ui-legend"><li><i style="background:var(--accent)"></i>Qobuz</li><li><i style="background:var(--accent-2)"></i>Tidal</li><li><i style="background:var(--muted)"></i>Spotify</li></ul></section></div></div></main></div></div>
           <div class="floating-card floating-a">
             <span class="mini-label">Library health</span>
@@ -91,24 +123,6 @@
           </div>
         </div>
         <span class="scroll-hint" data-at="0" aria-hidden="true">Scroll</span>
-      </div>
-    </section>
-
-    <section class="scene scene-axis" id="identity" data-steps="3" style="--steps:3" aria-labelledby="axis-title">
-      <div class="scene-pin blueprint">
-        <h2 class="sr-only" id="axis-title">Syncify</h2>
-        <svg class="axis" viewBox="0 0 840 400" aria-hidden="true" focusable="false">
-          <g class="guides">
-            <line id="axis-line" x1="36" y1="200" x2="804" y2="200"/>
-            <line x1="420" y1="16" x2="420" y2="384"/>
-          </g>
-          <g class="glyph" data-i="0"><path class="g-bone" d="M80.13 235.22Q69.67 235.22 62.4 232.17Q55.14 229.12 51.38 223.21Q47.63 217.29 47.63 208.81H67.58Q67.74 211.86 69.34 214.04Q70.94 216.23 73.75 217.39Q76.57 218.56 80.38 218.56Q83.73 218.56 86.22 217.72Q88.71 216.89 90.11 215.39Q91.5 213.89 91.5 211.91Q91.5 210.08 90.18 208.71Q88.86 207.34 86.12 206.32Q83.38 205.31 79.11 204.5L71.6 203.07Q60.63 200.99 54.84 195.36Q49.05 189.72 49.05 181.29Q49.05 174.08 52.96 168.64Q56.87 163.21 63.83 160.16Q70.78 157.12 79.97 157.12Q89.42 157.12 96.22 160.11Q103.03 163.11 106.79 168.75Q110.54 174.38 110.8 182.3H91.4Q91.04 178.34 88.07 176.06Q85.1 173.77 80.38 173.77Q77.44 173.77 75.15 174.61Q72.87 175.45 71.57 176.9Q70.28 178.34 70.28 180.27Q70.28 182.1 71.44 183.37Q72.61 184.64 75.12 185.58Q77.64 186.52 81.55 187.23L87.64 188.35Q94.14 189.57 98.84 191.45Q103.54 193.32 106.53 196.02Q109.53 198.71 110.95 202.26Q112.37 205.82 112.37 210.34Q112.37 218.26 108.59 223.82Q104.81 229.38 97.6 232.3Q90.38 235.22 80.13 235.22Z"/><circle class="pivot pivot-b" cx="80" cy="200" r="4"/></g><g class="glyph" data-i="1"><path class="g-primary" d="M182.2 234V208.2L154.02 158.34H178.19L189.05 179.56Q190.38 182.2 191.62 184.84Q192.86 187.48 194.08 190.12H191.09Q192.2 187.48 193.35 184.84Q194.49 182.2 195.76 179.56L205.96 158.34H229.98L202.61 208.2V234Z"/><circle class="pivot pivot-a" cx="192" cy="200" r="4"/></g><g class="glyph" data-i="2"><path class="g-bone" d="M269.67 234V158.34H291.2L309.64 188.04Q310.86 189.97 312.71 193.3Q314.56 196.62 316.62 200.43Q318.68 204.24 320.45 207.59L317.91 213.48Q317.66 209.37 317.51 204.12Q317.36 198.86 317.28 193.96Q317.2 189.06 317.2 186.06V158.34H338.33V234H316.8L299.58 206.38Q298.06 203.89 295.8 200Q293.54 196.12 290.97 191.34Q288.41 186.57 285.82 181.59L289.98 180.38Q290.39 185.71 290.57 190.84Q290.75 195.96 290.77 200.03Q290.8 204.09 290.8 206.38V234Z"/><circle class="pivot pivot-b" cx="304" cy="200" r="4"/></g><g class="glyph" data-i="3"><path class="g-secondary" d="M420.86 235.22Q410.55 235.22 402.2 230.7Q393.85 226.18 388.97 217.47Q384.1 208.76 384.1 196.22Q384.1 183.57 388.97 174.84Q393.85 166.11 402.2 161.61Q410.55 157.12 420.86 157.12Q428.12 157.12 434.22 159.25Q440.31 161.38 444.91 165.29Q449.5 169.2 452.37 174.69Q455.24 180.17 456 186.88H434.73Q434.27 184.18 433.13 182.05Q431.98 179.92 430.26 178.45Q428.53 176.97 426.27 176.19Q424.01 175.4 421.27 175.4Q416.14 175.4 412.61 177.84Q409.08 180.27 407.25 184.92Q405.43 189.57 405.43 196.22Q405.43 202.82 407.23 207.44Q409.03 212.06 412.59 214.5Q416.14 216.94 421.27 216.94Q424.01 216.94 426.25 216.18Q428.48 215.41 430.21 213.92Q431.93 212.42 433.08 210.31Q434.22 208.2 434.73 205.56H456Q455.19 212.27 452.35 217.72Q449.5 223.18 444.88 227.09Q440.26 231 434.19 233.11Q428.12 235.22 420.86 235.22Z"/><circle class="pivot pivot-a" cx="420" cy="200" r="4"/></g><g class="glyph" data-i="4"><path class="g-primary" d="M538.56 158.34V234H517.44V158.34Z"/><circle class="pivot pivot-b" cx="528" cy="200" r="4"/></g><g class="glyph" data-i="5"><path class="g-bone" d="M604.6 234V158.34H661.43V176.21H625.73V189.62H659.4V206.78H625.73V234Z"/><circle class="pivot pivot-a" cx="632" cy="200" r="4"/></g><g class="glyph" data-i="6"><path class="g-primary" d="M742.2 234V208.2L714.02 158.34H738.19L749.05 179.56Q750.38 182.2 751.62 184.84Q752.86 187.48 754.08 190.12H751.09Q752.2 187.48 753.35 184.84Q754.49 182.2 755.76 179.56L765.96 158.34H789.98L762.61 208.2V234Z"/><circle class="pivot pivot-b" cx="752" cy="200" r="4"/></g>
-        </svg>
-        <div class="axis-copy step-stack">
-          <p class="step-copy" data-at="0">Your music, scattered across services.</p>
-          <p class="step-copy" data-at="1">Keep scrolling: every piece turns to the same axis.</p>
-          <p class="step-copy" data-at="2"><strong>One library, in sync.</strong></p>
-        </div>
       </div>
     </section>
 
@@ -207,11 +221,11 @@
             <div class="step-copy" data-at="0"><h3>A native Rust engine</h3><p>Playback runs next to your files, not in a browser tab.</p></div>
             <div class="step-copy" data-at="1"><h3>Gapless and crossfade</h3><p>Albums play the way they were mastered, and mixes can blend.</p></div>
             <div class="step-copy" data-at="2"><h3>EQ and ReplayGain</h3><p>Shape the sound and keep loudness steady across sources.</p></div>
-            <div class="step-copy" data-at="3"><h3>Synced lyrics</h3><p>Word-synced, line-synced or plain, from a source cascade.</p></div>
+            <div class="step-copy" data-at="3"><h3>Synced lyrics</h3><p>Syllable-synced, word-synced, line-synced or plain, from a quality-first source cascade.</p></div>
             <div class="step-copy" data-at="4"><h3>A queue that knows your library</h3><p>Queue from any view and keep the context of where each track came from.</p></div>
           </div>
         </div>
-        <div class="scene-visual"><div class="app-window win-player" role="img" aria-label="Syncify player drawn in HTML, with synced lyrics that follow the song"><div class="app-bar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div><div class="ui" aria-hidden="true"><main class="ui-main"><div class="ui-player"><div class="ui-np"><span class="ui-cover huge c1"></span><span class="pv-kicker">Now playing</span><b class="ui-np-title">Glass Harbor</b><span class="ui-np-sub">Low Orbit · Tidewater</span><div class="ui-np-tags"><span class="ui-q q-hi">Hi-Res</span><span class="ui-pill">FLAC 24 / 96</span><span class="ui-pill">ReplayGain −6.2 dB</span></div><div class="ui-progress ui-scrub"><i></i></div><div class="ui-np-time"><span>0:58</span><span>4:05</span></div><div class="pv-ctl"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-prev"/></svg><span class="ui-play"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-play"/></svg></span><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-next"/></svg></div></div><div class="ui-np-lyrics"><span class="ui-pill">Word-synced · LRC</span><ol class="ui-lyrics"><li data-at="0"><small>0:58</small><span>Every light along the pier</span></li><li data-at="1"><small>1:04</small><span>counts the hours back to you</span></li><li data-at="2"><small>1:11</small><span>the tide keeps all the names we gave it</span></li><li data-at="3"><small>1:18</small><span>and the harbor hums them through</span></li><li data-at="4"><small>1:25</small><span>glass and water, glass and water</span></li></ol></div></div></main></div></div></div>
+        <div class="scene-visual"><div class="app-window win-player" role="img" aria-label="Syncify player drawn in HTML, with synced lyrics that follow the song"><div class="app-bar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div><div class="ui" aria-hidden="true"><main class="ui-main"><div class="ui-player"><div class="ui-np"><span class="ui-cover huge c1"></span><span class="pv-kicker">Now playing</span><b class="ui-np-title">Glass Harbor</b><span class="ui-np-sub">Low Orbit · Tidewater</span><div class="ui-np-tags"><span class="ui-q q-hi">Hi-Res</span><span class="ui-pill">FLAC 24 / 96</span><span class="ui-pill">ReplayGain −6.2 dB</span></div><div class="ui-progress ui-scrub"><i></i></div><div class="ui-np-time"><span>0:58</span><span>4:05</span></div><div class="pv-ctl"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-prev"/></svg><span class="ui-play"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-play"/></svg></span><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-next"/></svg></div></div><div class="ui-np-lyrics"><span class="ui-pill">Syllable-synced · ELRC</span><ol class="ui-lyrics"><li data-at="0"><small>0:58</small><span>Every light along the pier</span></li><li data-at="1"><small>1:04</small><span>counts the hours back to you</span></li><li data-at="2"><small>1:11</small><span>the tide keeps all the names we gave it</span></li><li data-at="3"><small>1:18</small><span>and the harbor hums them through</span></li><li data-at="4"><small>1:25</small><span>glass and water, glass and water</span></li></ol></div></div></main></div></div></div>
       </div>
     </section>
 
@@ -224,7 +238,7 @@
             <div class="step-copy" data-at="0" data-preview-theme="syncify"><h3>Syncify</h3><p>Violet accent on slate: the default palette.</p></div>
             <div class="step-copy" data-at="1" data-preview-theme="tinta"><h3>Ink</h3><p>Monochrome: the only color comes from the cover art.</p></div>
             <div class="step-copy" data-at="2" data-preview-theme="consola"><h3>Console</h3><p>Amber on neutral charcoal.</p></div>
-            <div class="step-copy" data-at="3" data-preview-theme="riso"><h3>Riso</h3><p>Cool paper with two inks: blue and pink.</p></div>
+            <div class="step-copy" data-at="3" data-preview-theme="riso"><h3>Riso</h3><p>Warm paper with two inks: cobalt blue and pink.</p></div>
             <div class="step-copy" data-at="4" data-preview-theme="spotify"><h3>Six service palettes</h3><p>Spotify, Apple Music, Tidal, Qobuz, Deezer and SoundCloud bring a familiar accent when you want it.</p></div>
             <div class="step-copy" data-at="5"><h3>Pick yours</h3><p>The page, the logo and every app screen drawn on it switch together.</p></div>
           </div>
@@ -327,7 +341,7 @@
           </article>
           <article class="step-copy faq-item" data-at="3">
             <h3>Is Syncify open source?</h3>
-            <p>The source is public on GitHub, but the repository does not currently grant an open-source license; all rights are reserved. See <a href="https://github.com/MadManJohnSmith/Syncify#license" rel="noreferrer">License</a> for the current terms.</p>
+            <p>Yes. Syncify is licensed under the <strong>GNU General Public License v3.0 or later</strong> (<code>GPL-3.0-or-later</code>). See <a href="https://github.com/MadManJohnSmith/Syncify/blob/main/LICENSE" rel="noreferrer">LICENSE</a> for the full text.</p>
           </article>
           <article class="step-copy faq-item" data-at="4">
             <h3>Windows, Linux, macOS?</h3>

@@ -125,7 +125,7 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     necesita modelo es post-beta (propuesto).
 - **`APP_FLOW.en.md`**: recorrido de extremo a extremo del flujo actual (en
   inglés): de conectar una cuenta a una descarga verificada en disco.
-- **`design-system.md`**: los 10 temas (4 estándar + 6 de servicio), tokens
+- **`design-system.md`**: los 11 temas (5 estándar + 6 de servicio), tokens
   CSS y reglas anti-FOUC.
 
 ## Matrices y planes vivos
@@ -156,6 +156,8 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   en cada candidata para salir de beta. **`CHECKLIST_SALIDA_BETA_GUIA.md`**:
   cómo ejecutar cada punto, qué evidencia automática ya existe y qué hacer si
   falla.
+- **`RELEASE_NOTES_v1.0.0_DRAFT.md`**: borrador de notas de la versión
+  `v1.0.0` (pendiente del checklist final y las capturas actualizadas).
 - **`DT-M-preregistro-banco-identidad.md`**: pre-registro congelado del banco
   de identidad DT-M (#539) con `jev-1.13-free`, fuera de la app: protocolo,
   partición fija de 24 pares (13 S / 11 N) y criterio de adopción antes de

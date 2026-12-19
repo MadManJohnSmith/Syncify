@@ -12,7 +12,11 @@ declara como tal en §9. La evidencia de red de las Fuentes no se re-ejecutó en
 esta revisión: se cita la del spike LY00 (`docs/LYRICS_PROVIDER_MATRIX.md` §4,
 2026-11-14) y se mantienen sus límites. Sin sesión gráfica real ni red viva.
 
-**Último cambio:** 2026-12-11 — #792: la cascada automática pasa a perseguir la
+**Último cambio:** 2026-12-19 — maximización de cobertura por sílaba
+(detección de sílabas en Kugou KRC, NetEase YRC y Spotify Color Lyrics,
+reintento con título simplificado y álbum en LyricsPlus V2, y carga de
+credenciales cifradas desde SQLite para Spotify/Musixmatch). Antes,
+2026-12-11 — #792: la cascada automática pasa a perseguir la
 calidad (§2.3), el idioma por defecto es `original` (§2.4), las Fuentes sin
 camino público no se contactan (§2.2) y la BD guarda la mejor versión
 sincronizada con cualquier `storage_format` (§2.6). Evidencia de red de ese día

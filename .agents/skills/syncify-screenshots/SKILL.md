@@ -66,8 +66,7 @@ ventana por id con ImageMagick y optimiza a 1600px dentro de
    captions orientados a beneficio (EN y ES espejados).
 3. Optimización ya hecha por el script (1600px, strip); PNG debe quedar
    <400KB por imagen.
-4. Commit + push a `syncify-app` + fast-forward a `main`
-   (`git push origin syncify-app:main`).
+4. Commit + push en una rama dedicada y abrir PR contra `main`.
 
 ## Si el script falla — receta manual
 
