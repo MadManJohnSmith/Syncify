@@ -76,3 +76,24 @@ centralized Stitch design system across eleven runtime themes.
   `ui/package-lock.json`).
 - [ ] Move `[Unreleased]` entries in `CHANGELOG.md` under `[1.0.0] - <date>` and
   remove this draft banner.
+
+## Beta Tag Removal Checklist (strip before cutting `v1.0.0`)
+
+Every temporary beta indicator is wrapped in `<!-- BETA-TAG:START --> ... <!-- BETA-TAG:END -->`
+so official `v1.0.0` can remove them cleanly without rewriting layout or copy:
+
+- [ ] [`README.md`](../README.md): remove the 2 `BETA-TAG` blocks (Public Beta
+  badge and `v0.6.5` line under Verification and limitations).
+- [ ] [`README.es.md`](../README.es.md): remove the 2 `BETA-TAG` blocks (Beta
+  pública badge and `v0.6.5` line under Verificación y limitaciones).
+- [ ] [`website/index.html`](../website/index.html): remove the `BETA-TAG`
+  block (`<span class="beta-tag">[BETA]</span>` inside the hero eyebrow).
+- [ ] External profile repo `MadManJohnSmith/MadManJohnSmith`: remove the
+  "taking Syncify out of beta" line in `terminal.svg` and refine the Syncify
+  spotlight copy to match the official `v1.0.0` launch.
+- [ ] Confirm zero remaining markers with:
+
+```bash
+git grep -n "BETA-TAG" -- ':!docs/RELEASE_NOTES_v1.0.0_DRAFT.md'
+```
+

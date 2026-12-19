@@ -4,340 +4,206 @@
   <img src="brand/svg-fijo/syncify-lockup-horizontal.svg" alt="Syncify" height="52">
 </p>
 
-**Your entire music library. Maximum quality. Under your control.**
+# Syncify
 
-Connect Qobuz, Tidal, Spotify, Deezer, SoundCloud and Apple Music. Import
-your library, download it in the best quality available, and keep a
-perfectly organized local library of real files, ready for Symfonium,
-Plexamp, Roon or any player you love.
+**Unify your streaming libraries and download verified lossless FLAC on desktop.**
 
-[English](README.md) · [Español](README.es.md)
-
-**[⬇ Download Latest Release](https://github.com/MadManJohnSmith/Syncify/releases/latest)**
-· [Product Site](https://madmanjohnsmith.github.io/Syncify/)
-· [Build from Source](#building-from-source)
-· [Documentation](docs/README.en.md)
-
-> **Release status (2026-12-19):** The latest published build is
-> [Syncify v0.6.5](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.5),
-> a stabilization release on the way out of beta (`v1.0.0` draft notes in
-> [`docs/RELEASE_NOTES_v1.0.0_DRAFT.md`](docs/RELEASE_NOTES_v1.0.0_DRAFT.md)).
-> See [verification and limitations](#verification-and-limitations) for what has
-> not been verified in a real environment.
+Free and open source for Windows and Linux. Connects six streaming services
+and local folders in one local-first SQLite library, downloads FLAC up to
+24-bit/192 kHz from Qobuz and Tidal, and plays it with syllable-synced lyrics.
 
 [![Release](https://img.shields.io/github/v/release/MadManJohnSmith/Syncify?style=flat-square&logo=github)](https://github.com/MadManJohnSmith/Syncify/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/MadManJohnSmith/Syncify/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/MadManJohnSmith/Syncify/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
-[![Rust Core](https://img.shields.io/badge/Rust-Core%20Engine-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Vue 3](https://img.shields.io/badge/Vue.js-v3-4FC08D?style=flat-square&logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![TailwindCSS](https://img.shields.io/badge/Tailwind-v4-38B2AC?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL%20Mode-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+<!-- BETA-TAG:START -->
+[![Status: Public Beta](https://img.shields.io/badge/Status-Public%20Beta-b45309?style=flat-square)](#verification-and-limitations)
+<!-- BETA-TAG:END -->
 
-**Windows** installer & portable · **Linux** AppImage, DEB & tarball
+[**Download**](https://github.com/MadManJohnSmith/Syncify/releases/latest)
+· [Product site](https://madmanjohnsmith.github.io/Syncify/)
+· [What it does](#what-it-does)
+· [Supported services](#supported-services)
+· [Documentation](docs/README.en.md)
+· [Español](README.es.md)
 
 </div>
 
----
+![Syncify dashboard showing library overview, per-service sources, and download statistics](docs/screenshots/dashboard.png)
 
-## See it in action
+## Who it's for
 
-![Syncify dashboard — library overview, per-service sources and download statistics](docs/screenshots/dashboard.png)
+- **Listeners split across services.** Keep saved tracks, albums, artists, and
+  playlists from Spotify, Qobuz, Tidal, Deezer, SoundCloud, Apple Music, and
+  local folders in one searchable catalog.
+- **Offline and hi-res collectors.** Build plain FLAC/MP3 folders with embedded
+  tags, covers, and `.lrc` sidecars ready for Symfonium, Plexamp, Roon,
+  Navidrome, Jellyfin, or foobar2000.
+- **People switching providers.** Match saved libraries across services by ISRC
+  and metadata with an explicit review step before writing anything.
 
-| | |
-|---|---|
-| ![Library — your entire catalog in one table](docs/screenshots/library.png) | ![Word-synced lyrics with the built-in player](docs/screenshots/lyrics.png) |
-| *Your whole catalog, unified* | *Synced lyrics, saved as .lrc sidecars* |
-| ![Downloads — queue with threads and retries](docs/screenshots/downloads.png) | ![Six services connected during onboarding](docs/screenshots/services.png) |
-| *A download engine you control* | *One login per service, everything stays in sync* |
+## The problem
 
----
+Streaming platforms lock your music history inside closed accounts. When a
+license expires, an album is removed, or you move to another service, your
+saved collection disappears with it. Most download and transfer tools either
+upload your credentials to third-party servers, lock files inside a custom
+database, or save audio without checking what actually arrived on disk.
 
 ## Why Syncify?
 
-Streaming services rent you your music. If you leave — or a service loses a
-license, or a track gets delisted — your library goes with it. Syncify flips
-that: it turns "your" catalog into *your* catalog.
+| | Syncify | Streaming apps and cloud transfer tools |
+|---|---|---|
+| Cost | Free under GPL-3.0-or-later | Monthly fees or per-transfer limits |
+| Your files | Plain FLAC/MP3 folders with artwork and `.lrc` sidecars | Cached DRM streams or database lock-in |
+| Audio quality | Verified on disk after download | Unverified or re-encoded streams |
+| Data and credentials | Local SQLite database; no Syncify cloud | Accounts and history on third-party servers |
+| Source code | Open and auditable | Closed |
 
-- **Leave any service without leaving your music behind.** Import your
-  favorites, albums, artists and playlists — plus purchases and listening
-  history where the provider exposes them — then migrate to another service,
-  or download it and own it outright. Coverage is not identical on every
-  provider; the [import-parity matrix](docs/MATRIZ_PARIDAD_IMPORTACION.md)
-  has the row-by-row truth.
-- **Own real files, not licenses.** Downloads land as properly tagged FLAC
-  (up to Hi-Res 24-bit/192 kHz) or MP3, verified on disk against what the
-  provider promised.
-- **One library, every service.** One import folds every service you connect
-  into a single deduplicated library that knows when two services carry the
-  same song. Starring a track inside Syncify is a **local** marker: your
-  accounts are only written to by the migration tool, not by the library view.
+## What it does
 
-## Key capabilities
+![Syncify verified download pipeline animation: resolve, download, verify, deliver](docs/media/syncify-verified-pipeline.gif)
 
-- **Unified multi-service import:** Qobuz, Tidal, Spotify, Deezer, SoundCloud,
-  Apple Music, and **local music folders** — tracks, albums, artists and
-  playlists. Physical files match against streaming catalogs via ISRC and audio
-  hash with unified metadata scoring.
-- **Verified download cascade:** native lossless pipelines (Qobuz ↔ Tidal)
-  prefer FLAC/CD quality across providers before stepping down, enforcing a
-  strict 320 kbps floor and physical file verification.
-- **Syllable-level karaoke lyrics:** quality-first automatic cascade
-  (`syllable > word > line > plain`) across 12 user-ordered sources over 10
-  networks — including LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify Color,
-  Apple Music TTML and LRCLIB — with optional encrypted source credentials and
-  `.lrc` sidecar export (including Enhanced LRC syllable-timed content). Details live in the
-  [lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md).
-- **Native audio player:** docked mini-player plus a full-screen player with
-  smooth syllable/word-synced lyrics, digital booklet (`.pdf`) viewing,
-  animated covers, gapless playback, crossfade, ReplayGain and EQ.
-- **11 runtime themes:** five standard palettes (`syncify`, `tinta`, `camaleon`,
-  `consola`, and warm-paper `riso`) plus six service palettes, with dynamic
-  cover-art tinting adjusted automatically for WCAG AA contrast.
-- **Cross-service migration:** match tracks by ISRC first, then title and
-  artist, review uncertain items, and transfer matched tracks as **favorites on
-  the destination account**. It does not rebuild your playlists over there yet.
-- **Rich metadata & library health:** multi-value artists, countries, BPM, key
-  and energy from MusicBrainz, AcoustID and Last.fm; high-res (and animated)
-  covers saved beside your music under `~/Music/Syncify`; duplicate clusters
-  with reversible merges, identity review queue (`/reviews`), integrity checks,
-  and rule-based smart playlists.
+**Verified lossless downloads.** Qobuz serves direct FLAC URLs and Tidal
+delivers segmented streams that the pipeline assembles, up to 24-bit/192 kHz
+with original-release preference and a 320 kbps floor. Every file's real
+format, bit depth, and sample rate are verified on disk before delivery.
 
-## How it works
+![Syncify syllable-synced karaoke lyrics animation across 12 sources](docs/media/syncify-karaoke-stage.gif)
 
-1. **Connect an account.** The app opens a secure login flow per service
-   (browser-based OAuth/session capture) and stores your credentials
-   encrypted on your machine.
-2. **Import.** A unified Rust engine walks the service API with pagination,
-   resolves every track's canonical identity (ISRC, provider IDs), enriches
-   it, and persists it transactionally into your local SQLite library.
-3. **Download.** Native pipelines handle each provider's delivery format —
-   Qobuz hands out direct FLAC URLs, Tidal delivers segmented streams that the
-   pipeline assembles — then write real FLAC/MP3 files with metadata, covers
-   and lyrics embedded, and verify what landed on disk.
-4. **Enjoy anywhere.** The result is a plain folder tree with sidecar files —
-   no proprietary database lock-in. Point Symfonium, Plexamp, Roon or any
-   player at it and it just works.
+**Syllable-synced karaoke lyrics.** Runs a quality-first cascade
+(`syllable > word > line > plain`) across 12 user-ordered sources over 10
+networks (including LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify, Apple
+Music TTML, QQ Music, Musixmatch, and LRCLIB). Supports version pinning,
+deletion marks, optional SQLite-encrypted credentials, and `.lrc` sidecars
+containing Enhanced LRC timing.
 
-Under the hood: a **Tauri 2** desktop app (Rust core + Vue 3 UI) with a typed
-IPC layer, a multi-threaded download/repair engine, and a local schema hardened
-across **145+ SQL migrations** (`src-tauri/migrations/`). Service logins and
-fingerprinting run through small audited Python bridges (Playwright, Mutagen,
-AcoustID).
+![Syncify runtime theme switcher animation across six of the 11 themes](docs/media/syncify-themes-live.gif)
 
-### Interactive architecture diagrams
+**Native Rust player and 11 themes.** Built on `rodio + symphonia` with
+gapless playback, crossfade, ReplayGain, AGC, parametric EQ, 44.1/48/96 kHz
+sample-rate chaining, PDF booklets, animated WebP/MP4 covers, tray controls,
+and MPRIS/D-Bus on Linux. Switch between 11 runtime themes including warm-paper
+`riso`, `tinta`, `consola`, cover-tinted `camaleon`, and six service palettes.
 
-Click any card to open the interactive diagram (hover, pan and zoom).
+| | |
+|---|---|
+| ![Library view showing unified catalog table](docs/screenshots/library.png) | ![Lyrics view with word-synced playback](docs/screenshots/lyrics.png) |
+| *Virtualized catalog browser across every service* | *Synced lyrics inside the player and as `.lrc` sidecars* |
+| ![Downloads view with multi-threaded queue](docs/screenshots/downloads.png) | ![Accounts view showing connected streaming services](docs/screenshots/services.png) |
+| *Multi-threaded queue with verification and retries* | *Isolated logins per service and account* |
 
-<table width="100%">
-<tr>
-  <td width="50%" valign="top">
-    <a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/user-journey.en.html"><img src="docs/diagrams/user-journey.en.png" alt="From account to music" width="100%"></a>
-    <p align="center"><a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/user-journey.en.html"><b>From account to music</b></a> — what Syncify actually does for you</p>
-  </td>
-  <td width="50%" valign="top">
-    <a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/download-journey.en.html"><img src="docs/diagrams/download-journey.en.png" alt="What happens when you download a song" width="100%"></a>
-    <p align="center"><a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/download-journey.en.html"><b>What a download does</b></a> — from your service to your disk, step by step</p>
-  </td>
-</tr>
-<tr>
-  <td width="50%" valign="top">
-    <a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/library-care.en.html"><img src="docs/diagrams/library-care.en.png" alt="How Syncify takes care of your library" width="100%"></a>
-    <p align="center"><a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/library-care.en.html"><b>Your library, cared for</b></a> — sync, order and recovery on its own</p>
-  </td>
-  <td width="50%" valign="top">
-    <a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/architecture.en.html"><img src="docs/diagrams/architecture.en.png" alt="Under the hood" width="100%"></a>
-    <p align="center"><a href="https://madmanjohnsmith.github.io/Syncify/docs/diagrams/architecture.en.html"><b>Under the hood</b></a> — how the pieces fit (for the curious)</p>
-  </td>
-</tr>
-</table>
+| Area | Included |
+|---|---|
+| **Library** | Multi-account isolated sessions, local folder import, canonical identity (ISRC, provider IDs, Chromaprint/AcoustID), virtualized 30,000+ browser (tracks, albums, artists, duplicates), Cozy/Compact density, reversible duplicate merges, human review queue (`/reviews`), quarantine, smart playlists v2 (`AND`/`OR`), remote playlist conflict modes, opt-in two-way playlist push, near-duplicate playlist detector, M3U/M3U8 export |
+| **Downloads** | Native Qobuz and Tidal pipelines, edition-selection contracts (ED-01..ED-04), entitled account routing, configurable concurrency and retries, repair history, non-destructive FLAC VorbisComment tagging (`METADATA_BLOCK_PICTURE` + animated WebP recovery), high-res covers, automatic `.pdf` booklets |
+| **Metadata** | Background enrichment (MusicBrainz, Last.fm, AcoustID), multi-value artists, country/language/genre scoring, BPM/key/energy, per-role credits, raw container tag inspection, batch editor with protected manual fields |
+| **Migration & Sync** | Cross-service ISRC and metadata matching, ambiguous-match review, resumable rate-limited batches, migration journal with best-effort undo, configurable import-only sync scheduler, single-playlist refresh |
+| **Player & UI** | Native Rust engine, mini-player and full-screen stage, virtualized queue, digital `.pdf` viewer, animated covers, global search, keyboard shortcuts, 11 runtime themes |
+| **Platform** | Backup manifest v2 (no secrets), local SQLite WAL (145+ migrations), structured logs viewer, Linux WebKitGTK startup rendering recovery, bundled `ffmpeg`, `ffprobe`, `fpcalc`, minimal GStreamer plugins (AppImage), and private Python runtime |
 
 ## Supported services
 
-| Service | Favorites | Albums/Artists | Playlists | History | Migration target |
-|---|---|---|---|---|---|
-| **Qobuz** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Tidal** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Spotify** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Deezer** | ✅ | ✅ | ✅ | — ⁽¹⁾ | ✅ |
-| **SoundCloud** | ✅ | ✅ ⁽²⁾ | — ⁽¹⁾ | — ⁽¹⁾ | ✅ |
-| **Apple Music** | ✅ ⁽³⁾ | ✅ ⁽³⁾ | ✅ | — | ✅ |
+| Service | Library & playlists | Lossless download | Migration | Sign-in |
+|---|---|---|---|---|
+| **Qobuz** | Favorites, albums, artists, playlists, history | FLAC / Hi-Res | Source & target | In-app window |
+| **Tidal** | Favorites, albums, artists, playlists, history | FLAC / Hi-Res | Source & target | System browser (paste redirect URL) |
+| **Spotify** | Favorites, albums, artists, playlists, history | Routed ⁽³⁾ | Source & target | In-app window + own API Client ID & Secret |
+| **Deezer** | Favorites, albums, artists, playlists | Routed ⁽³⁾ | Source & target | In-app window |
+| **SoundCloud** | Favorites, derived albums ⁽¹⁾ | Routed ⁽³⁾ | Source & target | In-app window |
+| **Apple Music** | Favorites, albums, artists ⁽²⁾, playlists | Routed ⁽³⁾ | Source & target | In-app window |
 
-⁽¹⁾ Not exposed by the provider's public API — Syncify warns instead of pretending.
-⁽²⁾ Derived from each like's publisher metadata; the API has no favorites-albums endpoint.
-⁽³⁾ Apple Music imports through its own ISRC-faithful importer (storefront configurable); the unified-engine path is documented in the parity matrix.
+⁽¹⁾ SoundCloud's public API has no favorites-albums or history endpoints; albums come from each like's publisher metadata.<br>
+⁽²⁾ Apple Music uses its own ISRC-faithful importer with a configurable storefront.<br>
+⁽³⁾ No direct downloadable stream. Matched tracks route to Qobuz or Tidal (or an Amazon Music fallback via SongLink), and tracks without a source are reported explicitly.
 
-The full, honest per-phase matrix lives in
-[`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md).
+Full per-stage status: [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md).
 
-## Installation
+## Install
 
-Grab the latest build from the
-[**Releases**](https://github.com/MadManJohnSmith/Syncify/releases) page:
+Download from [**Releases**](https://github.com/MadManJohnSmith/Syncify/releases):
 
 | Platform | Files |
 |---|---|
-| **Windows** | `Syncify_*_x64-setup.exe` (installer) · `Syncify-Windows-Portable.zip` |
-| **Linux** | `*.AppImage` · `*.deb` · `Syncify-Linux-x86_64.tar.gz` (raw binary + bundled binaries) |
+| **Windows (x64)** | `Syncify_*_x64-setup.exe` (installer), `Syncify-Windows-Portable.zip` |
+| **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
 
-Both platforms bundle their own copies of the external tools (`ffmpeg`,
-`ffprobe`, `fpcalc` / Chromaprint, plus minimal GStreamer plugins in the Linux
-AppImage and a private Python runtime for the service bridges), so a fresh
-install needs nothing extra to fetch or configure.
+Both builds bundle `ffmpeg`, `ffprobe`, `fpcalc`, and a private Python runtime
+for service bridges. The Linux AppImage also bundles minimal GStreamer plugins.
 
-A few platform notes:
+- **Linux AppImage:** requires FUSE 2 (`libfuse2t64` on Ubuntu 24.04+). Alternatively run with `--appimage-extract-and-run`, or use the `.deb` or tarball.
+- **Linux audio:** uses ALSA; install `pipewire-alsa` on PipeWire-only systems.
+- **Windows SmartScreen:** installers are not code-signed yet. Choose *More info*, then *Run anyway*.
+- **Credentials:** encrypted inside Syncify's local SQLite database. The encryption key lives in your OS keyring when available, and falls back to a `.crypto_key` file (mode `0600`, in your user config folder, separate from the database) when it is not.
 
-- **Login flows differ per service.** Qobuz, Deezer, SoundCloud and Apple Music
-  sign in inside the app's own login window. Tidal signs in through your
-  system browser (paste the final redirect address back into the app). Spotify
-  uses the app's window and requires **your own Spotify API Client ID and
-  Client Secret**.
-- **The AppImage needs FUSE 2** on the host (Ubuntu 23.04+ ships it as
-  `libfuse2t64`). If it refuses to start, run `--appimage-extract-and-run`, or
-  use the DEB or tarball instead.
-- **Audio on Linux** goes through ALSA; on a PipeWire-only system install
-  `pipewire-alsa` (or the ALSA plugins).
-- **On Windows**, the installer is not code-signed yet: SmartScreen may show
-  "Windows protected your PC" once — choose *More info* → *Run anyway*.
+### Building from source
 
-Credentials are encrypted and stored in Syncify's own SQLite database inside
-the app profile folder. The encryption key lives in your OS keyring when one is
-available, and falls back to a `.crypto_key` file (mode `0600`, in your user
-config folder, apart from the database) when it is not.
-
-> Building from source? See
-> [`src-tauri/binaries/README.md`](src-tauri/binaries/README.md) for how the
-> bundled binaries are provided to local production builds.
-
-## FAQ
-
-**Does my library survive uninstalling Syncify?**
-Yes. Downloads are plain FLAC/MP3 files in normal folders with covers and `.lrc`
-sidecars. Symfonium, Plexamp, Roon or any player reads them directly with no
-lock-in.
-
-**Where do my service credentials live?**
-Encrypted inside Syncify's own SQLite database in your local app profile. The
-encryption key is kept in your OS keyring (Windows Credential Manager or Linux
-Secret Service) when available; otherwise it falls back to a `.crypto_key` file
-with `0600` permissions in your user config folder, kept apart from the
-database. No credential is ever written to a plain config file.
-
-**What quality can I expect?**
-The engine targets the best tier each service offers (FLAC up to Hi-Res
-24-bit/192 kHz) and steps down when unavailable. On a Qobuz→Tidal cross-service
-fallback the lossless tier is preferred before any lossy step, and candidates
-below 320 kbps are rejected. Every file is verified on disk before it counts as
-done.
-
-**Can I download from Spotify, Deezer, SoundCloud or Apple Music?**
-Not directly from those services. The download engines route a match to a
-native delivery pipeline (Qobuz and Tidal) or an Amazon Music fallback via
-SongLink; Spotify, Deezer, SoundCloud and Apple Music serve no downloadable
-stream. Tracks with no available source are reported explicitly instead of
-being skipped silently.
-
-**Is there a macOS version?**
-No. Windows (installer and portable) and Linux (AppImage, DEB, tarball) are the
-supported platforms.
-
-**Is Syncify pre-1.0?**
-Right now yes — v0.6.5 is the latest tagged stabilization build while the final
-beta-exit checklist runs. See
-[verification and limitations](#verification-and-limitations).
-
-### Verification and limitations
-
-Released as
-[v0.6.5](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.5)
-(2026-12-11). The release gate only allows a tag on a commit with green CI;
-notes live in [the v0.6.5 release notes](docs/historico/RELEASE_NOTES_v0.6.5.md).
-What neither the release nor green CI proves:
-
-- **Graphical session:** UI layout, audio, tray and MPRIS/D-Bus are covered by
-  an automated E2E suite in a virtual session (Xvfb, private PipeWire and
-  D-Bus), and the maintainer uses the app on Linux. Window-manager-dependent
-  behaviour and real Windows desktop usage are not verified (#149).
-- **Live network paths:** Spotify and Tidal sign-in, library sync, and Tidal /
-  Qobuz FLAC downloads were exercised with real accounts on Linux. **Not yet
-  verified with real accounts after this release:** Deezer, SoundCloud and Apple
-  Music. External metadata enrichment is only partly exercised.
-- **Lyrics endpoints:** The 12-source catalogue was re-verified against live
-  endpoints on 2026-11-14 without credentials
-  ([lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md) §4). Credential-dependent
-  sources and Tidal's native lyrics endpoint remain unconfirmed (#182).
-- **Ignored Rust tests:** The 16 ignored tests — kept out of CI because they
-  need live network, real credentials, a runtime SQLite database, physical
-  storage or wall-clock timing — have not been exercised.
-- **Windows:** Cross-check for `x86_64-pc-windows-msvc` has not been run on
-  this machine, although Windows installers are produced by CI.
-
-## Building from source
-
-Requirements: **Rust** (stable), **Node.js 20+**, **Python 3.11+**, and
-`ffmpeg`, `flac` and `fpcalc` on your `PATH`. On Linux, install the native
-dependencies listed in `scripts/install_native_deps.sh`:
+Requires **Rust** (stable), **Node.js 20+**, **Python 3.11+**, and `ffmpeg`, `flac`, and `fpcalc` on `PATH`. On Linux, install the native libraries listed in `scripts/install_native_deps.sh`.
 
 ```bash
 git clone https://github.com/MadManJohnSmith/Syncify.git
 cd Syncify
 
-# Tauri CLI (repo root) + frontend dependencies
 npm install
 cd ui && npm ci && cd ..
 
-# Python bridges (service logins, metadata, fingerprinting)
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r scripts/requirements.txt
 playwright install chromium
 
-# Run in development (with hot UI reload)
-npm run dev
-
-# Production build (installer for your OS)
-npm run build
+npm run dev     # development with hot UI reload
+npm run build   # production bundle for your OS
 ```
+
+## Known gaps
+
+- **Local stars and migration scope:** Starring a track in Syncify is a local marker. Connected accounts are only written to by the migration tool, not by the library view. Cross-service migration transfers matched tracks as favorites on the destination account and does not rebuild your playlists there yet.
+- **Downloads need Qobuz or Tidal:** Tracks from Spotify, Deezer, SoundCloud, or Apple Music only download when matched on Qobuz, Tidal, or SongLink fallback (see [Supported services](#supported-services)).
+- **Desktop platforms:** Windows (x64) and Linux (x86_64) only. No macOS build.
+
+### Verification and limitations
+
+<!-- BETA-TAG:START -->
+Latest tagged build: [v0.6.5](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.5) (2026-12-11); notes in [`docs/historico/RELEASE_NOTES_v0.6.5.md`](docs/historico/RELEASE_NOTES_v0.6.5.md).
+<!-- BETA-TAG:END -->
+
+The release gate only tags commits with green CI. What neither a release nor green CI proves:
+
+- **Graphical session:** UI, audio, tray, and MPRIS/D-Bus run in automated virtual E2E sessions (Xvfb, private PipeWire and D-Bus), and the maintainer uses the app on Linux. Window-manager quirks and real Windows desktop usage remain unverified (#149).
+- **Live network paths:** Spotify and Tidal sign-in, sync, and Tidal/Qobuz FLAC downloads were exercised with real accounts on Linux. Deezer, SoundCloud, and Apple Music have not been re-verified with real accounts after the latest release.
+- **Lyrics endpoints:** The 12-source catalog was probed without credentials on 2026-11-14 ([lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md) §4). Credential-dependent sources and Tidal's native lyrics endpoint remain unconfirmed (#182).
+- **Ignored Rust tests:** The 16 ignored tests require live network, credentials, runtime SQLite DBs, physical storage, or wall-clock timing and are excluded from CI.
+- **Windows builds:** Cross-checks for `x86_64-pc-windows-msvc` do not run on the maintainer's Linux host; CI builds the Windows installers.
+
+## Where it's headed
+
+- **Next:** finish the desktop beta-exit walkthrough ([`docs/CHECKLIST_SALIDA_BETA.md`](docs/CHECKLIST_SALIDA_BETA.md)) and cut `v1.0.0`.
+- **More download adapters:** live re-verification and native Rust download paths for Deezer, SoundCloud, and remaining providers.
+- **Richer migration and automation:** preserving playlist structure across services, automatic triggers (auto-download new favorites, playlist watchers), and planned download-flow upgrades.
+- **Localization:** UI internationalization after `v1.0.0`.
+
+Deferred scope and status: [`docs/PLAN_MEJORA_POST_BETA.md`](docs/PLAN_MEJORA_POST_BETA.md) and [`docs/adr/0002-alcance-beta.md`](docs/adr/0002-alcance-beta.md).
 
 ## Documentation
 
-The full index of current specs, ADRs, living matrices and historical evidence
-lives in [`docs/README.en.md`](docs/README.en.md) (Spanish:
-[`docs/README.md`](docs/README.md)).
-
-| Document | Purpose |
-|---|---|
-| [`docs/README.en.md`](docs/README.en.md) | Complete documentation map (feature specs, 26 ADRs, living queues) |
-| [`docs/RELEASE_NOTES_v1.0.0_DRAFT.md`](docs/RELEASE_NOTES_v1.0.0_DRAFT.md) | Draft release notes and pre-tag checklist for exiting beta |
-| [`docs/CHECKLIST_SALIDA_BETA.md`](docs/CHECKLIST_SALIDA_BETA.md) | Desktop beta-exit walkthrough checklist (**ES**) |
-| [`CHANGELOG.md`](CHANGELOG.md) | Version history following Keep a Changelog |
-| [`SECURITY.md`](SECURITY.md) | Private vulnerability reporting and credential storage summary |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Check commands, CI paths, and documentation gates |
-| [`GLOSSARY.md`](GLOSSARY.md) | Domain vocabulary (track vs. source vs. edition) |
-| [`AGENTS.md`](AGENTS.md) | Repository map for coding agents |
-| [`brand/README.md`](brand/README.md) | Official Syncify logos, isotypes, fonts and design tokens |
-| [`website/index.html`](website/index.html) | Interactive product site (published via GitHub Pages) |
+- [Documentation index](docs/README.en.md) (Spanish: [docs/README.md](docs/README.md))
+- Interactive diagrams: [User journey](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/user-journey.en.html), [Download pipeline](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/download-journey.en.html), [Library care](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/library-care.en.html), [Architecture](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/architecture.en.html)
+- [Draft v1.0.0 release notes](docs/RELEASE_NOTES_v1.0.0_DRAFT.md) and beta-tag checklist
+- [Changelog](CHANGELOG.md), [Security policy](SECURITY.md), and [Contributing guide](CONTRIBUTING.md)
+- [Domain glossary](GLOSSARY.md), [Workspace crates](crates/README.md), and [Brand assets](brand/README.md)
 
 ## Contributing
 
-Contributions are welcome. Fork the repo, create a focused branch, and open a
-PR against `main` — the integration branch CI runs on and releases are cut
-from. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for exact check commands.
+Fork the repo, create a focused branch, and open a PR against `main`, the branch CI runs on and releases are cut from. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for required checks and [`SECURITY.md`](SECURITY.md) for private vulnerability reporting. Questions and ideas go in [Discussions](https://github.com/MadManJohnSmith/Syncify/discussions).
 
-Found a bug? [Open an issue](https://github.com/MadManJohnSmith/Syncify/issues)
-using the bug template — never include personal credentials or tokens. For
-security vulnerabilities, follow [`SECURITY.md`](SECURITY.md).
+## Legal
+
+Spotify, Qobuz, Tidal, Deezer, SoundCloud, and Apple Music are trademarks of
+their respective owners. Syncify is an independent open-source project and is
+not affiliated with or endorsed by any of them.
 
 ## License
 
-Syncify is free software licensed under the
-**GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See
-[`LICENSE`](LICENSE) for the full text.
+Copyright © 2026 Alan Daniel Salas Parada.
 
----
-
-<div align="center">
-
-<sub>Sync · Download · Organize — <a href="README.es.md">Versión en español</a></sub>
-
-</div>
+Free software under the [GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](LICENSE).
