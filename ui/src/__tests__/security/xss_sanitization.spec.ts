@@ -89,7 +89,7 @@ describe('TASK-89 / SEC-005: Security Sanitization & Tauri Hardening', () => {
       expect(highlighted).not.toMatch(/<img\s+src=x/i)
 
       // Must safely wrap match in mark tag
-      expect(highlighted).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">Bohemian</mark>')
+      expect(highlighted).toContain('<mark class="rounded bg-accent-soft px-0.5 text-accent-ink">Bohemian</mark>')
     })
 
     it('prevents HTML injection through the search query itself', () => {
