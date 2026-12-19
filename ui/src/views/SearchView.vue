@@ -9,7 +9,7 @@
     layer="dialog"
     data-testid="search-modal-backdrop"
     card-testid="search-modal"
-    card-class="max-w-3xl max-h-[75vh] overflow-hidden"
+    card-class="max-w-3xl overflow-hidden"
     @close="close"
   >
         <!-- Query -->

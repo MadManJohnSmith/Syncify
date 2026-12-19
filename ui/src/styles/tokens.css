@@ -58,6 +58,8 @@
   --modal-pad: var(--space-4);
   --modal-radius: var(--radius-lg);
   --modal-tile-size: 36px;
+  --modal-top-offset: 10vh;
+  --modal-top-max-h: 75vh;
   --drawer-w: 420px;
 
   /* Toasts, popovers, banners & selection bar. */

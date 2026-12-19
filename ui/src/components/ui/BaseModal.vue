@@ -161,7 +161,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 .modal-backdrop.is-placement-top {
   align-items: flex-start;
-  padding-top: 10vh;
+  padding-top: var(--modal-top-offset);
 }
 .modal-backdrop.is-placement-right {
   align-items: stretch;
@@ -185,6 +185,7 @@ function onKeydown(event: KeyboardEvent) {
 .modal-card.is-md { max-width: var(--modal-w-md); }
 .modal-card.is-lg { max-width: var(--modal-w-lg); }
 .modal-card.is-xl { max-width: var(--modal-w-xl); }
+.modal-card.is-placement-top { max-height: var(--modal-top-max-h); }
 .modal-card.is-placement-right {
   max-width: var(--drawer-w);
   height: 100%;

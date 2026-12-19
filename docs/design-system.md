@@ -86,8 +86,11 @@ servicio. Se definen igual que los estándar (bloque `[data-theme]` en
 
 Los alias legacy (`bg-primary`, `bg-surface-dark`, `bg-background-dark`,
 `border-border-dark`, `text-text-secondary`, `text-success`…) solo se toleran en
-`LEGACY_VIEWS` hasta que `MAX_LEGACY_VIEWS` llegue a 0; entonces se eliminan de
-`main.css` junto con `@custom-variant dark`.
+`LEGACY_VIEWS` y subcomponentes fuera de `CURRENT_SCREENS`. Se eliminan de
+`main.css` junto con `@custom-variant dark` únicamente cuando
+`MAX_LEGACY_VIEWS` llegue a 0 **y** todos los subcomponentes compartidos bajo
+`ui/src/components/` estén también cubiertos por `syncify/design-scale` (no solo
+las vistas).
 
 ## Migración de pantallas (cuarentena Option A)
 

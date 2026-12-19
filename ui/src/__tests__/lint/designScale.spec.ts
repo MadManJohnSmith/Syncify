@@ -85,4 +85,11 @@ describe('syncify/design-scale', () => {
     expect(lint('<span class="text-text-secondary">hola</span>')).toHaveLength(1)
     expect(lint('<div class="bg-primary"></div>')).toHaveLength(1)
   })
+
+  it('cubre familias direccionales/shadow/ring-offset/fill y modificadores important', () => {
+    expect(lint('<div class="border-t-red-500 shadow-black/50 ring-offset-slate-900"></div>')).toHaveLength(3)
+    expect(lint('<svg class="fill-primary"></svg>')).toHaveLength(1)
+    expect(lint('<div class="bg-red-500! !bg-red-500 bg-primary!"></div>')).toHaveLength(3)
+    expect(lint('<div class="border-t-line bg-surface!"><svg class="fill-accent"></svg></div>')).toEqual([])
+  })
 })

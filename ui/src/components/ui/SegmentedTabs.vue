@@ -41,9 +41,14 @@ const formattedItems = computed(() =>
   })),
 )
 
-function tabIndexFor(value: string, index: number): number {
-  const anySelected = props.items.some((item) => item.value === model.value)
-  return model.value === value || (!anySelected && index === 0) ? 0 : -1
+function tabIndexFor(item: SegmentedTabItem): number {
+  if (item.disabled) return -1
+  const selectedEnabled = props.items.find(
+    (entry) => entry.value === model.value && !entry.disabled,
+  )
+  if (selectedEnabled) return item.value === selectedEnabled.value ? 0 : -1
+  const firstEnabled = props.items.find((entry) => !entry.disabled)
+  return firstEnabled && item.value === firstEnabled.value ? 0 : -1
 }
 
 function selectValue(value: string, event?: KeyboardEvent) {
@@ -98,7 +103,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
       :data-tab-value="item.value"
       :data-testid="item.testid"
       :aria-selected="model === item.value"
-      :tabindex="tabIndexFor(item.value, index)"
+      :tabindex="tabIndexFor(item)"
       :disabled="item.disabled"
       @click="model = item.value"
       @keydown="onKeydown($event, index)"

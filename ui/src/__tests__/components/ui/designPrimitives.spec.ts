@@ -151,6 +151,23 @@ describe('SegmentedTabs', () => {
     await tabs[2].trigger('keydown', { key: 'Home' })
     expect(wrapper.emitted('update:modelValue')?.[2]).toEqual(['all'])
   })
+
+  it('places the initial Tab stop on an enabled tab when the first or selected tab is disabled', () => {
+    const withDisabled = [
+      { value: 'first', label: 'First', disabled: true },
+      { value: 'second', label: 'Second' },
+      { value: 'third', label: 'Third' },
+    ]
+    const unmatched = mount(SegmentedTabs, {
+      props: { items: withDisabled, modelValue: 'missing', label: 'View filter' },
+    })
+    expect(unmatched.findAll('[role="tab"]').map((t) => t.attributes('tabindex'))).toEqual(['-1', '0', '-1'])
+
+    const selectedDisabled = mount(SegmentedTabs, {
+      props: { items: withDisabled, modelValue: 'first', label: 'View filter' },
+    })
+    expect(selectedDisabled.findAll('[role="tab"]').map((t) => t.attributes('tabindex'))).toEqual(['-1', '0', '-1'])
+  })
 })
 
 describe('WorkspaceSplit', () => {

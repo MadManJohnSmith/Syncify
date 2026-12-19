@@ -16,10 +16,14 @@ const OFF_STEP = new Set(['1.5'])
 const EXTRA_PX = new Set([10, 14])
 const RADIUS_OK = new Set([0, 4, 8, 12])
 const COLOR_ARBITRARY = /^-?[a-z][a-z-]*-\[(#|rgba?\(|hsla?\(|oklch\(|color-mix\()/i
-const RAW_PALETTE =
-  /^(bg|text|border|ring|outline|fill|stroke|from|via|to|divide|placeholder|accent|caret|decoration)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?:\/|$)/
-const LEGACY_TOKEN =
-  /^(bg|text|border|ring|outline|divide|from|via|to|placeholder)-(primary|primary-hover|background-light|background-dark|surface-dark|surface-light|surface-highlight|border-dark|sidebar|text-secondary|success|warning|purple)(?:\/|$)/
+const COLOR_UTILITY_PREFIX =
+  '(?:bg|text|border(?:-(?:t|r|b|l|x|y|s|e))?|ring(?:-offset)?|inset-ring|outline|shadow|inset-shadow|fill|stroke|from|via|to|divide|placeholder|accent|caret|decoration)'
+const RAW_PALETTE = new RegExp(
+  `^${COLOR_UTILITY_PREFIX}-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3}|white|black)(?:\\/|$)`,
+)
+const LEGACY_TOKEN = new RegExp(
+  `^${COLOR_UTILITY_PREFIX}-(primary|primary-hover|background-light|background-dark|surface-dark|surface-light|surface-highlight|border-dark|sidebar|text-secondary|success|warning|purple)(?:\\/|$)`,
+)
 const TEXT_ALPHA = /^text-(?!\[)[a-z][a-z0-9-]*\/(\d+|\[[^\]]+\])$/
 const DISABLED_VARIANTS = /(^|:)(disabled|aria-disabled|group-disabled|peer-disabled|group-aria-disabled)$/
 const INTERACTIVE_TAGS = new Set(['button', 'a', 'router-link', 'routerlink', 'select', 'textarea', 'summary'])
@@ -36,7 +40,7 @@ function splitVariants(token) {
     else if (ch === ']') depth--
     else if (ch === ':' && depth === 0) cut = i
   }
-  const base = token.slice(cut + 1).replace(/^!/, '')
+  const base = token.slice(cut + 1).replace(/^!|!$/g, '')
   return { variants: cut >= 0 ? token.slice(0, cut) : '', base }
 }
 
