@@ -33,7 +33,7 @@
     </div>
     <span
       v-else
-      class="material-symbols-outlined text-text-secondary select-none"
+      class="material-symbols-outlined text-ink-2 select-none"
       :style="{ fontSize: iconSize }"
       aria-hidden="true"
     >{{ icon }}</span>

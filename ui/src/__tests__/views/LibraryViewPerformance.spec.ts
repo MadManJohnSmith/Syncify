@@ -388,7 +388,7 @@ describe('L13 — el panel hace una consulta al abrirse, no una por fila', () =>
         await flushPromises()
 
         expect(commands.filter(command => command === 'get_library_track_detail')).toHaveLength(1)
-        expect(wrapper.find('[data-testid="track-detail-panel"]').exists()).toBe(true)
+        expect(document.body.querySelector('[data-testid="track-detail-panel"]')).not.toBeNull()
         wrapper.unmount()
     })
 })
