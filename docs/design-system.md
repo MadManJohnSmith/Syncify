@@ -31,7 +31,7 @@ al vuelo, porque las utilidades de Tailwind referencian variables CSS
 | `tinta` | Monocromo: el único color llega de la carátula | dark |
 | `camaleon` | Se tiñe con el color del disco en reproducción | dark |
 | `consola` | Ámbar sobre carbón neutro, plano, sin glow | dark |
-| `riso` | Papel frío con dos tintas: azul (interactivo) y rosa (suena) | light |
+| `riso` | Papel cálido risográfico con dos tintas: azul cobalto (interactivo) y rosa (suena) | light |
 
 ## Temas de servicio
 
