@@ -913,12 +913,12 @@
           <table v-else class="history-table w-full">
             <thead>
               <tr class="border-b border-line bg-lowest/60">
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Date</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Migration</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Content</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Status</th>
-                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Success Rate</th>
-                <th class="px-4 py-3 text-right text-label-sm font-semibold text-ink-3 uppercase tracking-wider">Actions</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Date</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Migration</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Content</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Status</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Success Rate</th>
+                <th class="px-4 py-3 text-right text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody>

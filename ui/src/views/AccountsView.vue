@@ -166,7 +166,7 @@
                     <span class="material-symbols-outlined text-[16px] text-ink-3">music_note</span>
                   </div>
                   <p class="text-sm font-semibold text-ink">{{ service.importedTracks }}</p>
-                  <p class="text-label-sm text-ink-3 uppercase">Total Imported</p>
+                  <p class="text-label-sm text-ink-2 uppercase">Total Imported</p>
                   <!-- "Reported favorites" is the provider-declared total (snapshot), not what was imported. -->
                   <p class="text-label-sm text-ink-2">Reported favorites: {{ service.reportedTracks }}</p>
                 </div>
@@ -175,14 +175,14 @@
                     <span class="material-symbols-outlined text-[16px] text-ink-3">queue_music</span>
                   </div>
                   <p class="text-sm font-semibold text-ink">{{ service.playlists }}</p>
-                  <p class="text-label-sm text-ink-3 uppercase">Playlists</p>
+                  <p class="text-label-sm text-ink-2 uppercase">Playlists</p>
                 </div>
                 <div class="text-center p-2 rounded-lg">
                   <div class="flex items-center justify-center gap-1 mb-1">
                     <span class="material-symbols-outlined text-[16px] text-ink-3">favorite</span>
                   </div>
                   <p class="text-sm font-semibold text-ink">{{ service.favoriteTracks }}</p>
-                  <p class="text-label-sm text-ink-3 uppercase">Favorites</p>
+                  <p class="text-label-sm text-ink-2 uppercase">Favorites</p>
                 </div>
               </div>
               <p class="text-xs text-ink-2 text-center">Last synced: {{ service.lastSync }}</p>
@@ -515,7 +515,7 @@
                 <li><strong class="text-ink">CSV</strong> (RFC 4180): With header (<code class="text-accent-ink font-mono text-label-sm">title, artist, isrc, path</code>) or without header (<code class="text-accent-ink font-mono text-label-sm">Title, Artist</code>).</li>
                 <li><strong class="text-ink">TXT</strong>: One track per line as <code class="text-accent-ink font-mono text-label-sm">Artist - Title</code> or a local file path.</li>
               </ul>
-              <p class="text-label-sm text-ink-3">
+              <p class="text-label-sm text-ink-2">
                 Tracks are matched automatically against your local library by exact ISRC, download path, or exact title-and-artist match.
               </p>
             </div>

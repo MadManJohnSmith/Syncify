@@ -24,7 +24,7 @@
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
     <section class="px-8 py-2 shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Queue metrics">
       <div class="rounded-xl border border-line bg-surface px-4 py-3 flex flex-col justify-center gap-1 min-w-0">
-        <div class="text-label-sm uppercase tracking-wider text-ink-3">Throughput</div>
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
         <div
           v-if="activeDownloads.length > 0"
           class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] whitespace-nowrap px-3 py-1 rounded-lg border text-xs font-semibold bg-lowest border-line text-ink-2 tabular-nums"
@@ -38,24 +38,24 @@
       </div>
 
       <div class="rounded-xl border border-line bg-surface px-4 py-3">
-        <div class="text-label-sm uppercase tracking-wider text-ink-3">Completed / Verified</div>
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Completed / Verified</div>
         <div class="flex items-baseline gap-2 mt-1">
           <span class="text-lg font-bold text-ok tabular-nums">{{ totalCompletedCount.toLocaleString() }}</span>
-          <span v-if="totalCompletedCount + totalFailedCount > 0" class="text-label-sm text-ink-3 tabular-nums">{{ successRate }}% success</span>
+          <span v-if="totalCompletedCount + totalFailedCount > 0" class="text-label-sm text-ink-2 tabular-nums">{{ successRate }}% success</span>
         </div>
       </div>
 
       <div class="rounded-xl border border-line bg-surface px-4 py-3">
-        <div class="text-label-sm uppercase tracking-wider text-ink-3">Failed Transfers</div>
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Failed Transfers</div>
         <div class="flex items-baseline gap-2 mt-1">
           <span :class="['text-lg font-bold tabular-nums', totalFailedCount > 0 ? 'text-error' : 'text-ink-2']">{{ totalFailedCount.toLocaleString() }}</span>
-          <span class="text-label-sm text-ink-3 tabular-nums">{{ queuedTotal.toLocaleString() }} queued</span>
+          <span class="text-label-sm text-ink-2 tabular-nums">{{ queuedTotal.toLocaleString() }} queued</span>
         </div>
       </div>
 
       <div class="rounded-xl border border-line bg-surface px-4 py-3 flex items-center justify-between gap-2">
         <div>
-          <div class="text-label-sm uppercase tracking-wider text-ink-3">Parallel Workers</div>
+          <div class="text-label-sm uppercase tracking-wider text-ink-2">Parallel Workers</div>
           <div class="text-lg font-bold text-accent-ink tabular-nums mt-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</div>
         </div>
         <div class="flex items-center gap-1" title="Parallel downloads (1-10)">
@@ -204,7 +204,7 @@
 
     <div class="flex min-h-0 flex-1 border-t border-line">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-3" aria-hidden="true">
+        <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-2" aria-hidden="true">
           <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
