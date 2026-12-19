@@ -37,13 +37,13 @@ export const SERVICE_ICON_SYMBOLS: Record<string, string> = {
 }
 
 const SERVICE_BG_CLASSES: Record<string, string> = {
-  'spotify': 'bg-[#1ed760]/10',
-  'apple': 'bg-[#fa243c]/10',
-  'apple_music': 'bg-[#fa243c]/10',
-  'qobuz': 'bg-[#1a8fe3]/10',
-  'tidal': 'bg-[#00d4aa]/10',
-  'deezer': 'bg-[#ff0092]/10',
-  'soundcloud': 'bg-[#ff5500]/10',
+  'spotify': 'bg-provider-spotify/10 text-provider-spotify',
+  'apple': 'bg-provider-apple/10 text-provider-apple',
+  'apple_music': 'bg-provider-apple/10 text-provider-apple',
+  'qobuz': 'bg-provider-qobuz/10 text-provider-qobuz',
+  'tidal': 'bg-provider-tidal/10 text-provider-tidal',
+  'deezer': 'bg-provider-deezer/10 text-provider-deezer',
+  'soundcloud': 'bg-provider-soundcloud/10 text-provider-soundcloud',
 }
 
 export type ServiceAccountStatus = 'connected' | 'disconnected' | 'expiring' | 'invalid' | 'syncing' | 'error'
@@ -575,7 +575,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
   }
 
   function getServiceBgClass(name: string): string {
-    return SERVICE_BG_CLASSES[name.toLowerCase()] || 'bg-gray-500/10'
+    return SERVICE_BG_CLASSES[name.toLowerCase()] || 'bg-elevated text-ink-2'
   }
 
   function formatTimeAgo(dateStr: string): string {

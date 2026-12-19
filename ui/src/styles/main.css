@@ -277,6 +277,12 @@
   --color-warn: var(--warn);
   --color-error: var(--error);
   --color-info: var(--info);
+  --color-provider-spotify: var(--provider-spotify);
+  --color-provider-qobuz: var(--provider-qobuz);
+  --color-provider-tidal: var(--provider-tidal);
+  --color-provider-deezer: var(--provider-deezer);
+  --color-provider-apple: var(--provider-apple);
+  --color-provider-soundcloud: var(--provider-soundcloud);
   /* alias legacy: los usos existentes siguen vivos y ahora teman */
   --color-primary: var(--accent);
   --color-primary-hover: var(--accent-hover);

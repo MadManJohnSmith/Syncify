@@ -4,14 +4,14 @@
     <p
       v-if="!offered"
       data-testid="login-browser-hint-tidal"
-      class="mt-2 text-xs text-gray-500 dark:text-gray-400"
+      class="mt-2 text-xs text-ink-2"
     >
       Finish signing in on the TIDAL page that just opened. Syncify completes the connection by itself.
     </p>
     <!-- #546/#800: el login PKCE se abre en el navegador del sistema y se termina pegando la dirección final -->
     <div
       v-else-if="link"
-      class="mt-3 space-y-2 text-xs text-text-secondary"
+      class="mt-3 space-y-2 text-xs text-ink-2"
       data-testid="tidal-login-browser"
     >
       <p>
@@ -24,7 +24,7 @@
       </p>
       <button
         type="button"
-        class="px-3 py-1.5 rounded bg-primary text-on-accent"
+        class="min-h-8 px-3 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover"
         data-testid="tidal-login-open-browser"
         @click="openInBrowser"
       >
@@ -35,12 +35,12 @@
           :value="link"
           readonly
           aria-label="Tidal sign-in link"
-          class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
+          class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded bg-elevated text-ink"
           data-testid="tidal-login-link"
         >
         <button
           type="button"
-          class="px-3 py-1.5 rounded border border-gray-300 dark:border-border-dark"
+          class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated"
           data-testid="tidal-login-copy"
           @click="copyLink"
         >
@@ -52,13 +52,13 @@
           v-model="redirectInput"
           aria-label="Address after signing in"
           placeholder="https://tidal.com/android/login/auth?code=…"
-          class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
+          class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded bg-elevated text-ink"
           data-testid="tidal-login-redirect"
         >
         <button
           type="button"
           :disabled="!redirectInput.trim()"
-          class="px-3 py-1.5 rounded bg-primary text-on-accent disabled:opacity-50"
+          class="min-h-8 px-3 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50"
           data-testid="tidal-login-submit"
           @click="submitRedirect"
         >

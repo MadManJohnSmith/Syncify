@@ -35,7 +35,7 @@ onDeactivated(hide)
   <button
     v-if="account?.email && text === account.email"
     type="button"
-    class="select-text cursor-pointer max-w-full truncate align-bottom text-left hover:text-primary"
+    class="select-text cursor-pointer max-w-full truncate align-bottom text-left hover:text-accent"
     data-testid="account-email"
     :aria-pressed="full !== null"
     :title="full === null ? 'Show full email' : 'Hide email'"

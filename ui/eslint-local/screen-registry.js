@@ -15,6 +15,8 @@ export const CURRENT_SCREENS = [
   'src/components/player/**/*.vue',
   'src/components/playlists/**/*.vue',
   'src/components/search/**/*.vue',
+  'src/components/AccountEmail.vue',
+  'src/components/AccountSyncProfile.vue',
   'src/components/AccountsSummary.vue',
   'src/components/CommandPalette.vue',
   'src/components/DisambiguationRepairReviewModal.vue',
@@ -27,19 +29,25 @@ export const CURRENT_SCREENS = [
   'src/components/EdicionesDePista.vue',
   'src/components/LibraryCatalogDedup.vue',
   'src/components/LibraryTabs.vue',
+  'src/components/LocalLibrarySyncModal.vue',
   'src/components/PlaylistConflictModeDialog.vue',
   'src/components/PlaylistConflictReviewsDialog.vue',
   'src/components/PlaylistCover.vue',
   'src/components/PlaylistDuplicatesDialog.vue',
   'src/components/QualitySplitButton.vue',
   'src/components/RepairHistoryModal.vue',
+  'src/components/ServiceConnectionModal.vue',
+  'src/components/SpotifyApiConfigCard.vue',
   'src/components/StatusBar.vue',
   'src/components/StatusPill.vue',
+  'src/components/TidalLoginPanel.vue',
   'src/components/TidalRepairReviewModal.vue',
   'src/components/ToastNotifications.vue',
   'src/components/TrackCover.vue',
   'src/components/UserReportsModal.vue',
   'src/components/UuidRenameRevertModal.vue',
+  'src/components/settings/ServiceCard.vue',
+  'src/views/AccountsView.vue',
   'src/views/AlbumDetailView.vue',
   'src/views/ArtistDetailView.vue',
   'src/views/DashboardView.vue',
@@ -55,7 +63,6 @@ export const CURRENT_SCREENS = [
 ]
 
 export const LEGACY_VIEWS = [
-  'src/views/AccountsView.vue',
   'src/views/LogsView.vue',
   'src/views/LyricsView.vue',
   'src/views/MetadataView.vue',
@@ -77,4 +84,4 @@ export const LEGACY_VIEWS = [
   'src/views/settings/SliderInput.vue',
 ]
 
-export const MAX_LEGACY_VIEWS = 20
+export const MAX_LEGACY_VIEWS = 19

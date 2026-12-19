@@ -3,7 +3,7 @@
     <button
       v-if="!open"
       type="button"
-      class="flex w-full items-center gap-1.5 px-2 py-1 rounded text-text-secondary hover:text-primary hover:bg-primary/10 disabled:opacity-50"
+      class="flex min-h-8 w-full items-center gap-2 px-2 py-1 rounded text-ink-2 hover:text-accent hover:bg-accent-soft disabled:opacity-50"
       :disabled="loading"
       :data-testid="`sync-profile-open-${accountId}`"
       @click="openPanel"
@@ -21,10 +21,10 @@
 
     <div
       v-if="open"
-      class="rounded border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/40 p-3 space-y-3"
+      class="rounded border border-line bg-elevated/60 p-3 space-y-3"
       :data-testid="`sync-profile-panel-${accountId}`"
     >
-      <div v-if="loading" class="flex items-center gap-2 text-text-secondary">
+      <div v-if="loading" class="flex items-center gap-2 text-ink-2">
         <span class="material-symbols-outlined text-[16px] animate-spin" aria-hidden="true">progress_activity</span>
         <span>Loading sync profile…</span>
       </div>
@@ -39,7 +39,7 @@
         >{{ error }}</p>
 
         <!-- Perfil resuelto: una sola lectura, sin mezclar fuentes en la vista. -->
-        <p class="font-medium text-gray-900 dark:text-white" :data-testid="`sync-profile-effective-${accountId}`">
+        <p class="font-medium text-ink" :data-testid="`sync-profile-effective-${accountId}`">
           Effective: {{ summary }}
         </p>
 
@@ -47,21 +47,21 @@
           <input
             v-model="form.enabled"
             type="checkbox"
-            class="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary"
+            class="mt-0.5 rounded border-line accent-accent focus:ring-accent"
             :data-testid="`sync-profile-enabled-${accountId}`"
           >
-          <span class="text-gray-700 dark:text-gray-300">
+          <span class="text-ink-2">
             Participate in automatic sync and Sync All
-            <span class="block text-text-secondary">Sync now still works while paused.</span>
+            <span class="block text-ink-2">Sync now still works while paused.</span>
           </span>
         </label>
 
         <div class="grid gap-2 sm:grid-cols-2">
           <label class="flex flex-col gap-1">
-            <span class="font-medium text-gray-700 dark:text-gray-300">Mode</span>
+            <span class="font-medium text-ink-2">Mode</span>
             <select
               v-model="form.mode"
-              class="px-2 py-1 rounded border border-gray-300 dark:border-border-dark bg-white dark:bg-surface-dark text-gray-900 dark:text-white"
+              class="min-h-8 px-2 py-1 rounded border border-line bg-surface text-ink"
               :data-testid="`sync-profile-mode-${accountId}`"
             >
               <option
@@ -73,22 +73,22 @@
                 {{ modeLabel(option.value) }}{{ option.enabled ? '' : ' — not available before beta' }}
               </option>
             </select>
-            <span class="text-text-secondary">
+            <span class="text-ink-2">
               {{ profile.mode_source === 'account' ? 'Account override' : 'Service default' }}
             </span>
           </label>
 
           <label class="flex flex-col gap-1">
-            <span class="font-medium text-gray-700 dark:text-gray-300">Interval (hours)</span>
+            <span class="font-medium text-ink-2">Interval (hours)</span>
             <input
               v-model.number="form.intervalHours"
               type="number"
               min="1"
               max="720"
-              class="px-2 py-1 rounded border border-gray-300 dark:border-border-dark bg-white dark:bg-surface-dark text-gray-900 dark:text-white"
+              class="min-h-8 px-2 py-1 rounded border border-line bg-surface text-ink"
               :data-testid="`sync-profile-interval-${accountId}`"
             >
-            <span class="text-text-secondary">
+            <span class="text-ink-2">
               {{ profile.interval_source === 'account' ? 'Account override' : 'Service default (24 h)' }}
             </span>
           </label>
@@ -97,35 +97,35 @@
         <p
           v-for="option in unavailableModes"
           :key="option.value"
-          class="text-text-secondary"
+          class="text-ink-2"
           :data-testid="`sync-profile-unavailable-${accountId}-${option.value}`"
         >
           {{ modeLabel(option.value) }}: not available before beta ({{ option.reason }}).
         </p>
 
         <div class="space-y-1">
-          <span class="font-medium text-gray-700 dark:text-gray-300">Collections</span>
+          <span class="font-medium text-ink-2">Collections</span>
           <div class="grid grid-cols-2 gap-1">
             <label
               v-for="collection in collections"
               :key="collection.key"
-              class="flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-300"
+              class="flex items-center gap-2 cursor-pointer text-ink-2"
             >
               <input
                 v-model="form.collections[collection.key]"
                 type="checkbox"
-                class="rounded border-gray-300 text-primary focus:ring-primary"
+                class="rounded border-line accent-accent focus:ring-accent"
                 :data-testid="`sync-profile-collection-${accountId}-${collection.key}`"
               >
               <span>{{ collection.label }}</span>
             </label>
           </div>
-          <span class="text-text-secondary">
+          <span class="text-ink-2">
             {{ profile.collections_source === 'account' ? 'Account override' : 'Service default' }}
           </span>
           <!-- Honestidad de alcance: el motor de este corte importa favoritos;
                el resto de colecciones se aplica cuando llega su cobertura (T07). -->
-          <span class="text-text-secondary">
+          <span class="text-ink-2">
             Applied as coverage arrives (T07); today the run imports Favorites only.
           </span>
         </div>
@@ -133,7 +133,7 @@
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="px-2.5 py-1 rounded bg-primary text-on-accent font-medium disabled:opacity-50"
+            class="min-h-8 px-2.5 py-1 rounded bg-accent text-on-accent hover:bg-accent-hover font-medium disabled:opacity-50"
             :disabled="saving"
             :data-testid="`sync-profile-save-${accountId}`"
             @click="save"
@@ -142,7 +142,7 @@
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded text-text-secondary hover:text-primary"
+            class="min-h-8 px-2 py-1 rounded text-ink-2 hover:text-accent"
             :data-testid="`sync-profile-close-${accountId}`"
             @click="closePanel"
           >
@@ -157,7 +157,7 @@
         </p>
         <button
           type="button"
-          class="px-2 py-1 rounded text-text-secondary hover:text-primary"
+          class="min-h-8 px-2 py-1 rounded text-ink-2 hover:text-accent"
           :data-testid="`sync-profile-close-${accountId}`"
           @click="closePanel"
         >

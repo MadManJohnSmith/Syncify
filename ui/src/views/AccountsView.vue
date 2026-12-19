@@ -1,5 +1,5 @@
 <template>
-  <div class="accounts-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
+  <div class="accounts-page h-full flex flex-col bg-base overflow-hidden">
     
     <!-- Page Header -->
     <div class="px-8 pt-6 pb-6 shrink-0">
@@ -38,7 +38,7 @@
              Las seis tarjetas se renderizan debajo desde el catálogo de servicios
              del backend; cada una ofrece su botón Connect. El titular de la
              sección solo tiene sentido cuando hay algo conectado. -->
-        <h2 v-if="rawAccounts.length > 0" class="text-xl font-semibold text-gray-900 dark:text-white mb-4">Connected Services</h2>
+        <h2 v-if="rawAccounts.length > 0" class="text-xl font-semibold text-ink mb-4">Connected Services</h2>
         <div v-if="!isLoading && rawAccounts.length === 0" data-testid="accounts-empty-state" class="mb-4">
           <EmptyState
             compact
@@ -58,23 +58,23 @@
           role="status"
           :class="[
             'mb-4 rounded-xl border px-4 py-3 flex items-start gap-3',
-            loginResolution.outcome === 'reconnected' ? 'border-primary/30 bg-primary/5' : 'border-emerald-500/30 bg-emerald-500/5',
+            loginResolution.outcome === 'reconnected' ? 'border-accent/30 bg-accent-soft' : 'border-ok/30 bg-ok/10',
           ]"
         >
-          <span class="material-symbols-outlined text-[20px] text-primary">
+          <span class="material-symbols-outlined text-[20px] text-accent">
             {{ loginResolution.outcome === 'reconnected' ? 'sync_saved_locally' : 'person_add' }}
           </span>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-gray-900 dark:text-white">
+            <p class="text-sm font-medium text-ink">
               {{ loginResolution.outcome === 'reconnected' ? 'Existing account reconnected' : 'New account added' }}
             </p>
-            <p class="text-xs text-text-secondary mt-1" data-testid="login-resolution-message">{{ loginResolution.message }}</p>
+            <p class="text-xs text-ink-2 mt-1" data-testid="login-resolution-message">{{ loginResolution.message }}</p>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button
               type="button"
               data-testid="login-resolution-open"
-              class="px-3 py-1.5 rounded-lg text-xs font-medium bg-primary text-on-accent hover:bg-primary-hover transition-colors"
+              class="min-h-8 px-3 py-1 rounded-lg text-xs font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
               @click="openLoginResolutionAccount"
             >
               Open account
@@ -83,7 +83,7 @@
               type="button"
               data-testid="login-resolution-dismiss"
               aria-label="Dismiss"
-              class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+              class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors"
               @click="loginResolution = null"
             >
               <span class="material-symbols-outlined text-[18px]">close</span>
@@ -98,24 +98,24 @@
             v-for="service in services" 
             :key="service.id"
             :class="[
-              'service-card group relative rounded-xl border bg-white dark:bg-surface-dark p-6 transition-all hover:shadow-lg',
-              service.status === 'connected' ? 'border-gray-200 dark:border-border-dark hover:border-primary/50' :
-              service.status === 'expiring' ? 'border-amber-500/50' :
-              'border-dashed border-gray-200 dark:border-border-dark'
+              'service-card group relative rounded-xl border bg-surface p-6 transition-all hover:shadow-lg',
+              service.status === 'connected' ? 'border-line hover:border-accent/50' :
+              service.status === 'expiring' ? 'border-warn/50' :
+              'border-dashed border-line'
             ]"
           >
             <!-- Spotify API Key button (C-02) -->
             <button
               v-if="service.id === 'spotify'"
               @click="showSpotifyApiModal = true"
-              class="absolute top-4 right-12 p-1.5 text-gray-400 hover:text-primary dark:hover:text-primary transition-colors opacity-0 group-hover:opacity-100"
+              class="absolute top-4 right-12 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
               title="Spotify API credentials"
             >
               <span class="material-symbols-outlined text-[18px]">key</span>
             </button>
 
             <!-- Settings gear icon -->
-            <button v-if="service.status !== 'disconnected'" @click="openServiceSettings(service)" title="Service settings" aria-label="Service settings" class="absolute top-4 right-4 p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors opacity-0 group-hover:opacity-100">
+            <button v-if="service.status !== 'disconnected'" @click="openServiceSettings(service)" title="Service settings" aria-label="Service settings" class="absolute top-4 right-4 inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 hover:bg-elevated hover:text-ink transition-colors opacity-0 group-hover:opacity-100">
               <span class="material-symbols-outlined text-[18px]">settings</span>
             </button>
 
@@ -125,12 +125,12 @@
                 <span class="material-symbols-outlined text-[28px]" aria-hidden="true">{{ service.icon }}</span>
               </div>
               <div>
-                <h3 class="font-semibold text-gray-900 dark:text-white text-lg">{{ service.name }}</h3>
-                <div class="flex items-center gap-1.5 mt-1">
+                <h3 class="font-semibold text-ink text-lg">{{ service.name }}</h3>
+                <div class="flex items-center gap-2 mt-1">
                   <span :class="[
                     'px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1',
-                    service.status === 'connected' ? 'bg-success/10 text-success' :
-                    service.status === 'expiring' ? 'bg-amber-500/10 text-amber-500' :
+                    service.status === 'connected' ? 'bg-ok/10 text-ok' :
+                    service.status === 'expiring' ? 'bg-warn/10 text-warn' :
                     service.status === 'invalid' ? 'bg-error/10 text-error' :
                     'bg-elevated text-ink-2'
                   ]">
@@ -148,34 +148,34 @@
               <!-- Active-account totals: full real number for that account. Tracks repeated in
                    other accounts/services are not subtracted. Details: useAccountsStatus.ts → services. -->
               <div class="grid grid-cols-3 gap-3 mb-3">
-                <div class="text-center p-2 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg">
+                <div class="text-center p-2 bg-elevated rounded-lg">
                   <div class="flex items-center justify-center gap-1 mb-1">
-                    <span class="material-symbols-outlined text-[16px] text-gray-400">music_note</span>
+                    <span class="material-symbols-outlined text-[16px] text-ink-3">music_note</span>
                   </div>
-                  <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ service.importedTracks }}</p>
-                  <p class="text-[10px] text-text-secondary uppercase">Total Imported</p>
+                  <p class="text-sm font-semibold text-ink">{{ service.importedTracks }}</p>
+                  <p class="text-[10px] text-ink-2 uppercase">Total Imported</p>
                   <!-- "Reported favorites" is the provider-declared total (snapshot), not what was imported. -->
-                  <p class="text-[10px] text-text-secondary">Reported favorites: {{ service.reportedTracks }}</p>
+                  <p class="text-[10px] text-ink-2">Reported favorites: {{ service.reportedTracks }}</p>
                 </div>
-                <div class="text-center p-2 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg">
+                <div class="text-center p-2 bg-elevated rounded-lg">
                   <div class="flex items-center justify-center gap-1 mb-1">
-                    <span class="material-symbols-outlined text-[16px] text-gray-400">queue_music</span>
+                    <span class="material-symbols-outlined text-[16px] text-ink-3">queue_music</span>
                   </div>
-                  <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ service.playlists }}</p>
-                  <p class="text-[10px] text-text-secondary uppercase">Playlists</p>
+                  <p class="text-sm font-semibold text-ink">{{ service.playlists }}</p>
+                  <p class="text-[10px] text-ink-2 uppercase">Playlists</p>
                 </div>
-                <div class="text-center p-2 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg">
+                <div class="text-center p-2 bg-elevated rounded-lg">
                   <div class="flex items-center justify-center gap-1 mb-1">
-                    <span class="material-symbols-outlined text-[16px] text-gray-400">favorite</span>
+                    <span class="material-symbols-outlined text-[16px] text-ink-3">favorite</span>
                   </div>
-                  <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ service.favoriteTracks }}</p>
-                  <p class="text-[10px] text-text-secondary uppercase">Favorites</p>
+                  <p class="text-sm font-semibold text-ink">{{ service.favoriteTracks }}</p>
+                  <p class="text-[10px] text-ink-2 uppercase">Favorites</p>
                 </div>
               </div>
-              <p class="text-xs text-text-secondary text-center">Last synced: {{ service.lastSync }}</p>
+              <p class="text-xs text-ink-2 text-center">Last synced: {{ service.lastSync }}</p>
               <!-- Apple Music: iCloud Music Library actionable hint (C-10) -->
-              <div v-if="service.id === 'apple_music' && service.importedTracks === '0' && service.lastSync !== 'Never'" class="mt-3 p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-lg text-left">
-                <div class="flex items-start gap-1.5 text-[11px] text-amber-600 dark:text-amber-400 leading-tight">
+              <div v-if="service.id === 'apple_music' && service.importedTracks === '0' && service.lastSync !== 'Never'" class="mt-3 p-2.5 bg-warn/10 border border-warn/20 rounded-lg text-left">
+                <div class="flex items-start gap-2 text-[11px] text-warn leading-tight">
                   <span class="material-symbols-outlined text-[15px] shrink-0 mt-0.5">info</span>
                   <div>
                     <span>Apple Music sync requires enabling "Sync Library" in your Music or iTunes app.</span>
@@ -183,7 +183,7 @@
                       href="https://support.apple.com/HT204926"
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="inline-flex items-center gap-0.5 text-primary hover:underline font-medium ml-1"
+                      class="inline-flex items-center gap-0.5 text-xs text-accent hover:underline font-medium ml-1"
                     >
                       Official Apple guide <span class="material-symbols-outlined text-[11px]">open_in_new</span>
                     </a>
@@ -194,14 +194,14 @@
 
             <!-- Session expiring message -->
             <div v-else-if="service.status === 'expiring'" class="mb-5">
-              <div class="p-3 bg-amber-500/5 border border-amber-500/20 rounded-lg">
-                <p class="text-xs text-amber-500">Your session will expire soon. Please re-authenticate to continue syncing.</p>
+              <div class="p-3 bg-warn/10 border border-warn/20 rounded-lg">
+                <p class="text-xs text-warn">Your session will expire soon. Please re-authenticate to continue syncing.</p>
               </div>
             </div>
 
             <!-- Session invalid message -->
             <div v-else-if="service.status === 'invalid'" class="mb-5">
-              <div class="p-3 bg-error/5 border border-error/20 rounded-lg" role="alert">
+              <div class="p-3 bg-error/10 border border-error/20 rounded-lg" role="alert">
                 <div class="flex items-start gap-2">
                   <span class="material-symbols-outlined text-[16px] text-error shrink-0 mt-0.5">error</span>
                   <div class="min-w-0">
@@ -209,13 +209,13 @@
                     <!-- LAST_AUTH_ERROR is intentionally NOT rendered in full: the backend
                          stores raw provider strings that may embed credentials or cookies.
                          Only a safe classification plus the reconnect CTA is shown here. -->
-                    <p class="text-[11px] text-error/80 mt-1">The linked account can no longer access {{ service.name }}. Reconnect to keep syncing.</p>
+                    <p class="text-[11px] text-ink-2 mt-1">The linked account can no longer access {{ service.name }}. Reconnect to keep syncing.</p>
                     <div class="mt-2">
                       <button
                         type="button"
                         @click="reconnectService(service.id)"
                         :disabled="authLoading !== null"
-                        class="px-2.5 py-1 rounded-md bg-error/10 text-error text-xs font-medium hover:bg-error/20 transition-colors"
+                        class="min-h-8 px-2.5 py-1 rounded-md bg-error/10 text-error text-xs font-medium hover:bg-error/20 transition-colors"
                       >
                         Reconnect {{ service.name }}
                       </button>
@@ -230,18 +230,18 @@
                  avisos largos y acciones viven en el modal de detalles. -->
             <div
               v-if="service.accounts.length"
-              class="mb-4 space-y-1.5"
+              class="mb-4 space-y-2"
               :data-testid="`account-list-${service.id}`"
             >
               <div
                 v-for="account in orderedAccounts(service.accounts)"
                 :key="account.id"
                 :class="[
-                  'flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition-colors hover:border-primary/40',
+                  'flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-sm transition-colors hover:border-accent/40',
                   account.is_active
-                    ? 'border-primary/40 bg-primary/5'
-                    : 'border-transparent bg-gray-50 dark:bg-surface-highlight/40',
-                  accountState(account) === 'archived' ? 'opacity-60' : '',
+                    ? 'border-accent/40 bg-accent-soft'
+                    : 'border-transparent bg-elevated',
+                  accountState(account) === 'archived' ? 'border-dashed border-line/60 bg-shell/40' : '',
                   account.credentials_invalid ? 'ring-1 ring-error/40' : ''
                 ]"
                 :data-testid="`account-row-${account.id}`"
@@ -260,44 +260,44 @@
                   :class="[
                     'material-symbols-outlined shrink-0 text-[18px]',
                     accountStatusIndicator(account).tone === 'error' ? 'text-error'
-                      : accountStatusIndicator(account).tone === 'warning' ? 'text-amber-500'
-                      : accountStatusIndicator(account).tone === 'ok' ? 'text-success'
-                      : 'text-text-secondary'
+                      : accountStatusIndicator(account).tone === 'warning' ? 'text-warn'
+                      : accountStatusIndicator(account).tone === 'ok' ? 'text-ok'
+                      : 'text-ink-2'
                   ]"
                 >{{ accountStatusIndicator(account).icon }}</span>
-                <div class="min-w-0 flex-1 truncate font-medium text-gray-900 dark:text-white">
+                <div class="min-w-0 flex-1 truncate font-medium text-ink">
                   <span class="max-w-full" @click.stop><AccountEmail :text="formatAccountLabel(account)" :account="account" /></span>
-                  <span v-if="accountLabelCollision(service.accounts, account)" class="ml-1 text-xs text-text-secondary">(account {{ account.id }})</span>
+                  <span v-if="accountLabelCollision(service.accounts, account)" class="ml-1 text-xs text-ink-2">(account {{ account.id }})</span>
                 </div>
-                <div class="flex shrink-0 items-center gap-1.5">
+                <div class="flex shrink-0 items-center gap-2">
                   <span
                     v-if="isAccountBusy(account.id)"
-                    class="material-symbols-outlined animate-spin text-[14px] text-text-secondary"
+                    class="material-symbols-outlined animate-spin text-[14px] text-ink-2"
                     role="status"
                     aria-label="Working…"
                     :data-testid="`account-row-busy-${account.id}`"
                   >progress_activity</span>
                   <span
                     v-if="accountState(account) === 'archived'"
-                    class="px-1.5 py-0.5 rounded-full bg-gray-400/10 text-gray-400 text-[10px] font-semibold uppercase tracking-wide"
+                    class="px-2 py-0.5 rounded-full bg-highest text-ink-2 text-[10px] font-semibold uppercase tracking-wide"
                     data-testid="account-state-badge"
                   >Archived</span>
                   <span
                     v-else-if="accountState(account) === 'disabled'"
-                    class="px-1.5 py-0.5 rounded-full bg-warning/10 text-warning text-[10px] font-semibold uppercase tracking-wide"
+                    class="px-2 py-0.5 rounded-full bg-warn/10 text-warn text-[10px] font-semibold uppercase tracking-wide"
                     data-testid="account-state-badge"
                   >Disabled</span>
                   <span
                     v-else-if="account.is_active"
-                    class="px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide"
+                    class="px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide"
                   >Active</span>
                   <span
                     v-if="account.credentials_invalid"
-                    class="px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide"
+                    class="px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide"
                   >Reauth</span>
                   <button
                     type="button"
-                    class="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs text-text-secondary hover:bg-gray-100 hover:text-primary dark:hover:bg-surface-highlight transition-colors"
+                    class="flex min-h-8 items-center gap-1 rounded px-2 py-1 text-xs text-ink-2 hover:bg-elevated hover:text-accent transition-colors"
                     :data-testid="`account-details-${account.id}`"
                     :aria-label="`Details for ${formatAccountLabel(account)}`"
                     title="Account details"
@@ -311,7 +311,7 @@
             </div>
 
             <!-- No account linked yet: the only action is connecting. -->
-            <p v-else class="mb-4 text-xs text-text-secondary">No account connected yet.</p>
+            <p v-else class="mb-4 text-xs text-ink-2">No account connected yet.</p>
 
             <!-- Actions -->
             <div class="flex items-center gap-2">
@@ -321,10 +321,10 @@
                   :disabled="syncingServices[service.id]"
                   title="Sync full catalog"
                   :class="[
-                    'flex-1 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2',
+                    'flex-1 min-h-8 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 bg-accent text-on-accent disabled:opacity-50',
                     syncingServices[service.id]
-                      ? 'bg-primary/50 text-on-accent/70 cursor-wait'
-                      : 'bg-primary text-on-accent hover:bg-primary-hover shadow-sm'
+                      ? 'cursor-wait'
+                      : 'hover:bg-accent-hover shadow-sm'
                   ]"
                 >
                   <span v-if="syncingServices[service.id]" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
@@ -335,7 +335,7 @@
                   v-if="service.id === 'qobuz'"
                   @click="importQobuzPurchases"
                   :disabled="syncingServices[service.id]"
-                  class="px-3 py-2.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                  class="min-h-8 px-3 py-2.5 bg-warn/10 hover:bg-warn/20 text-warn rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
                   title="TASK-108: import Qobuz account purchases into the library"
                 >
                   Purchases
@@ -343,7 +343,7 @@
                 <button
                   @click="disconnectService(service.id)"
                   :disabled="authLoading !== null"
-                  class="px-3 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors"
+                  class="min-h-8 px-3 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors"
                   title="Disconnect account"
                 >
                   {{ authLoading === service.id ? 'Disconnecting...' : 'Disconnect' }}
@@ -352,7 +352,7 @@
                 <button
                   @click="connectServiceFromCard(service.id)"
                   :disabled="authLoading !== null"
-                  class="px-3 py-2.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5"
+                  class="min-h-8 px-3 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
                   title="Link another account for this service"
                 >
                   <span class="material-symbols-outlined text-[18px]">add</span>
@@ -364,8 +364,8 @@
                   @click="reconnectService(service.id)"
                   :disabled="authLoading !== null"
                   :class="[
-                    'flex-1 px-4 py-2.5 text-white rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2',
-                    service.status === 'invalid' ? 'bg-error hover:bg-error-hover' : 'bg-amber-500 hover:bg-amber-600'
+                    'flex-1 min-h-8 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2',
+                    service.status === 'invalid' ? 'btn--danger-solid' : 'bg-warn text-on-accent hover:bg-warn/90'
                   ]"
                 >
                   <span v-if="authLoading === service.id" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
@@ -378,7 +378,7 @@
                   @click="connectServiceFromCard(service.id)"
                   :disabled="authLoading !== null"
                   :data-testid="`connect-service-${service.id}`"
-                  class="flex-1 px-4 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                  class="flex-1 min-h-8 px-4 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
                 >
                   <span v-if="authLoading === service.id" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
                   <span v-else class="material-symbols-outlined text-[18px]">link</span>
@@ -391,7 +391,7 @@
                 type="button"
                 @click="cancelActiveLogin"
                 :data-testid="`cancel-login-${service.id}`"
-                class="px-4 py-2.5 rounded-lg text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
+                class="min-h-8 px-4 py-2.5 rounded-lg text-sm font-medium text-ink-2 hover:bg-elevated transition-colors"
               >
                 Cancel
               </button>
@@ -409,19 +409,19 @@
 
       <!-- Import Tools Section -->
       <section class="import-tools mb-10">
-        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-4">Import Tools</h2>
+        <h2 class="text-xl font-semibold text-ink mb-4">Import Tools</h2>
         
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           
           <!-- Import from URL (C-03 & C-04) -->
-          <div class="import-card url-import p-6 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark">
+          <div class="import-card url-import p-6 rounded-xl border border-line bg-surface">
             <div class="flex items-center gap-4 mb-4">
-              <div class="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+              <div class="h-12 w-12 rounded-xl bg-accent-soft text-accent flex items-center justify-center">
                 <span class="material-symbols-outlined text-[28px]">link</span>
               </div>
               <div>
-                <h3 class="font-semibold text-gray-900 dark:text-white">Import from URL</h3>
-                <p class="text-sm text-text-secondary">Import individual tracks into the download queue from streaming URLs</p>
+                <h3 class="font-semibold text-ink">Import from URL</h3>
+                <p class="text-sm text-ink-2">Import individual tracks into the download queue from streaming URLs</p>
               </div>
             </div>
 
@@ -431,40 +431,35 @@
                   v-model="importUrl"
                   type="text"
                   placeholder="Paste Spotify, Qobuz, Tidal, or Deezer track URL..."
-                  class="w-full px-4 py-3 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark rounded-lg text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary/50 text-sm"
+                  class="w-full px-4 py-3 bg-elevated border border-line rounded-lg text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent/50 text-sm"
                   :disabled="importUrlLoading"
                   @keyup.enter="handleImportUrl"
                 >
               </div>
-              <p class="text-xs text-text-secondary">e.g., https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT</p>
+              <p class="text-xs text-ink-2">e.g., https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT</p>
 
               <div class="flex items-center justify-between flex-wrap gap-2">
                 <div class="flex items-center gap-2">
-                  <span class="text-xs text-text-secondary font-medium">Supported:</span>
-                  <div class="flex flex-wrap gap-1.5">
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-border-dark font-medium">
-                      <span class="text-emerald-500 text-[11px]">●</span> Spotify
+                  <span class="text-xs text-ink-2 font-medium">Supported:</span>
+                  <div class="flex flex-wrap gap-2">
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-elevated text-ink-2 border border-line font-medium">
+                      <span class="text-provider-spotify text-[11px]">●</span> Spotify
                     </span>
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-border-dark font-medium">
-                      <span class="text-blue-500 text-[11px]">●</span> Qobuz
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-elevated text-ink-2 border border-line font-medium">
+                      <span class="text-provider-qobuz text-[11px]">●</span> Qobuz
                     </span>
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-border-dark font-medium">
-                      <span class="text-cyan-400 text-[11px]">●</span> Tidal
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-elevated text-ink-2 border border-line font-medium">
+                      <span class="text-provider-tidal text-[11px]">●</span> Tidal
                     </span>
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-100 dark:bg-surface-highlight text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-border-dark font-medium">
-                      <span class="text-purple-500 text-[11px]">●</span> Deezer
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-elevated text-ink-2 border border-line font-medium">
+                      <span class="text-provider-deezer text-[11px]">●</span> Deezer
                     </span>
                   </div>
                 </div>
                 <button
                   @click="handleImportUrl"
                   :disabled="!importUrl || importUrlLoading"
-                  :class="[
-                    'px-5 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2',
-                    importUrl && !importUrlLoading
-                      ? 'bg-primary hover:bg-primary-hover text-on-accent'
-                      : 'bg-gray-200 dark:bg-gray-700 text-gray-500 cursor-not-allowed'
-                  ]"
+                  class="min-h-8 px-5 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 bg-accent hover:bg-accent-hover text-on-accent disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <span v-if="importUrlLoading" class="material-symbols-outlined text-[16px] animate-spin">sync</span>
                   {{ importUrlLoading ? 'Importing...' : 'Import' }}
@@ -474,14 +469,14 @@
           </div>
 
           <!-- Import from File (C-05: Documented formats and standard) -->
-          <div class="import-card file-import p-6 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark">
+          <div class="import-card file-import p-6 rounded-xl border border-line bg-surface">
             <div class="flex items-center gap-4 mb-4">
-              <div class="h-12 w-12 rounded-xl bg-purple-500/10 text-purple-500 flex items-center justify-center">
+              <div class="h-12 w-12 rounded-xl bg-accent-soft text-accent flex items-center justify-center">
                 <span class="material-symbols-outlined text-[28px]">description</span>
               </div>
               <div>
-                <h3 class="font-semibold text-gray-900 dark:text-white">Import from File</h3>
-                <p class="text-sm text-text-secondary">Import playlists from standard M3U, CSV, or text files</p>
+                <h3 class="font-semibold text-ink">Import from File</h3>
+                <p class="text-sm text-ink-2">Import playlists from standard M3U, CSV, or text files</p>
               </div>
             </div>
 
@@ -491,34 +486,34 @@
               @drop.prevent="handleFileDrop"
               :class="[
                 'drag-drop-area p-6 border-2 border-dashed rounded-xl text-center cursor-pointer transition-all',
-                isDragging ? 'border-primary bg-primary/5' : 'border-gray-300 dark:border-gray-600 hover:border-primary/50'
+                isDragging ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
               ]"
               @click="triggerFileInput"
             >
               <input ref="fileInput" type="file" accept=".csv,.m3u,.m3u8,.txt" class="hidden" @change="handleFileSelect">
-              <span class="material-symbols-outlined text-[32px] text-gray-400 mb-2">cloud_upload</span>
-              <p class="text-sm text-gray-700 dark:text-gray-300 mb-1">Drag file here or click to browse</p>
-              <p class="text-xs text-text-secondary">M3U, M3U8, CSV, TXT (up to 10MB)</p>
+              <span class="material-symbols-outlined text-[32px] text-ink-3 mb-2">cloud_upload</span>
+              <p class="text-sm text-ink-2 mb-1">Drag file here or click to browse</p>
+              <p class="text-xs text-ink-2">M3U, M3U8, CSV, TXT (up to 10MB)</p>
             </div>
 
             <!-- Explicit format documentation and standard (C-05) -->
-            <div class="mt-4 p-3 bg-gray-50 dark:bg-surface-highlight/40 rounded-lg border border-gray-200 dark:border-border-dark text-xs space-y-2 text-left">
-              <div class="font-semibold text-gray-900 dark:text-white flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[16px] text-primary">info</span>
+            <div class="mt-4 p-3 bg-elevated/60 rounded-lg border border-line text-xs space-y-2 text-left">
+              <div class="font-semibold text-ink flex items-center gap-2">
+                <span class="material-symbols-outlined text-[16px] text-accent">info</span>
                 Supported formats and standards
               </div>
-              <ul class="space-y-1 text-text-secondary text-[11px] leading-relaxed">
-                <li><strong class="text-gray-800 dark:text-gray-200">M3U / M3U8</strong>: Extended M3U standard (<code class="text-primary font-mono text-[10px]">#EXTINF:duration,Artist - Title</code>) or a list of local audio file paths.</li>
-                <li><strong class="text-gray-800 dark:text-gray-200">CSV</strong> (RFC 4180): With header (<code class="text-primary font-mono text-[10px]">title, artist, isrc, path</code>) or without header (<code class="text-primary font-mono text-[10px]">Title, Artist</code>).</li>
-                <li><strong class="text-gray-800 dark:text-gray-200">TXT</strong>: One track per line as <code class="text-primary font-mono text-[10px]">Artist - Title</code> or a local file path.</li>
+              <ul class="space-y-1 text-ink-2 text-[11px] leading-relaxed">
+                <li><strong class="text-ink">M3U / M3U8</strong>: Extended M3U standard (<code class="text-accent font-mono text-[10px]">#EXTINF:duration,Artist - Title</code>) or a list of local audio file paths.</li>
+                <li><strong class="text-ink">CSV</strong> (RFC 4180): With header (<code class="text-accent font-mono text-[10px]">title, artist, isrc, path</code>) or without header (<code class="text-accent font-mono text-[10px]">Title, Artist</code>).</li>
+                <li><strong class="text-ink">TXT</strong>: One track per line as <code class="text-accent font-mono text-[10px]">Artist - Title</code> or a local file path.</li>
               </ul>
-              <p class="text-[10px] text-gray-500 dark:text-gray-400">
+              <p class="text-[10px] text-ink-2">
                 Tracks are matched automatically against your local library by exact ISRC, download path, or exact title-and-artist match.
               </p>
             </div>
 
             <div class="mt-3 flex justify-end">
-              <button @click="triggerFileInput" class="px-4 py-2 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors">
+              <button @click="triggerFileInput" class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
                 Browse Files
               </button>
             </div>
@@ -530,56 +525,56 @@
       <!-- Local Library Section -->
       <section class="local-library">
         <div class="flex items-center justify-between mb-4">
-          <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Local Library</h2>
-          <span class="text-sm text-text-secondary">{{ libraryPaths.length }} folder{{ libraryPaths.length !== 1 ? 's' : '' }}</span>
+          <h2 class="text-xl font-semibold text-ink">Local Library</h2>
+          <span class="text-sm text-ink-2">{{ libraryPaths.length }} folder{{ libraryPaths.length !== 1 ? 's' : '' }}</span>
         </div>
         
-        <div class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark overflow-hidden">
+        <div class="rounded-xl border border-line bg-surface overflow-hidden">
           <!-- Empty State -->
           <div v-if="libraryPaths.length === 0" class="p-8 text-center" data-testid="library-paths-empty">
-            <span class="material-symbols-outlined text-4xl text-gray-400 dark:text-gray-500 mb-2">folder_off</span>
-            <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">No library folders configured</p>
-            <p class="text-xs text-text-secondary">Add a local music folder to scan and index your audio files</p>
+            <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">folder_off</span>
+            <p class="text-sm font-medium text-ink-2 mb-1">No library folders configured</p>
+            <p class="text-xs text-ink-2">Add a local music folder to scan and index your audio files</p>
           </div>
 
           <!-- Path Items -->
           <div 
             v-for="path in libraryPaths" 
             :key="path.id"
-            class="library-path flex items-center justify-between p-5 border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 transition-colors"
+            class="library-path flex items-center justify-between p-5 border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
           >
             <div class="flex items-center gap-4">
-              <div class="h-11 w-11 flex items-center justify-center rounded-xl bg-gradient-to-br from-blue-500/10 to-cyan-500/10 text-blue-500">
+              <div class="h-11 w-11 flex items-center justify-center rounded-xl bg-info/10 text-info">
                 <span class="material-symbols-outlined text-[24px]">folder</span>
               </div>
               <div class="flex flex-col">
-                <span class="text-sm font-medium text-gray-900 dark:text-white font-mono">{{ path.path }}</span>
+                <span class="text-sm font-medium text-ink font-mono">{{ path.path }}</span>
                 <div class="flex items-center gap-3 mt-1">
-                  <span class="text-xs text-text-secondary">{{ path.tracks }} Tracks</span>
-                  <span class="text-[10px] text-gray-600 dark:text-gray-500">•</span>
-                  <span :class="['flex items-center gap-1 text-xs', path.status === 'healthy' ? 'text-success' : 'text-amber-500']">
-                    <span class="w-1.5 h-1.5 rounded-full" :class="path.status === 'healthy' ? 'bg-success' : 'bg-amber-500'"></span>
+                  <span class="text-xs text-ink-2">{{ path.tracks }} Tracks</span>
+                  <span class="text-[10px] text-ink-3">•</span>
+                  <span :class="['flex items-center gap-1 text-xs', path.status === 'healthy' ? 'text-ok' : 'text-warn']">
+                    <span class="w-2 h-2 rounded-full" :class="path.status === 'healthy' ? 'bg-ok' : 'bg-warn'"></span>
                     {{ path.status === 'healthy' ? 'Healthy' : 'Needs Scan' }}
                   </span>
-                  <span class="text-[10px] text-gray-600 dark:text-gray-500">•</span>
-                  <span class="text-xs text-text-secondary">Last scan: {{ path.lastScan }}</span>
+                  <span class="text-[10px] text-ink-3">•</span>
+                  <span class="text-xs text-ink-2">Last scan: {{ path.lastScan }}</span>
                 </div>
               </div>
             </div>
             
             <div class="flex items-center gap-1">
-              <button @click="rescanPath(path)" class="p-2.5 text-gray-400 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors" title="Rescan">
+              <button @click="rescanPath(path)" class="inline-flex h-8 w-8 items-center justify-center text-ink-3 hover:text-accent hover:bg-accent-soft rounded-lg transition-colors" title="Rescan">
                 <span class="material-symbols-outlined text-[20px]">sync</span>
               </button>
-              <button @click="removePath(path)" class="p-2.5 text-gray-400 hover:text-error hover:bg-error/10 rounded-lg transition-colors" title="Remove">
+              <button @click="removePath(path)" class="inline-flex h-8 w-8 items-center justify-center text-ink-3 hover:text-error hover:bg-error/10 rounded-lg transition-colors" title="Remove">
                 <span class="material-symbols-outlined text-[20px]">delete</span>
               </button>
             </div>
           </div>
           
           <!-- Add Path Button -->
-          <div class="p-4 bg-gray-50 dark:bg-shell/50 space-y-3">
-            <button @click="showScanDialog = true" class="w-full py-4 border-2 border-dashed border-gray-300 dark:border-border-dark rounded-xl text-gray-500 dark:text-gray-400 hover:border-primary hover:text-primary hover:bg-primary/5 transition-all flex items-center justify-center gap-2 text-sm font-medium">
+          <div class="p-4 bg-shell/50 space-y-3">
+            <button @click="showScanDialog = true" class="w-full py-4 border-2 border-dashed border-line rounded-xl text-ink-2 hover:border-accent hover:text-accent hover:bg-accent-soft transition-all flex items-center justify-center gap-2 text-sm font-medium">
               <span class="material-symbols-outlined text-[20px]">add</span>
               Add Library Path
             </button>
@@ -589,12 +584,12 @@
             <button
               @click="showLocalSyncModal = true"
               data-testid="accounts-import-local-folder"
-              class="w-full px-4 py-3 bg-primary hover:bg-primary-hover text-on-accent rounded-xl flex items-center justify-center gap-2 text-sm font-semibold transition-colors shadow-sm"
+              class="w-full px-4 py-3 bg-accent hover:bg-accent-hover text-on-accent rounded-xl flex items-center justify-center gap-2 text-sm font-semibold transition-colors shadow-sm"
             >
               <span class="material-symbols-outlined text-[20px]">folder_open</span>
               Import local library from a folder
             </button>
-            <p class="text-xs text-text-secondary text-center">
+            <p class="text-xs text-ink-2 text-center">
               Reads your audio files (FLAC, MP3, M4A), avoids duplicates, and computes their metadata.
             </p>
           </div>
@@ -605,48 +600,48 @@
       <section class="activity-log">
         <button @click="showActivityLog = !showActivityLog" class="w-full flex items-center justify-between py-4">
           <div class="flex items-center gap-3">
-            <h2 class="text-xl font-semibold text-gray-900 dark:text-white">Recent Activity</h2>
-            <span class="px-2 py-0.5 bg-primary/10 text-primary text-xs font-medium rounded-full">{{ activityLog.length }} recent</span>
+            <h2 class="text-xl font-semibold text-ink">Recent Activity</h2>
+            <span class="px-2 py-0.5 bg-accent-soft text-accent text-xs font-medium rounded-full">{{ activityLog.length }} recent</span>
           </div>
-          <span :class="['material-symbols-outlined text-gray-400 transition-transform', showActivityLog ? 'rotate-180' : '']">expand_more</span>
+          <span :class="['material-symbols-outlined text-ink-3 transition-transform', showActivityLog ? 'rotate-180' : '']">expand_more</span>
         </button>
         
         <Transition name="expand">
-          <div v-if="showActivityLog" class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark overflow-hidden">
+          <div v-if="showActivityLog" class="rounded-xl border border-line bg-surface overflow-hidden">
             <!-- Empty State -->
             <div v-if="activityLog.length === 0" class="p-8 text-center" data-testid="activity-log-empty">
-              <span class="material-symbols-outlined text-4xl text-gray-400 dark:text-gray-500 mb-2">history</span>
-              <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">No recent activity</p>
-              <p class="text-xs text-text-secondary">Sync events, imports and folder scans will appear here</p>
+              <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">history</span>
+              <p class="text-sm font-medium text-ink-2 mb-1">No recent activity</p>
+              <p class="text-xs text-ink-2">Sync events, imports and folder scans will appear here</p>
             </div>
 
             <table v-else class="w-full">
               <thead>
-                <tr class="border-b border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/30">
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide w-24">Time</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide w-32">Service</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Action</th>
-                  <th class="px-4 py-3 text-left text-xs font-semibold text-text-secondary uppercase tracking-wide">Result</th>
-                  <th class="px-4 py-3 text-center text-xs font-semibold text-text-secondary uppercase tracking-wide w-16">Status</th>
+                <tr class="border-b border-line bg-elevated/50">
+                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-24">Time</th>
+                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide w-32">Service</th>
+                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Action</th>
+                  <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Result</th>
+                  <th class="px-4 py-3 text-center text-xs font-semibold text-ink-2 uppercase tracking-wide w-16">Status</th>
                 </tr>
               </thead>
               <tbody>
                 <tr 
                   v-for="entry in activityLog" 
                   :key="entry.id"
-                  class="activity-entry border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 transition-colors"
+                  class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
                 >
-                  <td class="px-4 py-3 text-sm text-text-secondary">{{ entry.time }}</td>
+                  <td class="px-4 py-3 text-sm text-ink-2">{{ entry.time }}</td>
                   <td class="px-4 py-3">
                     <div class="flex items-center gap-2">
                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ entry.serviceIcon }}</span>
-                      <span class="text-sm text-gray-700 dark:text-gray-300">{{ entry.service }}</span>
+                      <span class="text-sm text-ink-2">{{ entry.service }}</span>
                     </div>
                   </td>
-                  <td class="px-4 py-3 text-sm text-gray-900 dark:text-white">{{ entry.action }}</td>
-                  <td class="px-4 py-3 text-sm" :class="entry.success ? 'text-success' : 'text-error'">{{ entry.result }}</td>
+                  <td class="px-4 py-3 text-sm text-ink">{{ entry.action }}</td>
+                  <td class="px-4 py-3 text-sm" :class="entry.success ? 'text-ok' : 'text-error'">{{ entry.result }}</td>
                   <td class="px-4 py-3 text-center">
-                    <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-success' : 'text-error']">
+                    <span :class="['material-symbols-outlined text-[18px]', entry.success ? 'text-ok' : 'text-error']">
                       {{ entry.success ? 'check_circle' : 'cancel' }}
                     </span>
                   </td>
@@ -691,32 +686,32 @@
               <!-- General Tab (C-09 / Q-01: Manage accounts & add accounts directly from service tab) -->
               <div v-if="activeSettingsTab === 'general'" class="space-y-6">
                 <div>
-                  <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3">Account</h4>
-                  <div class="p-4 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg space-y-3">
+                  <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
+                  <div class="p-4 bg-elevated/60 rounded-lg space-y-3">
                     <div class="flex items-center justify-between">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">Connected as:</span>
-                      <span class="text-sm font-medium text-gray-900 dark:text-white"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
+                      <span class="text-sm text-ink-2">Connected as:</span>
+                      <span class="text-sm font-medium text-ink"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
                     </div>
 
                     <!-- Accounts list for this service (C-09 / Q-01) -->
-                    <div v-if="selectedService?.accounts && selectedService.accounts.length > 0" class="space-y-2 pt-2 border-t border-gray-200 dark:border-border-dark">
-                      <p class="text-xs font-medium text-text-secondary">Linked accounts ({{ selectedService.accounts.length }}):</p>
+                    <div v-if="selectedService?.accounts && selectedService.accounts.length > 0" class="space-y-2 pt-2 border-t border-line">
+                      <p class="text-xs font-medium text-ink-2">Linked accounts ({{ selectedService.accounts.length }}):</p>
                       <div
                         v-for="acct in orderedAccounts(selectedService.accounts)"
                         :key="acct.id"
-                        class="flex flex-wrap items-center justify-between p-2 rounded bg-white dark:bg-surface-dark border text-xs"
-                        :class="acct.is_active ? 'border-primary/40' : 'border-gray-200 dark:border-border-dark'"
+                        class="flex flex-wrap items-center justify-between p-2 rounded bg-surface border text-xs"
+                        :class="acct.is_active ? 'border-accent/40' : 'border-line'"
                         :data-testid="`settings-account-row-${acct.id}`"
                         :data-active="acct.is_active ? 'true' : 'false'"
                       >
                         <!-- Inline rename: the account name is the user's, so it
                              survives logins and the automatic identity refresh. -->
-                        <div v-if="renamingAccountId === acct.id" class="flex items-center gap-1.5 w-full">
+                        <div v-if="renamingAccountId === acct.id" class="flex items-center gap-2 w-full">
                           <input
                             v-model="renameAccountValue"
                             type="text"
                             maxlength="128"
-                            class="flex-1 min-w-0 px-2 py-1 rounded border border-gray-300 dark:border-border-dark bg-white dark:bg-surface-dark text-gray-900 dark:text-white text-xs focus:outline-none focus:border-primary"
+                            class="flex-1 min-w-0 min-h-8 px-2 py-1 rounded border border-line bg-surface text-ink text-xs focus:outline-none focus:border-accent"
                             placeholder="Account name"
                             :data-testid="`account-rename-input-${acct.id}`"
                             @keyup.enter="saveAccountRename(acct.id)"
@@ -724,42 +719,42 @@
                           />
                           <button
                             @click="saveAccountRename(acct.id)"
-                            class="px-2 py-1 text-primary hover:bg-primary/10 rounded font-medium"
+                            class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium"
                             :data-testid="`account-rename-save-${acct.id}`"
                           >
                             Save
                           </button>
                           <button
                             @click="cancelAccountRename()"
-                            class="px-2 py-1 text-text-secondary hover:text-primary rounded"
+                            class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
                           >
                             Cancel
                           </button>
                         </div>
                         <template v-else>
                           <div class="flex flex-col truncate mr-2">
-                            <span class="font-medium text-gray-900 dark:text-white truncate">
+                            <span class="font-medium text-ink truncate">
                               <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
-                              <span v-if="acct.is_active" class="ml-1 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
-                              <span v-else-if="acct.credentials_invalid" class="ml-1 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">Reauth</span>
+                              <span v-if="acct.is_active" class="ml-1 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
+                              <span v-else-if="acct.credentials_invalid" class="ml-1 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide align-middle">Reauth</span>
                             </span>
-                            <span v-if="accountRowEmail(acct)" class="text-text-secondary truncate"><AccountEmail :text="accountRowEmail(acct) ?? ''" :account="acct" /></span>
+                            <span v-if="accountRowEmail(acct)" class="text-ink-2 truncate"><AccountEmail :text="accountRowEmail(acct) ?? ''" :account="acct" /></span>
                             <!-- Masked stored-credential state: what is on file, never its value. -->
                             <span
                               v-if="storedCredentialState(acct).has_credential"
-                              class="flex items-center gap-1 text-text-secondary truncate"
+                              class="flex items-center gap-1 text-ink-2 truncate"
                             >
                               <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(acct) }}</span>
                               <span class="truncate">{{ describeCredentialState(acct) }}</span>
                             </span>
                             <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
                           </div>
-                          <div class="flex items-center gap-1.5 shrink-0" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
-<span v-if="isAccountBusy(acct.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
+                          <div class="flex flex-wrap items-center gap-2 shrink-0" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
+<span v-if="isAccountBusy(acct.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
                             <button
                               v-if="!acct.is_active"
                               @click="activateAccount(acct.id)"
-                              class="px-2 py-1 text-primary hover:bg-primary/10 rounded font-medium"
+                              class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium"
                             >
                               Use this
                             </button>
@@ -767,7 +762,7 @@
                               v-if="canUseSyncRunsFor(selectedService?.id)"
                               @click="syncAccountNow(acct)"
                               :disabled="Boolean(liveRuns[acct.id] && !liveRuns[acct.id]!.terminal)"
-                              class="px-2 py-1 text-primary hover:bg-primary/10 rounded font-medium disabled:opacity-50"
+                              class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium disabled:opacity-50"
                               :title="syncRunChannelFor(selectedService?.id) === 'persisted'
                                 ? 'Sync this account\'s favorites now (progress, cancellation and history)'
                                 : 'Sync this account now (same phases and progress as the service sync)'"
@@ -781,7 +776,7 @@
                             <select
                               v-if="!scopedSyncs[acct.id]"
                               :value="''"
-                              class="px-1 py-1 rounded border border-gray-200 dark:border-border-dark bg-transparent text-primary font-medium"
+                              class="min-h-8 px-2 py-1 rounded border border-line bg-transparent text-accent font-medium"
                               title="Sync this account, or only one of its collections"
                               :data-testid="`sync-scope-select-${acct.id}`"
                               @change="onSyncScopeSelected(acct, $event)"
@@ -797,7 +792,7 @@
                             </select>
                             <span
                               v-else
-                              class="px-2 py-1 text-text-secondary flex items-center gap-1"
+                              class="px-2 py-1 text-ink-2 flex items-center gap-1"
                               :data-testid="`sync-scope-status-${acct.id}`"
                             >
                               <span class="material-symbols-outlined text-[14px]" :class="{ 'animate-spin': !scopedSyncs[acct.id]!.queued }" aria-hidden="true">{{ scopedSyncs[acct.id]!.queued ? 'schedule' : 'sync' }}</span>
@@ -806,33 +801,33 @@
                             <button
                               @click="resyncAccount(selectedService?.id, acct.id)"
                               :disabled="syncingServices[selectedService?.id]"
-                              class="px-2 py-1 text-primary hover:bg-primary/10 rounded font-medium disabled:opacity-50"
+                              class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium disabled:opacity-50"
                               title="Delete this account's imported data and sync it again from scratch"
                             >
                               Re-sync
                             </button>
                             <button
                               @click="startAccountRename(acct)"
-                              class="px-2 py-1 text-text-secondary hover:text-primary rounded"
+                              class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
                               :data-testid="`account-rename-${acct.id}`"
                             >
                               Rename
                             </button>
                             <button
                               @click="reconnectAccount(acct)"
-                              class="px-2 py-1 text-text-secondary hover:text-primary rounded"
+                              class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
                             >
                               Reconnect
                             </button>
                             <button
                               @click="disconnectService(selectedService?.id, acct.id)"
-                              class="px-2 py-1 text-text-secondary hover:text-error hover:bg-error/10 rounded"
+                              class="min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
                             >
                               Disconnect
                             </button>
                             <button
                               @click="openDeleteDialog(acct)"
-                              class="px-2 py-1 text-error hover:bg-error/10 rounded"
+                              class="min-h-8 px-2 py-1 text-error hover:bg-error/10 rounded"
                             >
                               Remove
                             </button>
@@ -845,7 +840,7 @@
                              canal persistido y para el orquestador común. -->
                         <div
                           v-if="isSyncRunVisibleFor(acct)"
-                          class="w-full mt-1 p-2 rounded bg-gray-50 dark:bg-surface-highlight/40 border border-gray-200 dark:border-border-dark text-xs space-y-1"
+                          class="w-full mt-1 p-2 rounded bg-elevated/60 border border-line text-xs space-y-1"
                           :data-testid="`sync-run-panel-${acct.id}`"
                         >
                           <div
@@ -853,22 +848,22 @@
                             class="flex items-center justify-between gap-2"
                           >
                             <div class="flex items-center gap-2 min-w-0">
-                              <span class="material-symbols-outlined text-[16px] animate-spin text-primary" aria-hidden="true">sync</span>
-                              <span class="font-medium text-gray-900 dark:text-white truncate">
+                              <span class="material-symbols-outlined text-[16px] animate-spin text-accent" aria-hidden="true">sync</span>
+                              <span class="font-medium text-ink truncate">
                                 {{ syncRunPhaseLabel(liveRuns[acct.id]!.phase) }}
                               </span>
-                              <span class="text-text-secondary shrink-0" :data-testid="`sync-run-counters-${acct.id}`">
+                              <span class="text-ink-2 shrink-0" :data-testid="`sync-run-counters-${acct.id}`">
                                 {{ liveRuns[acct.id]!.seen }} seen<span v-if="liveRuns[acct.id]!.reportedTotal != null"> of {{ liveRuns[acct.id]!.reportedTotal }}</span> · {{ liveRuns[acct.id]!.imported }} imported
                               </span>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
-                              <span class="text-text-secondary tabular-nums">{{ syncRunElapsed(acct.id) }}</span>
+                              <span class="text-ink-2 tabular-nums">{{ syncRunElapsed(acct.id) }}</span>
                               <!-- Solo el canal persistido expone cancelación;
                                    el orquestador no promete una bandera que no tiene. -->
                               <button
                                 v-if="liveRuns[acct.id]!.channel === 'persisted'"
                                 @click="cancelAccountRun(acct)"
-                                class="px-2 py-0.5 text-error hover:bg-error/10 rounded font-medium"
+                                class="min-h-8 px-2 py-1 text-error hover:bg-error/10 rounded font-medium"
                                 :data-testid="`sync-run-cancel-${acct.id}`"
                               >
                                 Cancel
@@ -883,13 +878,13 @@
                               class="flex items-center justify-between gap-2"
                               :data-testid="`sync-run-last-${acct.id}`"
                             >
-                              <span class="text-text-secondary truncate">
+                              <span class="text-ink-2 truncate">
                                 Last run:
                                 {{ syncRunStatusLabel(runStateOf(runHistory[acct.id]![0])) }} ·
                                 {{ runHistory[acct.id]![0].imported_total }} imported
                                 <span v-if="runHistory[acct.id]![0].error_count > 0"> · {{ runHistory[acct.id]![0].error_count }} gap(s)</span>
                               </span>
-                              <span class="text-text-secondary shrink-0 tabular-nums">
+                              <span class="text-ink-2 shrink-0 tabular-nums">
                                 {{ formatRunDuration(runHistory[acct.id]![0]) }}
                               </span>
                             </div>
@@ -905,7 +900,7 @@
                               <span
                                 v-for="entry in runStatus[acct.id]!.collections"
                                 :key="entry.collection"
-                                class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary"
+                                class="px-2 py-0.5 rounded bg-elevated text-ink-2"
                                 :data-testid="`sync-run-coverage-${acct.id}-${entry.collection}`"
                               >
                                 {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
@@ -914,15 +909,15 @@
 
                             <!-- Historial retenido (hasta 20 corridas, decisión 22).
                                  Cada entrada expande su propia cobertura. -->
-                            <details v-if="runHistory[acct.id]!.length > 1" class="text-text-secondary">
-                              <summary class="cursor-pointer select-none" :data-testid="`sync-run-history-${acct.id}`">
+                            <details v-if="runHistory[acct.id]!.length > 1" class="text-ink-2">
+                              <summary class="cursor-pointer select-none min-h-8 flex items-center" :data-testid="`sync-run-history-${acct.id}`">
                                 History ({{ runHistory[acct.id]!.length }})
                               </summary>
                               <ul class="mt-1 space-y-0.5">
                                 <li v-for="run in runHistory[acct.id]" :key="run.id">
                                   <button
                                     type="button"
-                                    class="w-full flex items-center justify-between gap-2 text-left hover:text-primary"
+                                    class="w-full min-h-8 flex items-center justify-between gap-2 text-left hover:text-accent"
                                     :data-testid="`sync-run-history-entry-${acct.id}-${run.id}`"
                                     @click="toggleRunCoverage(run)"
                                   >
@@ -942,7 +937,7 @@
                                     <span
                                       v-for="entry in runCoverage[run.id] || []"
                                       :key="entry.collection"
-                                      class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight"
+                                      class="px-2 py-0.5 rounded bg-elevated"
                                     >
                                       {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
                                     </span>
@@ -959,11 +954,11 @@
                             class="flex items-center justify-between gap-2"
                             :data-testid="`sync-run-last-${acct.id}`"
                           >
-                            <span class="text-text-secondary truncate">
+                            <span class="text-ink-2 truncate">
                               Last run: {{ syncRunStatusLabel(liveRuns[acct.id]!.status) }} ·
                               {{ liveRuns[acct.id]!.imported }} imported
                             </span>
-                            <span class="text-text-secondary shrink-0 tabular-nums">
+                            <span class="text-ink-2 shrink-0 tabular-nums">
                               {{ syncRunElapsed(acct.id) }}
                             </span>
                           </div>
@@ -981,7 +976,7 @@
                       <button
                         @click="connectServiceFromCard(selectedService?.id)"
                         :disabled="authLoading !== null"
-                        class="w-full px-4 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                        class="w-full px-4 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
                       >
                         <span v-if="authLoading === selectedService?.id" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
                         <span v-else class="material-symbols-outlined text-[18px]">person_add</span>
@@ -990,11 +985,11 @@
                     </div>
 
                     <div class="flex gap-2 pt-2">
-                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="flex-1 px-3 py-2 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 transition-colors">
+                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="flex-1 min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated rounded-lg text-sm font-medium text-ink-2 transition-colors">
                         Re-authenticate
                       </button>
                     </div>
-                    <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="w-full px-3 py-2 border border-error/50 text-error hover:bg-error/10 rounded-lg text-sm font-medium transition-colors">
+                    <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="w-full min-h-8 px-3 py-2 border border-error/50 text-error hover:bg-error/10 rounded-lg text-sm font-medium transition-colors">
                       Disconnect Service
                     </button>
                   </div>
@@ -1003,67 +998,67 @@
               
               <!-- Import Tab: Granular Import Preferences (Single source of truth) -->
               <div v-else-if="activeSettingsTab === 'import'" class="space-y-6">
-                <div v-if="loadingServicePreferences" class="flex items-center justify-center py-8 gap-2 text-text-secondary">
+                <div v-if="loadingServicePreferences" class="flex items-center justify-center py-8 gap-2 text-ink-2">
                   <span class="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
                   <span class="text-sm">Loading preferences...</span>
                 </div>
                 <div v-else class="space-y-4">
-                  <h4 class="text-sm font-semibold text-gray-900 dark:text-white">What will be imported:</h4>
+                  <h4 class="text-sm font-semibold text-ink">What will be imported:</h4>
                   <div class="space-y-2.5">
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">favorite</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Favorite tracks</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">favorite</span>
+                        <span class="text-sm font-medium text-ink-2">Favorite tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">album</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Favorite albums</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">album</span>
+                        <span class="text-sm font-medium text-ink-2">Favorite albums</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">person</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Favorite artists</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">person</span>
+                        <span class="text-sm font-medium text-ink-2">Favorite artists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">queue_music</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Playlists</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">queue_music</span>
+                        <span class="text-sm font-medium text-ink-2">Playlists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">shopping_bag</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Purchases</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">shopping_bag</span>
+                        <span class="text-sm font-medium text-ink-2">Purchases</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">history</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">History / Library tracks</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">history</span>
+                        <span class="text-sm font-medium text-ink-2">History / Library tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
 
-                    <label class="flex items-center justify-between p-3 bg-gray-50 dark:bg-surface-highlight/50 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+                    <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-primary">visibility</span>
-                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Appearances</span>
+                        <span class="material-symbols-outlined text-[20px] text-accent">visibility</span>
+                        <span class="text-sm font-medium text-ink-2">Appearances</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
+                      <input type="checkbox" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-line accent-accent focus:ring-accent">
                     </label>
                   </div>
                 </div>
@@ -1180,9 +1175,9 @@
       @close="cancelDeleteDialog"
     >
       <div class="space-y-4 text-sm">
-        <div class="space-y-1.5 text-ink-2">
+        <div class="space-y-2 text-ink-2">
           <p><span class="font-medium text-error">Deleted:</span> the account, its credentials, its imported library entries, favorites, playlists and sync history.</p>
-          <p><span class="font-medium text-success">Kept:</span> canonical tracks, track sources and your downloaded files, so nothing shared is lost.</p>
+          <p><span class="font-medium text-ok">Kept:</span> canonical tracks, track sources and your downloaded files, so nothing shared is lost.</p>
           <p>This action cannot be undone.</p>
         </div>
         <label class="notice-banner is-warn cursor-pointer">
@@ -1232,24 +1227,24 @@
         :data-active="detailsContext.account.is_active ? 'true' : 'false'"
         :data-state="accountState(detailsContext.account)"
       >
-        <div class="space-y-1.5 text-xs">
-          <div v-if="accountCount(detailsContext.service, detailsContext.account.id)" class="text-text-secondary" :data-testid="`account-count-${detailsContext.account.id}`">
+        <div class="space-y-2 text-xs">
+          <div v-if="accountCount(detailsContext.service, detailsContext.account.id)" class="text-ink-2" :data-testid="`account-count-${detailsContext.account.id}`">
             Reported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.reported }} · Imported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.imported }}
             · {{ accountCount(detailsContext.service, detailsContext.account.id)?.completeness }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · stale</span>
             · {{ accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt || 'no time' }}
           </div>
-          <div v-if="formatPauseRetry(detailsContext.account.last_synced ?? null)" class="text-text-secondary" :data-testid="`account-last-synced-${detailsContext.account.id}`">
+          <div v-if="formatPauseRetry(detailsContext.account.last_synced ?? null)" class="text-ink-2" :data-testid="`account-last-synced-${detailsContext.account.id}`">
             Last synced: {{ formatPauseRetry(detailsContext.account.last_synced ?? null) }}
           </div>
           <!-- Secondary email, only rendered when it differs from the label's email -->
-          <div v-if="accountRowEmail(detailsContext.account)" class="text-text-secondary truncate">
+          <div v-if="accountRowEmail(detailsContext.account)" class="text-ink-2 truncate">
             <AccountEmail :text="accountRowEmail(detailsContext.account) ?? ''" :account="detailsContext.account" />
           </div>
           <!-- Masked stored-credential state. Only booleans + a kind name from
                the backend: no password, cookie or token is ever rendered. -->
           <div
             v-if="storedCredentialState(detailsContext.account).has_credential"
-            class="flex items-center gap-1 text-text-secondary"
+            class="flex items-center gap-1 text-ink-2"
             :data-testid="`account-credential-state-${detailsContext.account.id}`"
           >
             <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(detailsContext.account) }}</span>
@@ -1258,7 +1253,7 @@
           <!-- Qobuz servers give an account without streaming only a 30-second preview. -->
           <div
             v-if="detailsContext.account.streaming_entitled === false"
-            class="flex items-center gap-1 text-amber-500"
+            class="flex items-center gap-1 text-warn"
             :data-testid="`account-no-streaming-${detailsContext.account.id}`"
           >
             <span class="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
@@ -1271,8 +1266,8 @@
               :class="subscriptionDisplay(detailsContext.account.id)?.expired
                 ? 'text-error'
                 : subscriptionDisplay(detailsContext.account.id)?.status === 'active'
-                  ? 'text-success'
-                  : 'text-text-secondary'"
+                  ? 'text-ok'
+                  : 'text-ink-2'"
               :data-testid="`account-subscription-${detailsContext.account.id}`"
               :data-status="subscriptionDisplay(detailsContext.account.id)?.status"
               :data-valid-until="subscriptionFor(detailsContext.account.id)?.valid_until ?? ''"
@@ -1289,15 +1284,15 @@
             </div>
             <div
               v-if="subscriptionDisplay(detailsContext.account.id)?.warning"
-              class="flex items-start gap-1 text-error"
+              class="flex items-start gap-2 text-error"
               role="alert"
               :data-testid="`account-subscription-warning-${detailsContext.account.id}`"
             >
-              <span class="material-symbols-outlined text-[12px] shrink-0" aria-hidden="true">warning</span>
+              <span class="material-symbols-outlined text-[12px] shrink-0 mt-1" aria-hidden="true">warning</span>
               <span class="flex-1">{{ subscriptionDisplay(detailsContext.account.id)?.warning }}</span>
               <button
                 type="button"
-                class="shrink-0 rounded bg-error/10 px-1.5 py-0.5 font-medium text-error hover:bg-error/20"
+                class="min-h-8 shrink-0 rounded bg-error/10 px-2 py-1 text-xs font-medium text-error hover:bg-error/20"
                 :data-testid="`account-subscription-reauth-${detailsContext.account.id}`"
                 @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
               >Reconnect</button>
@@ -1308,10 +1303,10 @@
                no disponibles (solo espera backoff). -->
           <div
             v-if="accountPauseNotice(detailsContext.account.id)"
-            class="flex items-start gap-1 rounded px-1.5 py-1"
+            class="flex items-start gap-2 rounded px-2 py-1"
             :class="accountPauseNotice(detailsContext.account.id)?.tone === 'error'
               ? 'bg-error/10 text-error'
-              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'"
+              : 'bg-warn/10 text-warn'"
             role="alert"
             :data-testid="`account-pause-${detailsContext.account.id}`"
             :data-pause-reason="accountPauseFor(detailsContext.account.id)?.reason ?? ''"
@@ -1322,7 +1317,7 @@
             <span class="material-symbols-outlined text-[13px] shrink-0 mt-0.5" aria-hidden="true">{{ accountPauseNotice(detailsContext.account.id)?.icon }}</span>
             <div class="min-w-0 flex-1">
               <p class="font-medium">{{ accountPauseNotice(detailsContext.account.id)?.title }}</p>
-              <p class="opacity-90">
+              <p>
                 {{ accountPauseNotice(detailsContext.account.id)?.detail }}<template v-if="accountPauseNotice(detailsContext.account.id)?.retryAt"> Retry {{ accountPauseNotice(detailsContext.account.id)?.retryAt }}.</template>
               </p>
             </div>
@@ -1331,7 +1326,7 @@
               type="button"
               :data-testid="`account-pause-reauth-${detailsContext.account.id}`"
               :disabled="authLoading !== null"
-              class="shrink-0 rounded bg-error/15 px-1.5 py-0.5 font-medium text-error hover:bg-error/25 disabled:opacity-50"
+              class="min-h-8 shrink-0 rounded bg-error/15 px-2 py-1 text-xs font-medium text-error hover:bg-error/25 disabled:opacity-50"
               @click="reauthenticateAccount(detailsContext.account); closeAccountDetails()"
             >Reconnect</button>
           </div>
@@ -1339,54 +1334,54 @@
 
         <!-- Acciones de la cuenta -->
         <div
-          class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200 dark:border-border-dark pt-3"
+          class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3"
           :class="{ 'opacity-50 pointer-events-none': isAccountBusy(detailsContext.account.id) }"
           :aria-busy="isAccountBusy(detailsContext.account.id)"
           data-testid="account-details-actions"
         >
-          <span v-if="isAccountBusy(detailsContext.account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${detailsContext.account.id}`">Working…</span>
+          <span v-if="isAccountBusy(detailsContext.account.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${detailsContext.account.id}`">Working…</span>
           <button
             v-if="accountState(detailsContext.account) !== 'enabled'"
             type="button"
-            class="text-xs text-primary hover:underline font-medium"
+            class="min-h-8 text-xs text-accent hover:underline font-medium"
             data-testid="account-enable"
             @click="setAccountLifecycle(detailsContext.account.id, 'enabled')"
           >Enable</button>
           <button
             v-else-if="!detailsContext.account.is_active"
             type="button"
-            class="text-xs text-primary hover:underline font-medium"
+            class="min-h-8 text-xs text-accent hover:underline font-medium"
             @click="activateAccount(detailsContext.account.id)"
           >Use this account</button>
           <button
             type="button"
-            class="text-xs text-text-secondary hover:text-primary"
+            class="min-h-8 text-xs text-ink-2 hover:text-accent"
             @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
           >Reconnect</button>
           <button
             v-if="accountState(detailsContext.account) === 'enabled'"
             type="button"
-            class="text-xs text-text-secondary hover:text-warning"
+            class="min-h-8 text-xs text-ink-2 hover:text-warn"
             data-testid="account-disable"
             @click="setAccountLifecycle(detailsContext.account.id, 'disabled')"
           >Disable</button>
           <button
             v-if="accountState(detailsContext.account) !== 'archived'"
             type="button"
-            class="text-xs text-text-secondary hover:text-text-secondary"
+            class="min-h-8 text-xs text-ink-2 hover:text-ink"
             data-testid="account-archive"
             @click="setAccountLifecycle(detailsContext.account.id, 'archived')"
           >Archive</button>
           <button
             v-if="!detailsContext.account.is_active"
             type="button"
-            class="text-xs text-text-secondary hover:text-error"
+            class="min-h-8 text-xs text-ink-2 hover:text-error"
             @click="disconnectService(detailsContext.service.id, detailsContext.account.id)"
           >Disconnect</button>
           <button
             v-if="!detailsContext.account.is_active"
             type="button"
-            class="text-xs text-text-secondary hover:text-error"
+            class="min-h-8 text-xs text-ink-2 hover:text-error"
             @click="openDeleteDialog(detailsContext.account); closeAccountDetails()"
           >Remove</button>
         </div>
