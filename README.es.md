@@ -1,17 +1,16 @@
 <div align="center">
 
 <p>
-  <img src="brand/svg-fijo/syncify-lockup-horizontal.svg" alt="Syncify" height="52">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/svg-fijo/syncify-lockup-horizontal.svg">
+    <source media="(prefers-color-scheme: light)" srcset="brand/svg-fijo/syncify-lockup-horizontal-light.svg">
+    <img alt="Syncify" src="brand/svg-fijo/syncify-lockup-horizontal.svg" height="56">
+  </picture>
 </p>
-
-# Syncify
 
 **Unifica tus bibliotecas de streaming y descarga FLAC sin pérdida verificado en tu escritorio.**
 
-Software libre y de código abierto para Windows y Linux. Conecta seis servicios
-de streaming y carpetas locales en una sola biblioteca SQLite local-first,
-descarga FLAC hasta 24-bit/192 kHz desde Qobuz y Tidal, y reprodúcelo con
-letras sincronizadas por sílaba.
+Software libre y de código abierto para Windows y Linux. Conecta seis servicios de streaming y carpetas locales en una sola biblioteca SQLite local-first, descarga FLAC hasta 24-bit/192 kHz desde Qobuz y Tidal, y reprodúcelo con letras sincronizadas por sílaba.
 
 [![Release](https://img.shields.io/github/v/release/MadManJohnSmith/Syncify?style=flat-square&logo=github)](https://github.com/MadManJohnSmith/Syncify/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/MadManJohnSmith/Syncify/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/MadManJohnSmith/Syncify/actions/workflows/ci.yml)
@@ -24,6 +23,7 @@ letras sincronizadas por sílaba.
 · [Sitio del producto](https://madmanjohnsmith.github.io/Syncify/)
 · [Qué hace](#qué-hace)
 · [Servicios soportados](#servicios-soportados)
+· [Instalación](#instalación)
 · [Documentación](docs/README.md)
 · [English](README.md)
 
@@ -33,22 +33,19 @@ letras sincronizadas por sílaba.
 
 ## Para quién es
 
-- **Quienes usan varios servicios.** Reúne pistas guardadas, álbumes, artistas y
-  playlists de Spotify, Qobuz, Tidal, Deezer, SoundCloud, Apple Music y
-  carpetas locales en un solo catálogo.
-- **Coleccionistas offline y hi-res.** Genera carpetas FLAC/MP3 normales con
-  etiquetas, portadas y sidecars `.lrc` listos para Symfonium, Plexamp, Roon,
-  Navidrome, Jellyfin o foobar2000.
-- **Quienes cambian de proveedor.** Empareja bibliotecas entre servicios por
-  ISRC y metadatos, con un paso de revisión antes de escribir cambios.
+- **Quienes usan varios servicios.** Reúne pistas guardadas, álbumes, artistas y playlists de Spotify, Qobuz, Tidal, Deezer, SoundCloud, Apple Music y carpetas locales en un solo catálogo.
+- **Coleccionistas offline y hi-res.** Genera carpetas FLAC/MP3 normales con etiquetas, portadas y sidecars `.lrc` listos para Symfonium, Plexamp, Roon, Navidrome, Jellyfin o foobar2000.
+- **Quienes cambian de proveedor.** Empareja bibliotecas entre servicios por ISRC y metadatos, con un paso de revisión antes de escribir cambios.
 
-## El problema
+## Dónde estamos
 
-Las plataformas de streaming encierran tu historial en cuentas cerradas. Cuando
-vence una licencia, retiran un álbum o te cambias de servicio, pierdes la
-colección que armaste. La mayoría de herramientas de descarga o migración suben
-tus credenciales a servidores de terceros, atan los archivos a una base de datos
-propia o guardan audio sin verificar qué quedó realmente en disco.
+| Métrica | En el repositorio |
+|---|---|
+| Servicios | 6 servicios de streaming + carpetas locales |
+| Cascada de letras | 12 fuentes ordenables en 10 redes |
+| Temas en runtime | 11 paletas (contraste WCAG verificado, incl. `riso` en papel cálido) |
+| Esquema | 145 migraciones SQLite (base WAL local) |
+| Verificación automática | 401 objetivos de test Rust, 226 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
 
 ## Por qué Syncify
 
@@ -62,30 +59,44 @@ propia o guardan audio sin verificar qué quedó realmente en disco.
 
 ## Qué hace
 
-![Animación del pipeline de descargas verificadas de Syncify: resolver, descargar, verificar y entregar](docs/media/syncify-verified-pipeline.gif)
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/syncify-verified-pipeline.gif" alt="Animación del pipeline de descargas verificadas de Syncify" width="100%">
+      <br><sub><b>Descargas sin pérdida verificadas.</b> FLAC directo de Qobuz y ensamblado segmentado en Tidal hasta 24-bit/192 kHz, verificado en disco.</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/syncify-karaoke-stage.gif" alt="Animación de letras karaoke sincronizadas por sílaba" width="100%">
+      <br><sub><b>Letras karaoke por sílaba.</b> Cascada <code>sílabas &gt; palabra &gt; línea &gt; plano</code> en 12 fuentes, guardadas como Enhanced LRC en <code>.lrc</code>.</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/media/syncify-themes-live.gif" alt="Animación del selector de temas en vivo de Syncify" width="100%">
+      <br><sub><b>Reproductor nativo en Rust y 11 temas.</b> Audio gapless con <code>rodio + symphonia</code>, EQ, folletos, MPRIS y paletas en vivo.</sub>
+    </td>
+  </tr>
+</table>
 
-**Descargas sin pérdida verificadas.** Qobuz sirve URLs directas de FLAC y
-Tidal entrega flujos segmentados que el pipeline ensambla, hasta 24-bit/192 kHz,
-con preferencia de edición original y piso de 320 kbps. El formato, profundidad
-de bits y frecuencia reales se verifican en disco antes de entregar el archivo.
+| Área | Destacado |
+|---|---|
+| **Biblioteca** | Sesiones aisladas multicuentas, importación de carpetas locales, identidad canónica (ISRC, AcoustID), navegador virtualizado para 30,000+ pistas, fusión reversible de duplicados, cola de revisión (`/reviews`), smart playlists v2 |
+| **Descargas** | Motores nativos Qobuz y Tidal, reglas de edición, piso de 320 kbps, verificación de formato/bits en disco, etiquetado FLAC no destructivo, portadas HD y folletos `.pdf` |
+| **Letras y metadatos** | Cascada por sílaba en 12 fuentes con credenciales opcionales cifradas, enriquecimiento MusicBrainz / Last.fm / AcoustID, BPM/tonalidad/energía y campos manuales protegidos |
+| **Migración y sync** | Emparejamiento entre servicios por ISRC, revisión de coincidencias dudosas, lotes reanudables con límite de ritmo, diario de migración con deshacer best-effort y planificador solo-importación |
+| **Reproductor y plataforma** | Motor nativo en Rust, pantalla completa, 11 temas, densidad Cómodo/Compacto, backup manifest v2 (sin secretos), logs estructurados y `ffmpeg`/`ffprobe`/`fpcalc` + Python privados empaquetados |
 
-![Animación de letras karaoke sincronizadas por sílaba en 12 fuentes](docs/media/syncify-karaoke-stage.gif)
+<details>
+<summary>Lista completa de funciones incluidas</summary>
 
-**Letras karaoke por sílaba.** Ejecuta una cascada por calidad
-(`sílabas > palabra > línea > texto plano`) sobre 12 fuentes ordenables en 10
-redes (entre ellas LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify, Apple Music
-TTML, QQ Music, Musixmatch y LRCLIB). Incluye fijado de versión, marcas de
-borrado, credenciales opcionales cifradas en SQLite y sidecars `.lrc` con
-contenido Enhanced LRC.
+- **Biblioteca:** múltiples cuentas en sesiones aisladas, importación de carpetas locales, identidad canónica (ISRC, IDs de proveedor, Chromaprint/AcoustID), navegador virtualizado (pistas, álbumes, artistas, duplicados), densidad Cómodo/Compacto, fusión reversible de duplicados, cola humana de revisión (`/reviews`), cuarentena, smart playlists v2 (`AND`/`OR`), modos de conflicto en playlists remotas, push bidireccional opt-in, detector de playlists casi duplicadas y exportación M3U/M3U8.
+- **Descargas:** tuberías nativas Qobuz y Tidal, contratos de selección de edición (ED-01..ED-04), enrutamiento por cuenta con derechos, concurrencia y reintentos configurables, historial de reparaciones, etiquetado VorbisComment no destructivo en FLAC (`METADATA_BLOCK_PICTURE` y recuperación de WebP animado), portadas HD y folletos `.pdf` automáticos.
+- **Letras:** LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify, Apple Music TTML, QQ Music, Musixmatch, LRCLIB y más; fijado de versión, marcas de borrado, credenciales opcionales cifradas en SQLite y sidecars `.lrc` con contenido Enhanced LRC.
+- **Metadatos:** enriquecimiento en segundo plano (MusicBrainz, Last.fm, AcoustID), artistas multivalor, scoring de país/idioma/género, BPM/tonalidad/energía, créditos por rol, inspección de tags del contenedor y editor por lotes con campos manuales protegidos.
+- **Reproductor y plataforma:** reproducción gapless, crossfade, ReplayGain, AGC, EQ paramétrico, encadenado 44.1/48/96 kHz, mini-reproductor y pantalla completa, visor de folletos `.pdf`, portadas animadas WebP/MP4, control en bandeja, MPRIS/D-Bus en Linux, recuperación de render WebKitGTK en Linux y plugins GStreamer mínimos (AppImage).
 
-![Animación del selector de temas en vivo en seis de los 11 temas de Syncify](docs/media/syncify-themes-live.gif)
+</details>
 
-**Reproductor nativo en Rust y 11 temas.** Basado en `rodio + symphonia` con
-reproducción gapless, crossfade, ReplayGain, AGC, EQ paramétrico, encadenado
-de frecuencia 44.1/48/96 kHz, folletos PDF, portadas animadas WebP/MP4, control
-en bandeja y MPRIS/D-Bus en Linux. Permite alternar entre 11 temas en runtime,
-incluyendo `riso` (papel cálido), `tinta`, `consola`, `camaleon` (tinte de la
-portada) y seis paletas de servicio.
+<details>
+<summary>Capturas de la app</summary>
 
 | | |
 |---|---|
@@ -94,14 +105,7 @@ portada) y seis paletas de servicio.
 | ![Vista de descargas con cola multihilo](docs/screenshots/downloads.png) | ![Vista de cuentas con los seis servicios conectados](docs/screenshots/services.png) |
 | *Cola multihilo con verificación y reintentos* | *Sesiones aisladas por servicio y cuenta* |
 
-| Área | Incluido |
-|---|---|
-| **Biblioteca** | Múltiples cuentas en sesiones aisladas, importación de carpetas locales, identidad canónica (ISRC, IDs de proveedor, Chromaprint/AcoustID), navegador virtualizado para 30,000+ pistas (pistas, álbumes, artistas, duplicados), densidad Cómodo/Compacto, fusión reversible de duplicados, cola humana de revisión (`/reviews`), cuarentena, smart playlists v2 (`AND`/`OR`), modos de conflicto en playlists remotas, push bidireccional opt-in, detector de playlists casi duplicadas, exportación M3U/M3U8 |
-| **Descargas** | Tuberías nativas Qobuz y Tidal, contratos de selección de edición (ED-01..ED-04), enrutamiento por cuenta con derechos, concurrencia y reintentos configurables, historial de reparaciones, etiquetado VorbisComment no destructivo en FLAC (`METADATA_BLOCK_PICTURE` y recuperación de WebP animado), portadas HD, folletos `.pdf` automáticos |
-| **Metadatos** | Enriquecimiento en segundo plano (MusicBrainz, Last.fm, AcoustID), artistas multivalor, scoring de país/idioma/género, BPM/tonalidad/energía, créditos por rol, inspección de tags del contenedor, editor por lotes con campos manuales protegidos |
-| **Migración y Sync** | Emparejamiento entre servicios por ISRC y metadatos, revisión de coincidencias dudosas, lotes reanudables con límite de ritmo, diario de migración y deshacer (best-effort), planificador configurable solo-importación, refresco individual de playlist |
-| **Reproductor y UI** | Motor nativo en Rust, mini-reproductor y pantalla completa, cola virtualizada, visor de `.pdf`, portadas animadas, búsqueda global, atajos de teclado, 11 temas en runtime |
-| **Plataforma** | Backup manifest v2 (sin secretos), SQLite local en WAL (145+ migraciones), visor de logs estructurados, recuperación de render WebKitGTK en Linux, `ffmpeg`, `ffprobe`, `fpcalc`, plugins GStreamer mínimos (AppImage) y runtime Python privado empaquetados |
+</details>
 
 ## Servicios soportados
 
@@ -129,14 +133,18 @@ Descarga la última versión desde [**Releases**](https://github.com/MadManJohnS
 | **Windows (x64)** | `Syncify_*_x64-setup.exe` (instalador), `Syncify-Windows-Portable.zip` |
 | **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
 
-Ambas versiones incluyen `ffmpeg`, `ffprobe`, `fpcalc` y un runtime de Python
-privado para los puentes de proveedor. El AppImage de Linux también incluye los
-plugins mínimos de GStreamer.
+Ambas versiones incluyen `ffmpeg`, `ffprobe`, `fpcalc` y un runtime de Python privado. El AppImage de Linux incluye además los plugins mínimos de GStreamer.
 
 - **Linux AppImage:** requiere FUSE 2 (`libfuse2t64` en Ubuntu 24.04+). Como alternativa usa `--appimage-extract-and-run`, el `.deb` o el tarball.
 - **Audio en Linux:** usa ALSA; instala `pipewire-alsa` en sistemas que solo usan PipeWire.
 - **Windows SmartScreen:** los instaladores aún no están firmados. Elige *Más información* y luego *Ejecutar de todas formas*.
 - **Credenciales:** cifradas en la base SQLite local de Syncify. La clave de cifrado vive en el llavero del sistema cuando está disponible y, cuando no, cae en un archivo `.crypto_key` (permisos `0600`, en tu carpeta de configuración de usuario, separado de la base de datos).
+
+### Inicio rápido
+
+1. **Instala** el instalador/portable de Windows o el AppImage/`.deb`/tarball de Linux desde Releases.
+2. **Conecta una cuenta** en **Accounts** (añade Qobuz o Tidal para descargas nativas sin pérdida; Spotify pide además tu propio Client ID y Secret).
+3. **Sincroniza y descarga** tus pistas guardadas en carpetas FLAC/MP3 normales con etiquetas, portadas y sidecars `.lrc`.
 
 ### Compilar desde fuente
 
@@ -145,15 +153,9 @@ Requiere **Rust** (estable), **Node.js 20+**, **Python 3.11+** y `ffmpeg`, `flac
 ```bash
 git clone https://github.com/MadManJohnSmith/Syncify.git
 cd Syncify
-
-npm install
-cd ui && npm ci && cd ..
-
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r scripts/requirements.txt
-playwright install chromium
-
+npm install && (cd ui && npm ci)
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r scripts/requirements.txt && playwright install chromium
 npm run dev     # desarrollo con recarga en caliente de la UI
 npm run build   # build de producción para tu SO
 ```
@@ -185,28 +187,19 @@ La puerta de release solo etiqueta commits con CI en verde. Lo que ni una releas
 - **Migración y automatización:** conservar estructura de playlists entre servicios, disparadores automáticos (auto-descarga de nuevos favoritos, vigilancia de playlists) y mejoras previstas del flujo de descargas.
 - **Localización:** internacionalización de la UI después de `v1.0.0`.
 
-Alcance diferido y estado: [`docs/PLAN_MEJORA_POST_BETA.md`](docs/PLAN_MEJORA_POST_BETA.md) y [`docs/adr/0002-alcance-beta.md`](docs/adr/0002-alcance-beta.md).
+Alcance diferido: [`docs/PLAN_MEJORA_POST_BETA.md`](docs/PLAN_MEJORA_POST_BETA.md) y [`docs/adr/0002-alcance-beta.md`](docs/adr/0002-alcance-beta.md).
 
 ## Documentación
 
 - [Índice de documentación](docs/README.md) (inglés: [docs/README.en.md](docs/README.en.md))
-- Diagramas interactivos: [Recorrido del usuario](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/user-journey.html), [Pipeline de descargas](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/download-journey.html), [Cuidado de la biblioteca](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/library-care.html), [Arquitectura](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/architecture.html)
-- [Borrador de notas v1.0.0](docs/RELEASE_NOTES_v1.0.0_DRAFT.md) y checklist de etiquetas beta
-- [Historial de cambios](CHANGELOG.md), [Seguridad](SECURITY.md) y [Guía para contribuir](CONTRIBUTING.md)
-- [Glosario](GLOSSARY.md), [Crates del workspace](crates/README.md) y [Assets de marca](brand/README.es.md)
+- Diagramas: [Recorrido del usuario](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/user-journey.html), [Pipeline de descargas](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/download-journey.html), [Cuidado de la biblioteca](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/library-care.html), [Arquitectura](https://madmanjohnsmith.github.io/Syncify/docs/diagrams/architecture.html)
+- [Borrador de notas v1.0.0](docs/RELEASE_NOTES_v1.0.0_DRAFT.md), [Historial de cambios](CHANGELOG.md), [Seguridad](SECURITY.md), [Guía para contribuir](CONTRIBUTING.md)
+- [Glosario](GLOSSARY.md), [Crates del workspace](crates/README.md), [Assets de marca](brand/README.es.md)
 
 ## Contribuir
 
-Haz fork del repositorio, crea una rama enfocada y abre un PR contra `main`, la rama en la que corre la CI y de la que salen las releases. Consulta [`CONTRIBUTING.md`](CONTRIBUTING.md) para los checks obligatorios y [`SECURITY.md`](SECURITY.md) para reportar vulnerabilidades en privado. Dudas e ideas en [Discussions](https://github.com/MadManJohnSmith/Syncify/discussions).
-
-## Aviso legal
-
-Spotify, Qobuz, Tidal, Deezer, SoundCloud y Apple Music son marcas registradas
-de sus respectivos dueños. Syncify es un proyecto independiente de código
-abierto y no está afiliado ni respaldado por ninguno de ellos.
+Abre un PR contra `main`, la rama en la que corre la CI y de la que salen las releases. Consulta [`CONTRIBUTING.md`](CONTRIBUTING.md) para los checks obligatorios, [`SECURITY.md`](SECURITY.md) para reportar vulnerabilidades en privado y [Discussions](https://github.com/MadManJohnSmith/Syncify/discussions) para dudas.
 
 ## Licencia
 
-Copyright © 2026 Alan Daniel Salas Parada.
-
-Software libre bajo la [GNU General Public License v3.0 o posterior (`GPL-3.0-or-later`)](LICENSE).
+Copyright © 2026 Alan Daniel Salas Parada. Software libre bajo [GPL-3.0-or-later](LICENSE). Spotify, Qobuz, Tidal, Deezer, SoundCloud y Apple Music son marcas registradas de sus respectivos dueños; Syncify no está afiliado ni respaldado por ninguno de ellos.
