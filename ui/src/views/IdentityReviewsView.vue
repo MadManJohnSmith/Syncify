@@ -25,6 +25,10 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { listPlaylistConflictReviews } from '@/api/playlists'
+import { listMetadataReviews } from '@/api/metadataReviews'
+import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
 import {
   getPendingTrackIdentityReviews,
   resolveTrackIdentityReview,
@@ -36,7 +40,95 @@ import { TauriError } from '@/api/tauri'
 
 defineOptions({ name: 'IdentityReviewsView' })
 
+const router = useRouter()
 const reviews = ref<TrackIdentityReview[]>([])
+
+// Cola unificada (Stitch 05): identidades se resuelven aquí; el resto de tipos
+// se listan y se resuelven en su pantalla, que ya trae sus acciones.
+type ReviewKind = 'all' | 'identity' | 'conflict' | 'duplicate' | 'metadata'
+interface QueueItem {
+  key: string
+  kind: Exclude<ReviewKind, 'all' | 'identity'>
+  title: string
+  detail: string
+}
+const kind = ref<ReviewKind>('all')
+const queueItems = ref<QueueItem[]>([])
+const queueSources = ref({ conflict: true, duplicate: true, metadata: true })
+const KIND_LABEL: Record<QueueItem['kind'], string> = {
+  conflict: 'Playlist conflict',
+  duplicate: 'Duplicate',
+  metadata: 'Metadata',
+}
+const KIND_ROUTE: Record<QueueItem['kind'], { name: string; label: string }> = {
+  conflict: { name: 'Playlists', label: 'Resolve in Playlists' },
+  duplicate: { name: 'LibraryDuplicates', label: 'Resolve in Duplicates' },
+  metadata: { name: 'Metadata', label: 'Resolve in Metadata' },
+}
+const countOf = (k: QueueItem['kind']): number => queueItems.value.filter(i => i.kind === k).length
+const tabs = computed(() => [
+  { id: 'all' as const, label: 'All', count: reviews.value.length + queueItems.value.length },
+  { id: 'identity' as const, label: 'Identities', count: reviews.value.length },
+  { id: 'conflict' as const, label: 'Playlist conflicts', count: countOf('conflict') },
+  { id: 'duplicate' as const, label: 'Duplicates', count: countOf('duplicate') },
+  { id: 'metadata' as const, label: 'Metadata', count: countOf('metadata') },
+])
+const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
+const visibleQueue = computed(() =>
+  kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
+)
+const nothingVisible = computed(() => !showIdentity.value && visibleQueue.value.length === 0)
+const totalPending = computed(() => reviews.value.length + queueItems.value.length)
+
+function openQueueItem(item: QueueItem): void {
+  void router.push({ name: KIND_ROUTE[item.kind].name })
+}
+
+/** Cada fuente falla por separado: una caída no esconde las demás colas. */
+async function loadQueue(): Promise<void> {
+  const [conflicts, duplicates, metadata] = await Promise.allSettled([
+    listPlaylistConflictReviews(),
+    getTrackDuplicateClusters(),
+    listMetadataReviews('pending'),
+  ])
+  const items: QueueItem[] = []
+  queueSources.value = {
+    conflict: conflicts.status === 'fulfilled',
+    duplicate: duplicates.status === 'fulfilled',
+    metadata: metadata.status === 'fulfilled',
+  }
+  if (conflicts.status === 'fulfilled') {
+    for (const c of conflicts.value) {
+      items.push({
+        key: `conflict-${c.id}`,
+        kind: 'conflict',
+        title: c.playlist_name,
+        detail: `${c.conflict_kind}${c.service_name ? ` · ${c.service_name}` : ''}`,
+      })
+    }
+  }
+  if (duplicates.status === 'fulfilled') {
+    for (const d of duplicates.value) {
+      items.push({
+        key: `duplicate-${d.clusterId}`,
+        kind: 'duplicate',
+        title: d.tracks[0]?.title ?? `Cluster #${d.clusterId}`,
+        detail: `${d.tracks.length} tracks`,
+      })
+    }
+  }
+  if (metadata.status === 'fulfilled') {
+    for (const m of metadata.value) {
+      items.push({
+        key: `metadata-${m.id}`,
+        kind: 'metadata',
+        title: `${m.field} · track #${m.track_id}`,
+        detail: `${m.service_name}: “${m.provider_value}” vs local “${m.local_value}”`,
+      })
+    }
+  }
+  queueItems.value = items
+}
 const loading = ref(true)
 const error = ref<string | null>(null)
 const selectedId = ref<number | null>(null)
@@ -130,6 +222,7 @@ async function load(): Promise<void> {
   try {
     reviews.value = await getPendingTrackIdentityReviews()
     reconcileSelection()
+    await loadQueue()
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -198,7 +291,7 @@ onMounted(load)
         subtitle="Ambiguous imports the sync did not merge. Choose what each provider item really is."
       >
         <template #badges>
-          <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ reviews.length }} pending</AppBadge>
+          <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ totalPending }} pending</AppBadge>
         </template>
         <template #actions>
           <button
@@ -215,7 +308,26 @@ onMounted(load)
       </PageHeader>
     </div>
 
-    <div class="flex-1 min-h-0 px-8 pb-8">
+    <div class="px-8 pb-4 shrink-0">
+      <div class="rounded-xl bg-surface border border-line p-3">
+        <div role="tablist" aria-label="Review types" class="view-tabs">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            :aria-selected="kind === tab.id"
+            :data-testid="`reviews-tab-${tab.id}`"
+            class="view-tab target-min"
+            @click="kind = tab.id"
+          >
+            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-0 px-8 pb-8 overflow-y-auto custom-scrollbar">
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
         <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
       </div>
@@ -242,7 +354,7 @@ onMounted(load)
         />
       </div>
 
-      <div v-else-if="reviews.length === 0" data-testid="identity-reviews-empty" class="h-full flex items-center justify-center">
+      <div v-else-if="nothingVisible" data-testid="identity-reviews-empty" class="h-full flex items-center justify-center">
         <EmptyState
           :icon="ICONS.status.ready"
           title="No ambiguous identities"
@@ -250,7 +362,8 @@ onMounted(load)
         />
       </div>
 
-      <div v-else class="h-full min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <template v-else>
+      <div v-if="showIdentity" class="min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <aside
           class="lg:col-span-5 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
           aria-label="Pending identity reviews"
@@ -462,6 +575,38 @@ onMounted(load)
           </div>
         </section>
       </div>
+
+      <section
+        v-if="visibleQueue.length > 0"
+        class="mt-4 rounded-xl border border-line bg-surface divide-y divide-line/60"
+        aria-label="Other pending reviews"
+        data-testid="reviews-queue"
+      >
+        <div
+          v-for="item in visibleQueue"
+          :key="item.key"
+          class="flex items-center gap-3 px-4 py-3"
+          data-testid="reviews-queue-item"
+          :data-kind="item.kind"
+        >
+          <AppBadge tone="warn">{{ KIND_LABEL[item.kind] }}</AppBadge>
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
+            <p class="text-xs text-ink-2 truncate">{{ item.detail }}</p>
+          </div>
+          <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
+            {{ KIND_ROUTE[item.kind].label }}
+          </button>
+        </div>
+      </section>
+      <p
+        v-if="!queueSources.conflict || !queueSources.duplicate || !queueSources.metadata"
+        class="mt-3 text-xs text-warn"
+        data-testid="reviews-queue-partial"
+      >
+        Some review sources could not be read; their counts may be incomplete.
+      </p>
+      </template>
     </div>
   </div>
 </template>
