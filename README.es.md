@@ -45,7 +45,7 @@ Software libre y de código abierto para Windows y Linux. Conecta seis servicios
 | Cascada de letras | 12 fuentes ordenables en 10 redes |
 | Temas en runtime | 11 paletas (contraste WCAG verificado, incl. `riso` en papel cálido) |
 | Esquema | 145 migraciones SQLite (base WAL local) |
-| Verificación automática | 401 objetivos de test Rust, 226 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
+| Verificación automática | 401 objetivos de test Rust, 227 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
 
 ## Por qué Syncify
 
