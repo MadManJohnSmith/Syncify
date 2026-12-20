@@ -16,28 +16,71 @@
             <StatusPill icon="schedule" icon-class="text-warn" label="Queued" :value="queuedTotal" title="Queued tracks" />
             <StatusPill icon="check_circle" icon-class="text-ok" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
             <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
-            <div
-              v-if="activeDownloads.length > 0"
-              class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] whitespace-nowrap px-3 py-2 rounded-lg border text-xs font-semibold shadow-xs bg-surface border-line text-ink-2 tabular-nums"
-              data-testid="queue-speed"
-              title="Current speed and estimated time for the whole queue"
-            >
-              <span class="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">bolt</span>
-              {{ formattedThroughput }} · ETA {{ formattedEta }}
-            </div>
           </div>
         </template>
       </PageHeader>
     </div>
 
+    <!-- Stitch 06 KPI & Parallel Workers Strip -->
+    <section class="px-8 py-2 shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 gap-3" aria-label="Queue metrics">
+      <div class="rounded-xl border border-line bg-surface px-4 py-3 flex flex-col justify-center gap-1 min-w-0">
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
+        <div
+          v-if="activeDownloads.length > 0"
+          class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] whitespace-nowrap px-3 py-1 rounded-lg border text-xs font-semibold bg-lowest border-line text-ink-2 tabular-nums"
+          data-testid="queue-speed"
+          title="Current speed and estimated time for the whole queue"
+        >
+          <span class="material-symbols-outlined text-[15px] text-accent" aria-hidden="true">bolt</span>
+          {{ formattedThroughput }} · ETA {{ formattedEta }}
+        </div>
+        <div v-else class="text-lg font-bold text-ink tabular-nums">{{ formattedThroughput }}</div>
+      </div>
+
+      <div class="rounded-xl border border-line bg-surface px-4 py-3">
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Completed / Verified</div>
+        <div class="flex items-baseline gap-2 mt-1">
+          <span class="text-lg font-bold text-ok tabular-nums">{{ totalCompletedCount.toLocaleString() }}</span>
+          <span v-if="totalCompletedCount + totalFailedCount > 0" class="text-label-sm text-ink-2 tabular-nums">{{ successRate }}% success</span>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-line bg-surface px-4 py-3">
+        <div class="text-label-sm uppercase tracking-wider text-ink-2">Failed Transfers</div>
+        <div class="flex items-baseline gap-2 mt-1">
+          <span :class="['text-lg font-bold tabular-nums', totalFailedCount > 0 ? 'text-error' : 'text-ink-2']">{{ totalFailedCount.toLocaleString() }}</span>
+          <span class="text-label-sm text-ink-2 tabular-nums">{{ queuedTotal.toLocaleString() }} queued</span>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-line bg-surface px-4 py-3 flex items-center justify-between gap-2">
+        <div>
+          <div class="text-label-sm uppercase tracking-wider text-ink-2">Parallel Workers</div>
+          <div class="text-lg font-bold text-accent-ink tabular-nums mt-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</div>
+        </div>
+        <div class="flex items-center gap-1" title="Parallel downloads (1-10)">
+          <button
+            type="button"
+            data-testid="concurrency-less"
+            aria-label="Fewer parallel downloads"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            :disabled="currentConcurrency <= 1"
+            @click="setConcurrency(currentConcurrency - 1)"
+          >−</button>
+          <button
+            type="button"
+            data-testid="concurrency-more"
+            aria-label="More parallel downloads"
+            class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            :disabled="currentConcurrency >= 10"
+            @click="setConcurrency(currentConcurrency + 1)"
+          >+</button>
+        </div>
+      </div>
+    </section>
+
     <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
       <span class="flex-1"></span>
-
-      <div class="flex items-center bg-surface rounded-xl border border-line text-xs font-semibold" title="Parallel downloads (1-10)">
-        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="min-h-8 px-3 py-1 rounded-l-xl hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
-        <span class="tabular-nums px-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</span>
-        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="min-h-8 px-3 py-1 rounded-r-xl hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
-      </div>
 
       <button type="button" data-testid="queue-pause" :class="compactSecondaryButton" :disabled="isProcessing" @click="togglePause">
         <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
@@ -127,7 +170,7 @@
       @action="runGroupAction"
     />
 
-    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line px-8 py-2 text-[11px] text-ink-2" data-testid="queue-report">
+    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 px-8 py-2 text-label-sm text-ink-2" data-testid="queue-report">
       <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
@@ -161,7 +204,7 @@
 
     <div class="flex min-h-0 flex-1 border-t border-line">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="queue-grid h-8 shrink-0 border-b border-line text-[11px] font-bold uppercase tracking-wider text-ink-2 bg-shell/50" aria-hidden="true">
+        <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-2" aria-hidden="true">
           <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
@@ -225,7 +268,7 @@
                 <span class="flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
                   <span
                     v-if="row.deliveredLabel"
-                    :class="['truncate text-[11px] tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-warn/10 text-warn border-warn/20 font-medium' : getQualityStyle(row.deliveredLabel)]"
+                    :class="['truncate text-label-sm tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-warn/10 text-warn border-warn/30 font-medium' : getQualityStyle(row.deliveredLabel)]"
                     data-testid="delivered-badge"
                   >{{ row.deliveredLabel }}</span>
                   <span v-else class="text-ink-3 font-mono">—</span>
@@ -233,7 +276,7 @@
                 <span class="flex min-w-0 items-center gap-2">
                   <template v-if="row.status === 'downloading'">
                     <span
-                      class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-highest"
+                      class="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-highest"
                       role="progressbar"
                       :aria-label="`Download progress for ${row.title}`"
                       aria-valuemin="0"

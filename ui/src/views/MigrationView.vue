@@ -100,7 +100,7 @@
           <button
             @click="goToRunningTransfer"
             data-testid="view-running-transfer-btn"
-            class="px-4 py-2 text-xs font-semibold rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors shadow-sm"
+            class="btn btn--primary btn--compact"
           >
             View Transfer
           </button>
@@ -116,11 +116,11 @@
 
       <!-- Transfer Wizard Card -->
       <div class="transfer-wizard w-full min-w-0">
-        <div class="bg-surface rounded-2xl border border-line shadow-lg overflow-hidden">
+        <div class="bg-surface rounded-xl border border-line overflow-hidden">
 
           <!-- Assistant Mode Switch: direct service → service migration or the transfer wizard -->
-          <div class="assistant-mode px-4 sm:px-8 pt-6 pb-1">
-            <div class="inline-flex rounded-lg border border-line bg-elevated p-1">
+          <div class="assistant-mode px-4 sm:px-8 pt-6 pb-2">
+            <div class="inline-flex rounded-lg border border-line bg-lowest p-1">
               <button
                 data-testid="mode-service-to-service"
                 @click="setAssistantMode('service')"
@@ -154,10 +154,10 @@
           </div>
 
           <!-- Step Progress Indicator -->
-          <div class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-elevated">
+          <div class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-lowest/60">
             <div class="flex items-center justify-between relative">
               <!-- Progress Line Background -->
-              <div class="absolute top-5 left-0 right-0 h-0.5 bg-elevated"></div>
+              <div class="absolute top-5 left-0 right-0 h-0.5 bg-line"></div>
               <!-- Progress Line Fill -->
               <div class="absolute top-5 left-0 h-0.5 bg-accent transition-all duration-500" :style="{ width: progressWidth }"></div>
 
@@ -376,13 +376,13 @@
                         class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
                       >
                         <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-accent to-heart">
-                            <span class="material-symbols-outlined text-on-accent text-lg">music_note</span>
+                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-accent-soft text-accent-ink border border-accent/30">
+                            <span class="material-symbols-outlined text-lg">music_note</span>
                           </div>
                           <div class="min-w-0">
                             <p class="text-sm font-medium text-ink truncate">
                               {{ item.source_track_title }}
-                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle">{{ item.kind }}</span>
+                              <AppBadge v-if="item.kind === 'album' || item.kind === 'artist'" tone="accent" class="ml-1 align-middle">{{ item.kind }}</AppBadge>
                             </p>
                             <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
                           </div>
@@ -403,7 +403,7 @@
                           <button
                             v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
                             @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors"
+                            class="btn btn--secondary btn--compact"
                           >
                             Search Manually
                           </button>
@@ -585,8 +585,8 @@
                         v-for="cell in capabilitiesFor(service.id)"
                         :key="cell.collection"
                         :class="[
-                          'text-[10px] px-2 py-0.5 rounded-full border',
-                          cell.supported ? 'text-accent border-accent/30 bg-accent-soft font-medium' : 'text-ink-3 border-line line-through'
+                          'text-label-sm px-2 py-0.5 rounded-full border',
+                          cell.supported ? 'text-accent-ink border-accent/30 bg-accent-soft font-medium' : 'text-ink-3 border-line line-through'
                         ]"
                       >
                         {{ CONTENT_LABELS[cell.collection] ?? cell.collection }}
@@ -728,13 +728,13 @@
                       >
                         <!-- Source Track -->
                         <div class="flex items-center gap-3 flex-1 min-w-0">
-                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-gradient-to-br from-accent to-heart">
-                            <span class="material-symbols-outlined text-on-accent text-lg">music_note</span>
+                          <div class="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center bg-accent-soft text-accent-ink border border-accent/30">
+                            <span class="material-symbols-outlined text-lg">music_note</span>
                           </div>
                           <div class="min-w-0">
                             <p class="text-sm font-medium text-ink truncate">
                               {{ item.source_track_title }}
-                              <span v-if="item.kind === 'album' || item.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle">{{ item.kind }}</span>
+                              <AppBadge v-if="item.kind === 'album' || item.kind === 'artist'" tone="accent" class="ml-1 align-middle">{{ item.kind }}</AppBadge>
                             </p>
                             <p v-if="item.kind !== 'artist'" class="text-xs text-ink-2 truncate">{{ item.source_track_artist }}</p>
                           </div>
@@ -757,7 +757,7 @@
                           <button
                             v-if="reviewJob.destination_account_id !== null && !item.destination_track_id && (item.status === 'skipped' || item.status === 'failed') && item.kind !== 'album' && item.kind !== 'artist'"
                             @click="openManualMatch(item, reviewJob.destination_service)"
-                            class="px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors"
+                            class="btn btn--secondary btn--compact"
                           >
                             Search Manually
                           </button>
@@ -841,13 +841,13 @@
           </div>
 
           <!-- Wizard Footer / Navigation -->
-          <div class="px-8 py-5 border-t border-line bg-elevated flex items-center justify-between">
+          <div class="px-8 py-5 border-t border-line bg-lowest/60 flex items-center justify-between">
             <button
               v-if="activeStepIndex > 0"
               @click="prevStep"
-              class="flex items-center gap-2 px-5 py-2.5 text-ink-2 hover:text-ink transition-colors"
+              class="btn btn--ghost"
             >
-              <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+              <span class="material-symbols-outlined">arrow_back</span>
               Back
             </button>
             <div v-else></div>
@@ -856,13 +856,10 @@
               v-if="activeStepIndex < activeSteps.length - 1"
               @click="nextStep"
               :disabled="!canProceed"
-              :class="[
-                'flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-semibold transition-all',
-                canProceed ? 'bg-accent hover:bg-accent-hover text-on-accent shadow-lg shadow-accent/20' : 'bg-elevated text-ink-3 cursor-not-allowed'
-              ]"
+              class="btn btn--primary"
             >
               Next
-              <span class="material-symbols-outlined text-[20px]">arrow_forward</span>
+              <span class="material-symbols-outlined">arrow_forward</span>
             </button>
           </div>
         </div>
@@ -915,13 +912,13 @@
 
           <table v-else class="history-table w-full">
             <thead>
-              <tr class="border-b border-line bg-elevated">
-                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Date</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Migration</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Content</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Status</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-ink-2 uppercase tracking-wide">Success Rate</th>
-                <th class="px-4 py-3 text-right text-xs font-semibold text-ink-2 uppercase tracking-wide">Actions</th>
+              <tr class="border-b border-line bg-lowest/60">
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Date</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Migration</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Content</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Status</th>
+                <th class="px-4 py-3 text-left text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Success Rate</th>
+                <th class="px-4 py-3 text-right text-label-sm font-semibold text-ink-2 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -956,10 +953,10 @@
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex items-center justify-end gap-1">
-                    <button @click="openMigrationDetails(mig)" class="px-2.5 py-1 text-xs text-accent hover:bg-accent-soft rounded transition-colors">Details</button>
-                    <button @click="handleRetryMigration(String(mig.id))" class="px-2.5 py-1 text-xs text-ink-2 hover:bg-elevated rounded transition-colors">Re-run</button>
-                    <button @click="handleDeleteMigration(String(mig.id))" class="p-1 text-ink-3 hover:text-error transition-colors">
-                      <span class="material-symbols-outlined text-[16px]">delete</span>
+                    <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
+                    <button @click="handleRetryMigration(String(mig.id))" class="btn btn--ghost btn--compact">Re-run</button>
+                    <button @click="handleDeleteMigration(String(mig.id))" class="btn btn--ghost btn--icon hover:text-error" aria-label="Delete migration">
+                      <span class="material-symbols-outlined">delete</span>
                     </button>
                   </div>
                 </td>
@@ -1016,14 +1013,14 @@
               </div>
             </div>
 
-            <div class="flex items-center gap-2 mb-3">
+            <div class="flex items-center gap-2 mb-3 rounded-lg bg-lowest border border-line px-3 py-2">
               <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.source_service) }}</span>
               <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
               <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.destination_service) }}</span>
-              <span class="text-xs text-ink-2 ml-1">{{ template.description || 'Migration preset' }}</span>
+              <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
-            <button @click="useTemplate(template)" class="w-full px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-xs font-medium transition-colors">
+            <button @click="useTemplate(template)" class="btn btn--secondary btn--compact w-full justify-center">
               Apply Preset
             </button>
           </div>
@@ -1079,7 +1076,7 @@
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
-                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                  <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
                 <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
@@ -1102,7 +1099,7 @@
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
-                  <span v-if="track.kind === 'album' || track.kind === 'artist'" class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent align-middle" data-testid="item-kind-badge">{{ track.kind }}</span>
+                  <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
                 <p class="text-xs text-warn mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
@@ -1145,7 +1142,7 @@
                 <p class="text-xs text-ink-2 mt-1">{{ getServiceName(entry.destination_service) }} · {{ journalAccountLabel(entry) }}</p>
                 <p v-if="entry.undo_error" class="text-xs text-error mt-1">{{ entry.undo_error }}</p>
               </div>
-              <span :class="['shrink-0 ml-3 px-2 py-1 rounded-full text-[10px] font-bold', journalStateClass(entry)]" data-testid="journal-state">
+              <span :class="['shrink-0 ml-3 px-2 py-1 rounded-full text-label-sm font-bold', journalStateClass(entry)]" data-testid="journal-state">
                 {{ journalStateLabel(entry) }}
               </span>
             </div>
@@ -1209,7 +1206,7 @@
               <p class="text-sm font-medium text-ink truncate">{{ result.title }}</p>
               <p class="truncate text-xs text-ink-2">{{ result.artist }}<template v-if="result.album"> · {{ result.album }}</template></p>
             </div>
-            <span v-if="result.quality" class="px-2 py-0.5 rounded text-[9px] font-bold bg-warn/10 text-warn shrink-0">{{ result.quality }}</span>
+            <AppBadge v-if="result.quality" tone="warn" class="shrink-0">{{ result.quality }}</AppBadge>
             <span class="shrink-0 text-xs text-ink-2">{{ Math.round(result.confidence * 100) }}%</span>
             <button
               @click="applyManualMatch(result)"
@@ -1282,6 +1279,7 @@
 <script setup lang="ts">
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'

@@ -38,12 +38,12 @@ export function getServiceIcon(service: string): string {
 export function getQualityStyle(quality: string): string {
   const q = quality.toUpperCase()
   if (q.includes('24/') || q.includes('24-BIT') || q.includes('HI-RES') || q.includes('HIRES')) {
-    return 'bg-quality-gold/10 text-quality-gold border-quality-gold/20 font-bold'
+    return 'bg-quality-gold/15 text-quality-gold border-quality-gold/35 font-semibold'
   } else if (q.includes('16/') || q.includes('16-BIT') || q === 'FLAC' || q.includes('LOSSLESS') || q.includes('CD')) {
-    return 'bg-quality-silver/10 text-quality-silver border-quality-silver/20 font-medium'
+    return 'bg-quality-silver/15 text-quality-silver border-quality-silver/30 font-medium'
   } else if (q.includes('AAC') || q.includes('M4A') || q.includes('320')) {
-    return 'bg-amber-500/10 text-amber-500 border-amber-500/20 font-medium'
+    return 'bg-warn/10 text-warn border-warn/30 font-medium'
   } else {
-    return 'bg-gray-500/10 text-gray-400 border-gray-500/20'
+    return 'bg-elevated text-ink-2 border-line'
   }
 }
