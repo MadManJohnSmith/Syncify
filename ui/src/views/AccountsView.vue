@@ -136,8 +136,11 @@
           <div 
             v-for="service in services" 
             :key="service.id"
+            :data-testid="`service-card-${service.id}`"
+            @click="selectedServiceId = service.id"
             :class="[
               'service-card group relative rounded-xl border bg-surface p-5 transition-colors',
+              selectedServiceId === service.id ? 'ring-2 ring-accent/60' : '',
               service.status === 'connected' ? 'border-line hover:border-accent/50' :
               service.status === 'expiring' ? 'border-warn/50' :
               'border-dashed border-line'
@@ -474,6 +477,43 @@
             </p>
           </div>
 
+        </div>
+
+        <!-- Cuenta seleccionada (Stitch 08): resumen y acciones del servicio elegido. -->
+        <div
+          v-if="selectedServiceCard"
+          class="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-line bg-surface px-4 py-3 text-sm"
+          data-testid="selected-account-panel"
+        >
+          <span class="text-ink">
+            Selected: <strong data-testid="selected-account-name">{{ selectedServiceCard.name }}</strong>
+            <span v-if="selectedAccountLabel" class="text-ink-2"> ({{ selectedAccountLabel }})</span>
+          </span>
+          <template v-if="selectedServiceCard.status === 'connected'">
+            <span class="text-ink-2">Playlists: <strong class="text-ink" data-testid="selected-account-playlists">{{ selectedServiceCard.playlists }}</strong></span>
+            <span class="text-ink-2">Favorites: <strong class="text-ink" data-testid="selected-account-favorites">{{ selectedServiceCard.favoriteTracks }}</strong></span>
+            <span class="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                class="btn btn--compact btn--secondary"
+                data-testid="selected-account-sync"
+                :disabled="syncingServices[selectedServiceCard.id]"
+                @click="importFromService(selectedServiceCard.id)"
+              >
+                Sync now
+              </button>
+              <button
+                type="button"
+                class="btn btn--compact btn--danger"
+                data-testid="selected-account-disconnect"
+                :disabled="authLoading !== null"
+                @click="disconnectService(selectedServiceCard.id)"
+              >
+                Disconnect
+              </button>
+            </span>
+          </template>
+          <span v-else class="text-ink-2" data-testid="selected-account-disconnected">Not connected. Use Connect on its card.</span>
         </div>
       </section>
 
@@ -3487,6 +3527,14 @@ const accountTabs = computed(() => [
   { id: 'local' as const, label: 'Local Library', count: String(libraryPaths.value.length) },
   { id: 'activity' as const, label: 'Activity', count: String(activityLog.value.length) },
 ])
+
+const selectedServiceId = ref<string | null>(null)
+const selectedServiceCard = computed(() => services.value.find(s => s.id === selectedServiceId.value) ?? null)
+const selectedAccountLabel = computed(() => {
+  const accounts = selectedServiceCard.value?.accounts ?? []
+  const account = accounts.find((a: any) => a.is_active) ?? accounts[0]
+  return account ? formatAccountLabel(account) : ''
+})
 
 const syncingAllServices = ref(false)
 /** Lanza la sincronización de cada servicio conectado; cada uno se serializa por su compuerta. */

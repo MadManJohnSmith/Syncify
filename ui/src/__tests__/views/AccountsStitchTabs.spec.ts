@@ -125,6 +125,24 @@ describe('Accounts — pestañas y cabecera (Stitch 08)', () => {
     expect(synced).toEqual(['qobuz'])
   })
 
+  it('el panel «Selected» aparece al elegir un servicio y sincroniza solo ese', async () => {
+    const synced: string[] = []
+    install(null, synced)
+    const wrapper = await mountAccounts()
+    expect(wrapper.find('[data-testid="selected-account-panel"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="service-card-qobuz"]').trigger('click')
+    expect(wrapper.find('[data-testid="selected-account-name"]').text()).toMatch(/qobuz/i)
+    await wrapper.find('[data-testid="selected-account-sync"]').trigger('click')
+    await flushPromises()
+    expect(synced).toEqual(['qobuz'])
+
+    // Un servicio sin conectar no ofrece acciones de cuenta.
+    await wrapper.find('[data-testid="service-card-tidal"]').trigger('click')
+    expect(wrapper.find('[data-testid="selected-account-sync"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="selected-account-disconnected"]').exists()).toBe(true)
+  })
+
   it('«Sync all» está desactivado sin servicios conectados', async () => {
     mockInvoke((command) => {
       if (command === 'get_services') return SERVICES
