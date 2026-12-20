@@ -141,7 +141,7 @@
             <!-- Service Header -->
             <div class="flex items-center gap-4 mb-5">
               <div :class="['h-14 w-14 flex items-center justify-center rounded-2xl text-2xl shrink-0', service.bgClass]">
-                <span class="material-symbols-outlined text-[28px]" aria-hidden="true">{{ service.icon }}</span>
+                <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
               </div>
               <div>
                 <h3 class="font-semibold text-ink text-lg">{{ service.name }}</h3>
@@ -642,7 +642,7 @@
                   <td class="px-4 py-3 text-sm text-ink-2">{{ entry.time }}</td>
                   <td class="px-4 py-3">
                     <div class="flex items-center gap-2">
-                      <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ entry.serviceIcon }}</span>
+                      <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
                       <span class="text-sm text-ink-2">{{ entry.service }}</span>
                     </div>
                   </td>
@@ -673,7 +673,7 @@
     >
       <template #icon>
         <div :class="['h-10 w-10 rounded-xl flex items-center justify-center shrink-0', selectedService?.bgClass]">
-          <span class="material-symbols-outlined text-[22px]" aria-hidden="true">{{ selectedService?.icon }}</span>
+          <ServiceLogo :service="selectedService?.id" size="lg" :fallback-icon="selectedService?.icon" />
         </div>
       </template>
       <div>
@@ -1112,7 +1112,7 @@
           @click="connectService(service)"
         >
           <div :class="['h-12 w-12 mx-auto rounded-xl flex items-center justify-center mb-2 transition-transform group-hover:scale-105', service.bgClass]">
-            <span class="material-symbols-outlined text-[24px]" aria-hidden="true">{{ service.icon }}</span>
+            <ServiceLogo :service="service.id" size="lg" :fallback-icon="service.icon" />
           </div>
           <p class="font-medium text-ink text-sm">{{ service.name }}</p>
           <p v-if="service.status !== 'disconnected'" class="text-xs text-accent mt-1 font-medium">Add another account</p>
@@ -1416,6 +1416,7 @@ import AccountEmail from '@/components/AccountEmail.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'

@@ -1226,7 +1226,7 @@
                     role="img"
                     :aria-label="formatServiceName(service)"
                     class="service-badge min-w-5 h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold bg-elevated border border-line text-ink-2"
-                  >{{ getServiceIcon(service) }}</span>
+                  ><ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" /><template v-else>{{ getServiceIcon(service) }}</template></span>
                   <span v-if="track.availableServices.length > 3" class="text-[10px] text-ink-3 font-medium">+{{ track.availableServices.length - 3 }}</span>
                 </template>
                 <template v-else>
@@ -1260,7 +1260,8 @@
                     class="min-w-5 h-5 px-1 rounded-full flex items-center justify-center text-[10px] font-semibold border border-ok/50 bg-elevated text-ok"
                     :title="getEffectiveDownloadTooltip(track.downloadedFrom)"
                   >
-                    {{ getServiceIcon(track.downloadedFrom) }}
+                    <ServiceLogo v-if="hasServiceLogo(track.downloadedFrom)" :service="track.downloadedFrom" size="xs" />
+                    <template v-else>{{ getServiceIcon(track.downloadedFrom) }}</template>
                   </span>
                   <span 
                     v-else 
@@ -1418,7 +1419,8 @@
                     <div class="flex items-center justify-between pt-1">
                       <div class="flex items-center gap-1">
                         <span v-for="service in album.services.slice(0, 3)" :key="service" role="img" :aria-label="formatServiceName(service)" class="min-w-4 h-4 px-0.5 rounded-full flex items-center justify-center text-[8px] font-semibold bg-surface border border-line text-ink-2">
-                          {{ getServiceIcon(service) }}
+                          <ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" />
+                          <template v-else>{{ getServiceIcon(service) }}</template>
                         </span>
                       </div>
                       <span role="img" :aria-label="`Metadata score ${album.metadataScore}`" :class="['w-2.5 h-2.5 rounded-full', album.metadataScore >= 90 ? 'bg-ok' : album.metadataScore >= 70 ? 'bg-warn' : 'bg-error']"></span>
@@ -1614,7 +1616,8 @@
               <ul v-else class="space-y-2">
                 <li v-for="source in detailData.sources" :key="source.serviceId" class="flex items-center justify-between gap-2 text-xs">
                   <span class="flex items-center gap-2 min-w-0">
-                    <span :class="['w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold border shrink-0', getServiceStyle(source.serviceName)]">{{ getServiceIcon(source.serviceName) }}</span>
+                    <span v-if="hasServiceLogo(source.serviceName)" class="w-4 h-4 rounded-full flex items-center justify-center bg-elevated border border-line shrink-0"><ServiceLogo :service="source.serviceName" size="xs" /></span>
+                    <span v-else :class="['w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold border shrink-0', getServiceStyle(source.serviceName)]">{{ getServiceIcon(source.serviceName) }}</span>
                     <span class="font-medium truncate">{{ source.serviceName }}</span>
                   </span>
                   <span class="text-ink-2 text-right" :title="source.availabilityReason ?? undefined">
@@ -1770,6 +1773,8 @@ import { rangeIds } from '@/utils/rangeSelection'
 import { trackRowBackground } from '@/utils/trackRowState'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
+import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'

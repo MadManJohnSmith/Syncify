@@ -5,7 +5,7 @@
     <!-- Header -->
     <div class="flex items-center gap-4 mb-4">
       <div class="h-12 w-12 rounded-xl flex items-center justify-center bg-provider-spotify/15 text-provider-spotify border border-provider-spotify/25 text-2xl font-bold">
-        <span class="material-symbols-outlined text-[26px]">graphic_eq</span>
+        <ServiceLogo service="spotify" size="lg" />
       </div>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
@@ -242,6 +242,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import {
   getSpotifyApiConfig,
   saveSpotifyApiConfig,

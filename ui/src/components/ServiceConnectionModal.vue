@@ -29,7 +29,7 @@
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-spotify/10 text-provider-spotify group-hover:bg-provider-spotify/20 transition-colors">
-              <span class="material-symbols-outlined text-[32px]">library_music</span>
+              <ServiceLogo service="spotify" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Spotify</span>
           </button>
@@ -44,7 +44,7 @@
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-apple/10 text-provider-apple group-hover:bg-provider-apple/20 transition-colors">
-              <span class="material-symbols-outlined text-[32px]">music_note</span>
+              <ServiceLogo service="apple_music" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Apple Music</span>
           </button>
@@ -60,7 +60,7 @@
             </div>
             <div class="absolute top-3 left-3 rounded bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent border border-accent/20">Hi-Fi</div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-tidal/10 text-provider-tidal group-hover:bg-provider-tidal/20 group-hover:ring-2 ring-accent transition-all">
-              <span class="font-extrabold text-2xl tracking-tighter italic">T</span>
+              <ServiceLogo service="tidal" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Tidal</span>
           </button>
@@ -75,7 +75,7 @@
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-qobuz/10 text-provider-qobuz group-hover:bg-provider-qobuz/20 transition-colors">
-              <span class="material-symbols-outlined text-[32px]">album</span>
+              <ServiceLogo service="qobuz" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Qobuz</span>
           </button>
@@ -90,7 +90,7 @@
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-deezer/10 text-provider-deezer group-hover:bg-provider-deezer/20 transition-colors">
-              <span class="material-symbols-outlined text-[32px]">graphic_eq</span>
+              <ServiceLogo service="deezer" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">Deezer</span>
           </button>
@@ -105,7 +105,7 @@
               <span class="material-symbols-outlined text-[24px] animate-spin text-accent">progress_activity</span>
             </div>
             <div class="relative h-14 w-14 flex items-center justify-center rounded-full bg-provider-soundcloud/10 text-provider-soundcloud group-hover:bg-provider-soundcloud/20 transition-colors">
-              <span class="material-symbols-outlined text-[32px]">cloud</span>
+              <ServiceLogo service="soundcloud" size="xl" />
             </div>
             <span class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">SoundCloud</span>
           </button>
@@ -121,6 +121,7 @@
 <script setup lang="ts">
 import BaseModal from '@/components/ui/BaseModal.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
+import ServiceLogo from '@/components/ui/ServiceLogo.vue';
 import { ICONS } from '@/design/icons';
 import { ref, watch } from 'vue';
 import { startAuthAndSave } from '@/api/accounts';

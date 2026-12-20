@@ -20,6 +20,9 @@
           @move-up="lyricsSettings.moveProviderUp(provider.provider_id)"
           @move-down="lyricsSettings.moveProviderDown(provider.provider_id)"
         >
+          <template #leading>
+            <ServiceLogo :service="provider.provider_id" size="md" />
+          </template>
           <template #actions>
             <button
               type="button"
@@ -90,7 +93,7 @@
     </section>
 
     <section class="space-y-4">
-      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Tidal</h3>
+      <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2"><ServiceLogo service="tidal" size="md" />Tidal</h3>
       <BaseToggle
         title="Use Tidal's own lyrics when downloading from Tidal"
         subtitle="Asks Tidal for the track's lyrics with the connected Tidal account. They compete with the sources above and win only with a finer sync level (Tidal documents line-level sync). Not a prioritised source: it has no place in the list."
@@ -129,6 +132,7 @@ import { onMounted, ref } from 'vue'
 import { useLyricsSettings } from '@/composables/useLyricsSettings'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 
 const getEventValue = (e: any) => e.target?.value || ''
 

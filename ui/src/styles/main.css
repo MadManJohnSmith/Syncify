@@ -408,3 +408,12 @@ html.render-lite .progress-shine,
 html.render-lite .logo-container {
   animation: none !important;
 }
+
+/* Official service marks: the two black wordmarks (Tidal, Discogs) turn white
+   on every dark theme and stay dark on the light Riso paper. */
+.service-logo--mono-dark {
+  filter: brightness(0) invert(1);
+}
+[data-theme="riso"] .service-logo--mono-dark {
+  filter: none;
+}

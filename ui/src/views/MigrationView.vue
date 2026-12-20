@@ -203,7 +203,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
+                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
                     </div>
                     <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-2">
@@ -252,7 +252,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
+                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
                     </div>
                     <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-2">
@@ -493,7 +493,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
+                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
                     </div>
                     <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
                     <div class="flex items-center justify-center gap-2">
@@ -576,7 +576,7 @@
                     ]"
                   >
                     <div :class="['w-20 h-20 mx-auto rounded-2xl flex items-center justify-center mb-4 text-3xl', service.bgClass]">
-                      <span class="material-symbols-outlined" aria-hidden="true">{{ service.icon }}</span>
+                      <ServiceLogo :service="service.id" size="xl" :fallback-icon="service.icon" />
                     </div>
                     <h3 class="text-lg font-semibold text-ink mb-2">{{ service.name }}</h3>
                     <!-- Real capability per destination (M00): declared collections, the rest shown as not available -->
@@ -930,9 +930,9 @@
                 <td class="px-4 py-3 text-sm text-ink-2">{{ mig.date }}</td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
-                    <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.source) }}</span>
+                    <ServiceLogo :service="mig.source" size="md" :fallback-icon="getServiceIcon(mig.source)" />
                     <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-                    <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(mig.dest) }}</span>
+                    <ServiceLogo :service="mig.dest" size="md" :fallback-icon="getServiceIcon(mig.dest)" />
                     <span class="text-sm text-ink-2">{{ mig.source }} → {{ mig.dest }}</span>
                   </div>
                 </td>
@@ -1014,9 +1014,9 @@
             </div>
 
             <div class="flex items-center gap-2 mb-3 rounded-lg bg-lowest border border-line px-3 py-2">
-              <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.source_service) }}</span>
+              <ServiceLogo :service="template.source_service" size="md" :fallback-icon="getServiceIcon(template.source_service)" />
               <span class="material-symbols-outlined text-ink-3 text-sm">arrow_forward</span>
-              <span class="material-symbols-outlined text-lg" aria-hidden="true">{{ getServiceIcon(template.destination_service) }}</span>
+              <ServiceLogo :service="template.destination_service" size="md" :fallback-icon="getServiceIcon(template.destination_service)" />
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
@@ -1039,9 +1039,9 @@
     >
       <template #icon>
         <span class="flex shrink-0 items-center gap-1 text-accent" aria-hidden="true">
-          <span class="material-symbols-outlined">{{ selectedMigration ? getServiceIcon(selectedMigration.source) : '' }}</span>
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.source" size="lg" :fallback-icon="getServiceIcon(selectedMigration.source)" />
           <AppIcon :name="ICONS.nav.next" size="sm" class="text-ink-3" />
-          <span class="material-symbols-outlined">{{ selectedMigration ? getServiceIcon(selectedMigration.dest) : '' }}</span>
+          <ServiceLogo v-if="selectedMigration" :service="selectedMigration.dest" size="lg" :fallback-icon="getServiceIcon(selectedMigration.dest)" />
         </span>
       </template>
       <div>
@@ -1281,6 +1281,7 @@ import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
