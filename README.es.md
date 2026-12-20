@@ -31,6 +31,17 @@ Software libre y de código abierto para Windows y Linux. Conecta seis servicios
 
 ![Panel de Syncify con resumen de biblioteca, fuentes por servicio y estadísticas de descarga](docs/screenshots/dashboard.png)
 
+## Descarga
+
+Gratis para Windows y Linux. Elige el instalador de tu sistema en la [última release](https://github.com/MadManJohnSmith/Syncify/releases/latest):
+
+| Plataforma | Archivos |
+|---|---|
+| **Windows (x64)** | `Syncify_*_x64-setup.exe` (instalador), `Syncify-Windows-Portable.zip` |
+| **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
+
+Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](#instalación).
+
 ## Para quién es
 
 - **Quienes usan varios servicios.** Reúne pistas guardadas, álbumes, artistas y playlists de Spotify, Qobuz, Tidal, Deezer, SoundCloud, Apple Music y carpetas locales en un solo catálogo.
@@ -85,17 +96,6 @@ Software libre y de código abierto para Windows y Linux. Conecta seis servicios
 | **Reproductor y plataforma** | Motor nativo en Rust, pantalla completa, 11 temas, densidad Cómodo/Compacto, backup manifest v2 (sin secretos), logs estructurados y `ffmpeg`/`ffprobe`/`fpcalc` + Python privados empaquetados |
 
 <details>
-<summary>Lista completa de funciones incluidas</summary>
-
-- **Biblioteca:** múltiples cuentas en sesiones aisladas, importación de carpetas locales, identidad canónica (ISRC, IDs de proveedor, Chromaprint/AcoustID), navegador virtualizado (pistas, álbumes, artistas, duplicados), densidad Cómodo/Compacto, fusión reversible de duplicados, cola humana de revisión (`/reviews`), cuarentena, smart playlists v2 (`AND`/`OR`), modos de conflicto en playlists remotas, push bidireccional opt-in, detector de playlists casi duplicadas y exportación M3U/M3U8.
-- **Descargas:** tuberías nativas Qobuz y Tidal, contratos de selección de edición (ED-01..ED-04), enrutamiento por cuenta con derechos, concurrencia y reintentos configurables, historial de reparaciones, etiquetado VorbisComment no destructivo en FLAC (`METADATA_BLOCK_PICTURE` y recuperación de WebP animado), portadas HD y folletos `.pdf` automáticos.
-- **Letras:** LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify, Apple Music TTML, QQ Music, Musixmatch, LRCLIB y más; fijado de versión, marcas de borrado, credenciales opcionales cifradas en SQLite y sidecars `.lrc` con contenido Enhanced LRC.
-- **Metadatos:** enriquecimiento en segundo plano (MusicBrainz, Last.fm, AcoustID), artistas multivalor, scoring de país/idioma/género, BPM/tonalidad/energía, créditos por rol, inspección de tags del contenedor y editor por lotes con campos manuales protegidos.
-- **Reproductor y plataforma:** reproducción gapless, crossfade, ReplayGain, AGC, EQ paramétrico, encadenado 44.1/48/96 kHz, mini-reproductor y pantalla completa, visor de folletos `.pdf`, portadas animadas WebP/MP4, control en bandeja, MPRIS/D-Bus en Linux, recuperación de render WebKitGTK en Linux y plugins GStreamer mínimos (AppImage).
-
-</details>
-
-<details>
 <summary>Capturas de la app</summary>
 
 | | |
@@ -126,14 +126,7 @@ Detalle por fase en [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_I
 
 ## Instalación
 
-Descarga la última versión desde [**Releases**](https://github.com/MadManJohnSmith/Syncify/releases):
-
-| Plataforma | Archivos |
-|---|---|
-| **Windows (x64)** | `Syncify_*_x64-setup.exe` (instalador), `Syncify-Windows-Portable.zip` |
-| **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
-
-Ambas versiones incluyen `ffmpeg`, `ffprobe`, `fpcalc` y un runtime de Python privado. El AppImage de Linux incluye además los plugins mínimos de GStreamer.
+Ambas versiones incluyen `ffmpeg`, `ffprobe`, `fpcalc` y un runtime de Python privado; el AppImage de Linux incluye además los plugins mínimos de GStreamer. Los archivos están en [Descarga](#descarga).
 
 - **Linux AppImage:** requiere FUSE 2 (`libfuse2t64` en Ubuntu 24.04+). Como alternativa usa `--appimage-extract-and-run`, el `.deb` o el tarball.
 - **Audio en Linux:** usa ALSA; instala `pipewire-alsa` en sistemas que solo usan PipeWire.
