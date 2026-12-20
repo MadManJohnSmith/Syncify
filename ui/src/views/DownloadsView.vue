@@ -22,7 +22,7 @@
     </div>
 
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
-    <section class="px-8 py-2 shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="Queue metrics">
+    <section class="px-8 py-2 shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 gap-3" aria-label="Queue metrics">
       <div class="rounded-xl border border-line bg-surface px-4 py-3 flex flex-col justify-center gap-1 min-w-0">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
         <div
