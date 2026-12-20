@@ -154,4 +154,19 @@ describe('SettingsView', () => {
 
         wrapper.unmount();
     });
+
+    it('shows Appearance beside General (Stitch three-column layout)', async () => {
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        const grid = wrapper.get('[data-testid="settings-general-appearance"]');
+        expect(grid.find('section[aria-label="General"]').exists()).toBe(true);
+        expect(grid.find('section[aria-label="Appearance"]').exists()).toBe(true);
+
+        const appearanceTab = wrapper.findAll('aside button').find(b => b.text().includes('Appearance'));
+        await appearanceTab!.trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="settings-general-appearance"]').exists()).toBe(false);
+        wrapper.unmount();
+    });
 });
