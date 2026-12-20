@@ -14,6 +14,9 @@ import { mount, flushPromises } from '@vue/test-utils'
 import IdentityReviewsView from '@/views/IdentityReviewsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
+const push = vi.fn()
+vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+
 interface ReviewFixture {
     id: number
     incoming_title: string
@@ -230,5 +233,97 @@ describe('IdentityReviewsView (#383)', () => {
 
         expect(wrapper.find('[data-testid="identity-merge"]').attributes('disabled')).toBeDefined()
         expect(wrapper.text()).toContain('Other Song')
+    })
+})
+
+describe('IdentityReviewsView — cola unificada (Stitch 05)', () => {
+    beforeEach(() => {
+        resetMocks()
+        vi.clearAllMocks()
+        document.body.innerHTML = ''
+    })
+
+    const conflict = { id: 5, playlist_id: 9, playlist_name: 'Late Night', service_name: 'tidal', conflict_kind: 'name', local_value: 'a', provider_value: 'b', status: 'pending', created_at: '', updated_at: '', resolved_at: null, local_track_ids: null, provider_track_ids: null }
+    const metadata = { id: 3, track_id: 77, field: 'year', service_id: 1, service_name: 'spotify', account_id: null, account_name: null, service_track_id: 'x', local_value: '2019', provider_value: '2020', status: 'pending', resolved_value: null, created_at: '', updated_at: '', resolved_at: null }
+
+    function backend(overrides: Record<string, () => unknown> = {}) {
+        mockInvoke((command) => {
+            if (overrides[command]) return overrides[command]()
+            if (command === 'list_track_identity_reviews') return [review()]
+            if (command === 'list_playlist_conflict_reviews') return [conflict]
+            if (command === 'list_metadata_reviews') return [metadata]
+            if (command === 'get_track_duplicate_clusters') return []
+            return null
+        })
+    }
+
+    it('cuenta cada tipo, suma el total y filtra por pestaña', async () => {
+        backend()
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+
+        expect(wrapper.find('[data-testid="identity-reviews-pending"]').text()).toMatch(/^3/)
+        expect(wrapper.find('[data-testid="reviews-tab-all"]').text()).toMatch(/\(3\)/)
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(2)
+
+        await wrapper.find('[data-testid="reviews-tab-conflict"]').trigger('click')
+        const rows = wrapper.findAll('[data-testid="reviews-queue-item"]')
+        expect(rows.map(r => r.attributes('data-kind'))).toEqual(['conflict'])
+        expect(wrapper.find('[data-testid="identity-review-detail"]').exists()).toBe(false)
+
+        await wrapper.find('[data-testid="reviews-tab-identity"]').trigger('click')
+        expect(wrapper.find('[data-testid="reviews-queue"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="identity-review-detail"]').exists()).toBe(true)
+    })
+
+    it('un elemento de otro tipo lleva a la pantalla donde se resuelve', async () => {
+        backend()
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        await wrapper.find('[data-testid="reviews-tab-metadata"]').trigger('click')
+        await wrapper.find('[data-testid="reviews-queue-item"] button').trigger('click')
+        expect(push).toHaveBeenCalledWith({ name: 'Metadata' })
+    })
+
+    it('si una fuente falla, las demás colas siguen y se avisa de que el recuento puede ser parcial', async () => {
+        backend({ list_metadata_reviews: () => { throw new Error('boom') } })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(1)
+        expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
+    })
+
+    it('sin nada pendiente en ningún tipo muestra el estado vacío', async () => {
+        backend({
+            list_track_identity_reviews: () => [],
+            list_playlist_conflict_reviews: () => [],
+            list_metadata_reviews: () => [],
+        })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        expect(wrapper.find('[data-testid="identity-reviews-empty"]').exists()).toBe(true)
+    })
+
+    it('si fallan las identidades, las demás colas se cargan y no se muestra error global', async () => {
+        backend({ list_track_identity_reviews: () => { throw new Error('boom') } })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(2)
+        expect(wrapper.find('[data-testid="identity-reviews-retry"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
+    })
+
+    it('el vacío de una pestaña habla de ese tipo y avisa si una fuente falló', async () => {
+        backend({
+            list_playlist_conflict_reviews: () => [],
+            list_metadata_reviews: () => { throw new Error('boom') },
+        })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        await wrapper.find('[data-testid="reviews-tab-metadata"]').trigger('click')
+        const empty = wrapper.get('[data-testid="identity-reviews-empty"]')
+        expect(empty.text()).toMatch(/metadata/i)
+        expect(empty.text()).not.toMatch(/ambiguous identities/i)
+        expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
     })
 })
