@@ -56,7 +56,7 @@ Setup notes (FUSE 2, audio, SmartScreen) are in [Install](#install).
 | Lyrics cascade | 12 user-ordered sources across 10 networks |
 | Runtime themes | 11 palettes (WCAG-checked contrast, incl. warm-paper `riso`) |
 | Schema | 145 SQLite migrations (local WAL database) |
-| Automated checks | 401 Rust test targets, 227 UI test files, 333 Python tests, 30 offline E2E scenario modules |
+| Automated checks | 401 Rust test targets, 228 UI test files, 333 Python tests, 30 offline E2E scenario modules |
 
 ## Why Syncify?
 
