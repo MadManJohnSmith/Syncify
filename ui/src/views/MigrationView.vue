@@ -149,12 +149,26 @@
                   Transfer Wizard
                 </span>
               </button>
+              <button
+                data-testid="mode-multi-source"
+                @click="setAssistantMode('multi')"
+                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :class="[
+                  'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
+                  assistantMode === 'multi' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
+                ]"
+              >
+                <span class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[16px]">merge</span>
+                  Multi-source
+                </span>
+              </button>
             </div>
             <p class="text-xs text-ink-2 mt-2">{{ assistantModeDescription }}</p>
           </div>
 
           <!-- Step Progress Indicator -->
-          <div class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-lowest/60">
+          <div v-if="assistantMode !== 'multi'" class="step-progress px-4 sm:px-8 py-6 overflow-x-auto border-b border-line bg-lowest/60">
             <div class="flex items-center justify-between relative">
               <!-- Progress Line Background -->
               <div class="absolute top-5 left-0 right-0 h-0.5 bg-line"></div>
@@ -180,7 +194,16 @@
           </div>
 
           <!-- Wizard Step Content -->
-          <div class="wizard-content p-8">
+          <div v-if="assistantMode === 'multi'" class="wizard-content p-8">
+            <MigrationMultiSourcePanel
+              :accounts="migrationAccounts"
+              :statuses="serviceStatuses"
+              :migration="migration"
+              :supported-destinations="migration.supportedDestinations.value"
+              @completed="migration.loadHistory()"
+            />
+          </div>
+          <div v-else class="wizard-content p-8">
             <Transition :name="stepDirection" mode="out-in">
 
               <!-- SERVICE → SERVICE MODE / STEP 1: Source -->
@@ -1296,6 +1319,7 @@ import MigrationPreviewIndicator from '../components/MigrationPreviewIndicator.v
 import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
 import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
+import MigrationMultiSourcePanel from '../components/MigrationMultiSourcePanel.vue'
 import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
@@ -1723,15 +1747,19 @@ const stepDirection = ref('slide-left')
 // the transfer wizard's selection below.
 // ========================
 
-type AssistantMode = 'service' | 'transfer'
+type AssistantMode = 'service' | 'transfer' | 'multi'
 
 const assistantMode = ref<AssistantMode>('transfer')
 
-const assistantModeDescription = computed(() =>
-  assistantMode.value === 'service'
-    ? 'Migrate your saved tracks directly from one service to another, with a real match preview.'
-    : 'Configure a transfer with content selection and one migration per destination service.'
-)
+const assistantModeDescription = computed(() => {
+  if (assistantMode.value === 'service') {
+    return 'Migrate your saved tracks directly from one service to another, with a real match preview.'
+  }
+  if (assistantMode.value === 'multi') {
+    return 'Combine several source accounts into one destination: one dry-run-checked migration per source, run in series.'
+  }
+  return 'Configure a transfer with content selection and one migration per destination service.'
+})
 
 const svcStep = ref(0)
 const svcSource = ref('')
