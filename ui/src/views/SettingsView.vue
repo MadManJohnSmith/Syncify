@@ -30,12 +30,26 @@
       </PageHeader>
     </div>
 
-  <div class="flex-1 min-h-0 flex">
+    <!-- Stitch 12 Category Group Filter Bar -->
+    <nav class="px-8 pb-4 shrink-0 flex flex-wrap items-center gap-2" aria-label="Settings groups">
+      <button
+        v-for="grp in categoryGroups"
+        :key="grp.id"
+        type="button"
+        :aria-pressed="activeGroup === grp.id"
+        :class="['btn btn--compact', activeGroup === grp.id ? 'btn--primary' : 'btn--secondary']"
+        @click="selectGroup(grp.id)"
+      >
+        {{ grp.label }}
+      </button>
+    </nav>
+
+  <div class="flex-1 min-h-0 flex gap-4 px-8 pb-6">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
-    <aside class="settings-nav w-64 flex-shrink-0 border-r border-line overflow-y-auto px-3 py-2 custom-scrollbar">
+    <aside class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
       <nav class="space-y-1" aria-label="Settings categories">
       <button
-        v-for="item in settingsCategories"
+        v-for="item in visibleCategories"
         :key="item.id"
         type="button"
         :aria-current="activeCategory === item.id ? 'page' : undefined"
@@ -54,7 +68,7 @@
     </aside>
 
     <!-- Settings Content Panel -->
-    <main class="flex-1 overflow-y-auto custom-scrollbar p-8">
+    <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar p-6">
       <div class="max-w-4xl mx-auto space-y-8">
         
         <!-- Headers for Active Category -->
@@ -98,7 +112,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ICONS } from '@/design/icons'
+import { ICONS, type IconName } from '@/design/icons'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { settingsApi } from '@/api/settings'
@@ -171,27 +185,52 @@ async function handleResetToDefaults() {
   }
 }
 
-const settingsCategories = [
-  { id: 'general', name: 'General', icon: ICONS.settings.general, desc: 'Application behavior and storage paths' },
-  { id: 'appearance', name: 'Appearance', icon: ICONS.settings.appearance, desc: 'Color themes, interface tint and WebKit rendering' },
-  { id: 'services', name: 'Services & Priorities', icon: ICONS.settings.services, desc: 'Manage connections and download order' },
-  { id: 'quality', name: 'Audio Quality', icon: ICONS.settings.quality, desc: 'Format preferences and limits' },
-  { id: 'metadata', name: 'Metadata & Tags', icon: ICONS.settings.metadata, desc: 'Tagging sources and rules' },
-  { id: 'lyrics', name: 'Lyrics', icon: ICONS.settings.lyrics, desc: 'Lyrics providers and storage' },
+type CategoryGroup = 'all' | 'core' | 'media' | 'sync'
+
+const categoryGroups: { id: CategoryGroup; label: string }[] = [
+  { id: 'all', label: 'All Categories' },
+  { id: 'core', label: 'Core & UI' },
+  { id: 'media', label: 'Media & Audio' },
+  { id: 'sync', label: 'Sync & System' },
+]
+
+const settingsCategories: { id: string; group: Exclude<CategoryGroup, 'all'>; name: string; icon: IconName; desc: string }[] = [
+  { id: 'general', group: 'core', name: 'General', icon: ICONS.settings.general, desc: 'Application behavior and storage paths' },
+  { id: 'appearance', group: 'core', name: 'Appearance', icon: ICONS.settings.appearance, desc: 'Color themes, interface tint and WebKit rendering' },
+  { id: 'services', group: 'sync', name: 'Services & Priorities', icon: ICONS.settings.services, desc: 'Manage connections and download order' },
+  { id: 'quality', group: 'media', name: 'Audio Quality', icon: ICONS.settings.quality, desc: 'Format preferences and limits' },
+  { id: 'metadata', group: 'media', name: 'Metadata & Tags', icon: ICONS.settings.metadata, desc: 'Tagging sources and rules' },
+  { id: 'lyrics', group: 'media', name: 'Lyrics', icon: ICONS.settings.lyrics, desc: 'Lyrics providers and storage' },
   // #197 (SB02): la pestaña «Duplicates» se oculta — sus ajustes carecían de
   // lector; reapertura en docs/auditoria/matriz-ajustes.md.
-  { id: 'processing', name: 'Audio Processing', icon: ICONS.settings.processing, desc: 'Normalization and transcoding' },
-  { id: 'folders', name: 'Folder Structure', icon: ICONS.settings.folders, desc: 'Naming templates and organization' },
-  { id: 'sync', name: 'Sync & Scheduling', icon: ICONS.settings.sync, desc: 'Auto-sync and intervals' },
-  { id: 'backup', name: 'Backup & Restore', icon: ICONS.settings.backup, desc: 'Export & import full library backups' },
-  { id: 'advanced', name: 'Advanced', icon: ICONS.settings.advanced, desc: 'Database, networking, and debug' },
+  { id: 'processing', group: 'media', name: 'Audio Processing', icon: ICONS.settings.processing, desc: 'Normalization and transcoding' },
+  { id: 'folders', group: 'sync', name: 'Folder Structure', icon: ICONS.settings.folders, desc: 'Naming templates and organization' },
+  { id: 'sync', group: 'sync', name: 'Sync & Scheduling', icon: ICONS.settings.sync, desc: 'Auto-sync and intervals' },
+  { id: 'backup', group: 'sync', name: 'Backup & Restore', icon: ICONS.settings.backup, desc: 'Export & import full library backups' },
+  { id: 'advanced', group: 'core', name: 'Advanced', icon: ICONS.settings.advanced, desc: 'Database, networking, and debug' },
 ]
+
+const activeGroup = ref<CategoryGroup>('all')
+
+const visibleCategories = computed(() =>
+  activeGroup.value === 'all'
+    ? settingsCategories
+    : settingsCategories.filter(c => c.group === activeGroup.value)
+)
 
 const initialCategory = typeof route?.query?.tab === 'string' 
   ? route.query.tab 
   : (typeof route?.query?.category === 'string' ? route.query.category : 'general')
 
 const activeCategory = ref(settingsCategories.some(c => c.id === initialCategory) ? initialCategory : 'general')
+
+function selectGroup(group: CategoryGroup) {
+  activeGroup.value = group
+  const next = visibleCategories.value
+  if (!next.some(c => c.id === activeCategory.value) && next.length > 0) {
+    activeCategory.value = next[0].id
+  }
+}
 
 watch(() => route?.query?.tab || route?.query?.category, (newTab) => {
   if (typeof newTab === 'string' && settingsCategories.some(c => c.id === newTab)) {

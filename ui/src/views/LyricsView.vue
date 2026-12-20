@@ -49,7 +49,7 @@
         </div>
 
         <!-- Stats strip -->
-        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-ink-2">
+        <div class="mt-3 rounded-xl bg-lowest border border-line p-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-label-sm text-ink-2 tabular-nums">
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-info"></span>{{ lyricsStats.synced_lyrics }} synced</span>
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-ink-3"></span>{{ unsyncedCount }} unsynced</span>
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
@@ -57,7 +57,7 @@
           <button
             @click="scanDiskForLyrics"
             :disabled="isHarvestingLyrics"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
             title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
           >
             <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
@@ -67,7 +67,7 @@
           <button
             @click="openKaraokeDialog"
             :disabled="isKaraokeRunning"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
             title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
           >
             <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -77,7 +77,7 @@
           <button
             @click="materializeLrcSidecars"
             :disabled="isMaterializingSidecars"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
             title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
@@ -87,7 +87,7 @@
           <button
             @click="materializeCoverSidecars"
             :disabled="isMaterializingCovers"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-line hover:border-accent/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
             title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
@@ -217,9 +217,9 @@
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-elevated shrink-0 overflow-hidden">
+              <div class="w-10 h-10 rounded bg-lowest border border-line/60 shrink-0 overflow-hidden">
                 <img v-if="track.cover_art_url" :src="track.cover_art_url" :alt="track.album_name ?? ''" class="w-full h-full object-cover" loading="lazy">
-                <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+                <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
                 </div>
               </div>
@@ -263,9 +263,9 @@
         <div class="viewer-header shrink-0 border-b border-line">
           <!-- Track Info Bar -->
           <div class="px-6 py-4 flex items-center gap-4">
-            <div class="w-16 h-16 rounded-lg bg-elevated overflow-hidden shrink-0">
+            <div class="w-16 h-16 rounded-lg bg-lowest border border-line/60 overflow-hidden shrink-0">
               <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
-              <div v-else class="w-full h-full bg-gradient-to-br from-elevated to-highest flex items-center justify-center">
+              <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                 <span class="material-symbols-outlined text-2xl text-ink-3">album</span>
               </div>
             </div>
@@ -277,7 +277,7 @@
           </div>
           
           <!-- Lyrics Info Bar -->
-          <div class="px-6 py-3 bg-elevated flex items-center justify-between gap-2">
+          <div class="px-6 py-3 bg-lowest/60 border-t border-line flex items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <LyricsTypeBadge
                 size="sm"
@@ -312,8 +312,8 @@
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button @click="startEditing" :class="[
-                'p-2 rounded-lg transition-colors',
-                isEditing ? 'bg-accent text-on-accent' : 'hover:bg-highest text-ink-2'
+                'btn btn--icon',
+                isEditing ? 'btn--primary' : 'btn--ghost'
               ]" title="Edit">
                 <span class="material-symbols-outlined text-[18px]">edit</span>
               </button>
@@ -322,38 +322,38 @@
                 v-if="currentTrack?.lyricsStatus === 'synced'"
                 @click="showTimestamps = !showTimestamps"
                 :class="[
-                  'p-2 rounded-lg transition-colors',
-                  showTimestamps ? 'bg-accent text-on-accent' : 'hover:bg-highest text-ink-2'
+                  'btn btn--icon',
+                  showTimestamps ? 'btn--primary' : 'btn--ghost'
                 ]"
                 :title="showTimestamps ? 'Hide timestamps' : 'Show timestamps'"
                 data-testid="toggle-timestamps"
               >
                 <span class="material-symbols-outlined text-[18px]">schedule</span>
               </button>
-              <button @click="openFetchDialog" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2" title="Search for lyrics online">
+              <button @click="openFetchDialog" class="btn btn--icon btn--ghost" title="Search for lyrics online">
                 <span :class="['material-symbols-outlined text-[18px]', isFetching && 'animate-spin']">{{ isFetching ? 'progress_activity' : 'download' }}</span>
               </button>
               <!-- S192: associate an external .lrc/.txt file with the track -->
-              <button @click="associateLyricsFile" :disabled="isImportingLyricsFile || !selectedTrackId" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Associate .lrc / .txt file">
+              <button @click="associateLyricsFile" :disabled="isImportingLyricsFile || !selectedTrackId" class="btn btn--icon btn--ghost" title="Associate .lrc / .txt file">
                 <span class="material-symbols-outlined text-[18px]" :class="{ 'animate-spin': isImportingLyricsFile }">{{ isImportingLyricsFile ? 'progress_activity' : 'attach_file' }}</span>
               </button>
               <!-- LY-09: Embed lyrics disabled if not downloaded -->
               <button
                 @click="embedSingleLyrics"
                 :disabled="isEmbeddingSingle || !currentLyrics || !currentTrack?.filePath || currentTrack?.download_status !== 'downloaded'"
-                class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40 disabled:cursor-not-allowed"
+                class="btn btn--icon btn--ghost"
                 :title="!currentTrack?.filePath || currentTrack?.download_status !== 'downloaded' ? 'The track must be downloaded to disk to embed its lyrics' : 'Embed lyrics into the FLAC file'"
               >
                 <span :class="['material-symbols-outlined text-[18px]', isEmbeddingSingle && 'animate-spin']">{{ isEmbeddingSingle ? 'progress_activity' : 'album' }}</span>
               </button>
-              <button @click="exportCurrentLyrics" :disabled="!currentLyrics" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40" title="Export lyrics in their native format">
+              <button @click="exportCurrentLyrics" :disabled="!currentLyrics" class="btn btn--icon btn--ghost" title="Export lyrics in their native format">
                 <span class="material-symbols-outlined text-[18px]">save_alt</span>
               </button>
-              <button @click="openHistory" :disabled="!selectedTrackId" class="p-2 hover:bg-highest rounded-lg transition-colors text-ink-2 disabled:opacity-40" title="Saved versions of these lyrics">
+              <button @click="openHistory" :disabled="!selectedTrackId" class="btn btn--icon btn--ghost" title="Saved versions of these lyrics">
                 <span class="material-symbols-outlined text-[18px]">history</span>
               </button>
               <!-- LY-12: Delete lyrics with explicit non-destructive confirmation -->
-              <button @click="confirmDeleteTrackLyrics" :disabled="!currentLyrics" class="p-2 hover:bg-error/10 rounded-lg transition-colors text-error disabled:opacity-40" title="Delete track lyrics (keeps the audio file)">
+              <button @click="confirmDeleteTrackLyrics" :disabled="!currentLyrics" class="btn btn--icon btn--ghost text-error hover:bg-error/10" title="Delete track lyrics (keeps the audio file)">
                 <span class="material-symbols-outlined text-[18px]">delete</span>
               </button>
             </div>
@@ -521,7 +521,7 @@
               placeholder="Enter lyrics here... (use [mm:ss.xx] for synced lyrics — Ctrl+S saves)"
             ></textarea>
           </div>
-          <p class="px-6 pb-4 text-[11px] text-ink-2">Ctrl+S / Cmd+S saves changes.</p>
+          <p class="px-6 pb-4 text-label-sm text-ink-2">Ctrl+S / Cmd+S saves changes.</p>
         </div>
 
         <!-- Viewer Mode -->
@@ -643,11 +643,11 @@
             <div class="flex items-start justify-between mb-3 gap-2">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-medium text-ink">{{ result.source }}</span>
-                <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', result.sync_type === 'WORD_SYNCED' ? 'bg-accent-soft text-accent' : result.sync_type === 'LINE_SYNCED' ? 'bg-info/10 text-info' : 'bg-elevated text-ink-2' ]">
+                <AppBadge :tone="result.sync_type === 'WORD_SYNCED' ? 'accent' : result.sync_type === 'LINE_SYNCED' ? 'info' : 'neutral'">
                   {{ result.sync_type === 'WORD_SYNCED' ? 'Word-synced' : result.sync_type === 'LINE_SYNCED' ? 'Synced' : 'Unsynced' }}
-                </span>
-                <span v-if="result.instrumental" class="px-2 py-0.5 bg-info/10 text-info text-[10px] font-medium rounded">Instrumental</span>
-                <span v-if="result.album" class="px-2 py-0.5 bg-elevated text-ink-2 text-[10px] font-medium rounded truncate max-w-[180px]">{{ result.album }}</span>
+                </AppBadge>
+                <AppBadge v-if="result.instrumental" tone="info">Instrumental</AppBadge>
+                <AppBadge v-if="result.album" tone="neutral" class="truncate max-w-[180px]">{{ result.album }}</AppBadge>
               </div>
             </div>
             <p class="text-sm text-ink-2 mb-3 line-clamp-3 whitespace-pre-line">{{ resultPreview(result) }}</p>
@@ -979,7 +979,7 @@
             <div class="absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(playbackPosition) + '%' }"></div>
             <!-- Time ruler -->
             <div class="absolute bottom-0 left-0 right-0 h-6 flex items-center px-4 pointer-events-none">
-              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-[10px] text-ink-2">{{ formatClock(t) }}</span>
+              <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-label-sm text-ink-2 tabular-nums">{{ formatClock(t) }}</span>
             </div>
           </div>
           
@@ -1069,7 +1069,7 @@
                 </div>
               </div>
 
-              <p class="mt-6 text-[11px] text-ink-2 leading-relaxed">
+              <p class="mt-6 text-label-sm text-ink-2 leading-relaxed">
                 Mark each line with Space while the downloaded track plays. If nothing is playing, marks use the current player position.
               </p>
             </div>
@@ -1115,14 +1115,12 @@
               <span class="text-sm font-medium text-ink truncate" :title="version.provider_id">
                 {{ versionSourceLabel(version) }}
               </span>
-              <span :class="[ 'px-2 py-0.5 text-[10px] font-medium rounded', version.format === 'lrc' || version.format === 'ttml' ? 'bg-info/10 text-info' : 'bg-elevated text-ink-2' ]">{{ version.format }} · {{ version.sync_level }}</span>
-              <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-ok/10 text-ok uppercase" :title="version.language ?? 'und'">
+              <AppBadge :tone="version.format === 'lrc' || version.format === 'ttml' ? 'info' : 'neutral'">{{ version.format }} · {{ version.sync_level }}</AppBadge>
+              <AppBadge tone="ok" class="uppercase" :title="version.language ?? 'und'">
                 {{ version.language ?? 'und' }}
-              </span>
-              <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-warn/10 text-warn">
-                <AppIcon :name="ICONS.library.pin" size="xs" /> Pinned
-              </span>
-              <span v-if="version.active" data-testid="version-active" class="px-2 py-0.5 text-[10px] font-medium rounded bg-accent-soft text-accent">Current</span>
+              </AppBadge>
+              <AppBadge v-if="version.pinned" data-testid="version-pinned" tone="warn" :icon="ICONS.library.pin">Pinned</AppBadge>
+              <AppBadge v-if="version.active" data-testid="version-active" tone="accent">Current</AppBadge>
             </div>
             <span class="text-xs text-ink-2 shrink-0">{{ version.obtained_at?.slice(0, 19).replace('T', ' ') }}</span>
           </div>

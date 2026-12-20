@@ -18,7 +18,7 @@
               v-model="globalCeiling"
               @change="handleGlobalCeilingChange"
               data-testid="global-max-quality-select"
-              class="w-full px-3 py-2.5 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
+              class="w-full px-3 py-2.5 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
             >
               <option value="any">No ceiling (default)</option>
               <option value="hires">Hi-Res max. (24-bit / up to 192kHz FLAC)</option>
@@ -73,7 +73,7 @@
         <div v-for="pref in downloadSettings.qualityPreferences.value" :key="pref.service_name" class="p-4 bg-surface rounded-xl border border-line">
           <div class="flex items-center justify-between mb-3">
             <h4 class="font-medium text-ink">{{ formatServiceName(pref.service_name) }}</h4>
-            <span class="text-xs text-ink-2 px-2 py-1 bg-elevated rounded">{{ normalizeServiceQuality(pref.max_quality) }}</span>
+            <AppBadge :tone="normalizeServiceQuality(pref.max_quality) === 'hires' ? 'gold' : 'neutral'">{{ normalizeServiceQuality(pref.max_quality) }}</AppBadge>
           </div>
           <div class="grid grid-cols-1 gap-4">
             <div>
@@ -81,7 +81,7 @@
               <select 
                 :value="normalizeServiceQuality(pref.max_quality)"
                 @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format)"
-                class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
+                class="w-full px-3 py-2 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
               >
                 <!-- AQ-05: options come from services.max_quality via
                      get_available_qualities_for_service, not from a fixed list:
@@ -104,6 +104,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import AppBadge from '@/components/ui/AppBadge.vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import QualityPresetSection from '@/components/settings/QualityPresetSection.vue'
