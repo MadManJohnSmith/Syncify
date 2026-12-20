@@ -303,4 +303,27 @@ describe('IdentityReviewsView — cola unificada (Stitch 05)', () => {
         await flushPromises()
         expect(wrapper.find('[data-testid="identity-reviews-empty"]').exists()).toBe(true)
     })
+
+    it('si fallan las identidades, las demás colas se cargan y no se muestra error global', async () => {
+        backend({ list_track_identity_reviews: () => { throw new Error('boom') } })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(2)
+        expect(wrapper.find('[data-testid="identity-reviews-retry"]').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
+    })
+
+    it('el vacío de una pestaña habla de ese tipo y avisa si una fuente falló', async () => {
+        backend({
+            list_playlist_conflict_reviews: () => [],
+            list_metadata_reviews: () => { throw new Error('boom') },
+        })
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+        await wrapper.find('[data-testid="reviews-tab-metadata"]').trigger('click')
+        const empty = wrapper.get('[data-testid="identity-reviews-empty"]')
+        expect(empty.text()).toMatch(/metadata/i)
+        expect(empty.text()).not.toMatch(/ambiguous identities/i)
+        expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
+    })
 })

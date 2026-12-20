@@ -54,6 +54,7 @@ interface QueueItem {
 }
 const kind = ref<ReviewKind>('all')
 const queueItems = ref<QueueItem[]>([])
+const identityFailed = ref(false)
 const queueSources = ref({ conflict: true, duplicate: true, metadata: true })
 const KIND_LABEL: Record<QueueItem['kind'], string> = {
   conflict: 'Playlist conflict',
@@ -77,6 +78,18 @@ const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'ide
 const visibleQueue = computed(() =>
   kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
 )
+const partial = computed(
+  () => identityFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata,
+)
+const emptyTitle = computed(() => {
+  switch (kind.value) {
+    case 'conflict': return 'No playlist conflicts'
+    case 'duplicate': return 'No duplicates'
+    case 'metadata': return 'No metadata reviews'
+    case 'all': return 'No pending reviews'
+    default: return 'No ambiguous identities'
+  }
+})
 const nothingVisible = computed(() => !showIdentity.value && visibleQueue.value.length === 0)
 const totalPending = computed(() => reviews.value.length + queueItems.value.length)
 
@@ -220,9 +233,20 @@ async function load(): Promise<void> {
   resolutionError.value = null
   notice.value = null
   try {
-    reviews.value = await getPendingTrackIdentityReviews()
-    reconcileSelection()
+    let identityError: unknown = null
+    try {
+      reviews.value = await getPendingTrackIdentityReviews()
+      reconcileSelection()
+    } catch (cause) {
+      identityError = cause
+      reviews.value = []
+    }
+    // Las demás colas cargan aunque falle la de identidades.
     await loadQueue()
+    identityFailed.value = identityError !== null
+    if (identityError !== null && queueItems.value.length === 0) {
+      error.value = errorMessage(identityError)
+    }
   } catch (cause) {
     error.value = errorMessage(cause)
   } finally {
@@ -355,11 +379,18 @@ onMounted(load)
       </div>
 
       <div v-else-if="nothingVisible" data-testid="identity-reviews-empty" class="h-full flex items-center justify-center">
+        <div class="flex flex-col items-center">
         <EmptyState
           :icon="ICONS.status.ready"
-          title="No ambiguous identities"
-          hint="Every imported track was linked unambiguously. New reviews appear here after a sync finds more than one local track that matches an artist, title and duration."
+          :title="emptyTitle"
+          :hint="kind === 'identity' || kind === 'all'
+            ? 'Every imported track was linked unambiguously. New reviews appear here after a sync finds more than one local track that matches an artist, title and duration.'
+            : 'Nothing pending in this queue.'"
         />
+        <p v-if="partial" class="mt-3 text-xs text-warn" data-testid="reviews-queue-partial">
+          Some review sources could not be read; their counts may be incomplete.
+        </p>
+        </div>
       </div>
 
       <template v-else>
@@ -600,7 +631,7 @@ onMounted(load)
         </div>
       </section>
       <p
-        v-if="!queueSources.conflict || !queueSources.duplicate || !queueSources.metadata"
+        v-if="partial"
         class="mt-3 text-xs text-warn"
         data-testid="reviews-queue-partial"
       >

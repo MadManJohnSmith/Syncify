@@ -137,7 +137,11 @@
             v-for="service in services" 
             :key="service.id"
             :data-testid="`service-card-${service.id}`"
+            tabindex="0"
+            :aria-current="selectedServiceId === service.id ? 'true' : undefined"
             @click="selectedServiceId = service.id"
+            @keydown.enter.self="selectedServiceId = service.id"
+            @keydown.space.self.prevent="selectedServiceId = service.id"
             :class="[
               'service-card group relative rounded-xl border bg-surface p-5 transition-colors',
               selectedServiceId === service.id ? 'ring-2 ring-accent/60' : '',
@@ -513,6 +517,7 @@
               </button>
             </span>
           </template>
+          <span v-else-if="selectedServiceCard.status === 'invalid'" class="text-error" data-testid="selected-account-invalid">Session no longer valid. Use Reconnect on its card.</span>
           <span v-else class="text-ink-2" data-testid="selected-account-disconnected">Not connected. Use Connect on its card.</span>
         </div>
       </section>

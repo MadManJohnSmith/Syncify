@@ -143,6 +143,16 @@ describe('Accounts — pestañas y cabecera (Stitch 08)', () => {
     expect(wrapper.find('[data-testid="selected-account-disconnected"]').exists()).toBe(true)
   })
 
+  it('la tarjeta de servicio se elige también con el teclado', async () => {
+    install(null, [])
+    const wrapper = await mountAccounts()
+    const card = wrapper.find('[data-testid="service-card-qobuz"]')
+    expect(card.attributes('tabindex')).toBe('0')
+    await card.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.find('[data-testid="selected-account-name"]').text()).toMatch(/qobuz/i)
+    expect(card.attributes('aria-current')).toBe('true')
+  })
+
   it('«Sync all» está desactivado sin servicios conectados', async () => {
     mockInvoke((command) => {
       if (command === 'get_services') return SERVICES
