@@ -1387,7 +1387,7 @@ onUnmounted(() => {
   );
 }
 
-:global(.render-lite) .fullscreen-backdrop__img {
+:global(.render-lite .fullscreen-backdrop__img) {
   filter: none;
   opacity: 0.14;
 }
