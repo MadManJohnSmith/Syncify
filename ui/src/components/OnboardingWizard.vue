@@ -144,7 +144,7 @@
                   service.connected ? 'bg-ok/15 text-ok' : service.bgClass
                 ]">
                   <span v-if="service.loading" class="material-symbols-outlined text-2xl animate-spin text-current">progress_activity</span>
-                  <span v-else class="text-2xl font-bold text-current">{{ service.letter }}</span>
+                  <ServiceLogo v-else :service="service.id" size="xl" />
                 </div>
                 <p class="text-ink font-medium mb-1">{{ service.name }}</p>
                 <p v-if="service.loading" class="text-sm text-accent-ink flex items-center justify-center gap-1">
@@ -461,6 +461,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getFo
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import type { ImportPreferences } from '@/api/types'
 
 export interface OnboardingService {

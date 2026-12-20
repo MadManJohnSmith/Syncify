@@ -258,7 +258,12 @@
                 <span class="truncate text-ink-2" :title="row.album">{{ row.album }}</span>
                 <span class="flex min-w-0 items-center gap-2" :title="row.serviceLabel">
                   <span
-                    v-if="row.serviceLabel !== 'Auto'"
+                    v-if="row.serviceLabel !== 'Auto' && hasServiceLogo(row.serviceLabel)"
+                    class="w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-elevated border border-line"
+                    aria-hidden="true"
+                  ><ServiceLogo :service="row.serviceLabel" size="xs" /></span>
+                  <span
+                    v-else-if="row.serviceLabel !== 'Auto'"
                     :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceStyle(row.serviceLabel)]"
                     aria-hidden="true"
                   >{{ getServiceIcon(row.serviceLabel) }}</span>
@@ -458,6 +463,8 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
+import { hasServiceLogo } from '@/utils/serviceLogos'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import {
   compactPrimaryButton,
   compactSecondaryButton,

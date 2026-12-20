@@ -7,7 +7,8 @@
     :data-testid="`service-card-${currentServiceId}`"
   >
     <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
-      <span :class="isIconText ? 'font-extrabold text-base italic' : 'material-symbols-outlined text-[20px]'" aria-hidden="true">{{ icon }}</span>
+      <ServiceLogo v-if="logoKey" :service="logoKey" size="md" />
+      <span v-else :class="isIconText ? 'font-extrabold text-base italic' : 'material-symbols-outlined text-[20px]'" aria-hidden="true">{{ icon }}</span>
     </div>
     <div class="min-w-0 flex-1">
       <h4 class="truncate text-sm font-medium text-ink">{{ name }}</h4>
@@ -31,7 +32,8 @@
   >
     <div class="flex items-center gap-3 mb-3">
       <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :class="providerIconClass">
-        <span :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'" aria-hidden="true">{{ icon }}</span>
+        <ServiceLogo v-if="logoKey" :service="logoKey" size="lg" />
+        <span v-else :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'" aria-hidden="true">{{ icon }}</span>
       </div>
       <div class="min-w-0 flex-1">
         <h4 class="truncate font-medium text-ink">{{ name }}</h4>
@@ -111,6 +113,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
+import { resolveServiceLogo } from '@/utils/serviceLogos'
 
 export interface ServiceCardProps {
   id?: string | number
@@ -162,6 +166,13 @@ const currentServiceId = computed<string>(() => {
     return String(props.id)
   }
   return props.name.toLowerCase()
+})
+
+/** Id or name that resolves to a bundled official logo, or null. */
+const logoKey = computed<string | null>(() => {
+  if (resolveServiceLogo(currentServiceId.value)) return currentServiceId.value
+  if (resolveServiceLogo(props.name)) return props.name
+  return null
 })
 
 const PROVIDER_ICON_CLASSES: Record<string, string> = {

@@ -13,9 +13,12 @@
       :data-testid="`lyrics-credential-${source.providerId}`"
     >
       <div class="flex items-center justify-between gap-3">
-        <div>
-          <div class="font-medium text-ink">{{ source.label }}</div>
-          <div class="text-xs text-ink-2">{{ source.hint }}</div>
+        <div class="flex items-center gap-3 min-w-0">
+          <ServiceLogo :service="source.providerId" size="lg" />
+          <div class="min-w-0">
+            <div class="font-medium text-ink">{{ source.label }}</div>
+            <div class="text-xs text-ink-2">{{ source.hint }}</div>
+          </div>
         </div>
         <span
           class="text-xs px-2 py-1 rounded-full"
@@ -100,6 +103,7 @@ import {
 } from '@/api/lyricsCredentials'
 import { reportSaveError } from '@/api/saveStatus'
 import type { LyricsSourceCredentialStatus, LyricsSourceProbe } from '@/api/types'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 
 type BusyKind = 'save' | 'clear' | 'test'
 

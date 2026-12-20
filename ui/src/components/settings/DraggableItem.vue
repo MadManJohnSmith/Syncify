@@ -21,6 +21,7 @@
       <span class="material-symbols-outlined">drag_indicator</span>
     </div>
     <div class="h-6 w-6 rounded-full bg-elevated flex items-center justify-center text-xs font-medium text-ink-2">{{ index }}</div>
+    <slot name="leading" />
     <span class="flex-1 min-w-0">
       <span class="block text-sm font-medium text-ink">{{ text }}</span>
       <span v-if="subtitle" class="block text-xs text-ink-2 capitalize">{{ subtitle }}</span>

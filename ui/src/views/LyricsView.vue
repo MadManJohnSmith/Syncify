@@ -854,6 +854,7 @@
                   <span class="material-symbols-outlined text-[16px]">arrow_drop_down</span>
                 </button>
               </div>
+              <ServiceLogo :service="provider.provider_id" size="md" />
               <div class="flex-1 min-w-0">
                 <p class="text-sm font-medium text-ink">{{ provider.provider_name }}</p>
                 <p class="text-xs text-ink-2">#{{ provider.priority }} · {{ provider.sync_level }}</p>
@@ -1112,6 +1113,7 @@
         >
           <div class="flex items-start justify-between gap-2 mb-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <ServiceLogo v-if="hasServiceLogo(version.provider_id)" :service="version.provider_id" size="sm" />
               <span class="text-sm font-medium text-ink truncate" :title="version.provider_id">
                 {{ versionSourceLabel(version) }}
               </span>
@@ -1258,6 +1260,8 @@
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
+import { hasServiceLogo } from '@/utils/serviceLogos'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
