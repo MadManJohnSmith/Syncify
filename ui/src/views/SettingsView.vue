@@ -86,14 +86,15 @@
                con la lista de categorías). Visual, no cambia contratos. -->
           <div
             v-if="activeCategory === 'general'"
-            class="grid grid-cols-1 xl:grid-cols-2 gap-8 items-start"
+            class="grid grid-cols-1 2xl:grid-cols-2 gap-8 items-start"
             data-testid="settings-general-appearance"
           >
             <section aria-label="General"><SettingsGeneral /></section>
             <section aria-label="Appearance" class="space-y-8">
               <h3 class="text-lg font-semibold text-ink">Appearance</h3>
               <SettingsAppearance />
-              <SettingsComposition />
+              <!-- Composition (WebKit) sigue solo en su pestaña: su comando no
+                   existe en Windows y no debe montarse en la pantalla por defecto. -->
             </section>
           </div>
           <SettingsAppearance v-if="activeCategory === 'appearance'" />
