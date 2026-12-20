@@ -111,8 +111,8 @@ html[data-theme="riso"] {
   --accent-2: #ff4f8b;
   --accent-ink: #fffaf0;
   --header-bg: rgba(245, 239, 227, .94);
-  --logo-facet-b: #0284c7;
-  --ok: #0a7f4f;
+  --logo-facet-b: #0369a1;
+  --ok: #076b41;
   --warn: #b43b0b;
   --error: #c81e1e;
   --info: #244ae0;
@@ -730,7 +730,6 @@ html[data-theme="riso"] .text-link { color: var(--accent); }
   font-size: .62rem;
   text-transform: uppercase;
   letter-spacing: .1em;
-  opacity: .75;
 }
 .ui-item {
   display: flex;
@@ -1135,7 +1134,7 @@ html[data-theme="riso"] .spec-steps span { color: var(--accent); }
   gap: 14px;
   font-size: 1.05rem;
 }
-.lyrics-block li span {
+.lyrics-block li > span:not(.k-words) {
   font-family: var(--font-mono);
   font-size: .74rem;
   color: var(--muted);
@@ -1534,6 +1533,8 @@ html[data-theme="riso"] .svc-logo--mono-dark {
   flex: 0 0 auto;
 }
 .k-words {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--muted);
   font-weight: 500;
 }
@@ -1541,7 +1542,7 @@ html[data-theme="riso"] .svc-logo--mono-dark {
   font-size: 1.18rem;
 }
 .k-line.is-active .k-words {
-  color: color-mix(in srgb, var(--text) 62%, transparent);
+  color: color-mix(in srgb, var(--text) 72%, transparent);
 }
 .k-syl {
   transition: color .12s linear;

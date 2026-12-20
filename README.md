@@ -31,6 +31,17 @@ Free and open source for Windows and Linux. Connects six streaming services and 
 
 ![Syncify dashboard showing library overview, per-service sources, and download statistics](docs/screenshots/dashboard.png)
 
+## Download
+
+Free for Windows and Linux. Pick the installer for your system from the [latest release](https://github.com/MadManJohnSmith/Syncify/releases/latest):
+
+| Platform | Files |
+|---|---|
+| **Windows (x64)** | `Syncify_*_x64-setup.exe` (installer), `Syncify-Windows-Portable.zip` |
+| **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
+
+Setup notes (FUSE 2, audio, SmartScreen) are in [Install](#install).
+
 ## Who it's for
 
 - **Listeners split across services.** Keep saved tracks, albums, artists, and playlists from Spotify, Qobuz, Tidal, Deezer, SoundCloud, Apple Music, and local folders in one searchable catalog.
@@ -45,7 +56,7 @@ Free and open source for Windows and Linux. Connects six streaming services and 
 | Lyrics cascade | 12 user-ordered sources across 10 networks |
 | Runtime themes | 11 palettes (WCAG-checked contrast, incl. warm-paper `riso`) |
 | Schema | 145 SQLite migrations (local WAL database) |
-| Automated checks | 401 Rust test targets, 226 UI test files, 333 Python tests, 30 offline E2E scenario modules |
+| Automated checks | 401 Rust test targets, 227 UI test files, 333 Python tests, 30 offline E2E scenario modules |
 
 ## Why Syncify?
 
@@ -85,17 +96,6 @@ Free and open source for Windows and Linux. Connects six streaming services and 
 | **Player & Platform** | Native Rust audio engine, full-screen stage, 11 themes, Cozy/Compact density, backup manifest v2 (no secrets), structured logs, bundled `ffmpeg`/`ffprobe`/`fpcalc` and Python runtime |
 
 <details>
-<summary>Full list of included features</summary>
-
-- **Library:** multi-account isolated sessions, local folder import, canonical identity (ISRC, provider IDs, Chromaprint/AcoustID), virtualized browser (tracks, albums, artists, duplicates), Cozy/Compact density, reversible duplicate merges, human review queue (`/reviews`), quarantine, smart playlists v2 (`AND`/`OR`), remote playlist conflict modes, opt-in two-way playlist push, near-duplicate playlist detector, M3U/M3U8 export.
-- **Downloads:** native Qobuz and Tidal pipelines, edition-selection contracts (ED-01..ED-04), entitled account routing, configurable concurrency and retries, repair history, non-destructive FLAC VorbisComment tagging (`METADATA_BLOCK_PICTURE` + animated WebP recovery), high-res covers, automatic `.pdf` booklets.
-- **Lyrics:** LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify, Apple Music TTML, QQ Music, Musixmatch, LRCLIB, and more; version pinning, deletion marks, optional SQLite-encrypted credentials, and `.lrc` sidecars with Enhanced LRC timing.
-- **Metadata:** background enrichment (MusicBrainz, Last.fm, AcoustID), multi-value artists, country/language/genre scoring, BPM/key/energy, per-role credits, raw container tag inspection, batch editor with protected manual fields.
-- **Player & Platform:** gapless playback, crossfade, ReplayGain, AGC, parametric EQ, 44.1/48/96 kHz sample-rate chaining, mini-player and full-screen stage, `.pdf` booklet viewer, animated WebP/MP4 covers, tray controls, MPRIS/D-Bus on Linux, Linux WebKitGTK startup rendering recovery, minimal GStreamer plugins (AppImage).
-
-</details>
-
-<details>
 <summary>Desktop screenshots</summary>
 
 | | |
@@ -126,14 +126,7 @@ Full per-stage status: [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDA
 
 ## Install
 
-Download from [**Releases**](https://github.com/MadManJohnSmith/Syncify/releases):
-
-| Platform | Files |
-|---|---|
-| **Windows (x64)** | `Syncify_*_x64-setup.exe` (installer), `Syncify-Windows-Portable.zip` |
-| **Linux (x86_64)** | `*.AppImage`, `*.deb`, `Syncify-Linux-x86_64.tar.gz` |
-
-Both builds bundle `ffmpeg`, `ffprobe`, `fpcalc`, and a private Python runtime. The Linux AppImage also bundles minimal GStreamer plugins.
+Both builds bundle `ffmpeg`, `ffprobe`, `fpcalc`, and a private Python runtime; the Linux AppImage also bundles minimal GStreamer plugins. Files are listed in [Download](#download).
 
 - **Linux AppImage:** requires FUSE 2 (`libfuse2t64` on Ubuntu 24.04+). Alternatively run with `--appimage-extract-and-run`, or use the `.deb` or tarball.
 - **Linux audio:** uses ALSA; install `pipewire-alsa` on PipeWire-only systems.

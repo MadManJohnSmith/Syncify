@@ -944,6 +944,18 @@
         if (linRow) linRow.href = linItems[0].url;
         mountAssetChips("install-assets-linux", linItems);
       }
+
+      /* Hero CTA: straight to the installer for the detected OS (.exe, .AppImage). */
+      const cta = document.querySelector(".cta-row .btn-primary[data-i18n=\"heroCtaPrimary\"]");
+      const preferred = detectedOS === "windows"
+        ? winItems.find((i) => i.label === ".exe")
+        : detectedOS === "linux"
+          ? linItems.find((i) => i.label === ".AppImage")
+          : null;
+      if (cta && preferred) {
+        cta.href = preferred.url;
+        cta.rel = "noreferrer";
+      }
     } catch (_err) {
       /* Offline, blocked, or rate-limited: fallback /releases/latest links stay intact. */
     } finally {
