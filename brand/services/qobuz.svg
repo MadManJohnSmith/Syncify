@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="_Слой_2" data-name="Слой 2" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 31.08 31.12">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: url(#_Безымянный_градиент_4);
+      }
+
+      .cls-2 {
+        fill: #fff;
+      }
+
+      .cls-3 {
+        fill: url(#_Безымянный_градиент_3-2);
+      }
+
+      .cls-4 {
+        fill: url(#_Безымянный_градиент);
+      }
+
+      .cls-5 {
+        fill: url(#_Безымянный_градиент_3);
+      }
+    </style>
+    <linearGradient id="_Безымянный_градиент" data-name="Безымянный градиент" x1="4.83" y1="1380.61" x2="26.04" y2="1380.61" gradientTransform="translate(0 -1370.6)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000"/>
+      <stop offset=".51" stop-color="#dfdfdf"/>
+      <stop offset=".88" stop-color="#000"/>
+    </linearGradient>
+    <linearGradient id="_Безымянный_градиент_3" data-name="Безымянный градиент 3" x1="15.1" y1="1376.26" x2="23.42" y2="1383.51" gradientTransform="translate(0 -1370.6)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b5b5b5" stop-opacity="0"/>
+      <stop offset=".12" stop-color="#969696" stop-opacity=".16"/>
+      <stop offset=".56" stop-color="#2b2b2b" stop-opacity=".74"/>
+      <stop offset=".75" stop-color="#000"/>
+    </linearGradient>
+    <linearGradient id="_Безымянный_градиент_3-2" data-name="Безымянный градиент 3" x1="-149.41" y1="1376.26" x2="-141.09" y2="1383.51" gradientTransform="translate(-133.64 -1370.6) rotate(-180) scale(1 -1)" xlink:href="#_Безымянный_градиент_3"/>
+    <linearGradient id="_Безымянный_градиент_4" data-name="Безымянный градиент 4" x1="16.76" y1="1399.48" x2="24.54" y2="1394.18" gradientTransform="translate(0 -1370.6)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b5b5b5" stop-opacity="0"/>
+      <stop offset=".05" stop-color="#a8a8a8" stop-opacity=".05"/>
+      <stop offset=".27" stop-color="#6c6c6c" stop-opacity=".3"/>
+      <stop offset=".43" stop-color="#3e3e3e" stop-opacity=".53"/>
+      <stop offset=".56" stop-color="#1c1c1c" stop-opacity=".73"/>
+      <stop offset=".72" stop-color="#070707" stop-opacity=".89"/>
+      <stop offset=".87" stop-color="#000"/>
+    </linearGradient>
+  </defs>
+  <g id="logos">
+    <g>
+      <path d="M27.8,24.64c1.92-2.57,3.07-5.75,3.07-9.21C30.86,6.91,23.96,0,15.43,0,6.91,0,0,6.91,0,15.43s6.91,15.43,15.43,15.43c3.44,0,6.61-1.14,9.18-3.05l-.05.06,3.15,3.25,3.37-3.25-3.28-3.23Z"/>
+      <g>
+        <circle class="cls-2" cx="15.43" cy="15.43" r="14.26"/>
+        <path d="M15.43,3.95c-6.34,0-11.48,5.14-11.48,11.48s5.14,11.48,11.48,11.48,11.48-5.14,11.48-11.48S21.77,3.95,15.43,3.95ZM15.43,19.95c-2.49,0-4.52-2.02-4.52-4.52s2.02-4.52,4.52-4.52,4.52,2.02,4.52,4.52-2.02,4.52-4.52,4.52Z"/>
+        <circle cx="15.43" cy="15.43" r=".98"/>
+        <path class="cls-4" d="M9.94,15.2c.12-2.93,2.53-5.26,5.49-5.26s5.37,2.34,5.49,5.26h5.11c-.12-5.75-4.82-10.38-10.61-10.38S4.95,9.45,4.83,15.2h5.12Z"/>
+        <path class="cls-5" d="M15.43,4.82v5.11c2.96.04,5.42,2.41,5.49,5.36h5.11c-.07-5.77-4.82-10.44-10.61-10.47Z"/>
+        <path class="cls-3" d="M15.43,4.82v5.11c-2.96.04-5.42,2.41-5.49,5.36h-5.12c.07-5.77,4.82-10.44,10.61-10.47Z"/>
+        <path class="cls-1" d="M22.99,24.07c-2.02,1.77-4.67,2.84-7.56,2.84-.01,0-.02,0-.03,0v2.77s.02,0,.03,0c3.59,0,6.87-1.33,9.38-3.53-.6-.7-1.23-1.39-1.82-2.09Z"/>
+        <path class="cls-2" d="M29.53,27.9l-7.69-7.71c-.23-.3-.59-.5-.99-.5-.69,0-1.24.56-1.24,1.24,0,.33.13.64.35.86h0s.03.03.05.04l7.84,7.66,1.69-1.61Z"/>
+      </g>
+    </g>
+  </g>
+</svg>
