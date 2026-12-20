@@ -56,7 +56,7 @@ Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](
 | Cascada de letras | 12 fuentes ordenables en 10 redes |
 | Temas en runtime | 11 paletas (contraste WCAG verificado, incl. `riso` en papel cálido) |
 | Esquema | 145 migraciones SQLite (base WAL local) |
-| Verificación automática | 401 objetivos de test Rust, 228 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
+| Verificación automática | 401 objetivos de test Rust, 229 ficheros de test UI, 333 tests Python, 30 módulos de escenarios E2E sin red |
 
 ## Por qué Syncify
 
