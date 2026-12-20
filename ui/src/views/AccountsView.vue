@@ -9,6 +9,11 @@
         title="Accounts"
         subtitle="Manage your linked services and local library paths"
       >
+        <template #badges>
+          <AppBadge tone="ok" data-testid="accounts-online-badge">
+            {{ connectedServiceCount }} / {{ services.length }} Online
+          </AppBadge>
+        </template>
         <template #actions>
           <button
             @click="showSpotifyApiModal = true"
@@ -29,30 +34,45 @@
       </PageHeader>
     </div>
 
-    <!-- Stitch 08 Section Quick-Jump Bar (all sections stay mounted) -->
-    <nav class="px-8 pb-4 shrink-0 flex flex-wrap items-center gap-2" aria-label="Accounts sections">
-      <a href="#accounts-services" class="btn btn--compact btn--secondary">
-        Connected Services
-        <AppBadge tone="accent">{{ services.filter(s => s.status === 'connected').length }}/{{ services.length }}</AppBadge>
-      </a>
-      <a href="#accounts-import" class="btn btn--compact btn--secondary">
-        Import Tools
-      </a>
-      <a href="#accounts-local" class="btn btn--compact btn--secondary">
-        Local Library
-        <AppBadge>{{ libraryPaths.length }}</AppBadge>
-      </a>
-      <a href="#accounts-activity" class="btn btn--compact btn--secondary">
-        Recent Activity
-        <AppBadge>{{ activityLog.length }}</AppBadge>
-      </a>
-    </nav>
+    <!-- Pestañas (Stitch 08): una sección cada vez; todas siguen montadas (v-show)
+         para no perder estado de formularios ni listeners al cambiar de pestaña. -->
+    <div class="px-8 pb-4 shrink-0">
+      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Accounts sections" class="view-tabs">
+          <button
+            v-for="tab in accountTabs"
+            :id="`accounts-tab-${tab.id}`"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            :aria-selected="activeSection === tab.id"
+            :aria-controls="`accounts-${tab.id}`"
+            :data-testid="`accounts-tab-${tab.id}`"
+            class="view-tab target-min"
+            @click="activeSection = tab.id"
+          >
+            {{ tab.label }}
+            <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          class="btn btn--compact btn--secondary"
+          data-testid="accounts-sync-all"
+          :disabled="connectedServiceCount === 0 || syncingAllServices"
+          @click="syncAllServices"
+        >
+          <span class="material-symbols-outlined" :class="{ 'animate-spin': syncingAllServices }">sync</span>
+          {{ syncingAllServices ? 'Syncing…' : 'Sync all' }}
+        </button>
+      </div>
+    </div>
 
     <!-- Scrollable Content -->
     <div class="flex-1 overflow-y-auto custom-scrollbar px-8 pb-8">
 
       <!-- Connected Services Section (C-01: visible directly on enter) -->
-      <section id="accounts-services" class="mb-10 scroll-mt-4">
+      <section v-show="activeSection === 'services'" id="accounts-services" role="tabpanel" aria-labelledby="accounts-tab-services" class="mb-10">
         <!-- Cero cuentas es un estado vacío, no un wizard (ADR-0007, decisión 15).
              Las seis tarjetas se renderizan debajo desde el catálogo de servicios
              del backend; cada una ofrece su botón Connect. El titular de la
@@ -411,12 +431,54 @@
               :profile-key="activeLoginProfileKey"
             />
           </div>
-          
+
+          <!-- MusicBrainz (Stitch 08): no es una cuenta, es el motor de enriquecimiento. -->
+          <div
+            class="service-card rounded-xl border border-line bg-surface p-5"
+            data-testid="musicbrainz-card"
+          >
+            <div class="flex items-center gap-4 mb-5">
+              <div class="h-14 w-14 flex items-center justify-center rounded-2xl bg-elevated shrink-0">
+                <span class="material-symbols-outlined text-2xl text-ink-2" aria-hidden="true">fingerprint</span>
+              </div>
+              <div>
+                <h3 class="font-semibold text-ink text-lg">MusicBrainz</h3>
+                <div class="flex items-center gap-2 mt-1">
+                  <AppBadge :tone="enrichmentRunning ? 'accent' : 'neutral'" data-testid="musicbrainz-status">
+                    {{ enrichmentRunning ? `Enriching ${enrichmentPercent}%` : 'Idle' }}
+                  </AppBadge>
+                  <AppBadge tone="neutral">Metadata &amp; ISRC</AppBadge>
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="enrichmentJob"
+              class="grid grid-cols-3 gap-2 rounded-xl bg-lowest border border-line/70 p-2 tabular-nums"
+              data-testid="musicbrainz-stats"
+            >
+              <div class="text-center p-2">
+                <p class="text-sm font-semibold text-ink">{{ enrichmentJob.processedTracks }}</p>
+                <p class="text-label-sm text-ink-2 uppercase">Processed</p>
+              </div>
+              <div class="text-center p-2">
+                <p class="text-sm font-semibold text-ink">{{ enrichmentJob.modifiedTracks }}</p>
+                <p class="text-label-sm text-ink-2 uppercase">Enriched</p>
+              </div>
+              <div class="text-center p-2">
+                <p class="text-sm font-semibold text-ink">{{ enrichmentJob.failedTracks }}</p>
+                <p class="text-label-sm text-ink-2 uppercase">Failed</p>
+              </div>
+            </div>
+            <p v-else class="text-xs text-ink-2" data-testid="musicbrainz-empty">
+              No enrichment run yet. Start one from Metadata.
+            </p>
+          </div>
+
         </div>
       </section>
 
       <!-- Import Tools Section -->
-      <section id="accounts-import" class="import-tools mb-10 scroll-mt-4">
+      <section v-show="activeSection === 'import'" id="accounts-import" role="tabpanel" aria-labelledby="accounts-tab-import" class="import-tools mb-10">
         <h2 class="text-xl font-semibold text-ink mb-4">Import Tools</h2>
         
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -531,7 +593,7 @@
       </section>
 
       <!-- Local Library Section -->
-      <section id="accounts-local" class="local-library scroll-mt-4">
+      <section v-show="activeSection === 'local'" id="accounts-local" role="tabpanel" aria-labelledby="accounts-tab-local" class="local-library">
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-xl font-semibold text-ink">Local Library</h2>
           <span class="text-sm text-ink-2">{{ libraryPaths.length }} folder{{ libraryPaths.length !== 1 ? 's' : '' }}</span>
@@ -605,7 +667,7 @@
       </section>
       
       <!-- Recent Activity Section (Collapsible) -->
-      <section id="accounts-activity" class="activity-log scroll-mt-4">
+      <section v-show="activeSection === 'activity'" id="accounts-activity" role="tabpanel" aria-labelledby="accounts-tab-activity" class="activity-log">
         <button @click="showActivityLog = !showActivityLog" class="w-full flex items-center justify-between py-4">
           <div class="flex items-center gap-3">
             <h2 class="text-xl font-semibold text-ink">Recent Activity</h2>
@@ -1435,6 +1497,8 @@ import type {
     SyncRunRecord,
 } from '@/api/syncRuns'
 import { libraryApi } from '@/api/library'
+import { getLibraryEnrichmentStatus } from '@/api/enrichment'
+import type { EnrichmentJobSummary } from '@/api/types'
 import { playlistsApi } from '@/api/playlists'
 import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
@@ -3414,7 +3478,46 @@ function removePath(pathEntry: LibraryPathEntry) {
 }
 
 // Initialize
+type AccountsSection = 'services' | 'import' | 'local' | 'activity'
+const activeSection = ref<AccountsSection>('services')
+const connectedServiceCount = computed(() => services.value.filter(s => s.status === 'connected').length)
+const accountTabs = computed(() => [
+  { id: 'services' as const, label: 'Services', count: `${connectedServiceCount.value}/${services.value.length}` },
+  { id: 'import' as const, label: 'Import', count: null },
+  { id: 'local' as const, label: 'Local Library', count: String(libraryPaths.value.length) },
+  { id: 'activity' as const, label: 'Activity', count: String(activityLog.value.length) },
+])
+
+const syncingAllServices = ref(false)
+/** Lanza la sincronización de cada servicio conectado; cada uno se serializa por su compuerta. */
+async function syncAllServices(): Promise<void> {
+  if (syncingAllServices.value) return
+  syncingAllServices.value = true
+  try {
+    const targets = services.value.filter(s => s.status === 'connected' && !syncingServices[s.id])
+    await Promise.allSettled(targets.map(s => importFromService(s.id)))
+  } finally {
+    syncingAllServices.value = false
+  }
+}
+
+// MusicBrainz: último trabajo de enriquecimiento (best-effort: un fallo deja la tarjeta en «Idle»).
+const enrichmentJob = ref<EnrichmentJobSummary | null>(null)
+const enrichmentRunning = computed(() => enrichmentJob.value?.status === 'running' || enrichmentJob.value?.status === 'queued')
+const enrichmentPercent = computed(() => {
+  const job = enrichmentJob.value
+  return job && job.totalTracks > 0 ? Math.round((job.processedTracks / job.totalTracks) * 100) : 0
+})
+async function loadEnrichmentStatus(): Promise<void> {
+  try {
+    enrichmentJob.value = await getLibraryEnrichmentStatus()
+  } catch {
+    enrichmentJob.value = null
+  }
+}
+
 onMounted(async () => {
+  void loadEnrichmentStatus()
   await fetchData()
   await loadLibraryPaths()
 

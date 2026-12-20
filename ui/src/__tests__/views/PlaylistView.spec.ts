@@ -529,6 +529,56 @@ describe('PlaylistView', () => {
 
 });
 
+describe('PlaylistView tarjeta de filtros y orden (Stitch 03)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    const names = (wrapper: any): string[] =>
+        wrapper.findAll('.playlist-sidebar .playlist-item p.font-medium').map((p: any) => p.text())
+            .filter((n: string) => n !== 'Favorites');
+
+    it('el filtro vive fuera del panel izquierdo y el orden reordena la lista', async () => {
+        const counts: Record<number, number> = { 1: 9, 2: 3, 3: 5 };
+        mockInvoke((cmd, args) => {
+            // La vista reescribe track_count con el total de la primera página.
+            if (cmd === 'get_local_playlist_tracks') {
+                const n = counts[(args as { playlistId: number }).playlistId] ?? 0;
+                const tracks = Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `T${i}`, duration_ms: 1000 }));
+                return { tracks, total: n, offset: 0, limit: 4, has_more: false };
+            }
+            if (cmd === 'get_playlists') {
+                return [
+                    { id: 1, name: 'Zulu', track_count: 9, is_favorite: false, account_id: 1 },
+                    { id: 2, name: 'Alpha', track_count: 3, is_favorite: false, account_id: 1 },
+                    { id: 3, name: 'Mike', track_count: 5, is_favorite: false, account_id: 1 },
+                ];
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+
+        expect(wrapper.find('.playlist-sidebar [role="tablist"], .playlist-sidebar input[type="search"]').exists()).toBe(false);
+        expect(names(wrapper)).toEqual(['Zulu', 'Alpha', 'Mike']);
+
+        await wrapper.find('[data-testid="playlist-sort"]').setValue('name');
+        expect(names(wrapper)).toEqual(['Alpha', 'Mike', 'Zulu']);
+
+        await wrapper.find('[data-testid="playlist-sort"]').setValue('tracks');
+        await flushPromises();
+        expect(names(wrapper)).toEqual(['Zulu', 'Mike', 'Alpha']);
+        await wrapper.find('[data-testid="playlist-sort"]').setValue('default');
+        expect(names(wrapper)).toEqual(['Zulu', 'Alpha', 'Mike']);
+        await wrapper.find('input[type="search"]').setValue('ali');
+        expect(names(wrapper)).toEqual([]);
+        await wrapper.find('input[type="search"]').setValue('alp');
+        expect(names(wrapper)).toEqual(['Alpha']);
+    });
+});
+
 describe('PlaylistView smart playlist builder (#430)', () => {
     beforeEach(() => {
         resetMocks();

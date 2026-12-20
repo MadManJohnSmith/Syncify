@@ -22,79 +22,75 @@
         </template>
       </PageHeader>
     </div>
+    <!-- Tarjeta de filtros y tira de estado a todo el ancho (Stitch 10). -->
+    <div class="px-6 pb-3 shrink-0 space-y-3">
+      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center gap-3">
+      <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+      <FilterBar
+        v-model="filterType"
+        v-model:query="searchQuery"
+        :options="lyricsFilterTabs"
+        label="Filter tracks"
+        searchable
+        search-placeholder="Search tracks..."
+        search-label="Search tracks: title, artist or album"
+        class="flex-1 min-w-0"
+      />
+      </div>
+    <!-- Stats strip -->
+    <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-label-sm text-ink-2 tabular-nums">
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-info"></span>{{ lyricsStats.synced_lyrics }} synced</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-ink-3"></span>{{ unsyncedCount }} unsynced</span>
+      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
+      <span class="ml-auto flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">save</span>{{ lyricsStats.embedded_lyrics }} embedded</span>
+      <button
+        @click="scanDiskForLyrics"
+        :disabled="isHarvestingLyrics"
+        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
+      >
+        <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
+        Scan disk
+      </button>
+      <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
+      <button
+        @click="openKaraokeDialog"
+        :disabled="isKaraokeRunning"
+        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
+      >
+        <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
+        Re-check all (Karaoke)
+      </button>
+      <!-- TASK-111: materialize missing .lrc sidecars for downloaded tracks with lyrics in DB -->
+      <button
+        @click="materializeLrcSidecars"
+        :disabled="isMaterializingSidecars"
+        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
+      >
+        <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
+        Sidecars .lrc
+      </button>
+      <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
+      <button
+        @click="materializeCoverSidecars"
+        :disabled="isMaterializingCovers"
+        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
+      >
+        <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
+        Cover sidecars
+      </button>
+    </div>
+    </div>
     <div class="flex-1 min-h-0 flex">
     
     <!-- Left Panel: Track List (35%) -->
     <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line">
       
-      <!-- Toolbar -->
-      <div class="px-4 py-3 border-b border-line shrink-0">
-        <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
-             salían bajo el panel derecho y no recibían el clic. -->
-        <div class="flex flex-wrap items-center gap-3">
-          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
-          <FilterBar
-            v-model="filterType"
-            v-model:query="searchQuery"
-            :options="lyricsFilterTabs"
-            label="Filter tracks"
-            searchable
-            search-placeholder="Search tracks..."
-            search-label="Search tracks: title, artist or album"
-            search-width="100%"
-            class="w-full"
-          />
-
-          <!-- Quality Report y Sources viven en la cabecera de página. -->
-        </div>
-
-        <!-- Stats strip -->
-        <div class="mt-3 rounded-xl bg-lowest border border-line p-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-label-sm text-ink-2 tabular-nums">
-          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-info"></span>{{ lyricsStats.synced_lyrics }} synced</span>
-          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-ink-3"></span>{{ unsyncedCount }} unsynced</span>
-          <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
-          <span class="ml-auto flex items-center gap-1"><span class="material-symbols-outlined text-[12px]">save</span>{{ lyricsStats.embedded_lyrics }} embedded</span>
-          <button
-            @click="scanDiskForLyrics"
-            :disabled="isHarvestingLyrics"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
-            title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
-          >
-            <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
-            Scan disk
-          </button>
-          <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
-          <button
-            @click="openKaraokeDialog"
-            :disabled="isKaraokeRunning"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
-            title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
-          >
-            <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
-            Re-check all (Karaoke)
-          </button>
-          <!-- TASK-111: materialize missing .lrc sidecars for downloaded tracks with lyrics in DB -->
-          <button
-            @click="materializeLrcSidecars"
-            :disabled="isMaterializingSidecars"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
-            title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
-          >
-            <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
-            Sidecars .lrc
-          </button>
-          <!-- TASK-111: materialize missing album cover sidecars from embedded art or cover_art_url -->
-          <button
-            @click="materializeCoverSidecars"
-            :disabled="isMaterializingCovers"
-            class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
-            title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
-          >
-            <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
-            Cover sidecars
-          </button>
-        </div>
-        
+      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas. -->
+      <div v-if="selectedTracks.length > 0" class="px-4 py-3 border-b border-line shrink-0">
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">

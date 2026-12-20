@@ -30,13 +30,9 @@
         </template>
       </PageHeader>
     </div>
-    <div class="playlist-view flex flex-1 min-h-0 gap-4 px-6 pb-4">
-    <!-- Playlist Sidebar (30%) -->
-    <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
-      <!-- Sidebar Header -->
-      <div class="p-4 border-b border-line">
-        <!-- Título, conteo y acciones viven en la cabecera de página. -->
-        <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+    <!-- Tarjeta de filtros a todo el ancho (Stitch 03): tipo, búsqueda y orden. -->
+    <div class="px-6 pb-3 shrink-0">
+      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
         <FilterBar
           v-model="playlistKind"
           v-model:query="searchQuery"
@@ -45,23 +41,37 @@
           searchable
           search-placeholder="Search playlists..."
           search-label="Search playlists by name"
-          search-width="100%"
-          class="w-full"
+          class="flex-1 min-w-0"
         />
-        
-        <!-- #410: conflictos de playlist pendientes de revisión -->
+        <select
+          v-model="playlistSort"
+          data-testid="playlist-sort"
+          class="input shrink-0"
+          aria-label="Sort playlists"
+        >
+          <option value="default">Default order</option>
+          <option value="name">Name</option>
+          <option value="tracks">Track count</option>
+        </select>
+      </div>
+    </div>
+    <div class="playlist-view flex flex-1 min-h-0 gap-4 px-6 pb-4">
+    <!-- Playlist Sidebar (30%) -->
+    <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
+      <!-- #410: conflictos de playlist pendientes de revisión -->
+      <div v-if="pendingConflictReviews.length" class="p-4 border-b border-line">
         <button
           v-if="pendingConflictReviews.length"
           type="button"
           data-testid="playlist-conflicts-button"
-          class="btn btn--secondary btn--compact target-min w-full mt-3 text-xs text-warn border-warn/30 hover:bg-warn/10 flex items-center justify-center gap-1 font-medium"
+          class="btn btn--secondary btn--compact target-min w-full  text-xs text-warn border-warn/30 hover:bg-warn/10 flex items-center justify-center gap-1 font-medium"
           @click="showConflictReviewsDialog = true"
         >
           <AppIcon :name="ICONS.status.warning" size="sm" />
           Playlist conflicts ({{ pendingConflictReviews.length }})
         </button>
       </div>
-      
+
       <!-- Playlist Categories -->
       <div class="flex-1 overflow-y-auto custom-scrollbar">
         <!-- Favorites (System) -->
@@ -1274,30 +1284,36 @@ const playlistKindTabs = computed<FilterOption[]>(() => {
   ]
 })
 
-const filteredMyPlaylists = computed(() => {
-  if (!searchQuery.value) return myPlaylists.value
-  return myPlaylists.value.filter(p =>
-    p.name.toLowerCase().includes(searchQuery.value.toLowerCase())
-  )
-})
+// Orden de la lista: «default» conserva el del backend (más recientes primero).
+type PlaylistSort = 'default' | 'name' | 'tracks'
+const playlistSort = ref<PlaylistSort>('default')
 
-const filteredSmartPlaylists = computed(() => {
-  if (!searchQuery.value) return smartPlaylists.value
-  return smartPlaylists.value.filter(p =>
-    p.name.toLowerCase().includes(searchQuery.value.toLowerCase())
-  )
-})
+function sortPlaylists<T extends { name: string; track_count: number }>(rows: T[]): T[] {
+  if (playlistSort.value === 'name') return rows.slice().sort((a, b) => a.name.localeCompare(b.name))
+  if (playlistSort.value === 'tracks') return rows.slice().sort((a, b) => b.track_count - a.track_count)
+  return rows
+}
 
-const filteredImportedServices = computed(() => {
-  if (!searchQuery.value) return importedServices.value
-  const query = searchQuery.value.toLowerCase()
-  return importedServices.value
+function matchesSearch(name: string): boolean {
+  return !searchQuery.value || name.toLowerCase().includes(searchQuery.value.toLowerCase())
+}
+
+const filteredMyPlaylists = computed(() =>
+  sortPlaylists(myPlaylists.value.filter(p => matchesSearch(p.name))),
+)
+
+const filteredSmartPlaylists = computed(() =>
+  sortPlaylists(smartPlaylists.value.filter(p => matchesSearch(p.name))),
+)
+
+const filteredImportedServices = computed(() =>
+  importedServices.value
     .map(service => ({
       ...service,
-      playlists: service.playlists.filter(p => p.name.toLowerCase().includes(query)),
+      playlists: sortPlaylists(service.playlists.filter(p => matchesSearch(p.name))),
     }))
-    .filter(service => service.playlists.length > 0)
-})
+    .filter(service => !searchQuery.value || service.playlists.length > 0),
+)
 
 onUnmounted(() => {
   playlistLoadSeq += 1

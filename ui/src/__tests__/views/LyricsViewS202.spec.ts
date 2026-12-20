@@ -101,3 +101,33 @@ describe('S202: karaoke refetch + LY-04 absence of cover sweep', () => {
         expect(summary.textContent).toContain('Failed: 0');
     });
 });
+
+describe('tarjeta de filtros y tira de estado a todo el ancho (Stitch 10)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('la búsqueda y las acciones de biblioteca salen del panel de pistas; el lote solo con selección', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack()], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 10, with_lyrics: 9, synced_lyrics: 7, embedded_lyrics: 3 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const panel = wrapper.find('.lyrics-track-list');
+        expect(panel.exists()).toBe(true);
+        const hasButton = (root: typeof wrapper, label: string) =>
+            root.findAll('button').some(b => b.text().includes(label));
+        expect(hasButton(wrapper, 'Scan disk')).toBe(true);
+        expect(hasButton(panel as unknown as typeof wrapper, 'Scan disk')).toBe(false);
+        expect(wrapper.find('input[type="search"]').exists()).toBe(true);
+        expect(panel.find('input[type="search"]').exists()).toBe(false);
+        expect(panel.find('.batch-toolbar').exists()).toBe(false);
+    });
+});

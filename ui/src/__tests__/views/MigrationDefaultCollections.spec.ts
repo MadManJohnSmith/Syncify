@@ -155,4 +155,26 @@ describe('#873 default collections', () => {
     expect(args.options?.create_playlists).toBe(true)
     wrapper.unmount()
   })
+
+  it('Stitch 07: el modo Multi-source monta el panel multi-origen y oculta los pasos del asistente', async () => {
+    const calls: InvokeCalls = []
+    backend(calls)
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-testid="migration-multi-source"]').exists()).toBe(false)
+    expect(wrapper.find('.step-progress').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="mode-multi-source"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-multi-source"]').exists()).toBe(true)
+    expect(wrapper.find('.step-progress').exists()).toBe(false)
+    // Las cuentas conectadas aparecen como orígenes seleccionables.
+    expect(wrapper.find('[data-testid="multi-service-spotify"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="mode-transfer"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-multi-source"]').exists()).toBe(false)
+    expect(wrapper.find('.step-progress').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

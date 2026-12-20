@@ -18,7 +18,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import FavoritesView from '@/views/FavoritesView.vue'
 import { useToast } from '@/composables/useToast'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
-import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
+import type { FavoriteAlbumItem, FavoriteArtistItem, FavoriteTrackItem } from '@/api/library'
 import { clearScrollPositionsForTests } from '@/utils/scrollMemory'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
@@ -462,7 +462,9 @@ describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
 
     it('muestra una sección cada vez y la pestaña de artistas llega con un clic', async () => {
         const { wrapper, router } = await mountFavorites()
-        expect(shown(wrapper, 'albums')).toBe(true)
+        // Como en el diseño Stitch, Tracks es la pestaña de entrada.
+        expect(shown(wrapper, 'tracks')).toBe(true)
+        expect(shown(wrapper, 'albums')).toBe(false)
         expect(shown(wrapper, 'artists')).toBe(false)
 
         const artistsTab = wrapper.find('[data-testid="favorites-tab-artists"]')
@@ -471,6 +473,7 @@ describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
         await flushPromises()
 
         expect(artistsTab.attributes('aria-selected')).toBe('true')
+        expect(shown(wrapper, 'tracks')).toBe(false)
         expect(shown(wrapper, 'albums')).toBe(false)
         expect(shown(wrapper, 'artists')).toBe(true)
         // La pestaña vive en la URL: volver desde la ficha de un artista la conserva.
@@ -481,5 +484,103 @@ describe('FavoritesView — pestañas Álbumes / Artistas (#743)', () => {
         const { wrapper } = await mountFavorites('/favorites?tab=artists')
         expect(shown(wrapper, 'artists')).toBe(true)
         expect(shown(wrapper, 'albums')).toBe(false)
+        const albums = await mountFavorites('/favorites?tab=albums')
+        expect(shown(albums.wrapper, 'albums')).toBe(true)
+        expect(shown(albums.wrapper, 'tracks')).toBe(false)
+    })
+})
+
+function favoriteTrack(id: number, overrides: Partial<FavoriteTrackItem> = {}): FavoriteTrackItem {
+    return {
+        id,
+        service_track_id: `svc-${id}`,
+        title: `Track ${id}`,
+        artist: `Artist ${id}`,
+        album: `Album ${id}`,
+        isrc: null,
+        cover_art_url: null,
+        service: 'qobuz',
+        favorited_at: '2026-01-01T00:00:00Z',
+        ...overrides,
+    }
+}
+
+describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)', () => {
+    beforeEach(() => {
+        resetMocks()
+        vi.clearAllMocks()
+        clearScrollPositionsForTests()
+        for (const t of [...useToast().toasts.value]) useToast().dismiss(t.id)
+        document.body.innerHTML = ''
+    })
+
+    const rows = (wrapper: Awaited<ReturnType<typeof mountFavorites>>['wrapper']) =>
+        wrapper.findAll('[data-testid="favorites-track-row"]').map((r) => r.attributes('data-track-id'))
+
+    it('lista los favoritos de pista del backend y pide el filtro de servicio', async () => {
+        const calls: Array<Record<string, unknown> | undefined> = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') { calls.push(args); return [favoriteTrack(1), favoriteTrack(2)] }
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        expect(rows(wrapper)).toEqual(['1', '2'])
+        expect(wrapper.find('[data-testid="favorites-tab-tracks"]').text()).toMatch(/\(2\)/)
+        expect(calls[0]).toMatchObject({ offset: 0, limit: 100 })
+    })
+
+    it('filtra por texto y ordena por título sin volver al backend', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_tracks') {
+                return [
+                    favoriteTrack(1, { title: 'Zeta', artist: 'Bee' }),
+                    favoriteTrack(2, { title: 'Alpha', artist: 'Cee' }),
+                    favoriteTrack(3, { title: 'Mid', artist: 'Ay' }),
+                ]
+            }
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('title')
+        expect(rows(wrapper)).toEqual(['2', '3', '1'])
+        await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('artist')
+        expect(rows(wrapper)).toEqual(['3', '1', '2'])
+        await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('alph')
+        expect(rows(wrapper)).toEqual(['2'])
+        await wrapper.find('[data-testid="favorites-tracks-filter"]').setValue('nothing-here')
+        expect(wrapper.find('[data-testid="favorites-tracks-empty"]').exists()).toBe(true)
+    })
+
+    it('reproducir una pista encola desde ella hasta el final de la lista visible', async () => {
+        mockInvoke((cmd) => (cmd === 'get_favorites_tracks' ? [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)] : []))
+        const { wrapper } = await mountFavorites()
+        await wrapper.findAll('[data-testid="favorites-track-play"]')[1].trigger('click')
+        await flushPromises()
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
+        expect(queued.map((t) => t.id)).toEqual([2, 3])
+    })
+
+    it('«Sync favorites» sincroniza cada cuenta activa y sigue si una falla', async () => {
+        const synced: Array<Record<string, unknown> | undefined> = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_accounts') {
+                return [
+                    { id: 1, service_id: 1, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 2, service_id: 2, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 3, service_id: 3, service_name: 'spotify', display_name: null, email: null, is_active: false, last_synced: null, created_at: null },
+                ]
+            }
+            if (cmd === 'sync_favorites') {
+                synced.push(args)
+                if (args?.service === 'tidal') throw new Error('boom')
+                return { service: 'qobuz', item_type: 'all', total_found: 3, imported: 3, cached: 0, message: 'ok' }
+            }
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-sync"]').trigger('click')
+        await flushPromises()
+        expect(synced.map((a) => a?.service)).toEqual(['qobuz', 'tidal'])
+        expect(useToast().toasts.value.some((t) => t.title === 'Favorites sync incomplete')).toBe(true)
     })
 })

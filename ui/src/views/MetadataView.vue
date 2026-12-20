@@ -29,69 +29,70 @@
         </template>
       </PageHeader>
     </div>
+    <!-- Tarjeta de filtros a todo el ancho (Stitch 09): filtros, búsqueda, orden y revisiones. -->
+    <div class="px-6 pb-3 shrink-0">
+      <div class="rounded-xl bg-surface border border-line p-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+            <FilterBar
+              v-model="filterType"
+              v-model:query="searchQuery"
+              :options="metadataFilterTabs"
+              label="Filter tracks"
+              searchable
+              search-placeholder="Search tracks..."
+              search-label="Search tracks: title, artist or album"
+              class="flex-1 min-w-0"
+            >
+              <template #controls>
+                <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
+                  <option value="title">Title</option>
+                  <option value="artist">Artist</option>
+                  <option value="album">Album</option>
+                  <option value="score">Metadata Score</option>
+                  <option value="date">Date Added</option>
+                </select>
+                <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
+              </template>
+            </FilterBar>
+
+            <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
+
+            <!-- S158: Tidal Repair Dry-Run Review Button -->
+            <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
+              <span class="material-symbols-outlined text-[20px]">build_circle</span>
+            </button>
+
+            <!-- S163: Applied Repairs History Button -->
+            <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
+              <span class="material-symbols-outlined text-[20px]">history_edu</span>
+            </button>
+
+            <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
+            <button
+              @click="openMetadataReviews"
+              data-testid="open-metadata-reviews"
+              class="btn btn--icon btn--secondary relative text-warn"
+              title="Review metadata contradictions"
+              aria-label="Review metadata contradictions"
+            >
+              <span class="material-symbols-outlined text-[20px]">rule</span>
+              <span
+                v-if="pendingMetadataReviewCount > 0"
+                data-testid="metadata-review-count"
+                class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-warn text-on-accent text-label-sm font-semibold leading-4 text-center tabular-nums"
+              >{{ pendingMetadataReviewCount }}</span>
+            </button>
+          </div>
+      </div>
+    </div>
     <div class="flex-1 min-h-0 flex">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-line">
 
-      <!-- Toolbar -->
-      <div class="px-4 py-3 border-b border-line shrink-0">
-        <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
-             salían bajo el panel derecho y no recibían el clic. -->
-        <div class="flex flex-wrap items-center gap-3">
-          <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
-          <FilterBar
-            v-model="filterType"
-            v-model:query="searchQuery"
-            :options="metadataFilterTabs"
-            label="Filter tracks"
-            searchable
-            search-placeholder="Search tracks..."
-            search-label="Search tracks: title, artist or album"
-            search-width="100%"
-            class="w-full"
-          >
-            <template #controls>
-              <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
-                <option value="title">Title</option>
-                <option value="artist">Artist</option>
-                <option value="album">Album</option>
-                <option value="score">Metadata Score</option>
-                <option value="date">Date Added</option>
-              </select>
-              <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
-            </template>
-          </FilterBar>
-
-          <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
-
-          <!-- S158: Tidal Repair Dry-Run Review Button -->
-          <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
-            <span class="material-symbols-outlined text-[20px]">build_circle</span>
-          </button>
-
-          <!-- S163: Applied Repairs History Button -->
-          <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
-            <span class="material-symbols-outlined text-[20px]">history_edu</span>
-          </button>
-
-          <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
-          <button
-            @click="openMetadataReviews"
-            data-testid="open-metadata-reviews"
-            class="btn btn--icon btn--secondary relative text-warn"
-            title="Review metadata contradictions"
-            aria-label="Review metadata contradictions"
-          >
-            <span class="material-symbols-outlined text-[20px]">rule</span>
-            <span
-              v-if="pendingMetadataReviewCount > 0"
-              data-testid="metadata-review-count"
-              class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-warn text-on-accent text-label-sm font-semibold leading-4 text-center tabular-nums"
-            >{{ pendingMetadataReviewCount }}</span>
-          </button>
-        </div>
-
+      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas. -->
+      <div v-if="selectedTracks.length > 0" class="px-4 py-3 border-b border-line shrink-0">
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">

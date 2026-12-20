@@ -383,6 +383,38 @@ describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
     });
 });
 
+describe('tarjeta de filtros a todo el ancho (Stitch 09)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('filtros, orden y búsqueda viven fuera del panel de pistas y la barra por lotes solo aparece con selección', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+
+        const panel = wrapper.find('.track-selector');
+        expect(panel.exists()).toBe(true);
+        // El orden y la búsqueda están en la tarjeta superior, no en el panel izquierdo.
+        expect(wrapper.find('select[aria-label="Sort tracks by"]').exists()).toBe(true);
+        expect(panel.find('select[aria-label="Sort tracks by"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="open-metadata-reviews"]').exists()).toBe(true);
+        expect(panel.find('[data-testid="open-metadata-reviews"]').exists()).toBe(false);
+        expect(panel.find('.batch-toolbar').exists()).toBe(false);
+
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+        expect(panel.find('.batch-toolbar').exists()).toBe(true);
+    });
+});
+
 describe('selección por rango (#747)', () => {
     it('Shift+clic marca el rango y Ctrl+clic alterna una sola', async () => {
         resetMocks();

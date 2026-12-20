@@ -88,7 +88,7 @@
               @click="activeTab = 'queue'"
             >
               <AppIcon :name="ICONS.nav.playlists" size="xs" />
-              <span>Queue ({{ queue.length }})</span>
+              <span>Playback Queue ({{ queue.length }})</span>
             </button>
 
             <button
@@ -229,6 +229,13 @@
                   data-shared-element="now-playing-cover"
                   class="relative w-full aspect-square max-w-[24rem] sm:max-w-[28rem] rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
                 >
+                  <span
+                    v-if="current && metadata?.track_number"
+                    data-testid="fullscreen-now-playing-pill"
+                    class="absolute left-3 top-3 z-10 rounded-full bg-shell/80 border border-line px-3 py-1 text-label-sm uppercase tracking-wide text-ink-2"
+                  >
+                    Now playing · Track {{ String(metadata.track_number).padStart(2, '0') }}
+                  </span>
                   <img
                     v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
                     :src="animatedCoverUrl!"
