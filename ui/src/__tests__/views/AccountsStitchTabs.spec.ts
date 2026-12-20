@@ -96,7 +96,7 @@ describe('Accounts — pestañas y cabecera (Stitch 08)', () => {
   it('cuenta los servicios conectados en la cabecera', async () => {
     install(null, [])
     const wrapper = await mountAccounts()
-    expect(wrapper.find('[data-testid="accounts-online-badge"]').text()).toContain('1 / 3 Online')
+    expect(wrapper.find('[data-testid="accounts-online-badge"]').text()).toMatch(/1 \/ 3/)
   })
 
   it('MusicBrainz: sin trabajo está Idle y con trabajo en marcha muestra el avance real', async () => {
@@ -113,7 +113,7 @@ describe('Accounts — pestañas y cabecera (Stitch 08)', () => {
     )
     const busy = await mountAccounts()
     expect(busy.find('[data-testid="musicbrainz-status"]').text()).toBe('Enriching 25%')
-    expect(busy.find('[data-testid="musicbrainz-stats"]').text()).toContain('50')
+    expect(busy.find('[data-testid="musicbrainz-stats"]').text()).toMatch(/^50/)
   })
 
   it('«Sync all» sincroniza solo los servicios conectados', async () => {

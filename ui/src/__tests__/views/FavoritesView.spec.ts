@@ -525,7 +525,7 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         })
         const { wrapper } = await mountFavorites()
         expect(rows(wrapper)).toEqual(['1', '2'])
-        expect(wrapper.find('[data-testid="favorites-tab-tracks"]').text()).toContain('(2)')
+        expect(wrapper.find('[data-testid="favorites-tab-tracks"]').text()).toMatch(/\(2\)/)
         expect(calls[0]).toMatchObject({ offset: 0, limit: 100 })
     })
 
