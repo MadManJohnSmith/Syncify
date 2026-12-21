@@ -149,6 +149,7 @@
           type="button"
           role="switch"
           data-testid="toggle-dynamic-cover"
+          aria-label="Dynamic cover color"
           :aria-checked="dynamicCoverEnabled"
           class="target-min inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           @click="setDynamicCover(!dynamicCoverEnabled)"
