@@ -11,6 +11,7 @@
         ref="overlayRef"
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
+        :data-hero-in-dock="heroInDock"
         class="now-playing fixed inset-0 z-[200] bg-base flex flex-col text-ink select-none overflow-hidden"
         tabindex="-1"
       >
@@ -145,6 +146,7 @@
           <!-- What is playing: large beside the lyrics; docked at the bottom
                left, next to the controls, on the other views. -->
           <div
+            v-if="!heroInDock"
             data-testid="fullscreen-hero"
             class="now-playing-hero"
           >
@@ -677,7 +679,53 @@
 
         <!-- Floating bottom playback dock -->
         <footer class="now-playing-dock fixed z-20 pointer-events-none flex">
-          <div data-glide data-testid="fullscreen-dock" class="now-playing-dock__pill fullscreen-enter-dock pointer-events-auto rounded-full bg-surface/90 backdrop-blur-md border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
+          <div
+            data-glide
+            data-testid="fullscreen-dock"
+            :class="[
+              'now-playing-dock__pill fullscreen-enter-dock pointer-events-auto bg-surface/90 backdrop-blur-md border border-line shadow-pop flex items-center justify-between',
+              heroInDock ? 'now-playing-dock__pill--with-track rounded-2xl px-4 py-3 flex-wrap gap-x-3 gap-y-2' : 'rounded-full px-6 py-2 gap-4',
+            ]"
+          >
+            <!-- Narrow windows: what is playing rides in the dock instead of
+                 covering the stage. Same shared-element names as the hero, so
+                 the cover and title still fly from the sidebar mini player. -->
+            <div
+              v-if="heroInDock"
+              data-testid="fullscreen-dock-track"
+              class="now-playing-dock__track flex items-center gap-3 min-w-0 basis-full"
+            >
+              <div
+                data-testid="fullscreen-cover-container"
+                data-shared-element="now-playing-cover"
+                class="w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-line bg-surface"
+              >
+                <TrackCover
+                  :src="hdCoverUrl || current?.coverUrl"
+                  :item-id="current?.id"
+                  :alt="current?.album ?? current?.title"
+                  size-class="w-full h-full"
+                  rounded="rounded-lg"
+                />
+              </div>
+              <div class="min-w-0 flex-1">
+                <h2 data-testid="fullscreen-title" class="text-title-md text-ink truncate" :title="current?.title">
+                  <span data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
+                </h2>
+                <p data-testid="fullscreen-artist" class="text-xs text-ink-2 truncate">
+                  <span data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span><template v-if="current?.album"><span aria-hidden="true"> · </span><span data-testid="fullscreen-album" class="font-semibold text-ink">{{ current.album }}</span></template>
+                </p>
+              </div>
+              <AppBadge
+                v-if="qualityBadge"
+                :tone="isHiResQuality ? 'gold' : 'ok'"
+                data-testid="audio-quality-badge"
+                class="shrink-0"
+                :title="qualityBadgeTitle"
+              >
+                {{ qualityBadge }}
+              </AppBadge>
+            </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-xs font-mono text-ink-2 tabular-nums w-10">{{ formatClockTime(positionSec) }}</span>
@@ -882,6 +930,22 @@ const activeTab = ref<'lyrics' | 'metadata' | 'booklet' | 'queue'>('lyrics')
 // Fuera de la escena de letras, la portada y los datos bajan a la esquina
 // inferior izquierda y los controles les hacen sitio; al volver, suben.
 const heroDocked = computed(() => activeTab.value !== 'lyrics')
+
+// Ventanas estrechas (< 64rem, el mismo corte que el CSS): la portada grande
+// y los datos taparían casi todo el escenario, así que viajan dentro del dock
+// de controles en todas las vistas.
+const NARROW_QUERY = '(max-width: 63.999rem)'
+const isNarrow = ref(false)
+let narrowQuery: MediaQueryList | null = null
+const onNarrowChange = (event: MediaQueryListEvent) => { isNarrow.value = event.matches }
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  narrowQuery = window.matchMedia(NARROW_QUERY)
+  isNarrow.value = narrowQuery.matches
+  narrowQuery.addEventListener?.('change', onNarrowChange)
+})
+onUnmounted(() => narrowQuery?.removeEventListener?.('change', onNarrowChange))
+const heroInDock = computed(() => isNarrow.value)
 watch(heroDocked, () => {
   const overlay = overlayRef.value
   if (!overlay) return
@@ -1387,6 +1451,11 @@ onUnmounted(() => {
 
 .now-playing[data-docked='true'] .now-playing-stage {
   padding-bottom: 13rem;
+}
+
+/* Ventana estrecha: la pista va dentro del dock (dos filas), no encima. */
+.now-playing[data-hero-in-dock='true'] .now-playing-stage {
+  padding-bottom: 11rem;
 }
 
 .now-playing-panel,

@@ -120,7 +120,7 @@
   --motion-press: 80ms;      /* tactile press */
   --motion-fast: 150ms;      /* hover, view veil, tooltips, image fade-in */
   --motion-drawer: 180ms;    /* lyrics drawer */
-  --motion-density: 200ms;   /* density change */
+  --motion-density: 280ms;   /* density change (Cozy <-> Compact crossfade) */
   --motion-standard: 220ms;  /* sidebar, popovers, chrome fade */
   --motion-stage: 240ms;     /* focus stage */
   --motion-fade: 300ms;      /* progress bar opacity */
@@ -297,4 +297,14 @@
       --target-min: var(--target-touch);
     }
   }
+}
+
+/* Density change (Cozy <-> Compact): a short crossfade of the whole window
+   through the View Transitions API, scoped by the attribute useDensity sets
+   while the change runs. Its duration is --motion-density (0 with reduced
+   motion, where the change is instant and no transition starts). */
+:root[data-density-transition]::view-transition-old(root),
+:root[data-density-transition]::view-transition-new(root) {
+  animation-duration: var(--motion-density);
+  animation-timing-function: var(--motion-ease);
 }

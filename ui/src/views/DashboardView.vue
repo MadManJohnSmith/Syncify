@@ -398,10 +398,87 @@
               </template>
               <p v-else class="text-xs text-ink-2">No downloaded files yet. Downloads are grouped by format here.</p>
             </section>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)" data-testid="discovery">
+              <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Recently added</h2>
+                  <button type="button" class="text-xs text-accent hover:underline" @click="router.push('/library/albums')">Albums</button>
+                </div>
+                <div v-if="recentAlbums.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="album in recentAlbums"
+                    :key="album.albumId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="recent-album"
+                    @click="openAlbum(album.albumId, $event)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
+                      <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums you add show up here.' }}</p>
+              </section>
+
+              <section aria-label="Rediscover" class="tp-panel flex flex-col gap-3" data-testid="rediscover">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Rediscover</h2>
+                  <span class="text-xs text-ink-3">Not played in 30 days</span>
+                </div>
+                <div v-if="listening && listening.rediscover.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="track in listening.rediscover.slice(0, 3)"
+                    :key="track.track_id"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="rediscover-track"
+                    @click="playListeningTrack(track)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                      <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">Tracks you played a lot and have not heard in a month come back here.</p>
+              </section>
+
+              <section aria-label="Recently played" class="tp-panel flex flex-col gap-3" data-testid="recently-played">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Recently played</h2>
+                  <span class="text-xs text-ink-3">Downloaded tracks</span>
+                </div>
+                <div v-if="listening && listening.recently_played.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="track in listening.recently_played.slice(0, 3)"
+                    :key="track.track_id"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="recent-track"
+                    @click="playListeningTrack(track)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                      <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
+              </section>
+            </div>
+
           </div>
 
-          <!-- Providers -->
-          <aside class="lg:col-span-4 min-w-0" aria-label="Providers">
+          <!-- Right column: Providers, then the random picks. Each column stacks
+               on its own, so a card that grows or shrinks only moves the cards
+               under it in its column and never leaves a gap beside the other. -->
+          <div class="lg:col-span-4 min-w-0 flex flex-col gap-(--tp-gutter)">
+          <aside class="min-w-0" aria-label="Providers">
             <section class="tp-panel flex flex-col gap-2" data-testid="providers-panel">
               <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
                 <div class="flex items-baseline gap-2 min-w-0">
@@ -443,7 +520,14 @@
                       >expand_more</span>
                     </span>
                   </button>
-                  <div v-show="expandedProviders.has(group.key)" :id="`provider-panel-${group.key}`" class="pb-2 pl-4">
+                  <div
+                    :id="`provider-panel-${group.key}`"
+                    class="tp-collapse"
+                    :data-open="expandedProviders.has(group.key)"
+                    :aria-hidden="!expandedProviders.has(group.key)"
+                    :inert="!expandedProviders.has(group.key)"
+                  >
+                  <div class="tp-collapse__inner pb-2 pl-4">
                     <ul v-if="group.accounts.length > 0" class="flex flex-col gap-1">
                       <li
                         v-for="account in group.accounts"
@@ -468,6 +552,7 @@
                       <button type="button" class="text-accent hover:underline font-medium" @click="goToAccounts">Connect</button>
                     </div>
                   </div>
+                  </div>
                 </li>
               </ul>
               <div v-else class="tp-empty">
@@ -478,153 +563,77 @@
               </div>
             </section>
           </aside>
-        </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-(--tp-gutter)" data-testid="discovery-random">
+              <section aria-label="Random artists" class="tp-panel flex flex-col gap-3" data-testid="random-artists">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Random artists</h2>
+                  <button
+                    type="button"
+                    class="tp-icon-btn"
+                    aria-label="Shuffle artists"
+                    title="Shuffle artists"
+                    :disabled="artistTotal <= randomArtists.length"
+                    @click="shuffleArtists"
+                  >
+                    <span class="material-symbols-outlined text-[16px]">shuffle</span>
+                  </button>
+                </div>
+                <div v-if="randomArtists.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    v-for="artist in randomArtists"
+                    :key="artist.artistId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="random-artist"
+                    @click="openArtist(artist.artistId, $event)"
+                  >
+                    <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
+                      <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                      <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
+                    <p class="text-xs text-ink-2 truncate text-center">{{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Artists in your library show up here.' }}</p>
+              </section>
 
-        <!-- Discovery -->
-        <div class="flex flex-col gap-(--tp-gutter)" data-testid="discovery">
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)">
-            <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Recently added</h2>
-                <button type="button" class="text-xs text-accent hover:underline" @click="router.push('/library/albums')">Albums</button>
-              </div>
-              <div v-if="recentAlbums.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="album in recentAlbums"
-                  :key="album.albumId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="recent-album"
-                  @click="openAlbum(album.albumId, $event)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
-                    <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums you add show up here.' }}</p>
-            </section>
-
-            <section aria-label="Rediscover" class="tp-panel flex flex-col gap-3" data-testid="rediscover">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Rediscover</h2>
-                <span class="text-xs text-ink-3">Not played in 30 days</span>
-              </div>
-              <div v-if="listening && listening.rediscover.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="track in listening.rediscover.slice(0, 3)"
-                  :key="track.track_id"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="rediscover-track"
-                  @click="playListeningTrack(track)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
-                    <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">Tracks you played a lot and have not heard in a month come back here.</p>
-            </section>
-
-            <section aria-label="Recently played" class="tp-panel flex flex-col gap-3" data-testid="recently-played">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Recently played</h2>
-                <span class="text-xs text-ink-3">Downloaded tracks</span>
-              </div>
-              <div v-if="listening && listening.recently_played.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="track in listening.recently_played.slice(0, 3)"
-                  :key="track.track_id"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="recent-track"
-                  @click="playListeningTrack(track)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
-                    <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
-            </section>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-(--tp-gutter)">
-            <section aria-label="Random artists" class="tp-panel flex flex-col gap-3" data-testid="random-artists">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Random artists</h2>
-                <button
-                  type="button"
-                  class="tp-icon-btn"
-                  aria-label="Shuffle artists"
-                  title="Shuffle artists"
-                  :disabled="artistTotal <= randomArtists.length"
-                  @click="shuffleArtists"
-                >
-                  <span class="material-symbols-outlined text-[16px]">shuffle</span>
-                </button>
-              </div>
-              <div v-if="randomArtists.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  v-for="artist in randomArtists"
-                  :key="artist.artistId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="random-artist"
-                  @click="openArtist(artist.artistId, $event)"
-                >
-                  <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
-                    <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                    <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
-                  <p class="text-xs text-ink-2 truncate text-center">{{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Artists in your library show up here.' }}</p>
-            </section>
-
-            <section aria-label="Random albums" class="tp-panel flex flex-col gap-3" data-testid="random-albums">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Random albums</h2>
-                <button
-                  type="button"
-                  class="tp-icon-btn"
-                  aria-label="Shuffle albums"
-                  title="Shuffle albums"
-                  :disabled="albumTotal <= randomAlbums.length"
-                  @click="shuffleAlbums"
-                >
-                  <span class="material-symbols-outlined text-[16px]">shuffle</span>
-                </button>
-              </div>
-              <div v-if="randomAlbums.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  v-for="album in randomAlbums"
-                  :key="album.albumId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="random-album"
-                  @click="openAlbum(album.albumId, $event)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
-                    <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums in your library show up here.' }}</p>
-            </section>
+              <section aria-label="Random albums" class="tp-panel flex flex-col gap-3" data-testid="random-albums">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Random albums</h2>
+                  <button
+                    type="button"
+                    class="tp-icon-btn"
+                    aria-label="Shuffle albums"
+                    title="Shuffle albums"
+                    :disabled="albumTotal <= randomAlbums.length"
+                    @click="shuffleAlbums"
+                  >
+                    <span class="material-symbols-outlined text-[16px]">shuffle</span>
+                  </button>
+                </div>
+                <div v-if="randomAlbums.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    v-for="album in randomAlbums"
+                    :key="album.albumId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="random-album"
+                    @click="openAlbum(album.albumId, $event)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
+                      <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums in your library show up here.' }}</p>
+              </section>
+            </div>
           </div>
         </div>
+
       </template>
     </div>
     </div>
@@ -1459,6 +1468,24 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* Provider rows open and close by height, so the cards under them in the
+   same column slide instead of jumping. 0ms with reduced motion. */
+.tp-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-standard) var(--motion-ease);
+}
+.tp-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+.tp-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tp-collapse { transition: none; }
+}
+
 /* Tinta: medidas de esta vista, tomadas de los tokens de densidad. */
 .tinta-page {
   --tp-gutter: var(--density-gutter);
