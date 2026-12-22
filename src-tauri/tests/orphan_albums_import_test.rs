@@ -107,7 +107,7 @@ async fn importar_una_pista_existente_con_otro_titulo_de_album_deja_un_album_vac
 }
 
 #[tokio::test]
-async fn el_criterio_respeta_upc_ids_favoritos_stubs_y_filas_anteriores() {
+async fn el_criterio_respeta_upc_ids_favoritos_y_filas_anteriores_aunque_esten_marcadas_stub() {
     let pool = fresh_pool().await;
     // Fila vacía anterior a la importación: no se toca (espera la limpieza con copia).
     sqlx::query(
@@ -121,23 +121,34 @@ async fn el_criterio_respeta_upc_ids_favoritos_stubs_y_filas_anteriores() {
         "INSERT INTO albums (title, upc) VALUES ('With UPC', '0602557')",
         "INSERT INTO albums (title, qobuz_id) VALUES ('With Qobuz id', 'q1')",
         "INSERT INTO albums (title, is_favorite) VALUES ('Favorite', 1)",
-        "INSERT INTO albums (title, is_stub) VALUES ('Stub', 1)",
+        "INSERT INTO albums (title, is_stub, is_favorite) VALUES ('Favorite stub', 1, 1)",
+        // Como las que marcó 0151: vacía y con is_stub = 1, sin identidad.
+        "INSERT INTO albums (title, is_stub) VALUES ('New empty marked stub', 1)",
         "INSERT INTO albums (title) VALUES ('New empty')",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
 
-    assert_eq!(count_orphan_albums(&pool).await.unwrap(), 2);
+    // «Old empty», «New empty» y «New empty marked stub» cumplen el criterio;
+    // la limpieza de cierre solo quita las dos creadas desde `since`.
+    assert_eq!(count_orphan_albums(&pool).await.unwrap(), 3);
     assert_eq!(
         discard_orphans_created_since(&pool, &since).await.unwrap(),
-        1
+        2
     );
     let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM albums ORDER BY title")
         .fetch_all(&pool)
         .await
         .unwrap();
     assert!(!titles.contains(&"New empty".to_string()));
-    for kept in ["Old empty", "With UPC", "With Qobuz id", "Favorite", "Stub"] {
+    assert!(!titles.contains(&"New empty marked stub".to_string()));
+    for kept in [
+        "Old empty",
+        "With UPC",
+        "With Qobuz id",
+        "Favorite",
+        "Favorite stub",
+    ] {
         assert!(
             titles.contains(&kept.to_string()),
             "{kept} debe quedarse: {titles:?}"
