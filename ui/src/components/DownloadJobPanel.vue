@@ -91,6 +91,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed } from 'vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -183,7 +184,9 @@ function jobEtaSeconds(job: DownloadJob): number | null {
   const finished = jobCounts.completed + jobCounts.failed + jobCounts.skipped
   const remaining = jobCounts.requested - finished
   if (finished <= 0 || remaining <= 0 || !job.startedAt) return null
-  const startedMs = Date.parse(job.startedAt)
+  // D-21: started_at es UTC de SQLite sin zona; leído como local, el ETA se
+  // desviaba 6 h en México.
+  const startedMs = parseSqliteUtc(job.startedAt)?.getTime() ?? NaN
   if (!Number.isFinite(startedMs)) return null
   const elapsed = (Date.now() - startedMs) / 1000
   if (elapsed <= 0) return null
