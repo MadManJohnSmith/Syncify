@@ -1183,31 +1183,33 @@ const lyricsQualityTitle = computed(() => {
 // the library row promised. Falls back to the best available source row.
 const streamQuality = player.streamQuality ?? ref(null)
 
+/** C-12: 44.1 kHz no se redondea a «44kHz». */
+function formatKhz(sampleRate: number): string {
+  const khz = sampleRate / 1000
+  return `${Number.isInteger(khz) ? khz.toFixed(0) : khz.toFixed(1)}kHz`
+}
+
+function formatSpec(format: string | null | undefined, bitDepth?: number | null, sampleRate?: number | null): string | null {
+  const parts: string[] = []
+  if (format) parts.push(format)
+  if (bitDepth && sampleRate) parts.push(`${bitDepth}-bit / ${formatKhz(sampleRate)}`)
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+/** PL-27: sin stream, un archivo descargado manda sobre la mejor fuente. */
+const playingLocalFile = computed<boolean>(() => !streamQuality.value && !!metadata.value?.file_format)
+
 const qualityBadge = computed<string | null>(() => {
   const stream = streamQuality.value
   if (stream?.qualityLabel) return stream.qualityLabel
 
-  const src = metadata.value?.sources?.[0]
-  if (src) {
-    const parts: string[] = []
-    if (src.format) parts.push(src.format)
-    if (src.bitDepth && src.sampleRate) {
-      parts.push(`${src.bitDepth}-bit / ${(src.sampleRate / 1000).toFixed(0)}kHz`)
-    }
-    if (parts.length > 0) return parts.join(' · ')
+  if (metadata.value?.file_format) {
+    return formatSpec(metadata.value.file_format, metadata.value.bit_depth, metadata.value.sample_rate)
   }
 
-  // No source rows (e.g. a bare streamed track): use the local file row.
-  if (metadata.value?.file_format) {
-    const bits: string[] = [metadata.value.file_format]
-    if (metadata.value.bit_depth && metadata.value.sample_rate) {
-      bits.push(
-        `${metadata.value.bit_depth}-bit / ${(metadata.value.sample_rate / 1000).toFixed(0)}kHz`,
-      )
-    }
-    return bits.join(' · ')
-  }
-  return null
+  // Sin archivo: la mejor fuente disponible.
+  const src = metadata.value?.sources?.[0]
+  return src ? formatSpec(src.format, src.bitDepth, src.sampleRate) : null
 })
 
 const isHiResQuality = computed<boolean>(() => {
@@ -1218,7 +1220,7 @@ const isHiResQuality = computed<boolean>(() => {
 
 const qualityBadgeTitle = computed(() => {
   const stream = streamQuality.value
-  if (!stream) return 'Best available source quality for this track'
+  if (!stream) return playingLocalFile.value ? 'Quality of the downloaded file' : 'Best available source quality for this track'
   const identity =
     stream.matchMethod === 'metadata'
       ? ' · same recording, matched by title, artist and length (edition with another ISRC)'
@@ -1243,6 +1245,10 @@ const qualitySource = computed<{ service: string; label: string } | null>(() => 
     const tier = stream.qualityTier
     const tierLabel = tier === 'hires' ? 'Hi-Res' : tier === 'lossless' ? 'Lossless' : 'Lossy'
     return { service: stream.serviceName, label: `${formatServiceName(stream.serviceName)} · ${tierLabel}` }
+  }
+  if (playingLocalFile.value) {
+    const from = metadata.value?.downloaded_from
+    return { service: from || 'local', label: from ? `Local file · from ${formatServiceName(from)}` : 'Local file' }
   }
   const service = metadata.value?.sources?.[0]?.serviceName || metadata.value?.downloaded_from
   return service ? { service, label: formatServiceName(service) } : null
