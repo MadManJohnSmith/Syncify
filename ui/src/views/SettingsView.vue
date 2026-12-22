@@ -70,7 +70,7 @@
 
     <!-- Settings Content Panel -->
     <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
-      <div :class="['mx-auto space-y-8', activeCategory === 'general' ? 'max-w-7xl' : 'max-w-4xl']">
+      <div class="mx-auto space-y-8 max-w-4xl">
         
         <!-- Headers for Active Category -->
         <div>
@@ -83,21 +83,9 @@
 
         <!-- Settings Content (v-else) -->
         <template v-else>
-          <!-- Composición Stitch: General con Appearance a su lado (3 columnas
-               con la lista de categorías). Visual, no cambia contratos. -->
-          <div
-            v-if="activeCategory === 'general'"
-            class="grid grid-cols-1 2xl:grid-cols-2 gap-8 items-start"
-            data-testid="settings-general-appearance"
-          >
-            <section aria-label="General"><SettingsGeneral /></section>
-            <section aria-label="Appearance" class="space-y-8">
-              <h3 class="text-lg font-semibold text-ink">Appearance</h3>
-              <SettingsAppearance />
-              <!-- Composition (WebKit) sigue solo en su pestaña: su comando no
-                   existe en Windows y no debe montarse en la pantalla por defecto. -->
-            </section>
-          </div>
+          <!-- #51: cada sección en un solo sitio. Appearance ya no se repite
+               dentro de General; vive solo en su categoría. -->
+          <SettingsGeneral v-if="activeCategory === 'general'" />
           <SettingsAppearance v-if="activeCategory === 'appearance'" />
           <SettingsComposition v-if="activeCategory === 'appearance'" />
           <SettingsServices v-if="activeCategory === 'services'" />
