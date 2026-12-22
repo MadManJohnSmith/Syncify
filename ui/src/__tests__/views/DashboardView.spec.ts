@@ -6,7 +6,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import DashboardView from '@/views/DashboardView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
@@ -463,70 +462,27 @@ describe('DashboardView.vue — discovery', () => {
 })
 
 /**
- * #568 — la descarga por `<a download>` la guardaba WebKitGTK sin preguntar en
- * el directorio de trabajo del proceso. Ahora la ruta sale del diálogo de
- * guardar y el fichero lo escribe `write_text_file`.
+ * Pruebas de v0.6.6: el informe de diagnóstico salió de la cabecera del
+ * Dashboard y vive en Logs (utils/diagnosticReport.spec.ts).
  */
-describe('DashboardView.vue — export report (#568)', () => {
-  function stubDashboard(writes: Array<{ path: string; contents: string }>) {
-    mockInvoke((command, args) => {
+describe('DashboardView.vue — header actions', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+  })
+
+  it('no longer offers Export Report in the header', async () => {
+    mockInvoke((command) => {
       if (command === 'get_dashboard_snapshot') return unifiedSnapshot()
       if (command === 'get_queue_stats') {
         return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
       }
-      if (command === 'write_text_file') {
-        const a = args as { path: string; contents: string }
-        writes.push({ path: a.path, contents: a.contents })
-        return a.contents.length
-      }
       return null
     })
-  }
-
-  function exportButton(wrapper: ReturnType<typeof mount>) {
-    return wrapper.findAll('button').find(b => b.text().includes('Export Report'))
-  }
-
-  beforeEach(() => {
-    resetMocks()
-    mockPush.mockReset()
-    vi.mocked(saveDialog).mockClear()
-  })
-
-  it('saves through the dialog-resolved path instead of the process cwd', async () => {
-    const writes: Array<{ path: string; contents: string }> = []
-    stubDashboard(writes)
-    vi.mocked(saveDialog).mockResolvedValueOnce('/home/user/Documents/syncify-dashboard-report.json')
-
     const wrapper = mount(DashboardView)
     await flushPromises()
-
-    const button = exportButton(wrapper)
-    expect(button).toBeDefined()
-    await button!.trigger('click')
-    await flushPromises()
-
-    expect(saveDialog).toHaveBeenCalledOnce()
-    expect(writes).toHaveLength(1)
-    expect(writes[0].path).toBe('/home/user/Documents/syncify-dashboard-report.json')
-    const report = JSON.parse(writes[0].contents)
-    expect(typeof report.exportedAt).toBe('string')
-    expect(report.libraryStats).toBeTypeOf('object')
-  })
-
-  it('writes nothing when the user cancels the save dialog', async () => {
-    const writes: Array<{ path: string; contents: string }> = []
-    stubDashboard(writes)
-    vi.mocked(saveDialog).mockResolvedValueOnce(null)
-
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    await exportButton(wrapper)!.trigger('click')
-    await flushPromises()
-
-    expect(saveDialog).toHaveBeenCalledOnce()
-    expect(writes).toHaveLength(0)
+    expect(wrapper.find('[data-testid="export-report"]').exists()).toBe(false)
+    expect(wrapper.findAll('button').some(b => b.text().includes('Export Report'))).toBe(false)
   })
 })
 

@@ -343,7 +343,7 @@ describe('useVirtualWindow — #11 (pruebas v0.6.6): la lista encoge sin evento 
 
         expect(w.scrollTop.value).toBe(4_500);
         expect(w.visibleItems.value.length).toBeGreaterThan(0);
-        expect(w.visibleItems.value.at(-1)!.id).toBe(100);
+        expect(w.visibleItems.value[w.visibleItems.value.length - 1].id).toBe(100);
         expect(onScrollMeasured).toHaveBeenCalled();
         scope.stop();
     });

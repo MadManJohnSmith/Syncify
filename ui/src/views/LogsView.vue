@@ -43,6 +43,18 @@
           </button>
         </template>
         <template #actions>
+          <!-- Informe de diagnóstico (antes en la cabecera del Dashboard). -->
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            data-testid="export-diagnostic-report"
+            :disabled="exportingReport"
+            title="Save library, queue, services and accounts figures as a JSON file for diagnosis"
+            @click="exportReport"
+          >
+            <AppIcon :name="ICONS.nav.downloads" size="sm" />
+            {{ exportingReport ? 'Exporting…' : 'Export report' }}
+          </button>
           <!-- Worker Controls -->
           <button
             v-if="enrichmentStatus"
@@ -260,6 +272,7 @@
 
 <script setup lang="ts">
 import PageHeader from '@/components/ui/PageHeader.vue'
+import { exportDiagnosticReport } from '@/utils/diagnosticReport'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
@@ -518,6 +531,21 @@ onMounted(async () => {
     isLoadingLogs.value = false
   }
 })
+
+const exportingReport = ref(false)
+async function exportReport(): Promise<void> {
+  if (exportingReport.value) return
+  exportingReport.value = true
+  try {
+    const result = await exportDiagnosticReport()
+    if (result.status === 'saved') toast.success('Report exported', `${result.bytes} bytes → ${result.path}`)
+  } catch (e) {
+    console.error('Failed to export the diagnostic report:', e)
+    toast.error('Export failed', e instanceof Error ? e.message : String(e))
+  } finally {
+    exportingReport.value = false
+  }
+}
 </script>
 
 <style scoped>

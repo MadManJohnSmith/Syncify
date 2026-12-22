@@ -11,9 +11,15 @@
           <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlists</AppBadge>
         </template>
         <template #actions>
-          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="btn btn--compact btn--secondary">
+          <button
+            @click="triggerSyncPlaylists"
+            :disabled="isSyncing"
+            class="btn btn--compact btn--secondary"
+            data-testid="playlists-sync"
+            title="Sync only your playlists from every connected account. Nothing is downloaded."
+          >
             <AppIcon :name="ICONS.sync.sync" size="sm" :class="{ 'animate-spin': isSyncing }" />
-            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
+            {{ isSyncing ? 'Syncing…' : 'Sync playlists' }}
           </button>
           <button @click="showImportModal = true" class="btn btn--compact btn--secondary">
             <AppIcon :name="ICONS.sync.linked" size="sm" />
@@ -965,6 +971,8 @@ import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
 import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { accountsApi } from '@/api/accounts'
+import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import type {
   Playlist,
@@ -1500,19 +1508,42 @@ async function loadPlaylists() {
 
 const isSyncing = ref(false)
 
+// Pruebas v0.6.6: «Sync playlists» sincroniza SOLO las playlists de cada
+// cuenta activa, con el mismo orquestador que «Sync now › Playlists» de
+// Accounts (antes solo contaba el catálogo local y no hablaba con nadie).
+// Dos cuentas del mismo servicio se serializan en el backend; servicios
+// distintos corren en paralelo.
 async function triggerSyncPlaylists() {
+  if (isSyncing.value) return
   isSyncing.value = true
   try {
-    const res = await playlistsApi.syncPlaylists()
-    if (res.playlists_synced > 0) {
-      toast.success(res.message)
+    const accounts = (await accountsApi.getAccounts()).filter((a) => a.is_active)
+    if (accounts.length === 0) {
+      toast.warning('No connected accounts', 'Connect a service in Accounts to sync its playlists.')
+      return
+    }
+    const results = await Promise.allSettled(
+      accounts.map((account) => syncRunsApi.syncAccountScope(account.id, 'playlists')),
+    )
+    const failed: string[] = []
+    let playlists = 0
+    results.forEach((result, index) => {
+      const name = accounts[index].display_name || accounts[index].service_name
+      if (result.status === 'rejected' || !result.value.success) {
+        failed.push(name)
+        return
+      }
+      playlists += result.value.playlists_total ?? result.value.playlistsTotal ?? 0
+    })
+    if (failed.length > 0) {
+      toast.error('Playlist sync incomplete', `Failed: ${failed.join(', ')}. ${playlists} playlists synced from the other accounts.`)
     } else {
-      toast.info(res.message || 'No linked service playlists found.')
+      toast.success('Playlists synced', `${playlists} playlists from ${accounts.length} account(s).`)
     }
     await loadPlaylists()
     await loadPendingConflictReviews()
-  } catch (e: any) {
-    toast.error(`Sync failed: ${e}`)
+  } catch (e) {
+    toast.error('Could not sync playlists', e instanceof Error ? e.message : String(e))
   } finally {
     isSyncing.value = false
   }

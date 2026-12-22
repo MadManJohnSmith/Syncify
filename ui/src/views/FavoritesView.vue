@@ -545,6 +545,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
             type="button"
             class="btn btn--compact btn--secondary target-min"
             data-testid="favorites-sync"
+            title="Sync only your favorite tracks, albums and artists from every connected account. Nothing is downloaded."
             :disabled="syncingFavorites"
             @click="syncAllFavorites"
           >

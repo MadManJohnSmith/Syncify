@@ -17,10 +17,6 @@
           >
             <span class="material-symbols-outlined" :class="{ 'animate-spin': isRefreshing }">refresh</span>
           </button>
-          <button type="button" class="btn btn--compact btn--secondary" data-testid="export-report" @click="exportReport">
-            <span class="material-symbols-outlined">download</span>
-            Export Report
-          </button>
           <button
             v-if="(duplicateStats ?? 0) > 0"
             type="button"
@@ -651,12 +647,8 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watc
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { getVersion } from '@tauri-apps/api/app'
-import { downloadDir } from '@tauri-apps/api/path'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
-import { toolsApi } from '@/api/tools'
 import { libraryApi, getTrackMetadata } from '@/api/library'
 import { queueApi } from '@/api/queue'
 import { accountsApi } from '@/api/accounts'
@@ -690,7 +682,6 @@ const player = usePlayer()
 const isPlaying = player.isPlaying
 
 // State
-const appVersion = ref('')
 const isRefreshing = ref(false)
 const lastUpdated = ref('loading...')
 const loading = ref(true)
@@ -1347,85 +1338,6 @@ function goToDownloads() {
   else router.push('/downloads')
 }
 
-// #568: la descarga por `<a download>` la guardaba WebKitGTK sin preguntar en
-// el directorio de trabajo del proceso (a menudo `$HOME` o `/`). La ruta la
-// elige el usuario en el diálogo nativo y la escribe el backend.
-async function exportReport() {
-  const report = {
-    exportedAt: new Date().toISOString(),
-    syncifyVersion: appVersion.value || 'unknown',
-    libraryStats: {
-      totalTracks: stats.value.totalTracks,
-      totalAlbums: stats.value.totalAlbums,
-      totalArtists: stats.value.totalArtists,
-      totalPlaylists: stats.value.totalPlaylists,
-      downloadedTracks: stats.value.downloadedTracks,
-      streamingTracks: stats.value.streamingTracks,
-      downloadedPercent: stats.value.downloadedPercent,
-      storageUsed: stats.value.storageUsed,
-      musicbrainzIdentified: identifiedCount.value,
-    },
-    pendingReviews: pendingReviews.value,
-    providers: providerGroups.value.map(g => ({
-      name: g.name,
-      status: g.statusLabel,
-      libraryTracks: g.trackCount,
-      accounts: g.accounts.map(a => ({ label: a.label, libraryTracks: a.trackCount, note: a.note })),
-    })),
-    queueStatus: {
-      queued: queueStats.value?.queued ?? 0,
-      downloading: queueStats.value?.downloading ?? 0,
-      completed: queueStats.value?.completed ?? 0,
-      failed: queueStats.value?.failed ?? 0,
-    },
-    localListening: listening.value
-      ? {
-          totalPlays: listening.value.total_plays,
-          topTracks: listening.value.top_tracks.map(t => ({ title: t.title, artist: t.artist_name, plays: t.play_count })),
-        }
-      : null,
-    rawData: {
-      libraryStats: libraryStats.value,
-      queueStats: queueStats.value,
-      serviceStatuses: serviceStatuses.value,
-    },
-  }
-
-  // Ancla el diálogo en Downloads: con un nombre suelto se abría en el cwd del
-  // proceso (el mismo sitio del que hay que sacar la escritura), que además
-  // suele quedar fuera de los directorios donde `write_text_file` acepta escribir.
-  const fileName = `syncify-dashboard-report-${new Date().toISOString().slice(0, 10)}.json`
-  let defaultPath = fileName
-  try {
-    const dir = await downloadDir()
-    if (dir) defaultPath = `${dir.replace(/\/+$/, '')}/${fileName}`
-  } catch {
-    // Sin plugin de rutas se queda el nombre suelto; el diálogo manda igual.
-  }
-
-  let target: string | null = null
-  try {
-    target = await saveDialog({
-      title: 'Export dashboard report',
-      defaultPath,
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-    })
-  } catch (e) {
-    console.error('Failed to open the save dialog:', e)
-    toast.error('Export failed', 'Could not open the save dialog')
-    return
-  }
-  if (!target) return // User cancelled: nothing is written
-
-  try {
-    const bytes = await toolsApi.writeTextFile(target, JSON.stringify(report, null, 2))
-    toast.success('Report exported', `${bytes} bytes → ${target}`)
-  } catch (e) {
-    console.error('Failed to export the dashboard report:', e)
-    toast.error('Export failed', e instanceof Error ? e.message : String(e))
-  }
-}
-
 // FE-PERF-01: con Dashboard cacheado por <KeepAlive> ya no se relee en cada
 // visita, y sin esto las cifras quedarian congeladas. Un cambio de biblioteca
 // o de cola marca la vista como "stale" y las cifras se releen UNA vez por
@@ -1499,12 +1411,6 @@ onMounted(async () => {
   // dentro de la misma llamada que trae los agregados.
   await fetchData()
 
-  try {
-    appVersion.value = await getVersion()
-  } catch (e) {
-    console.error('Failed to get app version:', e)
-    appVersion.value = 'unknown'
-  }
 })
 </script>
 
