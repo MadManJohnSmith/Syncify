@@ -504,7 +504,11 @@ pub async fn get_tracks_needing_metadata(
             CAST(NULL as TEXT) as file_path
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
-        LEFT JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'main'
+        -- PL-01: el artista principal es 'primary' (import) o 'main' (antiguo).
+        LEFT JOIN track_artists ta ON ta.rowid = (
+            SELECT ta2.rowid FROM track_artists ta2
+            WHERE ta2.track_id = t.id AND ta2.role IN ('primary', 'main')
+            ORDER BY ta2.role = 'primary' DESC, ta2.rowid LIMIT 1)
         LEFT JOIN artists ar ON ta.artist_id = ar.id
         LEFT JOIN track_sources ts ON t.id = ts.track_id
         WHERE (t.musicbrainz_id IS NULL OR t.musicbrainz_id = 'NOT_FOUND')
@@ -629,7 +633,11 @@ async fn get_track_details(
             CAST(NULL as TEXT) as file_path
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
-        LEFT JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'main'
+        -- PL-01: el artista principal es 'primary' (import) o 'main' (antiguo).
+        LEFT JOIN track_artists ta ON ta.rowid = (
+            SELECT ta2.rowid FROM track_artists ta2
+            WHERE ta2.track_id = t.id AND ta2.role IN ('primary', 'main')
+            ORDER BY ta2.role = 'primary' DESC, ta2.rowid LIMIT 1)
         LEFT JOIN artists ar ON ta.artist_id = ar.id
         LEFT JOIN track_sources ts ON t.id = ts.track_id
         WHERE t.id = ?
