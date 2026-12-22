@@ -12,7 +12,8 @@ import { usePlayer, type PlayerTrack } from './usePlayer'
 import { useToast } from './useToast'
 import * as libraryApi from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
-import { enqueueDownloads } from '@/api/downloadEnqueue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { defaultDownloadQuality } from '@/api/settings'
 import { openExternal } from '@/utils/openExternal'
 import type { CollectionMenuHandlers, TrackMenuHandlers, TrackMenuSubject } from '@/actions/contextMenu'
 
@@ -50,7 +51,7 @@ export function useEntityActions() {
 
     async function download(trackId: number, extra: Record<string, unknown> = {}) {
         try {
-            const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], allowFallback: true, ...extra })
+            const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], qualityPreference: await defaultDownloadQuality(), allowFallback: true, ...extra })
             if (res.enqueued > 0) toast.success('Queued for download')
             else toast.info('Not queued', res.skipReasons[0] ?? 'Already downloaded or queued.')
         } catch (err) {
@@ -173,8 +174,10 @@ export function useEntityActions() {
         try {
             const tracks = await load()
             if (tracks.length === 0) return
-            const res = await enqueueDownloads({ target: 'tracks', trackIds: tracks.map(t => t.id), allowFallback: true, jobKind })
-            toast.success('Queued for download', `${res.enqueued} of ${tracks.length} tracks`)
+            const res = await enqueueDownloads({ target: 'tracks', trackIds: tracks.map(t => t.id), qualityPreference: await defaultDownloadQuality(), allowFallback: true, jobKind })
+            const refusal = enqueueRefusal(res)
+            if (refusal) toast.warning('Nothing queued', refusal)
+            else toast.success('Queued for download', `${res.enqueued} of ${tracks.length} tracks`)
         } catch (err) {
             toast.error('Could not queue the download', String(err))
         }

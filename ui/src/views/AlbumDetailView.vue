@@ -176,6 +176,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultDownloadQuality } from '@/api/settings'
 import { ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
@@ -213,7 +214,8 @@ async function downloadAlbum(quality?: JobQuality) {
       trackIds,
       allowFallback: true,
       jobKind: 'album',
-      ...(quality ? { qualityPreference: quality } : {}),
+      // P-09/D-30: «Default» pide tu límite de Settings.
+      qualityPreference: quality ?? await defaultDownloadQuality(),
     })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)

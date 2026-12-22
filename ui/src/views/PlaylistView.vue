@@ -1008,6 +1008,7 @@ import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, ty
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { defaultDownloadQuality } from '@/api/settings'
 import type {
   Playlist,
   LibraryTrack,
@@ -2158,6 +2159,9 @@ const playlistTrackMenu = computed<MenuItem[]>(() => {
   return trackMenu(subject, {
     ...entityActions.trackHandlers(subject),
     playNow: () => playTrack(row),
+    // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
+    // única fuente), que antes no se llamaba desde ningún sitio.
+    download: () => downloadTrack(row),
     trailing: [
       { id: 'remove-from-playlist', label: 'Remove from this Playlist', icon: 'playlist_remove', danger: true, separatorBefore: true, disabled: !canMutateSelectedPlaylist.value, run: () => removeTrack(row) },
     ],
@@ -2347,12 +2351,13 @@ async function downloadMissingTracks() {
       return
     }
 
-    // Same policy as manual queueing in Library: priority 50, hires, fallback allowed.
+    // Same policy as manual queueing in Library: priority 50, the user's quality, fallback allowed.
     const res = await enqueueDownloads({
       target: 'tracks',
       trackIds: missingIds,
       priority: 50,
-      qualityPreference: playlistDownloadQuality.value ?? 'hires',
+      // P-09: «Default» sigue tu límite de Settings; antes forzaba Hi-Res.
+      qualityPreference: playlistDownloadQuality.value ?? await defaultDownloadQuality(),
       allowFallback: true,
       jobKind: 'playlist',
       playlistId,
@@ -2365,7 +2370,10 @@ async function downloadMissingTracks() {
       deduplicated: res.deduplicated,
       skipped: res.skipped,
     }
-    toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
+    // P-10: con 0 en cola no hay éxito que anunciar; se dice por qué.
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Nothing queued', refusal)
+    else toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
     showDownloadModal.value = false
   } catch (error: any) {
     const errStr = String(error?.message || error || '')
@@ -2400,6 +2408,7 @@ async function downloadTrack(track: any) {
       target: 'tracks',
       trackIds: [track.id],
       ...(tidalOnly ? { serviceName: 'tidal' } : {}),
+      qualityPreference: await defaultDownloadQuality(),
       allowFallback: true,
     })
     const refusal = enqueueRefusal(res)

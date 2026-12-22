@@ -3,7 +3,7 @@
     <div
       v-if="open"
       ref="root"
-      class="ctx-menu context-menu fixed z-[90] w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
+      class="ctx-menu context-menu fixed z-[240] w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
       :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
       role="menu"
       :data-testid="`${testidPrefix}-menu`"

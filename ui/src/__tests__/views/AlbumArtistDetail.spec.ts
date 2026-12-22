@@ -133,7 +133,7 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
             const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
             expect(batchCall).toBeDefined();
             expect(batchCall?.args).toEqual({
-                request: { target: 'tracks', trackIds: [201, 202], allowFallback: true, jobKind: 'album' },
+                request: { target: 'tracks', trackIds: [201, 202], allowFallback: true, jobKind: 'album', qualityPreference: 'hires' },
             });
         });
     });

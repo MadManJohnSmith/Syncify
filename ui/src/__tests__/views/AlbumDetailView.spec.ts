@@ -60,7 +60,7 @@ describe('AlbumDetailView', () => {
         const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall).toBeDefined();
         expect(batchCall?.args).toEqual({
-            request: { target: 'tracks', trackIds: [701, 702], allowFallback: true, jobKind: 'album' },
+            request: { target: 'tracks', trackIds: [701, 702], allowFallback: true, jobKind: 'album', qualityPreference: 'hires' },
         });
     });
 

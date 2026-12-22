@@ -12,7 +12,7 @@
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
         :data-hero-in-dock="heroInDock"
-        class="now-playing fixed inset-0 z-[200] bg-base flex flex-col text-ink select-none overflow-hidden"
+        class="now-playing fixed inset-0 z-[var(--z-player)] bg-base flex flex-col text-ink select-none overflow-hidden"
         tabindex="-1"
       >
         <!-- Immersive blurred album backdrop -->

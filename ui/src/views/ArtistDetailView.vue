@@ -255,6 +255,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultDownloadQuality } from '@/api/settings'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
@@ -445,7 +446,8 @@ async function downloadArtistTracks(quality?: JobQuality) {
       trackIds,
       allowFallback: true,
       jobKind: 'artist',
-      ...(quality ? { qualityPreference: quality } : {}),
+      // P-09/D-30: «Default» pide tu límite de Settings.
+      qualityPreference: quality ?? await defaultDownloadQuality(),
     })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)

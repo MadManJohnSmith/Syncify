@@ -82,8 +82,11 @@
      error raised from inside a modal is still read; the confirm/alert queue
      above everything. */
   --z-popover: 40;
-  --z-modal: 60;
-  --z-toast: 100;
+  /* PL-26/X-29: el reproductor completo (200) tapa la barra lateral y la de
+     estado, pero modales, avisos y diálogos van por encima de él. */
+  --z-player: 200;
+  --z-modal: 210;
+  --z-toast: 250;
   --z-dialog: 300;
 
   /* Solid destructive button: the same red in every theme, white text 4.8:1. */

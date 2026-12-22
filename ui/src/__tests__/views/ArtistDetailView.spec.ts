@@ -108,6 +108,7 @@ describe('ArtistDetailView', () => {
                 trackIds: [101, 102, 103, 104, 105, 106, 107],
                 allowFallback: true,
                 jobKind: 'artist',
+                qualityPreference: 'hires',
             },
         });
         // La enumeración completa pagina el MISMO query del detalle y no

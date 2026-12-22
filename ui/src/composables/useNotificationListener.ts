@@ -132,7 +132,9 @@ export function planDownloadNotification(
         return {
             category: 'download',
             critical: true,
-            batchKey: 'download:failed',
+            // X-24: la excepción acordada de /downloads deja pasar los errores
+            // de autenticación por la clave `download:auth`.
+            batchKey: status === 'requires_auth' ? 'download:auth' : 'download:failed',
             actions
         };
     }
@@ -248,15 +250,20 @@ export function planCredentialNotification(): NoticePlan {
 }
 
 /** Sync (favorites / Sync All from tray.rs:766-791). */
-export function planSyncNotification(): NoticePlan {
+export function planSyncNotification(type: NoticeType = 'success', message = ''): NoticePlan {
+    // X-28: un sync correcto va al historial (la preferencia `sync` está
+    // apagada), pero un fallo o una advertencia siempre se muestran. Si pide
+    // reconectar, lleva a Accounts. La clave lleva el tipo para que un éxito
+    // no se fusione con un error (X-25).
+    const failed = type === 'error' || type === 'warning';
+    const needsReconnect = /reconnect|re-?auth|expired|sign in again|log in again/i.test(message);
     return {
-        // Not critical: the taxonomy puts a successful favorite sync in Logs,
-        // and the download category preference does not gate it — it is simply
-        // not worth a popup unless something failed.
         category: 'sync',
-        critical: false,
-        batchKey: 'sync:completed',
-        actions: [{ label: 'Go to playlists', route: '/playlists', kind: 'navigate' }]
+        critical: failed,
+        batchKey: `sync:${failed ? type : 'completed'}`,
+        actions: needsReconnect
+            ? [{ label: 'Go to accounts', route: '/accounts', kind: 'navigate' }]
+            : [{ label: 'Go to playlists', route: '/playlists', kind: 'navigate' }]
     };
 }
 
@@ -409,7 +416,7 @@ export function useNotificationListener() {
                 if (notif.category === 'download') {
                     pushNotice(planDownloadNotification(type, notif.metadata), type, notif.title, notif.message);
                 } else if (notif.category === 'sync') {
-                    pushNotice(planSyncNotification(), type, notif.title, notif.message);
+                    pushNotice(planSyncNotification(type, `${notif.title ?? ''} ${notif.message ?? ''}`), type, notif.title, notif.message);
                 } else if (notif.category === 'enrichment' || notif.category === 'backup') {
                     pushNotice(planBackgroundNotification(notif.category, type), type, notif.title, notif.message);
                 } else {
