@@ -491,15 +491,19 @@
             <span class="text-ink-2">Playlists: <strong class="text-ink" data-testid="selected-account-playlists">{{ selectedServiceCard.playlists }}</strong></span>
             <span class="text-ink-2">Favorites: <strong class="text-ink" data-testid="selected-account-favorites">{{ selectedServiceCard.favoriteTracks }}</strong></span>
             <span class="ml-auto flex items-center gap-2">
-              <button
-                type="button"
-                class="btn btn--compact btn--secondary"
-                data-testid="selected-account-sync"
-                :disabled="syncingServices[selectedServiceCard.id]"
-                @click="importFromService(selectedServiceCard.id)"
+              <!-- Pruebas v0.6.6: botón partido como el de descarga; la
+                   flecha ofrece sincronizar todas las cuentas activas. -->
+              <SplitActionButton
+                testid="selected-account-sync"
+                button-class="btn btn--compact btn--secondary"
+                menu-label="More sync options"
+                :disabled="syncingServices[selectedServiceCard.id] || syncingAllServices"
+                :options="[{ id: 'all', label: 'Sync all accounts', description: 'Every connected service, one after another per service' }]"
+                @primary="importFromService(selectedServiceCard.id)"
+                @choose="syncAllServices"
               >
-                Sync now
-              </button>
+                {{ syncingAllServices ? 'Syncing all…' : 'Sync now' }}
+              </SplitActionButton>
               <button
                 type="button"
                 class="btn btn--compact btn--danger"
@@ -1517,6 +1521,7 @@
 
 <script setup lang="ts">
 import AccountEmail from '@/components/AccountEmail.vue'
+import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
