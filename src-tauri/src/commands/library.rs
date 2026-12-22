@@ -2185,13 +2185,17 @@ async fn search_tracks_inner(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
+        -- X-03: orden por relevancia (bm25, como Library), no alfabético.
+        LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
+                   FROM library_fts WHERE library_fts MATCH ?) fr ON fr.fts_id = t.id
         WHERE (t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR t.display_title LIKE ? OR t.title LIKE ?)
         GROUP BY t.id
-        ORDER BY t.title ASC
+        ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
         LIMIT ? OFFSET ?
         "#,
     );
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(&fts_query)
         .bind(&fts_query)
         .bind(&pattern)
         .bind(&pattern)

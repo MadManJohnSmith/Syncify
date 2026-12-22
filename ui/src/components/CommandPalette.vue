@@ -327,7 +327,9 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
     const ftsQuery = cleanQuery
       .trim()
       .split(/\s+/)
-      .map(w => w.replace(/[^\w]/g, ''))
+      // X-07: \w solo cubre ASCII y borraba letras con tilde («Sigur Rós»,
+      // «Björk»); se conservan letras y números de cualquier idioma.
+      .map(w => w.replace(/[^\p{L}\p{N}]/gu, ''))
       .filter(w => w.length > 0)
       .map(w => w + '*')
       .join(' ')
@@ -381,9 +383,14 @@ const navigation = ref([
 ])
 
 // Fuzzy search helper
+// X-07: las comparaciones locales ignoran tildes y mayúsculas.
+function foldText(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
 function fuzzyMatch(text: string, query: string): boolean {
-  const lowerText = text.toLowerCase()
-  const lowerQuery = query.toLowerCase()
+  const lowerText = foldText(text)
+  const lowerQuery = foldText(query)
   
   // Exact match
   if (lowerText.includes(lowerQuery)) return true
