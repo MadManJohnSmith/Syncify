@@ -4,7 +4,7 @@
       <PageHeader :icon="ICONS.nav.dashboard" eyebrow="Overview" title="Dashboard">
         <template #subtitle>
           Your library, storage, providers and listening at a glance.
-          <span v-if="!loading && !error" class="text-ink-3">Updated {{ lastUpdated }}.</span>
+          <span v-if="!loading && !error" class="text-ink-3" aria-live="polite">{{ isRefreshing ? 'Updating…' : `Updated ${lastUpdated}.` }}</span>
         </template>
         <template #actions>
           <button
@@ -1152,14 +1152,17 @@ async function loadListening() {
 async function loadProviders() {
   providersError.value = null
   try {
-    const [accountList, serviceList, counts] = await Promise.all([
+    // El recuento por cuenta es la lectura más lenta (#622): las cuentas se
+    // pintan en cuanto llegan y las cifras se rellenan después.
+    const counts = libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null)
+    const [accountList, serviceList] = await Promise.all([
       accountsApi.getAccounts(),
       accountsApi.getServices(),
-      libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null),
     ])
     accounts.value = accountList
     services.value = serviceList
-    libraryCounts.value = counts
+    const fresh = await counts
+    if (fresh) libraryCounts.value = fresh
   } catch (e) {
     providersError.value = `Could not load providers: ${messageOf(e)}`
   }
@@ -1251,9 +1254,31 @@ async function handleAutoResolveDuplicates() {
   }
 }
 
+// Solo la primera carga enseña el esqueleto. Un refresco (botón, evento de
+// biblioteca o de cola) deja las cifras de antes en pantalla y las cambia
+// cuando llegan las nuevas; si tarda más de REFRESH_SKELETON_DELAY_MS sin
+// datos previos, entonces sí aparece el esqueleto.
+const REFRESH_SKELETON_DELAY_MS = 4000
+const hasLoadedOnce = ref(false)
+
+// Los paneles secundarios cargan en paralelo con las cifras principales y
+// cada uno lleva su propio error: ninguno retrasa ni tumba el refresco.
+function loadSecondaryPanels(): Promise<unknown> {
+  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(), resolveHistoryTracks()])
+}
+
 async function fetchData() {
-  loading.value = true
+  const background = hasLoadedOnce.value && !error.value
+  let skeletonTimer: ReturnType<typeof setTimeout> | null = null
+  if (background) {
+    skeletonTimer = setTimeout(() => {
+      if (!hasLoadedOnce.value) loading.value = true
+    }, REFRESH_SKELETON_DELAY_MS)
+  } else {
+    loading.value = true
+  }
   error.value = null
+  const secondary = loadSecondaryPanels()
 
   try {
     // FE-PERF-04 (#51): los recuentos equivalentes del Dashboard van en UNA
@@ -1274,24 +1299,33 @@ async function fetchData() {
     serviceStatuses.value = statuses
     storageData.value = storage
     duplicateStats.value = dupeStats
-
-    // Paneles secundarios: ninguno tumba la página; cada uno lleva su error.
-    await Promise.all([loadReviews(), loadListening(), loadProviders(), loadDiscovery(), resolveHistoryTracks()])
+    hasLoadedOnce.value = true
 
     lastUpdated.value = 'just now'
   } catch (e) {
     console.error('Failed to fetch dashboard data:', e)
-    error.value = e instanceof Error ? e.message : 'Failed to load data'
-    lastUpdated.value = 'error'
+    // Con cifras ya en pantalla, un refresco fallido no las tapa: avisa y sigue.
+    if (background) {
+      toast.error('Could not refresh the dashboard', messageOf(e))
+    } else {
+      error.value = e instanceof Error ? e.message : 'Failed to load data'
+      lastUpdated.value = 'error'
+    }
   } finally {
+    if (skeletonTimer) clearTimeout(skeletonTimer)
     loading.value = false
   }
+  await secondary
 }
 
 async function refresh() {
+  if (isRefreshing.value) return
   isRefreshing.value = true
-  await fetchData()
-  isRefreshing.value = false
+  try {
+    await fetchData()
+  } finally {
+    isRefreshing.value = false
+  }
 }
 
 function goToReviews() {
@@ -1403,10 +1437,16 @@ const dashboardStale = ref(false)
 let staleRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let dashboardRefreshing = false
 
+// Durante una descarga llegan eventos de progreso sin parar: el refresco
+// silencioso se espacia al menos este tiempo para no releer en bucle.
+const STALE_REFRESH_MIN_GAP_MS = 10_000
+let lastBackgroundRefreshAt = 0
+
 async function refreshDashboardData() {
   if (!isDashboardActive.value || dashboardRefreshing || !dashboardStale.value) return
   dashboardRefreshing = true
   dashboardStale.value = false
+  lastBackgroundRefreshAt = Date.now()
   try {
     await fetchData()
   } finally {
@@ -1418,10 +1458,11 @@ function markDashboardStale() {
   dashboardStale.value = true
   // Purga de cambios mientras la vista esta oculta: se relee al reactivarla.
   if (isDashboardActive.value && !staleRefreshTimer) {
+    const wait = Math.max(1500, lastBackgroundRefreshAt + STALE_REFRESH_MIN_GAP_MS - Date.now())
     staleRefreshTimer = setTimeout(() => {
       staleRefreshTimer = null
       void refreshDashboardData()
-    }, 1500)
+    }, wait)
   }
 }
 
