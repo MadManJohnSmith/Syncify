@@ -1552,7 +1552,7 @@ import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { useGlobalTasks } from '@/composables/useGlobalTasks'
+import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
@@ -2613,7 +2613,7 @@ async function connectServiceFromCard(serviceId: string) {
           'success',
         )
       } else {
-        showToast(`Connected to ${serviceId} successfully!`, 'success')
+        showToast(`Connected to ${formatServiceName(serviceId)}`, 'success')
       }
     } else if (outcome === 'failed') {
       const error = payload.error ?? 'Authentication failed'
@@ -2920,7 +2920,7 @@ async function handleImportUrl() {
     const result = await enqueueDownloads({ target: 'url', url: rawUrl })
 
     // Format service name nicely
-    const serviceName = result.service.charAt(0).toUpperCase() + result.service.slice(1)
+    const serviceName = formatServiceName(result.service)
     const contentType = result.content_type.charAt(0).toUpperCase() + result.content_type.slice(1)
 
     showToast(`Added to download queue: ${serviceName} ${contentType} (${result.id})`, 'success')
@@ -3114,7 +3114,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     return syncRes
   } catch (e: any) {
     const errorMsg = e?.message || e?.toString() || String(e) || 'Unknown error'
-    const formattedServiceName = serviceName.charAt(0).toUpperCase() + serviceName.slice(1)
+    const formattedServiceName = formatServiceName(serviceName)
     // Only the backend's structured auth prefix (and unreadable credentials)
     // means the session is unusable. Raw "401" or "expired" substrings can
     // appear in provider item IDs and caused false reauthentication prompts.
@@ -3694,7 +3694,7 @@ onMounted(async () => {
         s.status = 'invalid'
         s.lastAuthError = payload?.error || 'Token expired (401)'
       }
-      const sName = payload.service.charAt(0).toUpperCase() + payload.service.slice(1)
+      const sName = formatServiceName(payload.service)
       // S186: surface the real backend reason instead of always claiming the token expired
       const detail = payload?.message || payload?.error || 'Re-authentication required.'
       showToast(`${sName}: ${detail}`, 'error')

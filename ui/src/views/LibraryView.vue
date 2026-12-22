@@ -3808,16 +3808,8 @@ function effectiveQuality(track: Track): string {
 
 function getEffectiveDownloadTooltip(service: string | null | undefined): string {
   if (!service) return 'Downloaded'
-  const normalized = service.toLowerCase()
-  const names: Record<string, string> = {
-    'qobuz': 'Qobuz',
-    'tidal': 'Tidal',
-    'spotify': 'Spotify',
-    'deezer': 'Deezer',
-    'apple': 'Apple Music',
-  }
-  const formattedName = names[normalized] || (service.charAt(0).toUpperCase() + service.slice(1))
-  return `Downloaded from ${formattedName}`
+  // C-24: el formateador común (antes un mapa propio sin «apple_music»).
+  return `Downloaded from ${formatServiceName(service)}`
 }
 
 function getMetadataScoreStyle(score: number): string {

@@ -1,3 +1,4 @@
+import { formatServiceName } from '@/composables/useGlobalTasks'
 /**
  * useAccountsStatus - Composable for service account status management
  *
@@ -547,7 +548,7 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
       // Active account = accounts.is_active=1 ORDER BY id DESC LIMIT 1 (same rule as get_service_statuses).
       return {
         id: status.name.toLowerCase(),
-        name: status.name.charAt(0).toUpperCase() + status.name.slice(1),
+        name: formatServiceName(status.name),
         icon: getServiceIcon(status.name),
         bgClass: getServiceBgClass(status.name),
         status: cardStatus,

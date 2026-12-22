@@ -1,3 +1,4 @@
+import { formatServiceName } from '@/composables/useGlobalTasks';
 import type { Playlist } from '@/api/types';
 
 export interface PlaylistMosaicTile {
@@ -105,7 +106,7 @@ export function getPlaylistServiceKey(playlist: Playlist): string | null {
 }
 
 export function formatPlaylistServiceName(key: string): string {
-    return SERVICE_NAMES[key] ?? key.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+    return SERVICE_NAMES[key] ?? formatServiceName(key);
 }
 
 export function aggregatePlaylists(

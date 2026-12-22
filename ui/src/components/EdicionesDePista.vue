@@ -93,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { computed, ref, watch } from 'vue'
 import { AppIcon } from '@/components/ui'
 import { ICONS } from '@/design/icons'
@@ -115,7 +116,7 @@ const NOMBRES: Record<string, string> = {
 }
 
 function nombreDelServicio(service: string): string {
-  return NOMBRES[service] ?? service.charAt(0).toUpperCase() + service.slice(1)
+  return NOMBRES[service] ?? formatServiceName(service)
 }
 
 /** Cuenta álbumes, no apariciones: tres ítems del mismo recopilatorio son uno. */

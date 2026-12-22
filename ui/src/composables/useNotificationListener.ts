@@ -1,3 +1,4 @@
+import { formatServiceName } from '@/composables/useGlobalTasks';
 import { ref, onUnmounted, getCurrentInstance } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
@@ -25,7 +26,7 @@ interface WorkerRestartedPayload {
 export function describeStaleCredentialAccounts(accounts: StaleCredentialAccount[]): string {
     return accounts
         .map((a) => {
-            const service = a.service ? a.service.charAt(0).toUpperCase() + a.service.slice(1) : 'Service';
+            const service = a.service ? formatServiceName(a.service) : 'Service';
             return a.label ? `${service} (${a.label})` : service;
         })
         .join(', ');
@@ -446,7 +447,7 @@ export function useNotificationListener() {
             register(await listen<FavoritesSyncCompletedPayload>(TauriEvents.FAVORITES_SYNC_COMPLETED, (event) => {
                 const p = event.payload;
                 if (!p) return;
-                const service = p.service ? p.service.charAt(0).toUpperCase() + p.service.slice(1) : 'favorites';
+                const service = p.service ? formatServiceName(p.service) : 'favorites';
                 pushNotice(
                     planSyncNotification(),
                     'success',
@@ -459,7 +460,7 @@ export function useNotificationListener() {
             register(await listen<ServiceNotificationPayload>(TauriEvents.SERVICE_NOTIFICATION, (event) => {
                 const p = event.payload;
                 if (!p) return;
-                const title = `${p.service ? p.service.charAt(0).toUpperCase() + p.service.slice(1) : 'Service'} ${p.operation || ''}`.trim();
+                const title = `${p.service ? formatServiceName(p.service) : 'Service'} ${p.operation || ''}`.trim();
                 // The worker already emits the same failed track on the
                 // AppNotification channel with queue_id/status and an actionable
                 // destination. Keep the structured Rust event for other
