@@ -709,6 +709,8 @@ pub async fn import_spotify_library(
         .map_err(|_| "An import is already in progress".to_string())?;
 
     tracing::info!("import_spotify_library called");
+    // Beta #42/#43: los álbumes vacíos que deje esta importación se quitan al final.
+    let import_started = crate::services::orphan_albums::db_now(&state.db).await.ok();
 
     // Use shared helpers for credential loading and token refresh
     let (account_id, creds) = load_service_credentials(&state.db, "spotify").await?;
@@ -974,6 +976,10 @@ pub async fn import_spotify_library(
         imported, dedupe_already_exists, skipped, skip_no_album, skip_invalid_data, cached_artists, cached_albums
     );
 
+    if let Some(since) = import_started.as_deref() {
+        crate::services::orphan_albums::discard_after_import(&state.db, since).await;
+    }
+
     Ok(ImportResult {
         imported: imported as i32,
         skipped: skipped as i32,
@@ -987,6 +993,7 @@ pub async fn import_spotify_playlists(
     window: tauri::Window,
 ) -> Result<ImportResult, String> {
     tracing::info!("import_spotify_playlists called");
+    let import_started = crate::services::orphan_albums::db_now(&state.db).await.ok();
 
     // Use shared helpers for credential loading and token refresh
     let (account_id, creds) = load_service_credentials(&state.db, "spotify").await?;
@@ -1258,6 +1265,10 @@ pub async fn import_spotify_playlists(
         cached_artists,
         cached_albums
     );
+
+    if let Some(since) = import_started.as_deref() {
+        crate::services::orphan_albums::discard_after_import(&state.db, since).await;
+    }
 
     Ok(ImportResult {
         imported: playlists_imported,
