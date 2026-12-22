@@ -48,14 +48,15 @@
     </PageHeader>
 
 
-    <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
-         horizontal en pantallas estrechas en lugar de partirse en filas. -->
+    <!-- Una sola línea de búsqueda y filtros, sin scroll horizontal: los
+         filtros secundarios (estado, cuarentena, descarga, agrupar) viven en
+         el popover «Filters»; en anchos estrechos la barra se parte en filas. -->
     <section
-      class="library-toolbar filter-card overflow-x-auto custom-scrollbar"
+      class="library-toolbar filter-card relative"
       aria-label="Search and filters"
     >
       <!-- Búsqueda -->
-      <div class="filter-search flex-1 min-w-[200px] max-w-sm">
+      <div class="filter-search flex-1 min-w-[160px] max-w-sm">
         <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
           v-model="searchQuery"
@@ -89,68 +90,110 @@
         >{{ filter.label }}</button>
       </div>
 
-      <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
-
-      <!-- L03 (#100) / L09 (#457/#466): chips de estado con contador del
-           servidor (#619: llamada aparte; «—» mientras no llega). -->
-      <div
-        class="library-chips filter-tray shrink-0"
-        data-testid="library-chips"
-        :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
-      >
-        <template v-for="chip in toolbarChips" :key="chip.id">
-          <button
-            type="button"
-            :disabled="chip.disabled"
-            :title="chip.reason"
-            :aria-pressed="chip.disabled ? undefined : chip.active"
-            :data-testid="`library-chip-${chip.id}`"
-            @click="toggleHeaderChip(chip)"
-            class="library-chip filter-chip"
-          >
-            <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
-            <span>{{ chip.label }}</span>
-            <strong
-              class="filter-pill__count transition-colors"
-              :class="{ 'text-ink-3': libraryCountsLoading && chip.count !== null }"
-              data-testid="library-chip-count"
-            >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-          </button>
-
-          <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
-               modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
-          <label
-            v-if="chip.id === 'quarantine'"
-            class="flex items-center shrink-0"
-            title="How quarantine affects the library list and counters"
-          >
-            <span class="sr-only">Quarantine mode</span>
-            <select
-              v-model="quarantineMode"
-              class="filter-field"
-              data-testid="library-quarantine-mode"
+      <!-- Filtros secundarios en un popover para que la barra quepa en una
+           fila (#7). El botón cuenta los filtros activos de dentro. -->
+      <div ref="filtersMenuRef" class="relative shrink-0" @keydown.esc="showFiltersMenu = false">
+        <button
+          type="button"
+          @click="showFiltersMenu = !showFiltersMenu"
+          :aria-expanded="showFiltersMenu"
+          aria-controls="library-filters-panel"
+          data-testid="library-filters-toggle"
+          :class="[
+            'h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+            showFiltersMenu || secondaryFilterCount > 0 ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
+          ]"
+          title="Status, quarantine, download state and grouping"
+        >
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+          <span>Filters</span>
+          <span v-if="secondaryFilterCount > 0" class="tabular-nums" data-testid="library-filters-count">{{ secondaryFilterCount }}</span>
+        </button>
+        <div
+          v-show="showFiltersMenu"
+          id="library-filters-panel"
+          class="library-filters-panel absolute left-0 top-full mt-1 z-30 rounded-[12px] bg-surface border border-line shadow-xl p-3 flex flex-col gap-3"
+          role="group"
+          aria-label="More filters"
+        >
+          <div class="flex flex-col gap-1.5">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Status</span>
+            <div
+              class="library-chips filter-tray"
+              data-testid="library-chips"
+              :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
             >
-              <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
-            </select>
-          </label>
-        </template>
+              <template v-for="chip in toolbarChips" :key="chip.id">
+                <button
+                  type="button"
+                  :disabled="chip.disabled"
+                  :title="chip.reason"
+                  :aria-pressed="chip.disabled ? undefined : chip.active"
+                  :data-testid="`library-chip-${chip.id}`"
+                  @click="toggleHeaderChip(chip)"
+                  class="library-chip filter-chip"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
+                  <span>{{ chip.label }}</span>
+                  <strong
+                    class="filter-pill__count transition-colors"
+                    :class="{ 'text-ink-3': libraryCountsLoading && chip.count !== null }"
+                    data-testid="library-chip-count"
+                  >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+                </button>
+
+                <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
+                     modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
+                <label
+                  v-if="chip.id === 'quarantine'"
+                  class="flex items-center shrink-0"
+                  title="How quarantine affects the library list and counters"
+                >
+                  <span class="sr-only">Quarantine mode</span>
+                  <select
+                    v-model="quarantineMode"
+                    class="filter-field"
+                    data-testid="library-quarantine-mode"
+                  >
+                    <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+                  </select>
+                </label>
+              </template>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Download state</span>
+            <div class="filter-tray self-start" role="group" aria-label="Download state filters">
+              <button
+                v-for="filter in stateFilterPills"
+                :key="filter.id"
+                type="button"
+                :aria-pressed="activeFilters.includes(filter.id)"
+                @click="toggleFilter(filter.id)"
+                class="filter-pill"
+              >{{ filter.label }}</button>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Group by</span>
+            <label class="flex items-center">
+              <span class="sr-only">Group tracks</span>
+              <select
+                v-model="groupBy"
+                data-testid="library-group-by"
+                class="filter-field"
+              >
+                <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
 
-      <!-- Agrupar, vista, orden -->
+      <!-- Vista y orden -->
       <div class="flex items-center gap-2 shrink-0">
-        <label class="flex items-center">
-          <span class="sr-only">Group tracks</span>
-          <select
-            v-model="groupBy"
-            data-testid="library-group-by"
-            class="filter-field"
-          >
-            <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
-
         <div class="view-toggle inline-flex items-center gap-0.5 p-0.5 rounded-[8px] bg-elevated border border-line" role="group" aria-label="Layout">
           <button
             type="button"
@@ -369,18 +412,6 @@
       </div>
     </div>
 
-    <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
-    <div class="filter-tray self-start max-w-full overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 px-2">Download state</span>
-      <button
-        v-for="filter in stateFilterPills"
-        :key="filter.id"
-        type="button"
-        :aria-pressed="activeFilters.includes(filter.id)"
-        @click="toggleFilter(filter.id)"
-        class="filter-pill"
-      >{{ filter.label }}</button>
-    </div>
 
     <!-- Collapsible Queue Details Panel (estado, hilos y conciliación) -->
     <div
@@ -1959,6 +1990,8 @@ const moreMenuPanelRef = ref<HTMLElement | null>(null)
 const sortMenuRef = ref<HTMLElement | null>(null)
 const sortPanelRef = ref<HTMLElement | null>(null)
 const menuAnchorRef = ref<HTMLElement | null>(null)
+const showFiltersMenu = ref(false)
+const filtersMenuRef = ref<HTMLElement | null>(null)
 const sortPanelLeft = ref(0)
 
 // El menú de orden se dibuja fuera de la barra (que se desplaza en
@@ -1982,6 +2015,9 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
     && !moreMenuRef.value?.contains(target)
     && !moreMenuPanelRef.value?.contains(target)) {
     showMoreMenu.value = false
+  }
+  if (showFiltersMenu.value && !filtersMenuRef.value?.contains(target)) {
+    showFiltersMenu.value = false
   }
   if (showSortDropdown.value
     && !sortMenuRef.value?.contains(target)
@@ -2717,6 +2753,12 @@ const headerChips = computed<HeaderChip[]>(() => [
 // filtros y viven en la línea de filtros.
 const summaryChips = computed(() => headerChips.value.filter(c => c.id === 'albums' || c.id === 'artists'))
 const toolbarChips = computed(() => headerChips.value.filter(c => c.id !== 'albums' && c.id !== 'artists'))
+// Filtros activos dentro del popover «Filters», para que se vean con él cerrado.
+const secondaryFilterCount = computed(() =>
+  toolbarChips.value.filter(c => !c.disabled && c.active).length
+  + STATE_FILTER_IDS.filter(id => activeFilters.value.includes(id)).length
+  + (quarantineMode.value !== 'exclude' ? 1 : 0)
+  + (groupBy.value !== 'none' ? 1 : 0))
 
 function toggleHeaderChip(chip: HeaderChip) {
   if (chip.disabled) return;
@@ -4836,10 +4878,19 @@ onUnmounted(() => {
   --lp-gap: var(--density-gutter);
 }
 
-.library-toolbar,
-.filter-pills,
-.library-chips {
-  flex-wrap: nowrap;
+/* La barra nunca se desplaza en horizontal: si no cabe, se parte en filas. */
+.library-toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.filter-pills {
+  flex-wrap: wrap;
+}
+
+.library-filters-panel {
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
 }
 
 .custom-scrollbar::-webkit-scrollbar {
