@@ -65,15 +65,16 @@
 
               <!-- Actions -->
               <div class="flex flex-wrap gap-3 mt-4 items-center">
+                <!-- #53: reproducir todas las pistas del artista, en orden -->
                 <button
                   type="button"
                   :disabled="collectionLoading"
-                  data-testid="artist-download-all"
+                  data-testid="artist-play-all"
                   class="btn btn--primary target-min flex items-center gap-2 disabled:cursor-progress"
-                  @click="downloadArtistTracks"
+                  @click="playArtist(false)"
                 >
-                  <AppIcon :name="ICONS.nav.downloads" size="md" />
-                  Download All
+                  <AppIcon :name="ICONS.media.play" size="md" />
+                  Play All
                 </button>
                 <button
                   type="button"
@@ -85,6 +86,16 @@
                   <AppIcon :name="ICONS.media.shuffle" size="md" />
                   Shuffle Play
                 </button>
+                <!-- #54: el botón usa tu límite de calidad; la flecha deja elegir otra -->
+                <QualitySplitButton
+                  testid="artist-download-all"
+                  title="Download every track by this artist"
+                  :disabled="collectionLoading"
+                  button-class="btn btn--secondary target-min"
+                  @choose="downloadArtistTracks($event)"
+                >
+                  <AppIcon :name="ICONS.nav.downloads" size="md" /> Download All
+                </QualitySplitButton>
                 <button
                   type="button"
                   class="btn btn--secondary target-min p-2"
@@ -244,6 +255,8 @@
 </template>
 
 <script setup lang="ts">
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import type { JobQuality } from '@/utils/downloadQuality'
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
@@ -409,7 +422,7 @@ async function loadArtistCollection(): Promise<ArtistTrackRow[]> {
   return collected
 }
 
-async function downloadArtistTracks() {
+async function downloadArtistTracks(quality?: JobQuality) {
   if (!artist.value) return
   const artistName = artist.value.name
   collectionLoading.value = true
@@ -427,7 +440,13 @@ async function downloadArtistTracks() {
 
   const trackIds = collection.map(t => t.id)
   try {
-    const res = await enqueueDownloads({ target: 'tracks', trackIds, allowFallback: true, jobKind: 'artist' })
+    const res = await enqueueDownloads({
+      target: 'tracks',
+      trackIds,
+      allowFallback: true,
+      jobKind: 'artist',
+      ...(quality ? { qualityPreference: quality } : {}),
+    })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)
     else toast.success('Queued for download', `${res.enqueued} tracks from ${artistName}`)
@@ -441,7 +460,11 @@ async function downloadArtistTracks() {
   }
 }
 
-async function shufflePlay() {
+function shufflePlay() {
+  return playArtist(true)
+}
+
+async function playArtist(shuffle: boolean) {
   if (!artist.value) {
     toast.warning('No tracks available', 'This artist has no indexed tracks to play.')
     return
@@ -464,9 +487,11 @@ async function shufflePlay() {
   }
 
   const shuffled = [...collection]
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  if (shuffle) {
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
   }
 
   const toPlayerTrack = (t: { id: number; title: string; album: string | null }) => ({
