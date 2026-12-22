@@ -667,6 +667,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :key="track.id"
               data-testid="favorites-track-row"
               :data-track-id="track.id"
+              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
               class="group px-4 py-2.5 flex items-center gap-3 hover:bg-elevated transition-colors"
             >
               <span class="w-8 text-right text-xs text-ink-3 tabular-nums shrink-0">{{ index + 1 }}</span>

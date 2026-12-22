@@ -690,7 +690,8 @@
                   :data-track-id="track.id"
                   :style="{ height: playlistRowHeight + 'px' }"
                   class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60"
-                  :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60']"
+                  :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
+                  :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent

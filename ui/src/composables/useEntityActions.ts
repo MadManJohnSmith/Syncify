@@ -9,7 +9,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePlayer, type PlayerTrack } from './usePlayer'
-import { useToast } from './useToast'
+import { useToast, prompt } from './useToast'
 import * as libraryApi from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -89,8 +89,12 @@ export function useEntityActions() {
             playlists: playlistCache.value ?? [],
             addToPlaylist: (playlistId) => addToPlaylist(track.id, playlistId),
             newPlaylist: async () => {
+                // C-07: pide el nombre; cancelar no crea nada.
+                const raw = await prompt('Name the new playlist', { title: 'New Playlist', defaultValue: 'New Playlist', confirmLabel: 'Create' })
+                const name = raw?.trim()
+                if (!name) return
                 try {
-                    const playlist = await playlistsApi.createPlaylist({ name: 'New Playlist' })
+                    const playlist = await playlistsApi.createPlaylist({ name })
                     playlistCache.value = null
                     await addToPlaylist(track.id, playlist.id)
                 } catch (err) {

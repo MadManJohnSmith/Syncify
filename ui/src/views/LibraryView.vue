@@ -13,7 +13,7 @@
       title-id="library-title"
     >
       <template #badges>
-        <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
+        <AppBadge tone="accent" data-testid="library-total">{{ isLoading && tracks.length === 0 ? '—' : totalTracks.toLocaleString() }} Tracks</AppBadge>
       </template>
       <template #subtitle>
         <span class="inline-flex items-center gap-2">
@@ -914,6 +914,11 @@
         </button>
       </div>
 
+      <!-- L-27: primera carga sin filas: esqueleto, no una tabla vacía. -->
+      <div v-else-if="tracks.length === 0 && isLoading" class="flex-1" data-testid="library-loading">
+        <SkeletonRows :count="10" label="Loading tracks…" />
+      </div>
+
       <!-- LIST VIEW (Customizable Columns with Drag & Drop) -->
       <template v-else-if="viewMode === 'list' && groupBy === 'none'">
         <!-- Header Row -->
@@ -996,12 +1001,12 @@
                 :class="[
                   'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
                   density === 'compact' ? 'py-1' : 'py-2',
-                  track.isPlaying ? 'border-l-4 border-l-accent' : '',
+                  isCurrentTrack(track.id) ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
                   trackRowBackground({
                     selected: isTrackSelected(track.id),
                     odd: (virtualStartIndex + index) % 2 === 1,
-                    playing: !!track.isPlaying,
+                    playing: isCurrentTrack(track.id),
                     highlighted: highlightedTrackId === track.id,
                   })
                 ]"
@@ -1019,7 +1024,7 @@
                        S194): no native audio crate, asset protocol disabled,
                        no provider stream commands exist yet. -->
                   <div v-if="col.id === 'index'" :class="['track-cell w-10 text-center shrink-0 text-xs text-ink-3 tabular-nums', col.hideBreakpoint || '']">
-                    <span v-if="track.isPlaying" class="material-symbols-outlined material-symbols-filled text-[18px] text-accent animate-pulse" aria-hidden="true">equalizer</span>
+                    <span v-if="isCurrentTrack(track.id)" class="material-symbols-outlined material-symbols-filled text-[18px] text-accent animate-pulse" aria-hidden="true">equalizer</span>
                     <span v-else>{{ virtualStartIndex + index + 1 }}</span>
                   </div>
 
@@ -1657,6 +1662,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -1694,7 +1700,7 @@ import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
-import { useToast, confirm as askConfirm } from '@/composables/useToast'
+import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -2975,11 +2981,15 @@ loadPlaylists();
  */
 async function createPlaylistWithTrack(track: Track) {
   closeContextMenu()
+  // C-07/L-24: pide el nombre antes de crear; cancelar no crea nada.
+  const raw = await prompt('Name the new playlist', { title: 'New Playlist', defaultValue: 'New Playlist', confirmLabel: 'Create' })
+  const name = raw?.trim()
+  if (!name) return
   try {
-    const playlist = await playlistsApi.createPlaylist({ name: 'New Playlist' })
+    const playlist = await playlistsApi.createPlaylist({ name })
     await loadPlaylists()
     await addTrackToPlaylist(playlist.id, track.id)
-    toast.success('Playlist created', `"${track.title}" is in "New Playlist". You can rename it in Playlists.`)
+    toast.success('Playlist created', `"${track.title}" is in "${name}".`)
   } catch (error) {
     toast.error('Could not create the playlist', String(error))
   }
@@ -3037,6 +3047,8 @@ function handleCheckboxClick(id: number, event: MouseEvent) {
 }
 
 const { play, playFrom, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
+/** C-08: la fila de la pista que suena se marca (antes `isPlaying` era siempre false). */
+const isCurrentTrack = (trackId: number): boolean => playerCurrent?.value?.id === trackId;
 
 async function handleTrackPlay(track: Track) {
   try {

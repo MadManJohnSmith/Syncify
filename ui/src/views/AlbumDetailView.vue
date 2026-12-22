@@ -134,6 +134,8 @@
             <div
               v-for="(track, index) in album.tracks"
               :key="track.id"
+              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
               class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
             >
               <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ index + 1 }}</span>

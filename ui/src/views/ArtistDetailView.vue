@@ -208,6 +208,8 @@
                   :key="track.id"
                   data-testid="artist-track-row"
                   :data-track-id="track.id"
+                  :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+                  :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :style="{ height: trackRowHeight + 'px' }"
                   class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
                 >
