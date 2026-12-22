@@ -12,6 +12,7 @@ import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getSystemLogs, clearSystemLogs as apiClearSystemLogs, exportSystemLogs as apiExportSystemLogs, type SystemLogEntry } from '@/api/logs'
 import { TauriEvents, invokeCommand } from '@/api/tauri'
 import { useToast } from './useToast'
+import { copyText } from '@/utils/clipboard'
 
 export interface LogEntry {
     id: string
@@ -420,7 +421,7 @@ export function useLogs() {
         if (listToCopy.length === 0) return false
         const text = listToCopy.map(l => `[${l.time}] [${l.level.toUpperCase()}] [${l.provider}] [${l.category}] ${l.message}`).join('\n')
         try {
-            await navigator.clipboard.writeText(text)
+            await copyText(text)
             toast.success('Copied', `${listToCopy.length} log lines copied to clipboard`)
             return true
         } catch {

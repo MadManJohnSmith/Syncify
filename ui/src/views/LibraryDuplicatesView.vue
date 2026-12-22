@@ -333,7 +333,7 @@ onUnmounted(() => {
 
 <template>
   <div class="h-full flex flex-col bg-base overflow-hidden">
-    <div class="flex-1 overflow-auto px-8 py-6 space-y-6" data-testid="library-duplicates-view">
+    <div class="page-top">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Duplicates">
         <template #badges>
           <AppBadge tone="accent" data-testid="duplicates-total">{{ totalGroups }} groups</AppBadge>
@@ -344,11 +344,13 @@ onUnmounted(() => {
             {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
           </span>
         </template>
-        <template #actions>
-          <LibraryTabs current="duplicates" variant="band" />
-        </template>
       </PageHeader>
+      <div class="page-tabs">
+        <LibraryTabs current="duplicates" />
+      </div>
+    </div>
 
+    <div class="page-body flex-1 min-h-0 overflow-auto space-y-(--density-gutter)" data-testid="library-duplicates-view">
       <div v-if="error" data-testid="duplicates-error">
         <ErrorMessage title="Something went wrong with duplicates" :message="error" />
       </div>

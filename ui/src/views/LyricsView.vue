@@ -1,6 +1,6 @@
 <template>
   <div class="lyrics-page h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-6 pt-4 pb-3 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.lyrics"
         eyebrow="Enrichment"
@@ -21,10 +21,8 @@
           </button>
         </template>
       </PageHeader>
-    </div>
+
     <!-- Tarjeta de filtros y tira de estado a todo el ancho (Stitch 10). -->
-    <div class="px-6 pb-3 shrink-0 space-y-3">
-      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center gap-3">
       <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
       <FilterBar
         v-model="filterType"
@@ -34,11 +32,9 @@
         searchable
         search-placeholder="Search tracks..."
         search-label="Search tracks: title, artist or album"
-        class="flex-1 min-w-0"
       />
-      </div>
     <!-- Stats strip -->
-    <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-label-sm text-ink-2 tabular-nums">
+    <div class="filter-card text-label-sm text-ink-2 tabular-nums">
       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-info"></span>{{ lyricsStats.synced_lyrics }} synced</span>
       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-ink-3"></span>{{ unsyncedCount }} unsynced</span>
       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
@@ -84,7 +80,7 @@
       </button>
     </div>
     </div>
-    <div class="flex-1 min-h-0 flex">
+    <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
     
     <!-- Left Panel: Track List (35%) -->
     <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line">
@@ -195,10 +191,11 @@
             <div
               v-for="track in visibleTracks"
               :key="track.id"
-              :style="{ height: TRACK_ROW_HEIGHT + 'px' }"
+              :style="{ height: trackRowHeight + 'px' }"
               @click="handleRowClick(track, $event)"
               :class="[
-                'flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2',
+                'flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2',
+                density === 'compact' ? 'py-1' : 'py-3',
                 selectedTrackId === track.id ? 'bg-accent-soft border-l-accent' :
                 (!track.lyrics_type || track.lyrics_type === 'none') ? 'border-l-error/50 hover:bg-elevated' :
                 'border-l-transparent hover:bg-elevated'
@@ -213,7 +210,7 @@
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-lowest border border-line/60 shrink-0 overflow-hidden">
+              <div :class="['rounded bg-lowest border border-line/60 shrink-0 overflow-hidden', density === 'compact' ? 'w-9 h-9' : 'w-10 h-10']">
                 <img v-if="track.cover_art_url" :src="track.cover_art_url" :alt="track.album_name ?? ''" class="w-full h-full object-cover" loading="lazy">
                 <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
@@ -419,7 +416,7 @@
           </div>
 
           <!-- Word/syllable tokens retain the exact surrounding LRC/KRC document. -->
-          <div v-if="tokenDocument && editorMode === 'visual'" class="flex-1 p-6 overflow-y-auto custom-scrollbar" data-testid="token-editor">
+          <div v-if="tokenDocument && editorMode === 'visual'" class="flex-1 fluid-panel-pad overflow-y-auto custom-scrollbar" data-testid="token-editor">
             <div v-for="(line, lineIndex) in tokenDocument.lines" :key="lineIndex" class="mb-3">
               <div v-if="line.tokens.length" class="flex flex-wrap gap-2">
                 <label v-for="(token, tokenIndex) in line.tokens" :key="tokenIndex" class="flex gap-1 items-center">
@@ -431,7 +428,7 @@
             </div>
           </div>
           <!-- Visual Line Editor (LY-06) -->
-          <div v-else-if="editorMode === 'visual'" class="flex-1 p-6 pb-3 overflow-y-auto custom-scrollbar">
+          <div v-else-if="editorMode === 'visual'" class="flex-1 fluid-panel-pad pb-3 overflow-y-auto custom-scrollbar">
             <div class="space-y-2 max-w-3xl mx-auto">
               <div
                 v-for="(line, idx) in visualLines"
@@ -509,7 +506,7 @@
           </div>
 
           <!-- Editor Textarea (v-show keeps DOM element present for compatibility) -->
-          <div v-show="editorMode === 'text'" class="flex-1 p-6 pb-3 flex flex-col overflow-hidden">
+          <div v-show="editorMode === 'text'" class="flex-1 fluid-panel-pad pb-3 flex flex-col overflow-hidden">
             <textarea
               v-model="editableLyrics"
               @input="onTextareaInput"
@@ -542,7 +539,7 @@
           </div>
 
           <!-- Synced Lyrics Display -->
-          <div v-else-if="currentTrack?.lyricsStatus === 'synced'" class="flex-1 overflow-y-auto custom-scrollbar p-6" data-testid="synced-lyrics-container">
+          <div v-else-if="currentTrack?.lyricsStatus === 'synced'" class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad" data-testid="synced-lyrics-container">
             <div class="space-y-1 max-w-2xl mx-auto">
               <div
                 v-for="(line, index) in syncedLyrics"
@@ -566,7 +563,7 @@
           </div>
           
           <!-- Unsynced Lyrics Display -->
-          <div v-else class="flex-1 overflow-y-auto custom-scrollbar p-6">
+          <div v-else class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
             <div class="max-w-2xl mx-auto">
               <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
             </div>
@@ -1256,6 +1253,8 @@
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import { useDensity } from '@/composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -1509,20 +1508,21 @@ const filteredTracks = computed(() => {
 })
 
 // Same fixed-height spacer/window/overscan pattern as the Downloads queue.
-// A row has 40px album art plus 12px padding on each side.
-const TRACK_ROW_HEIGHT = 64
+// Row height follows Cozy/Compact; art and padding shrink with it in the template.
+const { density } = useDensity()
+const trackRowHeight = computed(() => DENSITY_ROW_HEIGHTS.lyricsTrack[density.value])
 const TRACK_OVERSCAN = 10
 const trackListRef = ref<HTMLElement | null>(null)
 const trackScrollTop = ref(0)
 const trackViewportHeight = ref(520)
 
-const totalTrackHeight = computed(() => filteredTracks.value.length * TRACK_ROW_HEIGHT)
-const trackStartIndex = computed(() => Math.max(0, Math.floor(trackScrollTop.value / TRACK_ROW_HEIGHT) - TRACK_OVERSCAN))
+const totalTrackHeight = computed(() => filteredTracks.value.length * trackRowHeight.value)
+const trackStartIndex = computed(() => Math.max(0, Math.floor(trackScrollTop.value / trackRowHeight.value) - TRACK_OVERSCAN))
 const trackEndIndex = computed(() => Math.min(
   filteredTracks.value.length,
-  Math.ceil((trackScrollTop.value + trackViewportHeight.value) / TRACK_ROW_HEIGHT) + TRACK_OVERSCAN
+  Math.ceil((trackScrollTop.value + trackViewportHeight.value) / trackRowHeight.value) + TRACK_OVERSCAN
 ))
-const trackOffsetY = computed(() => trackStartIndex.value * TRACK_ROW_HEIGHT)
+const trackOffsetY = computed(() => trackStartIndex.value * trackRowHeight.value)
 const visibleTracks = computed(() => filteredTracks.value.slice(trackStartIndex.value, trackEndIndex.value))
 
 function onTrackListScroll(e: Event) {

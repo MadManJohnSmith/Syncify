@@ -1042,6 +1042,7 @@ impl DownloadWorker {
             isrc: res.item_isrc.clone(),
             album: Some(res.album.trim().to_string()).filter(|album| !album.is_empty()),
             release_kind: res.item_release_kind,
+            duration_secs: res.item_duration_secs,
         };
         let gate = {
             let file_path = file_path.clone();

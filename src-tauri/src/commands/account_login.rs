@@ -778,7 +778,7 @@ async fn discard_attempt_row(db: &sqlx::SqlitePool, profile_key: &str) {
     }
 }
 
-/// «Auto-import favorites» tras el login, en segundo plano: la importación no
+/// «Auto-import library» tras el login, en segundo plano: la importación no
 /// retrasa ni puede deshacer la conexión. Sin app (tests) no se lanza.
 fn spawn_auto_import(db: sqlx::SqlitePool, account_id: i64) {
     let Some(app) = super::get_global_app_handle() else {
@@ -786,7 +786,7 @@ fn spawn_auto_import(db: sqlx::SqlitePool, account_id: i64) {
     };
     tauri::async_runtime::spawn(async move {
         if let Err(e) = super::perform_auto_import_after_login(&db, account_id, Some(app)).await {
-            tracing::warn!(account_id, "Auto-import of favorites failed: {}", e);
+            tracing::warn!(account_id, "Auto-import after login failed: {}", e);
         }
     });
 }

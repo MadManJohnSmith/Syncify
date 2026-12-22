@@ -3,7 +3,7 @@
  * fantasma que nunca deja identificadores repetidos ni se queda en pantalla.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { morphSharedElements, motionMs, rememberSharedOrigin, landSharedElement, rememberCoverOrigin } from '@/design/motion'
+import { glideElements, morphSharedElements, motionMs, rememberSharedOrigin, landSharedElement, rememberCoverOrigin } from '@/design/motion'
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
   return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect
@@ -153,5 +153,33 @@ describe('rememberCoverOrigin', () => {
     document.body.appendChild(header)
     await landSharedElement('album-cover-9', header)
     expect(animate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('glideElements', () => {
+  afterEach(() => {
+    document.documentElement.style.removeProperty('--motion-shared')
+    delete (Element.prototype as Partial<Element>).animate
+  })
+
+  it('starts each element where the previous layout had it and ends in place', async () => {
+    document.documentElement.style.setProperty('--motion-shared', '420ms')
+    const animate = vi.fn()
+    Element.prototype.animate = animate as unknown as Element['animate']
+    const cover = document.createElement('div')
+    place(cover, rect(100, 80, 400, 400))
+
+    await glideElements([cover], Promise.resolve().then(() => place(cover, rect(40, 60, 100, 100))))
+
+    const [[from, to]] = animate.mock.calls[0]
+    expect(from.transform).toBe('translate(60px, 20px) scale(4)')
+    expect(to.transform).toBe('none')
+  })
+
+  it('does nothing with reduced motion', async () => {
+    const animate = vi.fn()
+    Element.prototype.animate = animate as unknown as Element['animate']
+    await glideElements([document.createElement('div')], Promise.resolve())
+    expect(animate).not.toHaveBeenCalled()
   })
 })

@@ -13,7 +13,7 @@
     @close="close"
   >
         <!-- Query -->
-        <div class="flex items-center gap-3 px-5 py-4 border-b border-line shrink-0">
+        <div class="page-gutter flex items-center gap-3 py-4 border-b border-line shrink-0">
           <AppIcon :name="ICONS.library.search" size="lg" class="text-ink-3 shrink-0" />
           <input
             ref="searchInput"
@@ -44,7 +44,7 @@
         </div>
 
         <!-- Scope: local library vs. provider catalog (P10b, #409) -->
-        <div class="flex items-center justify-between gap-2 px-5 py-2 border-b border-line bg-shell shrink-0">
+        <div class="page-gutter flex items-center justify-between gap-2 py-2 border-b border-line bg-shell shrink-0">
           <SegmentedTabs
             :model-value="activeTab"
             :items="searchScopeTabs"
@@ -55,7 +55,7 @@
         </div>
 
         <!-- Body -->
-        <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+        <div class="page-body flex-1 min-h-0 overflow-y-auto">
           <div v-if="activeTab === 'library'">
             <!-- Initial state -->
             <EmptyState
@@ -227,7 +227,7 @@
         </div>
 
         <!-- Keyboard hints footer -->
-        <div class="px-5 py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
+        <div class="page-gutter py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
           <span>Enter to play · Click artist or album to browse</span>
           <span>Esc to close</span>
         </div>

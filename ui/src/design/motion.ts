@@ -163,6 +163,26 @@ export function morphSharedElements(scope: HTMLElement, direction: 'enter' | 'le
     return Promise.all(flights).then(() => undefined);
 }
 
+/**
+ * Elementos que cambian de sitio dentro de la misma capa: se llama con el
+ * diseño anterior aún en pantalla y se anima cuando `applied` termina (el
+ * nuevo ya está puesto). Cada uno sale de donde estaba y acaba en su sitio.
+ */
+export async function glideElements(elements: HTMLElement[], applied: Promise<unknown>): Promise<void> {
+    const duration = motionMs('--motion-shared');
+    if (!duration || !canAnimate()) return;
+    const before = elements.map((el) => el.getBoundingClientRect());
+    await applied;
+    elements.forEach((el, i) => {
+        const now = el.getBoundingClientRect();
+        if (!isMeasurable(before[i]) || !isMeasurable(now)) return;
+        el.animate(
+            [{ transform: placeOn(now, before[i]), transformOrigin: '0 0' }, { transform: 'none', transformOrigin: '0 0' }],
+            { duration, easing: motionEasing() },
+        );
+    });
+}
+
 // Vuelo entre vistas (una tarjeta y la página que abre): el origen desaparece
 // antes de que el destino exista, así que se guarda su rectángulo y su
 // aspecto al pulsar, y se vuela cuando el destino se monta.

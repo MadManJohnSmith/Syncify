@@ -419,6 +419,82 @@ pub async fn get_track_metadata(
     Ok(metadata)
 }
 
+/// Artista principal y álbum de una pista de biblioteca, tal como los buscan
+/// las descargas: el nombre visible junta a todos los artistas.
+async fn cover_lookup_key(
+    db: &sqlx::SqlitePool,
+    track_id: i64,
+) -> Result<Option<(String, String)>, String> {
+    sqlx::query_as(
+        r#"
+        SELECT a.name, al.title
+        FROM tracks t
+        JOIN albums al ON al.id = t.album_id
+        JOIN track_artists ta ON ta.track_id = t.id
+        JOIN artists a ON a.id = ta.artist_id
+        WHERE t.id = ?
+        ORDER BY ta.role = 'primary' DESC, ta.rowid
+        LIMIT 1
+        "#,
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Portada animada de la pista que suena aunque no esté descargada. Respeta el
+/// ajuste de portadas dinámicas y escribe solo en la caché de la app.
+/// `None`: el ajuste está apagado o el álbum no tiene.
+#[tauri::command]
+pub async fn get_playback_animated_cover(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: Option<i64>,
+    artist: String,
+    album: String,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+
+    if !crate::commands::settings::perform_get_sidecar_settings(&state.db)
+        .await?
+        .generate_animated_cover
+    {
+        return Ok(None);
+    }
+    let (artist, album) = match track_id {
+        Some(track_id) if track_id > 0 => cover_lookup_key(&state.db, track_id)
+            .await?
+            .unwrap_or((artist, album)),
+        _ => (artist, album),
+    };
+    let cache_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("No se pudo obtener la caché de la app: {e}"))?
+        .join("animated-covers");
+    let cover = crate::services::animated_cover::resolve_playback_animated_cover(
+        crate::download::http_client::shared_http_client(),
+        &artist,
+        &album,
+        &cache_root,
+    )
+    .await
+    // Es un adorno que se busca solo: sin red se queda la portada fija, sin
+    // enseñar un error por cada canción.
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "No se pudo buscar la portada animada de lo que suena");
+        None
+    });
+    let Some(cover) = cover else {
+        return Ok(None);
+    };
+    app.asset_protocol_scope()
+        .allow_file(&cover)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(cover.to_string_lossy().into_owned()))
+}
+
 /// Get all tracks in the library (with artist, album, and service info) - paginated
 #[tauri::command]
 pub async fn get_library(

@@ -358,6 +358,111 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper.unmount()
     })
 
+    it('fuera de la escena de letras, la portada y los datos bajan junto a los controles sin tapar la letra', async () => {
+      useRichMetadata()
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      const docked = () => docQuery('[data-testid="fullscreen-player"]')!.dataset.docked
+      const cover = docQuery('[data-testid="fullscreen-cover-container"]')!
+      const lyricsStage = docQuery('[data-testid="panel-lyrics"]')!
+      expect(docked()).toBe('false')
+
+      for (const view of ['metadata', 'queue']) {
+        docQuery(`[data-testid="tab-${view}"]`)!.click()
+        await paint()
+
+        expect(docked()).toBe('true')
+        expect(docQuery(`[data-testid="panel-${view}"]`)).not.toBe(null)
+        // El mismo nodo: es lo que permite que se deslice en vez de reaparecer.
+        expect(docQuery('[data-testid="fullscreen-cover-container"]')).toBe(cover)
+        expect(docQuery('[data-testid="panel-lyrics"]')).toBe(lyricsStage)
+        expect(docQuery('[data-testid="fullscreen-title"]')!.textContent).toBe(sampleTrack.title)
+        expect(docQuery('[data-testid="fullscreen-artist"]')!.textContent).toBe(sampleTrack.artist)
+      }
+
+      docQuery('[data-testid="tab-lyrics"]')!.click()
+      await paint()
+      expect(docked()).toBe('false')
+      wrapper.unmount()
+    })
+
+    it('el servicio se identifica con su logo y conserva el nombre accesible', async () => {
+      useRichMetadata()
+      player.streamQuality.value = {
+        serviceName: 'qobuz',
+        qualityLabel: 'FLAC 24 bits / 96 kHz',
+        qualityTier: 'hires',
+        matchMethod: 'direct',
+      }
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      const source = docQuery('[data-testid="audio-quality-source"]')!
+      expect(source.querySelector('[data-service-logo="qobuz"]')).not.toBe(null)
+      expect(source.textContent!.trim()).toBe('')
+      expect(source.getAttribute('aria-label')).toBe('QOBUZ · Hi-Res')
+
+      player.streamQuality.value = null
+      wrapper.unmount()
+    })
+
+    it('la letra se pinta sin esperar a la ficha de la pista', async () => {
+      const track = { ...sampleTrack, id: 777 }
+      mockInvoke((cmd: string) => {
+        if (cmd === 'get_track_metadata') return new Promise(() => {})
+        if (cmd === 'get_lyrics') return { id: 1, track_id: 777, format: 'lrc', sync_level: 'line', source: 'lrclib', content: '[00:01.00]Ready' }
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = track
+      player.openFullscreen()
+      await paint()
+
+      expect(docQuery('[data-testid="lyric-line-0"]')!.textContent).toBe('Ready')
+      wrapper.unmount()
+    })
+
+    it('mientras busca la letra lo dice, y no la da por inexistente', async () => {
+      const track = { ...sampleTrack, id: 778 }
+      let answer!: (value: unknown) => void
+      mockInvoke((cmd: string) => {
+        if (cmd === 'get_track_metadata') return { ...richMetadata, track_id: 778 }
+        if (cmd === 'resolve_track_lyrics') return new Promise((resolve) => { answer = resolve })
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = track
+      player.openFullscreen()
+      await paint()
+      expect(docQuery('[data-testid="lyrics-searching"]')).not.toBe(null)
+
+      answer({ status: 'not_found', provider: '', strategy: '' })
+      await paint()
+      expect(docQuery('[data-testid="lyrics-searching"]')).toBe(null)
+      wrapper.unmount()
+    })
+
+    it('una pista sin descargar muestra la portada animada de la caché de la app', async () => {
+      const cached = '/home/u/.cache/com.syncify.app/animated-covers/k/cover.webp'
+      mockInvoke((cmd: string) => {
+        if (cmd === 'get_track_metadata') return { ...richMetadata, file_path: null, animated_cover_path: null }
+        if (cmd === 'get_playback_animated_cover') return cached
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = { ...sampleTrack, id: 779 }
+      player.openFullscreen()
+      await paint()
+
+      expect(docQuery('[data-testid="animated-cover-img"]')!.getAttribute('src')).toContain(encodeURIComponent(cached))
+      wrapper.unmount()
+    })
+
     it('etiqueta la identidad cuando la fuente viene de la cascada (ISRC o metadatos)', async () => {
       useRichMetadata()
       // La pista ya sonaba desde Tidal lossy y la cascada encontró la misma

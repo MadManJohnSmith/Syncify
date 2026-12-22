@@ -58,7 +58,7 @@
       </label>
       <label
         class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer"
-        title="Import this service's favorite tracks as soon as you connect an account"
+        title="Import this service's favorites and playlists as soon as you connect an account"
       >
         <input
           type="checkbox"
@@ -67,7 +67,7 @@
           data-testid="service-card-auto-import"
           class="rounded accent-accent focus:ring-accent bg-elevated border-transparent cursor-pointer"
         >
-        Auto-import favorites
+        Auto-import library
       </label>
     </div>
 

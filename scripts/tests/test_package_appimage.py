@@ -44,7 +44,17 @@ ELEMENT_LIBS = {
     "audioconvert": "libgstaudioconvert.so",
     "audioresample": "libgstaudioresample.so",
     "videoconvert": "libgstvideoconvert.so",
-    "typefindfunctions": "libgstcoreelements.so",
+    "typefindfunctions": "libgsttypefindfunctions.so",
+    "typefind": "libgstcoreelements.so",
+    "queue": "libgstcoreelements.so",
+    "appsrc": "libgstapp.so",
+    "appsink": "libgstapp.so",
+    "giostreamsrc": "libgstgio.so",
+    "volume": "libgstvolume.so",
+    "scaletempo": "libgstaudiofx.so",
+    "interleave": "libgstinterleave.so",
+    "deinterleave": "libgstinterleave.so",
+    "fakevideosink": "libgstdebugutilsbad.so",
 }
 
 # Librerias de sinks de runtime que el script busca por nombre en los
@@ -440,6 +450,19 @@ class PackageAppImageScriptTest(unittest.TestCase):
         self.assertFalse((plug / "libgstautosink.so").exists())
         # El señuelo del arbol de sistema no se copia entero.
         self.assertFalse((plug / DECOY_LIB).exists())
+
+    def test_web_audio_plugins_are_bundled(self):
+        """Sin appsrc/appsink, gio y coreelements, un AudioContext bloquea el
+        WebProcess: las ventanas de login se congelaban."""
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        plug = self._packed() / "usr/lib/gstreamer-1.0"
+        for lib in ("libgstapp.so", "libgstgio.so", "libgstcoreelements.so"):
+            self.assertTrue((plug / lib).is_file(), lib)
+
+    def test_missing_web_audio_element_aborts_before_repack(self):
+        self._write_state({"registry": [el for el in ELEMENT_LIBS if el != "appsrc"]})
+        self._assert_rejected_before_repack(self._run(), "appsrc")
 
     # ── inyeccion de Python y recursos ──────────────────────────────────
 

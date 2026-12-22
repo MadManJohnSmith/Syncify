@@ -101,6 +101,7 @@ class Session:
         self._tmpfs_mounted = False
         self._windows_profile_reset = False
         self.timings: list[dict] = []
+        self.onboarding_shown = False
 
     @property
     def db_path(self) -> Path:
@@ -312,6 +313,7 @@ class Session:
                   const error = splash.querySelector('[data-testid="splash-error"]');
                   return error ? {error: error.innerText} : {ready: false};""")
                 if state and state.get("ready"):
+                    self._skip_onboarding()
                     return
                 if state and state.get("error"):
                     raise SessionError(f"la inicialización de la app falló: {state['error']}; "
@@ -323,6 +325,19 @@ class Session:
             if time.monotonic() > deadline:
                 raise SessionError("la splash de arranque no se retiró")
             time.sleep(0.3)
+
+    def _skip_onboarding(self) -> None:
+        """Salta el asistente de primer arranque (perfil sin cuentas): tapa toda la app.
+
+        Saltarlo deja la app en `/accounts`; `onboarding_shown` lo recuerda para
+        el escenario que quiera comprobar que salió.
+        """
+        assert self.app is not None
+        self.onboarding_shown = bool(self.app.eval("""
+          const skip = [...document.querySelectorAll('.onboarding-wizard button')]
+            .find(b => b.textContent.trim() === 'Skip Setup');
+          if (skip) skip.click();
+          return !!skip;"""))
 
     def memory_mb(self) -> float:
         """RSS de la app y de sus descendientes (procesos de WebKit, puentes). Solo Linux."""

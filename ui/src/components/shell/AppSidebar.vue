@@ -72,7 +72,7 @@
               :title="collapsed ? item.label : undefined"
               :class="[
                 'flex items-center gap-3 rounded-lg text-[13px] transition-colors',
-                collapsed ? 'justify-center w-10 h-10' : 'px-3 py-2',
+                collapsed ? 'justify-center w-10 h-10' : 'px-(--density-nav-pad-x) py-(--density-nav-pad-y)',
                 isItemActive(item, routePath)
                   ? 'bg-accent-soft text-ink font-semibold ring-1 ring-inset ring-line-strong'
                   : 'text-ink-2 font-medium hover:bg-surface hover:text-ink',

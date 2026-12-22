@@ -18,6 +18,11 @@ export const DENSITY_ROW_HEIGHTS = {
   trackGroup: { cozy: 52, compact: 40 },
   album: { cozy: 76, compact: 58 },
   artist: { cozy: 76, compact: 58 },
+  artistTrack: { cozy: 64, compact: 48 },
+  playlistTrack: { cozy: 56, compact: 44 },
+  lyricsTrack: { cozy: 64, compact: 50 },
+  metadataTrack: { cozy: 64, compact: 50 },
+  download: { cozy: 44, compact: 36 },
 } as const
 
 export const MODAL_SIZES = {

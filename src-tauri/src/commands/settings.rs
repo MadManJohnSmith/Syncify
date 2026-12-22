@@ -3006,7 +3006,6 @@ pub struct SidecarSettingsDto {
 }
 
 /// Perform get sidecar generation flags
-#[allow(dead_code)] // Cubierta por `tests/download_settings_commands_test.rs`.
 pub async fn perform_get_sidecar_settings(
     db: &crate::DbPool,
 ) -> Result<SidecarSettingsDto, String> {

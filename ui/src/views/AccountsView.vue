@@ -2,7 +2,7 @@
   <div class="accounts-page h-full flex flex-col bg-base overflow-hidden">
     
     <!-- Page Header -->
-    <div class="px-8 pt-6 pb-4 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.accounts"
         eyebrow="Sync & Transfer"
@@ -15,6 +15,16 @@
           </AppBadge>
         </template>
         <template #actions>
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            data-testid="accounts-sync-all"
+            :disabled="connectedServiceCount === 0 || syncingAllServices"
+            @click="syncAllServices"
+          >
+            <span class="material-symbols-outlined" :class="{ 'animate-spin': syncingAllServices }">sync</span>
+            {{ syncingAllServices ? 'Syncing…' : 'Sync all' }}
+          </button>
           <button
             @click="showSpotifyApiModal = true"
             class="btn btn--compact btn--secondary"
@@ -32,12 +42,10 @@
           </button>
         </template>
       </PageHeader>
-    </div>
 
-    <!-- Pestañas (Stitch 08): una sección cada vez; todas siguen montadas (v-show)
-         para no perder estado de formularios ni listeners al cambiar de pestaña. -->
-    <div class="px-8 pb-4 shrink-0">
-      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Pestañas (Stitch 08): una sección cada vez; todas siguen montadas (v-show)
+           para no perder estado de formularios ni listeners al cambiar de pestaña. -->
+      <div class="page-tabs">
         <div role="tablist" aria-label="Accounts sections" class="view-tabs">
           <button
             v-for="tab in accountTabs"
@@ -55,21 +63,11 @@
             <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
           </button>
         </div>
-        <button
-          type="button"
-          class="btn btn--compact btn--secondary"
-          data-testid="accounts-sync-all"
-          :disabled="connectedServiceCount === 0 || syncingAllServices"
-          @click="syncAllServices"
-        >
-          <span class="material-symbols-outlined" :class="{ 'animate-spin': syncingAllServices }">sync</span>
-          {{ syncingAllServices ? 'Syncing…' : 'Sync all' }}
-        </button>
       </div>
     </div>
 
     <!-- Scrollable Content -->
-    <div class="flex-1 overflow-y-auto custom-scrollbar px-8 pb-8">
+    <div class="page-body flex-1 overflow-y-auto custom-scrollbar">
 
       <!-- Connected Services Section (C-01: visible directly on enter) -->
       <section v-show="activeSection === 'services'" id="accounts-services" role="tabpanel" aria-labelledby="accounts-tab-services" class="mb-10">
@@ -130,7 +128,7 @@
           </div>
         </div>
 
-        <div class="service-cards grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="service-cards grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 fluid-gap">
           
           <!-- Service Card Component -->
           <div 
@@ -143,7 +141,7 @@
             @keydown.enter.self="selectedServiceId = service.id"
             @keydown.space.self.prevent="selectedServiceId = service.id"
             :class="[
-              'service-card group relative rounded-xl border bg-surface p-5 transition-colors',
+              'service-card group relative rounded-xl border bg-surface fluid-panel-pad transition-colors',
               selectedServiceId === service.id ? 'ring-2 ring-accent/60' : '',
               service.status === 'connected' ? 'border-line hover:border-accent/50' :
               service.status === 'expiring' ? 'border-warn/50' :
@@ -441,7 +439,7 @@
 
           <!-- MusicBrainz (Stitch 08): no es una cuenta, es el motor de enriquecimiento. -->
           <div
-            class="service-card rounded-xl border border-line bg-surface p-5"
+            class="service-card rounded-xl border border-line bg-surface fluid-panel-pad"
             data-testid="musicbrainz-card"
           >
             <div class="flex items-center gap-4 mb-5">
@@ -526,10 +524,10 @@
       <section v-show="activeSection === 'import'" id="accounts-import" role="tabpanel" aria-labelledby="accounts-tab-import" class="import-tools mb-10">
         <h2 class="text-xl font-semibold text-ink mb-4">Import Tools</h2>
         
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 fluid-gap">
           
           <!-- Import from URL (C-03 & C-04) -->
-          <div class="import-card url-import p-6 rounded-xl border border-line bg-surface">
+          <div class="import-card url-import fluid-panel-pad rounded-xl border border-line bg-surface">
             <div class="flex items-center gap-4 mb-4">
               <div class="h-12 w-12 rounded-xl bg-accent-soft text-accent flex items-center justify-center">
                 <span class="material-symbols-outlined text-[28px]">link</span>
@@ -584,7 +582,7 @@
           </div>
 
           <!-- Import from File (C-05: Documented formats and standard) -->
-          <div class="import-card file-import p-6 rounded-xl border border-line bg-surface">
+          <div class="import-card file-import fluid-panel-pad rounded-xl border border-line bg-surface">
             <div class="flex items-center gap-4 mb-4">
               <div class="h-12 w-12 rounded-xl bg-accent-soft text-accent flex items-center justify-center">
                 <span class="material-symbols-outlined text-[28px]">description</span>

@@ -142,11 +142,11 @@ async fn run_or_queue<E: SyncProgressEmitter>(
     .await
 }
 
-/// «Auto-import favorites» (#782): al conectar o reconectar una cuenta se
-/// importan sus pistas favoritas. Devuelve `Ok(None)` sin pedir nada al
-/// proveedor si el servicio lo tiene apagado en Ajustes, si su «Sync
-/// favorites» está apagado o si la cuenta no participa en las corridas
-/// automáticas.
+/// «Auto-import library» (#782): al conectar o reconectar una cuenta se
+/// importan las colecciones que el servicio tiene activas en Ajustes
+/// (favoritos, álbumes, artistas y playlists). Devuelve `Ok(None)` sin pedir
+/// nada al proveedor si el servicio lo tiene apagado, si no queda ninguna
+/// colección activa o si la cuenta no participa en las corridas automáticas.
 pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     db: &sqlx::SqlitePool,
     account_id: i64,
@@ -164,9 +164,14 @@ pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     .map_err(|e| format!("Database error reading auto-import: {}", e))?;
     if !enabled.unwrap_or(true)
         || !crate::sync::profile::is_account_participating(db, account_id).await?
-        || !perform_get_service_import_preferences(db, &service)
-            .await?
-            .favorite_tracks
+    {
+        return Ok(None);
+    }
+    let prefs = perform_get_service_import_preferences(db, &service).await?;
+    if !(prefs.favorite_tracks
+        || prefs.favorite_albums
+        || prefs.favorite_artists
+        || prefs.playlists)
     {
         return Ok(None);
     }
@@ -175,7 +180,7 @@ pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     Box::pin(perform_sync_account_scope(
         db,
         account_id,
-        ManualSyncScope::Collection(SyncScope::Favorites),
+        ManualSyncScope::Account,
         emitter,
     ))
     .await

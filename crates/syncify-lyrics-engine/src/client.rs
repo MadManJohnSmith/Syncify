@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use futures::stream::{FuturesUnordered, StreamExt};
 use reqwest::Client;
 use tokio::sync::Mutex as TokioMutex;
 use tracing::debug;
@@ -42,6 +43,34 @@ pub(crate) const CASCADE_LIMITS: CascadeLimits = CascadeLimits {
     budget: Duration::from_secs(45),
     per_source: Duration::from_secs(20),
 };
+
+/// Límites de una carrera (la pista que está sonando): todas las Fuentes a la
+/// vez y, con el primer candidato en la mano, solo un margen corto para que
+/// llegue uno mejor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RaceLimits {
+    pub budget: Duration,
+    /// Margen tras la primera letra sincronizada.
+    pub settle_synced: Duration,
+    /// Margen mientras solo hay texto plano.
+    pub settle_plain: Duration,
+}
+
+pub(crate) const RACE_LIMITS: RaceLimits = RaceLimits {
+    budget: Duration::from_secs(15),
+    settle_synced: Duration::from_millis(1200),
+    settle_plain: Duration::from_secs(4),
+};
+
+/// Cómo recorre el cliente las Fuentes activas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ProbeMode {
+    /// Una tras otra: descargas y barridos, donde manda la calidad.
+    #[default]
+    Cascade,
+    /// Todas a la vez: reproducción, donde manda el tiempo hasta la letra.
+    Race,
+}
 
 /// Credenciales guardadas por el usuario en la BD para las Fuentes de letras.
 /// Precedencia: valor guardado > variable de entorno.
@@ -86,6 +115,7 @@ pub struct LyricsClient {
     pub(crate) spotify_sp_dc: TokioMutex<Option<String>>,
     pub(crate) spotify_access_token: TokioMutex<Option<(String, Instant)>>,
     pub(crate) config: RwLock<LyricsEngineConfig>,
+    probe_mode: ProbeMode,
 }
 
 impl LyricsClient {
@@ -134,7 +164,15 @@ impl LyricsClient {
             spotify_sp_dc: TokioMutex::new(sp_dc),
             spotify_access_token: TokioMutex::new(None),
             config: RwLock::new(config),
+            probe_mode: ProbeMode::default(),
         }
+    }
+
+    /// Para la pista que suena: consulta las Fuentes a la vez y responde en
+    /// cuanto hay una letra buena, en vez de recorrerlas de una en una.
+    pub fn racing(mut self) -> Self {
+        self.probe_mode = ProbeMode::Race;
+        self
     }
 
     pub fn config(&self) -> LyricsEngineConfig {
@@ -314,18 +352,154 @@ impl LyricsClient {
         skip: &HashSet<String>,
     ) -> LyricsCascadeReport {
         let config = self.config();
-        Self::run_cascade(
-            &config,
-            self.ordered_sources(),
-            track,
-            skip,
-            CASCADE_LIMITS,
-            |provider_id: String| async move {
-                self.fetch_source_with_album(&provider_id, artist, track, album, duration_sec)
-                    .await
-            },
-        )
-        .await
+        let sources = self.ordered_sources();
+        let fetch = |provider_id: String| async move {
+            self.fetch_source_with_album(&provider_id, artist, track, album, duration_sec)
+                .await
+        };
+        match self.probe_mode {
+            ProbeMode::Cascade => {
+                Self::run_cascade(&config, sources, track, skip, CASCADE_LIMITS, fetch).await
+            }
+            ProbeMode::Race => {
+                Self::run_race(&config, sources, track, skip, RACE_LIMITS, fetch).await
+            }
+        }
+    }
+
+    /// Aparta las Fuentes con un fallo vigente en la caché negativa, en orden
+    /// de prioridad de usuario.
+    fn without_skipped(
+        sources: Vec<LyricsSourceSetting>,
+        skip: &HashSet<String>,
+        track: &str,
+        report: &mut LyricsCascadeReport,
+    ) -> Vec<LyricsSourceSetting> {
+        let mut candidates = Vec::with_capacity(sources.len());
+        for source in sources {
+            if skip.contains(&source.provider_id) {
+                debug!(
+                    "[LyricsCascade] Skipping '{}' for '{}': fresh failure in the negative cache",
+                    source.provider_id, track
+                );
+                report.skipped.push(source.provider_id);
+            } else {
+                candidates.push(source);
+            }
+        }
+        candidates
+    }
+
+    /// Juzga lo que respondió una Fuente: ofrece el candidato si pasa la
+    /// política o deja su fallo clasificado en el informe.
+    fn judge_probe(
+        config: &LyricsEngineConfig,
+        track: &str,
+        source: &LyricsSourceSetting,
+        probe: Result<LyricsResponse>,
+        selection: &mut QualitySelection<LyricsResponse>,
+        report: &mut LyricsCascadeReport,
+    ) {
+        match probe {
+            Ok(mut lyrics) if Self::content_matches_policy(&lyrics, track, config) => {
+                lyrics.lines.sort_by_key(|line| line.start_time_ms);
+                let quality = delivered_quality(
+                    &source.provider_id,
+                    response_sync_level(&lyrics),
+                    lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT,
+                );
+                selection.offer(quality, source.priority, lyrics);
+            }
+            // A genuine payload rejected by policy is negative evidence
+            // too: re-probing the same Fuente would only reach the same
+            // verdict until the preference or the payload changes.
+            Ok(_) => {
+                report.failures.push(LyricsSourceFailure {
+                    provider_id: source.provider_id.clone(),
+                    kind: LyricsFailureKind::PolicyRejected,
+                    detail: "lyrics rejected by the configured content policy".to_string(),
+                });
+            }
+            // Per-source failures (rate limits, HTTP/network/parse errors,
+            // auth) only skip that source: the cascade never aborts.
+            // Classification of the final failure stays in
+            // `orchestrate_resolution`.
+            Err(error) => {
+                report.failures.push(LyricsSourceFailure {
+                    provider_id: source.provider_id.clone(),
+                    kind: classify_source_error(&error),
+                    // The error can embed the request URL (Musixmatch puts
+                    // the `usertoken` in the query string): never let a
+                    // credential reach the report or the database.
+                    detail: redact_failure_detail(&error.to_string()),
+                });
+            }
+        }
+    }
+
+    fn close_report(
+        mut report: LyricsCascadeReport,
+        selection: QualitySelection<LyricsResponse>,
+    ) -> LyricsCascadeReport {
+        report.response = selection.finish();
+        if report.response.is_none() {
+            report.error = Some("No lyrics matched enabled sources and lyrics policy".to_string());
+        }
+        report
+    }
+
+    /// Núcleo de la carrera, sin red: sondea todas las Fuentes a la vez. Acaba
+    /// cuando ninguna pendiente puede mejorar el mejor candidato, cuando vence
+    /// el margen abierto por el primero o al agotarse el presupuesto. Las
+    /// Fuentes que siguen pendientes se abandonan sin contarlas como fallo:
+    /// no llegaron a responder.
+    pub(crate) async fn run_race<F, Fut>(
+        config: &LyricsEngineConfig,
+        sources: Vec<LyricsSourceSetting>,
+        track: &str,
+        skip: &HashSet<String>,
+        limits: RaceLimits,
+        fetch: F,
+    ) -> LyricsCascadeReport
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<LyricsResponse>>,
+    {
+        let mut report = LyricsCascadeReport::default();
+        let mut selection = QualitySelection::new();
+        let mut waiting = Self::without_skipped(sources, skip, track, &mut report);
+        let mut probes: FuturesUnordered<_> = waiting
+            .iter()
+            .cloned()
+            .map(|source| {
+                let probe = fetch(source.provider_id.clone());
+                async move { (source, probe.await) }
+            })
+            .collect();
+
+        let mut deadline = tokio::time::Instant::now() + limits.budget;
+        while let Ok(Some((source, probe))) = tokio::time::timeout_at(deadline, probes.next()).await
+        {
+            waiting.retain(|pending| pending.provider_id != source.provider_id);
+            Self::judge_probe(config, track, &source, probe, &mut selection, &mut report);
+
+            let Some(best) = selection.best_quality() else {
+                continue;
+            };
+            let improvable = waiting.iter().any(|pending| {
+                selection.can_improve(source_best_quality(&pending.provider_id), pending.priority)
+            });
+            if best == SyncQuality::Syllable || !improvable {
+                break;
+            }
+            let settle = if best == SyncQuality::Plain {
+                limits.settle_plain
+            } else {
+                limits.settle_synced
+            };
+            deadline = deadline.min(tokio::time::Instant::now() + settle);
+        }
+        Self::close_report(report, selection)
     }
 
     /// Cascade core, independent of the network: `fetch` turns a `provider_id`
@@ -348,18 +522,7 @@ impl LyricsClient {
 
         // The negative cache is reported in user priority order, before the
         // plan reorders what is left to probe.
-        let mut probe_candidates = Vec::with_capacity(sources.len());
-        for source in sources {
-            if skip.contains(&source.provider_id) {
-                debug!(
-                    "[LyricsCascade] Skipping '{}' for '{}': fresh failure in the negative cache",
-                    source.provider_id, track
-                );
-                report.skipped.push(source.provider_id);
-            } else {
-                probe_candidates.push(source);
-            }
-        }
+        let probe_candidates = Self::without_skipped(sources, skip, track, &mut report);
 
         for source in plan_probe_order(probe_candidates) {
             let ceiling = source_best_quality(&source.provider_id);
@@ -393,41 +556,7 @@ impl LyricsClient {
                 )),
             };
 
-            match probe {
-                Ok(mut lyrics) if Self::content_matches_policy(&lyrics, track, config) => {
-                    lyrics.lines.sort_by_key(|line| line.start_time_ms);
-                    let quality = delivered_quality(
-                        &source.provider_id,
-                        response_sync_level(&lyrics),
-                        lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT,
-                    );
-                    selection.offer(quality, source.priority, lyrics);
-                }
-                // A genuine payload rejected by policy is negative evidence
-                // too: re-probing the same Fuente would only reach the same
-                // verdict until the preference or the payload changes.
-                Ok(_) => {
-                    report.failures.push(LyricsSourceFailure {
-                        provider_id: source.provider_id.clone(),
-                        kind: LyricsFailureKind::PolicyRejected,
-                        detail: "lyrics rejected by the configured content policy".to_string(),
-                    });
-                }
-                // Per-source failures (rate limits, HTTP/network/parse errors,
-                // auth) only skip that source: the cascade never aborts.
-                // Classification of the final failure stays in
-                // `orchestrate_resolution`.
-                Err(error) => {
-                    report.failures.push(LyricsSourceFailure {
-                        provider_id: source.provider_id.clone(),
-                        kind: classify_source_error(&error),
-                        // The error can embed the request URL (Musixmatch puts
-                        // the `usertoken` in the query string): never let a
-                        // credential reach the report or the database.
-                        detail: redact_failure_detail(&error.to_string()),
-                    });
-                }
-            }
+            Self::judge_probe(config, track, &source, probe, &mut selection, &mut report);
 
             // The only early exit: nothing finer than syllable exists.
             if selection.best_quality() == Some(SyncQuality::Syllable) {
@@ -435,16 +564,7 @@ impl LyricsClient {
             }
         }
 
-        match selection.finish() {
-            Some(response) => {
-                report.response = Some(response);
-            }
-            None => {
-                report.error =
-                    Some("No lyrics matched enabled sources and lyrics policy".to_string());
-            }
-        }
-        report
+        Self::close_report(report, selection)
     }
 
     /// Convert to LRC format string (line timestamps only)

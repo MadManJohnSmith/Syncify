@@ -1,7 +1,7 @@
 <template>
   <div class="h-full flex flex-col bg-base overflow-hidden">
     <!-- Cabecera de página compartida (PageHeader). -->
-    <div class="px-6 pt-4 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.logs"
         eyebrow="System"
@@ -119,10 +119,8 @@
           </button>
         </template>
       </PageHeader>
-    </div>
 
-    <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
-    <div class="px-6 pt-3 shrink-0">
+      <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
       <FilterBar
         v-model="filterLevel"
         v-model:query="searchQuery"
@@ -171,10 +169,11 @@
     </div>
 
     <!-- Logs Console Output -->
+    <div class="page-body flex-1 min-h-0 flex flex-col">
     <div
       ref="logContainerRef"
       @scroll="handleScroll"
-      class="flex-1 overflow-y-auto custom-scrollbar mx-6 my-4 rounded-xl border border-line bg-surface font-mono text-sm"
+      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface font-mono text-sm"
     >
       <!-- Initial Loading State -->
       <SkeletonRows v-if="isLoadingLogs" :count="10" label="Loading system logs…" />
@@ -255,6 +254,7 @@
         </div>
       </div>
     </div>
+    </div>
   </div>
 </template>
 
@@ -271,6 +271,7 @@ import { useLogs, type LogEntry } from '@/composables/useLogs'
 import { useToast } from '@/composables/useToast'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
+import { copyText } from '@/utils/clipboard'
 
 const toast = useToast()
 const isLoadingLogs = ref(true)
@@ -324,12 +325,10 @@ const activeLogFileName = computed(() => {
 async function copyLogPath() {
   if (!loggingStatus.value?.active_log_file_path) return
   try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(loggingStatus.value.active_log_file_path)
-      toast.success('Path Copied', 'Log file path copied to clipboard')
-    }
-  } catch (e) {
-    console.error('Failed to copy log path:', e)
+    await copyText(loggingStatus.value.active_log_file_path)
+    toast.success('Path Copied', 'Log file path copied to clipboard')
+  } catch {
+    toast.error('Copy Failed', 'Could not copy the log file path to clipboard')
   }
 }
 

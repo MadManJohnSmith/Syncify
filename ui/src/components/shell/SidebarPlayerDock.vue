@@ -15,7 +15,7 @@
   >
     <SidebarLyricsPeek
       v-if="track && !collapsed"
-      :track-id="track.id"
+      :track="track"
       :open="peekOpen"
       :prefetch="pointerHere"
     />

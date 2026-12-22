@@ -305,6 +305,7 @@ impl TidalOrchestratorExt for TidalDownloader {
                 // lo que la API dijo del ítem (#627, #664).
                 isrc: res.isrc,
                 item_isrc: res.item_isrc,
+                item_duration_secs: res.item_duration_secs,
                 item_release_id: res.item_release_id,
                 item_release_kind: res.item_release_kind,
                 service: "tidal".to_string(),

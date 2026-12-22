@@ -506,7 +506,10 @@ pub async fn resolve_track_lyrics(
     file_path: Option<String>,
     track_id: Option<i64>,
 ) -> Result<LyricsResolutionPayload, String> {
-    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db).await;
+    // La pide el reproductor para la pista que suena: cuenta el tiempo.
+    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db)
+        .await
+        .racing();
     resolve_track_lyrics_with_client(
         &lyrics_client,
         &state.db,
@@ -746,13 +749,20 @@ pub async fn process_and_persist_resolution(
         }
     }
 
+    // Una letra por líneas lleva los tiempos en `lines`: sin esto, quien no
+    // tiene fila que releer (una pista de proveedor) la recibía sin sincronizar.
+    let synced_content = resolution
+        .synced_content
+        .clone()
+        .or_else(|| resolution.generate_sidecar_lrc());
+
     Ok(LyricsResolutionPayload {
         status: resolution.status,
         provider: resolution.provider,
         strategy: resolution.strategy,
         sync_type: resolution.sync_type,
         format: resolution.format,
-        synced_content: resolution.synced_content,
+        synced_content,
         plain_text: resolution.plain_text,
         is_instrumental: resolution.is_instrumental,
         fallback_applied: resolution.fallback_applied,

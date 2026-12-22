@@ -275,10 +275,9 @@ function installProbe(app: App, router: Router): void {
   })
 
   // Perfil desechable: sin completar el onboarding no aparece el asistente
-  // durante la secuencia (las claves solo existen en el perfil de medición).
+  // durante la secuencia (la clave solo existe en el perfil de medición).
   try {
     window.localStorage.setItem('syncify_onboarding_completed', 'true')
-    window.localStorage.setItem('syncify_onboarding_complete', 'true')
   } catch {
     /* sin localStorage no hay onboarding que silenciar */
   }

@@ -10,7 +10,8 @@
         v-if="isFullscreenOpen"
         ref="overlayRef"
         data-testid="fullscreen-player"
-        class="fixed inset-0 z-[200] bg-base flex flex-col text-ink select-none overflow-hidden"
+        :data-docked="heroDocked"
+        class="now-playing fixed inset-0 z-[200] bg-base flex flex-col text-ink select-none overflow-hidden"
         tabindex="-1"
       >
         <!-- Immersive blurred album backdrop -->
@@ -25,7 +26,7 @@
         </div>
 
         <!-- Top player header bar -->
-        <header class="relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <header class="fullscreen-enter-top relative z-20 min-h-14 py-2 px-4 bg-shell/85 backdrop-blur-md border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
           <button
             type="button"
             data-testid="close-fullscreen-player"
@@ -137,12 +138,394 @@
         </header>
 
         <!-- Main stage -->
-        <main class="relative z-10 flex-1 min-h-0 px-6 pt-4 pb-28 flex flex-col overflow-hidden">
+        <main
+          class="now-playing-stage relative z-10 flex-1 min-h-0"
+          :class="{ 'now-playing-stage--booklet': activeTab === 'booklet' }"
+        >
+          <!-- What is playing: large beside the lyrics; docked at the bottom
+               left, next to the controls, on the other views. -->
+          <div
+            data-testid="fullscreen-hero"
+            class="now-playing-hero"
+          >
+            <!-- Cover is ALWAYS the first sibling (#864) -->
+            <div
+              data-testid="fullscreen-cover-container"
+              data-shared-element="now-playing-cover"
+              data-glide
+              class="now-playing-hero__cover relative aspect-square rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
+            >
+              <span
+                v-if="!heroDocked && current && metadata?.track_number"
+                data-testid="fullscreen-now-playing-pill"
+                class="absolute left-3 top-3 z-10 rounded-full bg-shell/80 border border-line px-3 py-1 text-label-sm uppercase tracking-wide text-ink-2"
+              >
+                Now playing · Track {{ String(metadata.track_number).padStart(2, '0') }}
+              </span>
+              <img
+                v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
+                :src="animatedCoverUrl!"
+                alt="Animated cover"
+                data-testid="animated-cover-img"
+                class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                @error="onAnimatedCoverError()"
+              />
+              <video
+                v-else-if="hasAnimatedCover && coverViewMode === 'animated'"
+                :src="animatedCoverUrl!"
+                data-testid="animated-cover-video"
+                class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                autoplay
+                loop
+                muted
+                playsinline
+                preload="metadata"
+                @error="onAnimatedCoverError"
+              ></video>
+              <template v-else>
+                <img
+                  v-if="hdCoverUrl"
+                  :src="hdCoverUrl"
+                  :alt="current?.title ?? 'HD cover'"
+                  data-testid="hd-cover-img"
+                  class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  @error="hdCoverUrl = null"
+                />
+                <TrackCover
+                  v-else
+                  :src="current?.coverUrl"
+                  :item-id="current?.id"
+                  :alt="current?.album ?? current?.title"
+                  size-class="w-full h-full text-5xl"
+                  rounded="rounded-lg"
+                />
+              </template>
+            </div>
+
+            <!-- Track Identity -->
+            <div class="now-playing-hero__identity space-y-1 min-w-0">
+              <h2
+                data-testid="fullscreen-title"
+                class="text-headline text-ink"
+                :title="current?.title"
+              >
+                <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
+              </h2>
+              <div class="now-playing-hero__credit text-title-md font-medium">
+                <p data-testid="fullscreen-artist" class="min-w-0 text-ink-2">
+                  <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
+                </p>
+                <p v-if="current?.album" data-testid="fullscreen-album" class="min-w-0 text-ink-2">
+                  <span class="inline-block max-w-full truncate align-top" data-glide>
+                    <span aria-hidden="true">· </span><span class="font-semibold text-ink">{{ current.album }}</span><template v-if="metadata?.release_year"> · {{ metadata.release_year }}</template>
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <!-- Quality & Animated/Static HD toggle, always below the artwork (#864) -->
+            <div
+              v-if="current"
+              data-testid="fullscreen-cover-meta-row"
+              class="now-playing-hero__quality flex flex-wrap items-center gap-2"
+            >
+              <div v-if="hasAnimatedCover" data-glide class="filter-tray" role="group" aria-label="Cover display mode">
+                <button
+                  type="button"
+                  data-testid="toggle-cover-animated"
+                  :aria-pressed="coverViewMode === 'animated'"
+                  class="filter-pill"
+                  @click="coverViewMode = 'animated'"
+                >
+                  <AppIcon :name="ICONS.library.animatedCover" size="xs" />
+                  <span>Animated</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="toggle-cover-hd"
+                  :aria-pressed="coverViewMode === 'hd'"
+                  class="filter-pill"
+                  @click="coverViewMode = 'hd'"
+                >
+                  <AppIcon :name="ICONS.media.image" size="xs" />
+                  <span>Static HD</span>
+                </button>
+              </div>
+
+              <AppBadge
+                v-if="qualityBadge"
+                :tone="isHiResQuality ? 'gold' : 'ok'"
+                :icon="ICONS.settings.processing"
+                data-testid="audio-quality-badge"
+                data-glide
+                :title="qualityBadgeTitle"
+              >
+                {{ qualityBadge }}
+              </AppBadge>
+              <span
+                v-if="qualityBadge && qualitySource"
+                data-testid="audio-quality-source"
+                data-glide
+                role="img"
+                class="inline-flex shrink-0"
+                :aria-label="qualitySource.label"
+                :title="qualitySource.label"
+              >
+                <ServiceLogo :service="qualitySource.service" size="lg" />
+              </span>
+              <AppBadge
+                v-if="qualityBadge && qualityMatchNote"
+                tone="accent"
+                data-testid="audio-quality-match"
+                data-glide
+                :title="qualityBadgeTitle"
+              >
+                {{ qualityMatchNote }}
+              </AppBadge>
+            </div>
+          </div>
+
+          <!-- Side Panel: Track Metadata -->
+          <div
+            v-if="activeTab === 'metadata'"
+            data-testid="panel-metadata"
+            class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
+          >
+            <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <AppIcon :name="ICONS.status.info" size="md" class="text-accent-ink shrink-0" />
+                <h2 class="text-title-md text-ink truncate">Track Metadata</h2>
+              </div>
+              <button
+                type="button"
+                class="btn btn--ghost btn--icon target-min"
+                title="Close panel"
+                aria-label="Close metadata panel"
+                @click="activeTab = 'lyrics'"
+              >
+                <AppIcon :name="ICONS.nav.close" size="md" />
+              </button>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-4 space-y-4 min-h-0 text-xs">
+              <!-- Release & Credits -->
+              <div class="p-3 rounded-md bg-base border border-line space-y-2">
+                <h3 class="text-label-sm uppercase text-accent-ink">Release &amp; Credits</h3>
+                <div class="grid grid-cols-2 gap-x-3 gap-y-2">
+                  <span class="text-ink-2">Title</span>
+                  <span class="text-ink font-medium truncate select-text">{{ metadata?.title || current?.title || '—' }}</span>
+                  <span class="text-ink-2">Artist</span>
+                  <span class="text-ink font-medium truncate">{{ metadata?.artist_name || current?.artist || '—' }}</span>
+                  <span class="text-ink-2">Album Artist</span>
+                  <span class="text-ink truncate">{{ metadata?.album_artist || '—' }}</span>
+                  <span class="text-ink-2">Album</span>
+                  <span class="text-ink truncate">{{ metadata?.album_name || current?.album || '—' }}</span>
+                  <span class="text-ink-2">Track / Disc</span>
+                  <span class="text-ink tabular-nums">
+                    {{ metadata?.track_number ? `#${metadata.track_number}` : '—' }}
+                    <span v-if="metadata?.total_tracks" class="text-ink-2">/ {{ metadata.total_tracks }}</span>
+                    {{ metadata?.disc_number ? `(Disc ${metadata.disc_number}${metadata?.total_discs ? `/${metadata.total_discs}` : ''})` : '' }}
+                  </span>
+                  <span class="text-ink-2">Release Date</span>
+                  <span class="text-ink tabular-nums">{{ metadata?.release_date || metadata?.release_year || '—' }}</span>
+                  <span class="text-ink-2">Genre</span>
+                  <span class="text-ink truncate">{{ metadata?.genre || '—' }}</span>
+                  <span class="text-ink-2">Label</span>
+                  <span class="text-ink truncate">{{ metadata?.label || '—' }}</span>
+                  <span class="text-ink-2">Duration</span>
+                  <span class="text-ink font-mono tabular-nums">{{ formatDurationLabel(metadata?.duration_ms ?? durationSec * 1000) }}</span>
+                  <span class="text-ink-2">Explicit</span>
+                  <span class="text-ink">{{ metadata?.explicit === null || metadata?.explicit === undefined ? '—' : (metadata.explicit ? 'Yes' : 'No') }}</span>
+                  <span class="text-ink-2">Added from</span>
+                  <span class="text-ink truncate">{{ metadata?.imported_from || metadata?.downloaded_from || '—' }}</span>
+                  <span class="text-ink-2">Downloaded from</span>
+                  <span class="text-ink truncate">{{ metadata?.downloaded_from || '—' }}</span>
+                </div>
+              </div>
+
+              <!-- Identifiers & Audio -->
+              <div class="p-3 rounded-md bg-base border border-line space-y-2">
+                <h3 class="text-label-sm uppercase text-accent-ink">Identifiers &amp; Audio</h3>
+                <div class="grid grid-cols-2 gap-x-3 gap-y-2">
+                  <span class="text-ink-2">ISRC</span>
+                  <span class="text-ink font-mono truncate select-all">{{ metadata?.isrc || '—' }}</span>
+                  <span class="text-ink-2">UPC / EAN</span>
+                  <span class="text-ink font-mono truncate select-all">{{ metadata?.upc || '—' }}</span>
+                  <span class="text-ink-2">BPM</span>
+                  <span class="text-ink font-mono">
+                    {{ metadata?.bpm ?? '—' }}
+                    <span v-if="metadata?.tempo_source" class="text-label-sm text-ink-3 ml-1">
+                      {{ metadata.tempo_source }}<template v-if="metadata?.tempo_confidence"> · {{ Math.round(metadata.tempo_confidence * 100) }}%</template>
+                    </span>
+                  </span>
+                  <span class="text-ink-2">Key</span>
+                  <span class="text-ink font-mono">{{ metadata?.musical_key || '—' }}</span>
+                  <span class="text-ink-2">Track MBID</span>
+                  <span class="text-ink font-mono truncate select-all">{{ metadata?.musicbrainz_id || '—' }}</span>
+                  <span class="text-ink-2">Album MBID</span>
+                  <span class="text-ink font-mono truncate select-all">{{ metadata?.album_musicbrainz_id || '—' }}</span>
+                  <span class="text-ink-2">Release MBID</span>
+                  <span class="text-ink font-mono truncate select-all">{{ metadata?.musicbrainz_release_id || '—' }}</span>
+                  <span class="text-ink-2">File disambiguator</span>
+                  <span class="text-ink font-mono truncate">{{ metadata?.file_disambiguator || '—' }}</span>
+                </div>
+              </div>
+
+              <!-- Local File -->
+              <div v-if="metadata?.file_path || metadata?.file_format" class="p-3 rounded-md bg-base border border-line space-y-2">
+                <h3 class="text-label-sm uppercase text-accent-ink">Local File</h3>
+                <div class="grid grid-cols-2 gap-x-3 gap-y-2">
+                  <span class="text-ink-2">Format</span>
+                  <span class="text-ink font-mono">{{ metadata?.file_format || '—' }}</span>
+                  <span class="text-ink-2">Bit depth</span>
+                  <span :class="['font-mono', metadata?.bit_depth && metadata.bit_depth >= 24 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.bit_depth ? `${metadata.bit_depth}-bit` : '—' }}</span>
+                  <span class="text-ink-2">Sample rate</span>
+                  <span :class="['font-mono', metadata?.sample_rate && metadata.sample_rate > 48000 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.sample_rate ? `${(metadata.sample_rate / 1000).toFixed(1)} kHz` : '—' }}</span>
+                  <span class="text-ink-2">File size</span>
+                  <span class="text-ink font-mono">{{ formatFileSize(metadata?.file_size_bytes) }}</span>
+                  <span class="text-ink-2">Downloaded at</span>
+                  <span class="text-ink font-mono">{{ formatTimestamp(metadata?.downloaded_at) }}</span>
+                  <span class="text-ink-2">Cover type</span>
+                  <span class="text-ink font-mono">{{ coverKindLabel }}</span>
+                </div>
+              </div>
+
+              <!-- Tags in file -->
+              <div v-if="fileTagEntries.length > 0" class="p-3 rounded-md bg-base border border-line space-y-2">
+                <h3 class="text-label-sm uppercase text-accent-ink">Tags in file ({{ fileTagEntries.length }})</h3>
+                <div class="space-y-1">
+                  <div
+                    v-for="tag in fileTagEntries"
+                    :key="tag.key"
+                    class="flex items-start justify-between gap-3 border-b border-line last:border-0 pb-1 last:pb-0"
+                  >
+                    <span class="font-mono text-label-md text-ink-2 shrink-0">{{ tag.key }}</span>
+                    <span class="font-mono text-label-md text-ink text-right break-all select-all">{{ tag.value }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sources & Quality -->
+              <div v-if="metadata?.sources && metadata.sources.length > 0" class="p-3 rounded-md bg-base border border-line space-y-2">
+                <h3 class="text-label-sm uppercase text-accent-ink">Sources &amp; Quality</h3>
+                <div class="space-y-2">
+                  <div
+                    v-for="source in metadata.sources"
+                    :key="source.id"
+                    class="flex items-center justify-between gap-2 p-2 rounded-md bg-lowest border border-line"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <AppIcon :name="ICONS.media.album" size="sm" class="text-accent shrink-0" />
+                      <span class="font-medium text-ink uppercase truncate">{{ source.serviceName || 'Local' }}</span>
+                      <span class="text-ink-2 shrink-0">({{ source.format || 'Audio' }})</span>
+                    </div>
+                    <div class="flex items-center gap-2 font-mono text-label-md text-ink-2 shrink-0">
+                      <span v-if="source.bitDepth" :class="source.bitDepth >= 24 ? 'text-quality-gold font-semibold' : ''">{{ source.bitDepth }}-bit</span>
+                      <span v-if="source.sampleRate" :class="source.sampleRate > 48000 ? 'text-quality-gold font-semibold' : ''">{{ (source.sampleRate / 1000).toFixed(1) }} kHz</span>
+                      <span v-if="source.qualityScore" class="text-ok">Score: {{ source.qualityScore }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Local File Path -->
+              <div v-if="metadata?.file_path" class="p-3 rounded-md bg-base border border-line space-y-1">
+                <h3 class="text-label-sm uppercase text-accent-ink">Local File Location</h3>
+                <p class="font-mono text-label-md text-ink-2 break-all select-all">{{ metadata.file_path }}</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Side Panel: Playback Queue (#614 virtualized) -->
+          <div
+            v-else-if="activeTab === 'queue'"
+            data-testid="panel-queue"
+            class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
+          >
+            <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <AppIcon :name="ICONS.nav.playlists" size="md" class="text-accent-ink shrink-0" />
+                <h2 class="text-title-md text-ink truncate">Playback Queue</h2>
+                <AppBadge tone="neutral">{{ queue.length }} pending</AppBadge>
+              </div>
+              <button
+                type="button"
+                class="btn btn--ghost btn--icon target-min"
+                title="Close panel"
+                aria-label="Close queue panel"
+                @click="activeTab = 'lyrics'"
+              >
+                <AppIcon :name="ICONS.nav.close" size="md" />
+              </button>
+            </div>
+
+            <div
+              ref="queueContainerRef"
+              data-testid="queue-scroll"
+              :data-row-height="QUEUE_ROW_HEIGHT"
+              class="flex-1 overflow-y-auto py-2 min-h-0"
+              @scroll="handleQueueScroll"
+            >
+              <template v-if="queue.length > 0">
+                <div
+                  data-testid="queue-spacer"
+                  :style="{ height: `${queueTotalHeight}px`, position: 'relative', width: '100%' }"
+                >
+                  <div :style="{ transform: `translateY(${queueOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
+                    <div
+                      v-for="row in visibleQueueRows"
+                      :key="row.entry.entryId"
+                      data-testid="queue-row"
+                      :data-absolute-index="row.absoluteIndex"
+                      class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated rounded-md transition-colors"
+                      :style="{
+                        height: `${QUEUE_ROW_HEIGHT}px`,
+                        boxShadow: row.absoluteIndex > 0
+                          ? 'inset 0 1px 0 0 color-mix(in srgb, var(--border) 40%, transparent)'
+                          : undefined,
+                      }"
+                    >
+                      <div class="flex items-center gap-3 min-w-0">
+                        <span class="text-xs font-mono text-ink-3 w-5 tabular-nums">{{ row.absoluteIndex + 1 }}</span>
+                        <TrackCover
+                          :src="row.entry.track?.coverUrl"
+                          :item-id="row.entry.track?.id"
+                          :alt="row.entry.track?.title"
+                          size-class="w-9 h-9"
+                        />
+                        <div class="min-w-0">
+                          <p class="text-xs font-medium text-ink truncate">{{ row.entry.track?.title ?? `Track #${row.entry.trackId}` }}</p>
+                          <p class="text-label-md text-ink-2 truncate">{{ row.entry.track?.artist ?? '—' }}</p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        class="btn btn--ghost btn--icon target-min shrink-0"
+                        title="Remove from queue"
+                        aria-label="Remove from queue"
+                        @click="removeEntry(row.entry.entryId)"
+                      >
+                        <AppIcon :name="ICONS.nav.close" size="sm" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <EmptyState
+                v-else
+                :icon="ICONS.nav.playlists"
+                title="No more tracks in the queue"
+              />
+            </div>
+          </div>
+
           <!-- Full-width Digital Booklet viewer (PL-05) -->
           <section
-            v-if="activeTab === 'booklet'"
+            v-else-if="activeTab === 'booklet'"
             data-testid="panel-booklet"
-            class="max-w-[1440px] w-full mx-auto flex-1 flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
+            class="now-playing-booklet flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
           >
             <div class="px-4 py-3 bg-shell border-b border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div class="flex items-center gap-2 min-w-0">
@@ -214,457 +597,87 @@
             </div>
           </section>
 
-          <!-- Studio Stage: Left Hero / Side Panel + Right Open Lyrics Stage -->
-          <div
-            v-else
-            class="max-w-[1440px] w-full mx-auto flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center overflow-y-auto lg:overflow-hidden"
+          <!-- Open Immersive Lyrics Stage: same place on every view but the booklet -->
+          <section
+            v-if="activeTab !== 'booklet'"
+            data-testid="panel-lyrics"
+            class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
-            <!-- Left Column -->
-            <section class="lg:col-span-5 h-full min-h-0 flex flex-col justify-center">
-              <!-- Default: Studio Left Hero -->
-              <div v-if="activeTab === 'lyrics'" class="flex flex-col items-center w-full">
-                <!-- Cover is ALWAYS the first sibling (#864) -->
-                <div
-                  data-testid="fullscreen-cover-container"
-                  data-shared-element="now-playing-cover"
-                  class="relative w-full aspect-square max-w-[24rem] sm:max-w-[28rem] rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
+            <div class="pb-3 mb-2 border-b border-line flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <AppIcon :name="ICONS.nav.lyrics" size="md" class="text-accent shrink-0" />
+                <span class="text-title-md text-ink">Lyrics</span>
+                <AppBadge
+                  v-if="lyricsDocument.quality === 'syllable' || lyricsDocument.quality === 'word' || lyricsDocument.quality === 'line'"
+                  tone="accent"
+                  data-testid="lyrics-sync-badge"
+                  :title="lyricsQualityTitle"
                 >
-                  <span
-                    v-if="current && metadata?.track_number"
-                    data-testid="fullscreen-now-playing-pill"
-                    class="absolute left-3 top-3 z-10 rounded-full bg-shell/80 border border-line px-3 py-1 text-label-sm uppercase tracking-wide text-ink-2"
-                  >
-                    Now playing · Track {{ String(metadata.track_number).padStart(2, '0') }}
-                  </span>
-                  <img
-                    v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
-                    :src="animatedCoverUrl!"
-                    alt="Animated cover"
-                    data-testid="animated-cover-img"
-                    class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    @error="onAnimatedCoverError()"
-                  />
-                  <video
-                    v-else-if="hasAnimatedCover && coverViewMode === 'animated'"
-                    :src="animatedCoverUrl!"
-                    data-testid="animated-cover-video"
-                    class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    autoplay
-                    loop
-                    muted
-                    playsinline
-                    preload="metadata"
-                    @error="onAnimatedCoverError"
-                  ></video>
-                  <template v-else>
-                    <img
-                      v-if="hdCoverUrl"
-                      :src="hdCoverUrl"
-                      :alt="current?.title ?? 'HD cover'"
-                      data-testid="hd-cover-img"
-                      class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                      @error="hdCoverUrl = null"
-                    />
-                    <TrackCover
-                      v-else
-                      :src="current?.coverUrl"
-                      :item-id="current?.id"
-                      :alt="current?.album ?? current?.title"
-                      size-class="w-full h-full text-5xl"
-                      rounded="rounded-lg"
-                    />
-                  </template>
-                </div>
-
-                <!-- Quality & Animated/Static HD toggle BELOW artwork (#864) -->
-                <div
-                  v-if="qualityBadge || hasAnimatedCover"
-                  data-testid="fullscreen-cover-meta-row"
-                  class="mt-3 flex flex-wrap items-center justify-center gap-2"
+                  {{ lyricsQualityLabel }}
+                </AppBadge>
+                <AppBadge v-else-if="lyricsDocument.quality === 'plain'" tone="neutral">
+                  Plain Text
+                </AppBadge>
+                <span
+                  v-if="lyricsSelection?.reason === 'pinned'"
+                  data-testid="lyrics-pinned-badge"
+                  class="inline-flex items-center text-accent"
+                  title="Pinned version: shown regardless of quality"
                 >
-                  <div v-if="hasAnimatedCover" class="filter-tray" role="group" aria-label="Cover display mode">
-                    <button
-                      type="button"
-                      data-testid="toggle-cover-animated"
-                      :aria-pressed="coverViewMode === 'animated'"
-                      class="filter-pill"
-                      @click="coverViewMode = 'animated'"
-                    >
-                      <AppIcon :name="ICONS.library.animatedCover" size="xs" />
-                      <span>Animated</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="toggle-cover-hd"
-                      :aria-pressed="coverViewMode === 'hd'"
-                      class="filter-pill"
-                      @click="coverViewMode = 'hd'"
-                    >
-                      <AppIcon :name="ICONS.media.image" size="xs" />
-                      <span>Static HD</span>
-                    </button>
-                  </div>
-
-                  <AppBadge
-                    v-if="qualityBadge"
-                    :tone="isHiResQuality ? 'gold' : 'ok'"
-                    :icon="ICONS.settings.processing"
-                    data-testid="audio-quality-badge"
-                    :title="qualityBadgeTitle"
-                  >
-                    {{ qualityBadge }}
-                  </AppBadge>
-                  <AppBadge
-                    v-if="qualityBadge && qualityBadgeSource"
-                    tone="neutral"
-                    data-testid="audio-quality-source"
-                  >
-                    {{ qualityBadgeSource }}
-                  </AppBadge>
-                  <AppBadge
-                    v-if="qualityBadge && qualityMatchNote"
-                    tone="accent"
-                    data-testid="audio-quality-match"
-                    :title="qualityBadgeTitle"
-                  >
-                    {{ qualityMatchNote }}
-                  </AppBadge>
-                </div>
-
-                <!-- Track Identity -->
-                <div class="mt-4 text-center space-y-1 max-w-[28rem] w-full mx-auto">
-                  <h2
-                    data-testid="fullscreen-title"
-                    class="text-headline text-ink truncate px-2"
-                    :title="current?.title"
-                  >
-                    <span class="inline-block max-w-full truncate align-top" data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
-                  </h2>
-                  <p
-                    data-testid="fullscreen-artist"
-                    class="text-title-md text-ink-2 truncate px-2"
-                  >
-                    <span class="inline-block max-w-full truncate align-top" data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
-                  </p>
-                  <p
-                    v-if="current?.album"
-                    data-testid="fullscreen-album"
-                    class="text-xs text-ink-3 truncate px-2"
-                  >
-                    {{ current?.album }}<span v-if="metadata?.release_year"> · {{ metadata.release_year }}</span>
-                  </p>
-                </div>
+                  <AppIcon :name="ICONS.library.pin" size="sm" active />
+                </span>
               </div>
 
-              <!-- Side Panel: Track Metadata -->
-              <div
-                v-else-if="activeTab === 'metadata'"
-                data-testid="panel-metadata"
-                class="w-full h-full max-h-full rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
-              >
-                <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <AppIcon :name="ICONS.status.info" size="md" class="text-accent-ink shrink-0" />
-                    <h2 class="text-title-md text-ink truncate">Track Metadata</h2>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn--ghost btn--icon target-min"
-                    title="Close panel"
-                    aria-label="Close metadata panel"
-                    @click="activeTab = 'lyrics'"
-                  >
-                    <AppIcon :name="ICONS.nav.close" size="md" />
-                  </button>
-                </div>
-
-                <div class="flex-1 overflow-y-auto p-4 space-y-4 min-h-0 text-xs">
-                  <!-- Release & Credits -->
-                  <div class="p-3 rounded-md bg-base border border-line space-y-2">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Release &amp; Credits</h3>
-                    <div class="grid grid-cols-2 gap-x-3 gap-y-2">
-                      <span class="text-ink-2">Title</span>
-                      <span class="text-ink font-medium truncate select-text">{{ metadata?.title || current?.title || '—' }}</span>
-                      <span class="text-ink-2">Artist</span>
-                      <span class="text-ink font-medium truncate">{{ metadata?.artist_name || current?.artist || '—' }}</span>
-                      <span class="text-ink-2">Album Artist</span>
-                      <span class="text-ink truncate">{{ metadata?.album_artist || '—' }}</span>
-                      <span class="text-ink-2">Album</span>
-                      <span class="text-ink truncate">{{ metadata?.album_name || current?.album || '—' }}</span>
-                      <span class="text-ink-2">Track / Disc</span>
-                      <span class="text-ink tabular-nums">
-                        {{ metadata?.track_number ? `#${metadata.track_number}` : '—' }}
-                        <span v-if="metadata?.total_tracks" class="text-ink-2">/ {{ metadata.total_tracks }}</span>
-                        {{ metadata?.disc_number ? `(Disc ${metadata.disc_number}${metadata?.total_discs ? `/${metadata.total_discs}` : ''})` : '' }}
-                      </span>
-                      <span class="text-ink-2">Release Date</span>
-                      <span class="text-ink tabular-nums">{{ metadata?.release_date || metadata?.release_year || '—' }}</span>
-                      <span class="text-ink-2">Genre</span>
-                      <span class="text-ink truncate">{{ metadata?.genre || '—' }}</span>
-                      <span class="text-ink-2">Label</span>
-                      <span class="text-ink truncate">{{ metadata?.label || '—' }}</span>
-                      <span class="text-ink-2">Duration</span>
-                      <span class="text-ink font-mono tabular-nums">{{ formatDurationLabel(metadata?.duration_ms ?? durationSec * 1000) }}</span>
-                      <span class="text-ink-2">Explicit</span>
-                      <span class="text-ink">{{ metadata?.explicit === null || metadata?.explicit === undefined ? '—' : (metadata.explicit ? 'Yes' : 'No') }}</span>
-                      <span class="text-ink-2">Added from</span>
-                      <span class="text-ink truncate">{{ metadata?.imported_from || metadata?.downloaded_from || '—' }}</span>
-                      <span class="text-ink-2">Downloaded from</span>
-                      <span class="text-ink truncate">{{ metadata?.downloaded_from || '—' }}</span>
-                    </div>
-                  </div>
-
-                  <!-- Identifiers & Audio -->
-                  <div class="p-3 rounded-md bg-base border border-line space-y-2">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Identifiers &amp; Audio</h3>
-                    <div class="grid grid-cols-2 gap-x-3 gap-y-2">
-                      <span class="text-ink-2">ISRC</span>
-                      <span class="text-ink font-mono truncate select-all">{{ metadata?.isrc || '—' }}</span>
-                      <span class="text-ink-2">UPC / EAN</span>
-                      <span class="text-ink font-mono truncate select-all">{{ metadata?.upc || '—' }}</span>
-                      <span class="text-ink-2">BPM</span>
-                      <span class="text-ink font-mono">
-                        {{ metadata?.bpm ?? '—' }}
-                        <span v-if="metadata?.tempo_source" class="text-label-sm text-ink-3 ml-1">
-                          {{ metadata.tempo_source }}<template v-if="metadata?.tempo_confidence"> · {{ Math.round(metadata.tempo_confidence * 100) }}%</template>
-                        </span>
-                      </span>
-                      <span class="text-ink-2">Key</span>
-                      <span class="text-ink font-mono">{{ metadata?.musical_key || '—' }}</span>
-                      <span class="text-ink-2">Track MBID</span>
-                      <span class="text-ink font-mono truncate select-all">{{ metadata?.musicbrainz_id || '—' }}</span>
-                      <span class="text-ink-2">Album MBID</span>
-                      <span class="text-ink font-mono truncate select-all">{{ metadata?.album_musicbrainz_id || '—' }}</span>
-                      <span class="text-ink-2">Release MBID</span>
-                      <span class="text-ink font-mono truncate select-all">{{ metadata?.musicbrainz_release_id || '—' }}</span>
-                      <span class="text-ink-2">File disambiguator</span>
-                      <span class="text-ink font-mono truncate">{{ metadata?.file_disambiguator || '—' }}</span>
-                    </div>
-                  </div>
-
-                  <!-- Local File -->
-                  <div v-if="metadata?.file_path || metadata?.file_format" class="p-3 rounded-md bg-base border border-line space-y-2">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Local File</h3>
-                    <div class="grid grid-cols-2 gap-x-3 gap-y-2">
-                      <span class="text-ink-2">Format</span>
-                      <span class="text-ink font-mono">{{ metadata?.file_format || '—' }}</span>
-                      <span class="text-ink-2">Bit depth</span>
-                      <span :class="['font-mono', metadata?.bit_depth && metadata.bit_depth >= 24 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.bit_depth ? `${metadata.bit_depth}-bit` : '—' }}</span>
-                      <span class="text-ink-2">Sample rate</span>
-                      <span :class="['font-mono', metadata?.sample_rate && metadata.sample_rate > 48000 ? 'text-quality-gold font-semibold' : 'text-ink']">{{ metadata?.sample_rate ? `${(metadata.sample_rate / 1000).toFixed(1)} kHz` : '—' }}</span>
-                      <span class="text-ink-2">File size</span>
-                      <span class="text-ink font-mono">{{ formatFileSize(metadata?.file_size_bytes) }}</span>
-                      <span class="text-ink-2">Downloaded at</span>
-                      <span class="text-ink font-mono">{{ formatTimestamp(metadata?.downloaded_at) }}</span>
-                      <span class="text-ink-2">Cover type</span>
-                      <span class="text-ink font-mono">{{ coverKindLabel }}</span>
-                    </div>
-                  </div>
-
-                  <!-- Tags in file -->
-                  <div v-if="fileTagEntries.length > 0" class="p-3 rounded-md bg-base border border-line space-y-2">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Tags in file ({{ fileTagEntries.length }})</h3>
-                    <div class="space-y-1">
-                      <div
-                        v-for="tag in fileTagEntries"
-                        :key="tag.key"
-                        class="flex items-start justify-between gap-3 border-b border-line last:border-0 pb-1 last:pb-0"
-                      >
-                        <span class="font-mono text-label-md text-ink-2 shrink-0">{{ tag.key }}</span>
-                        <span class="font-mono text-label-md text-ink text-right break-all select-all">{{ tag.value }}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Sources & Quality -->
-                  <div v-if="metadata?.sources && metadata.sources.length > 0" class="p-3 rounded-md bg-base border border-line space-y-2">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Sources &amp; Quality</h3>
-                    <div class="space-y-2">
-                      <div
-                        v-for="source in metadata.sources"
-                        :key="source.id"
-                        class="flex items-center justify-between gap-2 p-2 rounded-md bg-lowest border border-line"
-                      >
-                        <div class="flex items-center gap-2 min-w-0">
-                          <AppIcon :name="ICONS.media.album" size="sm" class="text-accent shrink-0" />
-                          <span class="font-medium text-ink uppercase truncate">{{ source.serviceName || 'Local' }}</span>
-                          <span class="text-ink-2 shrink-0">({{ source.format || 'Audio' }})</span>
-                        </div>
-                        <div class="flex items-center gap-2 font-mono text-label-md text-ink-2 shrink-0">
-                          <span v-if="source.bitDepth" :class="source.bitDepth >= 24 ? 'text-quality-gold font-semibold' : ''">{{ source.bitDepth }}-bit</span>
-                          <span v-if="source.sampleRate" :class="source.sampleRate > 48000 ? 'text-quality-gold font-semibold' : ''">{{ (source.sampleRate / 1000).toFixed(1) }} kHz</span>
-                          <span v-if="source.qualityScore" class="text-ok">Score: {{ source.qualityScore }}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Local File Path -->
-                  <div v-if="metadata?.file_path" class="p-3 rounded-md bg-base border border-line space-y-1">
-                    <h3 class="text-label-sm uppercase text-accent-ink">Local File Location</h3>
-                    <p class="font-mono text-label-md text-ink-2 break-all select-all">{{ metadata.file_path }}</p>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Side Panel: Playback Queue (#614 virtualized) -->
-              <div
-                v-else-if="activeTab === 'queue'"
-                data-testid="panel-queue"
-                class="w-full h-full max-h-full rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
-              >
-                <div class="px-4 py-3 bg-shell border-b border-line flex items-center justify-between gap-2 shrink-0">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <AppIcon :name="ICONS.nav.playlists" size="md" class="text-accent-ink shrink-0" />
-                    <h2 class="text-title-md text-ink truncate">Playback Queue</h2>
-                    <AppBadge tone="neutral">{{ queue.length }} pending</AppBadge>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn--ghost btn--icon target-min"
-                    title="Close panel"
-                    aria-label="Close queue panel"
-                    @click="activeTab = 'lyrics'"
-                  >
-                    <AppIcon :name="ICONS.nav.close" size="md" />
-                  </button>
-                </div>
-
-                <div
-                  ref="queueContainerRef"
-                  data-testid="queue-scroll"
-                  :data-row-height="QUEUE_ROW_HEIGHT"
-                  class="flex-1 overflow-y-auto py-2 min-h-0"
-                  @scroll="handleQueueScroll"
+              <div class="flex items-center gap-2 shrink-0">
+                <span v-if="lyrics?.source" class="text-label-md text-ink-3">
+                  Source: {{ lyrics.source }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--icon target-min"
+                  :disabled="lyricsLoading"
+                  title="Refresh lyrics"
+                  aria-label="Refresh lyrics"
+                  @click="refreshLyrics"
                 >
-                  <template v-if="queue.length > 0">
-                    <div
-                      data-testid="queue-spacer"
-                      :style="{ height: `${queueTotalHeight}px`, position: 'relative', width: '100%' }"
-                    >
-                      <div :style="{ transform: `translateY(${queueOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
-                        <div
-                          v-for="row in visibleQueueRows"
-                          :key="row.entry.entryId"
-                          data-testid="queue-row"
-                          :data-absolute-index="row.absoluteIndex"
-                          class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated rounded-md transition-colors"
-                          :style="{
-                            height: `${QUEUE_ROW_HEIGHT}px`,
-                            boxShadow: row.absoluteIndex > 0
-                              ? 'inset 0 1px 0 0 color-mix(in srgb, var(--border) 40%, transparent)'
-                              : undefined,
-                          }"
-                        >
-                          <div class="flex items-center gap-3 min-w-0">
-                            <span class="text-xs font-mono text-ink-3 w-5 tabular-nums">{{ row.absoluteIndex + 1 }}</span>
-                            <TrackCover
-                              :src="row.entry.track?.coverUrl"
-                              :item-id="row.entry.track?.id"
-                              :alt="row.entry.track?.title"
-                              size-class="w-9 h-9"
-                            />
-                            <div class="min-w-0">
-                              <p class="text-xs font-medium text-ink truncate">{{ row.entry.track?.title ?? `Track #${row.entry.trackId}` }}</p>
-                              <p class="text-label-md text-ink-2 truncate">{{ row.entry.track?.artist ?? '—' }}</p>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            class="btn btn--ghost btn--icon target-min shrink-0"
-                            title="Remove from queue"
-                            aria-label="Remove from queue"
-                            @click="removeEntry(row.entry.entryId)"
-                          >
-                            <AppIcon :name="ICONS.nav.close" size="sm" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </template>
-
-                  <EmptyState
-                    v-else
-                    :icon="ICONS.nav.playlists"
-                    title="No more tracks in the queue"
-                  />
-                </div>
+                  <AppIcon :name="ICONS.sync.retry" size="sm" :class="{ 'animate-spin': lyricsLoading }" />
+                </button>
               </div>
-            </section>
+            </div>
 
-            <!-- Right Column: Open Immersive Lyrics Stage -->
-            <section
-              data-testid="panel-lyrics"
-              class="lg:col-span-7 h-full min-h-0 flex flex-col"
-            >
-              <div class="pb-3 mb-2 border-b border-line flex items-center justify-between gap-2 shrink-0">
-                <div class="flex items-center gap-2 min-w-0">
-                  <AppIcon :name="ICONS.nav.lyrics" size="md" class="text-accent shrink-0" />
-                  <span class="text-title-md text-ink">Lyrics</span>
-                  <AppBadge
-                    v-if="lyricsDocument.quality === 'syllable' || lyricsDocument.quality === 'word' || lyricsDocument.quality === 'line'"
-                    tone="accent"
-                    data-testid="lyrics-sync-badge"
-                    :title="lyricsQualityTitle"
-                  >
-                    {{ lyricsQualityLabel }}
-                  </AppBadge>
-                  <AppBadge v-else-if="lyricsDocument.quality === 'plain'" tone="neutral">
-                    Plain Text
-                  </AppBadge>
-                  <span
-                    v-if="lyricsSelection?.reason === 'pinned'"
-                    data-testid="lyrics-pinned-badge"
-                    class="inline-flex items-center text-accent"
-                    title="Pinned version: shown regardless of quality"
-                  >
-                    <AppIcon :name="ICONS.library.pin" size="sm" active />
-                  </span>
-                </div>
+            <LyricsPane
+              v-if="lyricsDocument.quality !== 'none'"
+              class="fullscreen-lyrics-stage"
+              :lyrics-document="lyricsDocument"
+              :position-sec="positionSec"
+              :playing="isPlaying"
+              :playback-rate="playbackRate"
+              @seek="seek"
+            />
 
-                <div class="flex items-center gap-2 shrink-0">
-                  <span v-if="lyrics?.source" class="text-label-md text-ink-3">
-                    Source: {{ lyrics.source }}
-                  </span>
-                  <button
-                    type="button"
-                    class="btn btn--ghost btn--icon target-min"
-                    :disabled="lyricsLoading"
-                    title="Refresh lyrics"
-                    aria-label="Refresh lyrics"
-                    @click="refreshLyrics"
-                  >
-                    <AppIcon :name="ICONS.sync.retry" size="sm" :class="{ 'animate-spin': lyricsLoading }" />
-                  </button>
-                </div>
-              </div>
+            <EmptyState
+              v-else-if="lyricsLoading"
+              data-testid="lyrics-searching"
+              role="status"
+              :icon="ICONS.nav.lyrics"
+              title="Searching for lyrics…"
+              hint="Asking all your enabled sources at once."
+            />
 
-              <LyricsPane
-                v-if="lyricsDocument.quality !== 'none'"
-                class="fullscreen-lyrics-stage"
-                :lyrics-document="lyricsDocument"
-                :position-sec="positionSec"
-                :playing="isPlaying"
-                :playback-rate="playbackRate"
-                @seek="seek"
-              />
-
-              <EmptyState
-                v-else
-                :icon="ICONS.nav.lyrics"
-                title="No lyrics available for this track"
-                hint="Lyrics are fetched automatically, or you can search your enabled sources."
-                :action-label="lyricsLoading ? 'Searching for lyrics...' : 'Search for lyrics now'"
-                @action="refreshLyrics"
-              />
-            </section>
-          </div>
+            <EmptyState
+              v-else
+              :icon="ICONS.nav.lyrics"
+              title="No lyrics available for this track"
+              hint="Lyrics are fetched automatically, or you can search your enabled sources."
+              action-label="Search for lyrics now"
+              @action="refreshLyrics"
+            />
+          </section>
         </main>
 
         <!-- Floating bottom playback dock -->
-        <footer class="fixed bottom-4 inset-x-0 z-20 px-6 pointer-events-none flex justify-center">
-          <div class="pointer-events-auto w-full max-w-[780px] rounded-full bg-surface/90 backdrop-blur-md border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
+        <footer class="now-playing-dock fixed z-20 pointer-events-none flex">
+          <div data-glide data-testid="fullscreen-dock" class="now-playing-dock__pill fullscreen-enter-dock pointer-events-auto rounded-full bg-surface/90 backdrop-blur-md border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-xs font-mono text-ink-2 tabular-nums w-10">{{ formatClockTime(positionSec) }}</span>
@@ -772,11 +785,12 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { usePlayer } from '../../composables/usePlayer'
+import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
+import { ensureAnimatedCover, ensureLyrics, useTrackLyricsLookup } from '../../composables/useNowPlayingExtras'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../../api/library'
 import { readTrackTags } from '../../api/metadata'
-import { getLyrics, getLyricsVersions } from '../../api/lyrics'
-import type { Lyrics, LyricsVersion } from '../../api/types'
+import { getLyricsVersions } from '../../api/lyrics'
+import type { LyricsVersion } from '../../api/types'
 import { invokeCommand } from '../../api/tauri'
 import { buildLyricsDocument } from '../../utils/lyricsPresentation'
 import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
@@ -784,9 +798,9 @@ import LyricsPane from './LyricsPane.vue'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
-import { AppBadge, AppIcon, EmptyState, SeekBar, ShellBanner } from '../ui'
+import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
 import { ICONS } from '../../design/icons'
-import { morphSharedElements } from '../../design/motion'
+import { glideElements, morphSharedElements } from '../../design/motion'
 
 const overlayRef = ref<HTMLElement | null>(null)
 const player = usePlayer()
@@ -865,6 +879,15 @@ if (typeof window !== 'undefined') {
 // Tabs
 const activeTab = ref<'lyrics' | 'metadata' | 'booklet' | 'queue'>('lyrics')
 
+// Fuera de la escena de letras, la portada y los datos bajan a la esquina
+// inferior izquierda y los controles les hacen sitio; al volver, suben.
+const heroDocked = computed(() => activeTab.value !== 'lyrics')
+watch(heroDocked, () => {
+  const overlay = overlayRef.value
+  if (!overlay) return
+  void glideElements(Array.from(overlay.querySelectorAll<HTMLElement>('[data-glide]')), nextTick())
+}, { flush: 'pre' })
+
 // Cover modes: animated vs hd
 const animatedBackdrop = ref(true)
 const coverViewMode = ref<'animated' | 'hd'>('animated')
@@ -883,8 +906,7 @@ const bookletLoadFailed = ref(false)
 // Metadata & Lyrics
 const metadata = ref<TrackMetadataWithSources | null>(null)
 const fileTags = ref<Record<string, string[]>>({})
-const lyrics = ref<Lyrics | null>(null)
-const lyricsLoading = ref(false)
+const { lyrics, searching: lyricsLoading } = useTrackLyricsLookup(current)
 const isNativeFullscreen = ref(false)
 
 // #793: what is shown is the active version `get_lyrics` serves (the pin first,
@@ -968,16 +990,15 @@ const qualityMatchNote = computed<string | null>(() => {
   return null
 })
 
-const qualityBadgeSource = computed<string | null>(() => {
+const qualitySource = computed<{ service: string; label: string } | null>(() => {
   const stream = streamQuality.value
   if (stream) {
     const tier = stream.qualityTier
     const tierLabel = tier === 'hires' ? 'Hi-Res' : tier === 'lossless' ? 'Lossless' : 'Lossy'
-    return `${stream.serviceName.toUpperCase()} · ${tierLabel}`
+    return { service: stream.serviceName, label: `${stream.serviceName.toUpperCase()} · ${tierLabel}` }
   }
-  const src = metadata.value?.sources?.[0]
-  if (src?.serviceName) return src.serviceName.toUpperCase()
-  return metadata.value?.downloaded_from?.toUpperCase() ?? null
+  const service = metadata.value?.sources?.[0]?.serviceName || metadata.value?.downloaded_from
+  return service ? { service, label: service.toUpperCase() } : null
 })
 
 const coverKindLabel = computed<string>(() => {
@@ -1098,154 +1119,100 @@ async function displayableUrl(path: string | null | undefined): Promise<string |
   }
 }
 
-// Fetch metadata, lyrics, sidecar paths and raw file tags for the current track.
-//
-// Sidecar discovery (booklet PDF, animated WebP/MP4, HD cover) now happens in
-// the backend (`fetch_track_metadata`) against the real filesystem: the webview
-// only receives absolute paths that exist. That removes the old `fetch(HEAD)`
-// probe, which could never work because the asset protocol only answers GET.
-// The legacy probes below stay as a best-effort fallback for environments that
-// do not provide the new fields (older mocks, remote artwork only).
-async function loadCurrentTrackDetails() {
-  if (!current.value || current.value.id <= 0) {
-    metadata.value = null
-    lyrics.value = null
-    lyricsVersions.value = []
-    fileTags.value = {}
-    hasBooklet.value = false
-    bookletUrl.value = null
-    bookletPath.value = null
-    bookletLoadFailed.value = false
-    hasAnimatedCover.value = false
-    animatedCoverUrl.value = null
-    animatedCoverIsVideo.value = false
-    hdCoverUrl.value = null
-    return
-  }
+let detailsFor: PlayerTrack | null = null
 
-  const trackId = current.value.id
+function clearTrackDetails(coverUrl: string | null) {
+  metadata.value = null
+  fileTags.value = {}
+  hasBooklet.value = false
+  bookletUrl.value = null
+  bookletPath.value = null
+  bookletLoadFailed.value = false
+  hasAnimatedCover.value = false
+  animatedCoverUrl.value = null
+  animatedCoverIsVideo.value = false
+  hdCoverUrl.value = coverUrl
   revokeSidecarUrls()
+}
+
+/** La letra se pinta en cuanto llega, sin esperar a la ficha ni a la portada. */
+async function loadLyrics() {
+  const track = current.value
+  if (!track) return
+  lyricsVersions.value = []
+  await ensureLyrics(track)
+  if (track.id <= 0) return
+  const versions = await getLyricsVersions(track.id).catch((): LyricsVersion[] => [])
+  if (current.value?.id === track.id) lyricsVersions.value = versions
+}
+
+// Metadata, sidecar paths and raw file tags for the current track.
+//
+// Sidecar discovery (booklet PDF, animated WebP/MP4, HD cover) happens in the
+// backend (`fetch_track_metadata`) against the real filesystem: the webview
+// only receives absolute paths that exist.
+async function loadCurrentTrackDetails() {
+  void loadLyrics()
+
+  const track = current.value
+  // Reabrir la misma pista conserva lo que ya se veía mientras se relee.
+  if (track !== detailsFor) clearTrackDetails(track?.coverUrl ?? null)
+  detailsFor = track
+  if (!track) return
+
+  // A slower response from a previous track must not overwrite this one.
+  const isStale = () => current.value !== track
   try {
-    const [metaResult, lyrResult, versionsResult] = await Promise.all([
-      getTrackMetadata(trackId).catch(() => null),
-      getLyrics(trackId).catch(() => null),
-      getLyricsVersions(trackId).catch((): LyricsVersion[] => []),
+    const meta = track.id > 0 ? await getTrackMetadata(track.id).catch(() => null) : null
+    if (isStale()) return
+    metadata.value = meta
+
+    await Promise.all([
+      showBooklet(meta?.booklet_path, isStale),
+      showAnimatedCover(meta?.animated_cover_path ?? ensureAnimatedCover(track), isStale),
+      showHdCover(meta?.hd_cover_path, meta?.cover_art_url, isStale),
+      meta?.file_path ? showFileTags(track.id, isStale) : undefined,
     ])
-
-    // A slower response from a previous track must not overwrite this one.
-    if (current.value?.id !== trackId) return
-
-    metadata.value = metaResult
-    lyrics.value = lyrResult
-    lyricsVersions.value = versionsResult
-    bookletLoadFailed.value = false
-
-    // 1. Digital booklet: authoritative path from the backend.
-    if (metaResult?.booklet_path) {
-      bookletPath.value = metaResult.booklet_path
-      bookletUrl.value = await displayableUrl(metaResult.booklet_path)
-      hasBooklet.value = Boolean(bookletUrl.value)
-    } else if (metaResult?.file_path) {
-      const sep = metaResult.file_path.includes('\\') ? '\\' : '/'
-      const albumDir = getAlbumDirectory(metaResult.file_path)
-      bookletPath.value = `${albumDir}${sep}booklet.pdf`
-      bookletUrl.value = null
-      hasBooklet.value = false
-    } else {
-      bookletPath.value = null
-      bookletUrl.value = null
-      hasBooklet.value = false
-    }
-
-    // 2. Animated cover: WebP (`cover.animated.webp`, `animated.webp`, or an
-    //    animated `cover.webp`) or the `animated_cover.mp4` sidecar.
-    if (metaResult?.animated_cover_path) {
-      animatedCoverUrl.value = await displayableUrl(metaResult.animated_cover_path)
-      animatedCoverIsVideo.value = isVideoPath(metaResult.animated_cover_path)
-      hasAnimatedCover.value = Boolean(animatedCoverUrl.value)
-      coverViewMode.value = 'animated'
-    } else if (metaResult?.file_path) {
-      const sep = metaResult.file_path.includes('\\') ? '\\' : '/'
-      const albumDir = getAlbumDirectory(metaResult.file_path)
-      const potentialAnimPath = `${albumDir}${sep}cover.webp`
-      const potentialAnimUrl = convertFileSrc(potentialAnimPath)
-      animatedCoverUrl.value = potentialAnimUrl
-      animatedCoverIsVideo.value = false
-      hasAnimatedCover.value = false
-
-      // Fallback probe for environments without backend sidecar discovery.
-      if (typeof Image !== 'undefined') {
-        const testImg = new Image()
-        testImg.onload = () => {
-          if (current.value?.id === trackId) {
-            hasAnimatedCover.value = true
-            coverViewMode.value = 'animated'
-          }
-        }
-        testImg.onerror = () => {
-          if (current.value?.id === trackId) hasAnimatedCover.value = false
-        }
-        testImg.src = potentialAnimUrl
-      }
-    } else {
-      animatedCoverUrl.value = null
-      animatedCoverIsVideo.value = false
-      hasAnimatedCover.value = false
-    }
-
-    // 3. Static HD cover: local sidecar first, then the remote artwork URL,
-    //    then whatever the queue projection already had.
-    if (metaResult?.hd_cover_path) {
-      hdCoverUrl.value = await displayableUrl(metaResult.hd_cover_path)
-    } else {
-      hdCoverUrl.value =
-        metaResult?.cover_art_url || current.value.coverUrl || null
-    }
-
-    // 4. Raw container tags (only for downloaded files; honest failure = empty).
-    fileTags.value = {}
-    if (metaResult?.file_path) {
-      try {
-        const snapshot = await readTrackTags(trackId)
-        if (current.value?.id === trackId) {
-          fileTags.value = snapshot?.all_tags ?? {}
-        }
-      } catch {
-        fileTags.value = {}
-      }
-    }
   } catch (err) {
     console.warn('[FullscreenPlayer] Error loading track details:', err)
   }
 }
 
+async function showBooklet(path: string | null | undefined, isStale: () => boolean) {
+  if (!path) return
+  const url = await displayableUrl(path)
+  if (isStale()) return
+  bookletPath.value = path
+  bookletUrl.value = url
+  hasBooklet.value = Boolean(url)
+}
+
+/** WebP o MP4: el sidecar del álbum o, sin descargar, el de la caché de la app. */
+async function showAnimatedCover(source: string | Promise<string | null>, isStale: () => boolean) {
+  const path = await source
+  if (!path || isStale()) return
+  const url = await displayableUrl(path)
+  if (!url || isStale()) return
+  animatedCoverUrl.value = url
+  animatedCoverIsVideo.value = isVideoPath(path)
+  hasAnimatedCover.value = true
+  coverViewMode.value = 'animated'
+}
+
+/** Sidecar local primero; si no, la URL remota o la que ya traía la cola. */
+async function showHdCover(path: string | null | undefined, remoteUrl: string | null | undefined, isStale: () => boolean) {
+  const url = path ? await displayableUrl(path) : remoteUrl
+  if (url && !isStale()) hdCoverUrl.value = url
+}
+
+/** Raw container tags (only for downloaded files; honest failure = empty). */
+async function showFileTags(trackId: number, isStale: () => boolean) {
+  const snapshot = await readTrackTags(trackId).catch(() => null)
+  if (!isStale()) fileTags.value = snapshot?.all_tags ?? {}
+}
+
 async function refreshLyrics() {
-  if (!current.value || current.value.id <= 0) return
-  lyricsLoading.value = true
-  try {
-    const trackId = current.value.id
-    // Try resolve_track_lyrics or getLyrics
-    const lyr = await getLyrics(trackId)
-    if (lyr) {
-      lyrics.value = lyr
-      lyricsVersions.value = await getLyricsVersions(trackId).catch((): LyricsVersion[] => [])
-    } else {
-      // Try resolving
-      const resolved = await invokeCommand<any>('resolve_track_lyrics', {
-        artist: current.value.artist,
-        title: current.value.title,
-        album: current.value.album || null,
-        durationSec: durationSec.value || null,
-        filePath: metadata.value?.file_path || null,
-        trackId,
-      }).catch(() => null)
-      if (resolved?.lyrics) {
-        lyrics.value = resolved.lyrics
-      }
-    }
-  } finally {
-    lyricsLoading.value = false
-  }
+  await loadLyrics()
 }
 
 /**
@@ -1291,7 +1258,7 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 // Watch track change or opening of player
-watch(() => current.value?.id, () => {
+watch(current, () => {
   if (isFullscreenOpen.value) {
     void loadCurrentTrackDetails()
   }
@@ -1399,8 +1366,204 @@ onUnmounted(() => {
   opacity: 0.14;
 }
 
-/* Solo opacidad: la escala de la capa desplazaría los destinos mientras la
-   portada y el título viajan hacia ellos. */
+/* Geometría de Stitch «14 · Full Screen Player» (1920×1080): portada anclada de
+   320 px a 24 del borde, panel de 420, letra en el mismo sitio en todas las
+   vistas y controles de 780. En ventanas menores encoge todo a la vez. */
+.now-playing {
+  --np-edge: 1.5rem;
+  --np-bottom: 1.25rem;
+  --np-gap: 1.5rem;
+  --np-cover: 5rem;
+  --np-pill: min(48.75rem, 100vw - 2 * var(--np-edge));
+}
+
+.now-playing-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--np-gap);
+  overflow-y: auto;
+  padding: 1rem var(--np-edge) 7rem;
+}
+
+.now-playing[data-docked='true'] .now-playing-stage {
+  padding-bottom: 13rem;
+}
+
+.now-playing-panel,
+.now-playing-booklet,
+.now-playing-hero {
+  flex-shrink: 0;
+}
+
+.now-playing-lyrics,
+.now-playing-booklet {
+  flex: 1 0 24rem;
+}
+
+.now-playing-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.now-playing-hero__cover {
+  width: min(100%, 26.25rem, 100vh - 25rem);
+}
+
+.now-playing-hero__identity {
+  width: 100%;
+  max-width: 26.25rem;
+  margin-top: 1.5rem;
+  text-align: center;
+}
+
+.now-playing-hero__identity h2 {
+  font-size: calc(var(--type-headline) * 1.2);
+}
+
+.now-playing-hero__credit {
+  display: flex;
+  justify-content: center;
+  gap: 0.35em;
+}
+
+/* La altura está reservada: la calidad llega después de abrir y no debe mover
+   la portada que está aterrizando. */
+.now-playing-hero__quality {
+  justify-content: center;
+  min-height: 2rem;
+  margin-top: 0.75rem;
+}
+
+.now-playing[data-docked='true'] .now-playing-hero {
+  position: fixed;
+  left: var(--np-edge);
+  bottom: calc(var(--np-bottom) + 6rem);
+  display: grid;
+  grid-template: 'cover identity' 1fr 'cover quality' auto / var(--np-cover) minmax(0, 1fr);
+  align-items: end;
+  column-gap: var(--np-gap);
+  width: calc(100vw - 2 * var(--np-edge));
+}
+
+.now-playing[data-docked='true'] .now-playing-hero__cover {
+  grid-area: cover;
+  width: 100%;
+}
+
+.now-playing[data-docked='true'] .now-playing-hero__identity {
+  grid-area: identity;
+  max-width: none;
+  margin-top: 0;
+  text-align: left;
+}
+
+.now-playing[data-docked='true'] .now-playing-hero__identity h2 {
+  font-size: var(--type-headline);
+}
+
+.now-playing[data-docked='true'] .now-playing-hero__credit,
+.now-playing[data-docked='true'] .now-playing-hero__quality {
+  justify-content: flex-start;
+}
+
+.now-playing[data-docked='true'] .now-playing-hero__quality {
+  grid-area: quality;
+}
+
+.now-playing-dock {
+  inset: auto var(--np-edge) var(--np-bottom);
+  justify-content: center;
+}
+
+.now-playing-dock__pill {
+  width: var(--np-pill);
+}
+
+@media (min-width: 64rem) {
+  .now-playing {
+    --np-cover: clamp(10rem, min(38vw - 10.5rem, 38vh), 20rem);
+  }
+
+  .now-playing[data-docked='true'] {
+    --np-pill: clamp(30rem, 100vw - 2 * var(--np-edge) - var(--np-cover) - 2 * var(--np-gap) - 18rem, 48.75rem);
+  }
+
+  .now-playing-stage,
+  .now-playing[data-docked='true'] .now-playing-stage {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, min(26.25rem, 42%)) minmax(0, 1fr);
+    gap: 0 3rem;
+    overflow: hidden;
+    padding: clamp(1rem, 6.7vh, 4.5rem) 2.5rem 9rem calc(var(--np-cover) + 3rem + clamp(0rem, (100vw - 87.5rem) * 0.18, 5.8rem));
+  }
+
+  .now-playing[data-docked='true'] .now-playing-stage--booklet {
+    padding-top: 1.5rem;
+    padding-left: calc(var(--np-cover) + 3rem);
+  }
+
+  .now-playing-booklet {
+    grid-column: 1 / -1;
+  }
+
+  .now-playing-hero {
+    align-self: center;
+    margin-top: clamp(0rem, 100vh - 56rem, 3rem);
+  }
+
+  .now-playing[data-docked='true'] .now-playing-hero {
+    bottom: var(--np-bottom);
+    width: calc(100vw - 2 * var(--np-edge) - var(--np-pill) - var(--np-gap));
+    margin-top: 0;
+  }
+
+  .now-playing-panel {
+    align-self: start;
+    max-height: min(100%, 47.5rem);
+  }
+
+  .now-playing[data-docked='true'] .now-playing-dock {
+    justify-content: flex-end;
+  }
+}
+
+.now-playing-panel {
+  animation: now-playing-panel-in var(--motion-panel) var(--motion-ease);
+}
+
+@keyframes now-playing-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--view-rise) * 4));
+  }
+}
+
+/* La capa solo cambia de opacidad: escalarla desplazaría los destinos mientras
+   la portada y el título viajan hacia ellos. Cabecera, letra y controles, que
+   no son destino de nadie, entran desde su borde. */
+.fullscreen-fade-enter-active .fullscreen-enter-top,
+.fullscreen-fade-enter-active .fullscreen-enter-stage,
+.fullscreen-fade-enter-active .fullscreen-enter-dock,
+.fullscreen-fade-leave-active .fullscreen-enter-top,
+.fullscreen-fade-leave-active .fullscreen-enter-stage,
+.fullscreen-fade-leave-active .fullscreen-enter-dock {
+  transition: transform var(--motion-fade) var(--motion-ease);
+}
+
+.fullscreen-fade-enter-from .fullscreen-enter-top,
+.fullscreen-fade-leave-to .fullscreen-enter-top {
+  transform: translateY(calc(var(--view-rise) * -10));
+}
+
+.fullscreen-fade-enter-from .fullscreen-enter-stage,
+.fullscreen-fade-leave-to .fullscreen-enter-stage,
+.fullscreen-fade-enter-from .fullscreen-enter-dock,
+.fullscreen-fade-leave-to .fullscreen-enter-dock {
+  transform: translateY(calc(var(--view-rise) * 10));
+}
+
 .fullscreen-fade-enter-active,
 .fullscreen-fade-leave-active {
   transition: opacity var(--motion-fade) var(--motion-ease);

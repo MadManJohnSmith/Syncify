@@ -1,48 +1,27 @@
-import { computed, ref, shallowRef, watch, type Ref } from 'vue';
-import { getLyrics } from '../api/lyrics';
-import type { Lyrics } from '../api/types';
+import { computed, watch, type Ref } from 'vue';
 import { buildLyricsDocument } from '../utils/lyricsPresentation';
+import { ensureLyrics, useTrackLyricsLookup } from './useNowPlayingExtras';
+import type { PlayerTrack } from './usePlayer';
 
 /**
  * Letra de una pista, pedida solo mientras `active` sea verdadero (por
  * ejemplo, mientras el cursor está sobre el reproductor de la barra lateral).
- * Cada activación vuelve a pedirla: es una lectura local barata y así recoge
- * una letra que el reproductor completo acabe de buscar. Mientras llega la
- * nueva respuesta se conserva la anterior de la misma pista, sin parpadeo.
+ * Cada activación la vuelve a leer: es una lectura local barata y así recoge
+ * una versión que el usuario acabe de fijar. Mientras llega la respuesta se
+ * conserva la anterior de la misma pista, sin parpadeo.
  */
-export function useTrackLyrics(trackId: Ref<number | null | undefined>, active: Ref<boolean>) {
-    const lyrics = shallowRef<Lyrics | null>(null);
-    const loadedFor = ref<number | null>(null);
-    const loading = ref(false);
-    let request = 0;
-
-    async function load(id: number) {
-        const seq = ++request;
-        loading.value = true;
-        const result = await getLyrics(id).catch(() => null);
-        if (seq !== request) return;
-        lyrics.value = result;
-        loadedFor.value = id;
-        loading.value = false;
-    }
+export function useTrackLyrics(track: Ref<PlayerTrack | null | undefined>, active: Ref<boolean>) {
+    const { lyrics, searching } = useTrackLyricsLookup(track);
 
     watch(
-        [() => trackId.value ?? null, active],
-        ([id, on]) => {
-            if (id === null || id <= 0) {
-                request++;
-                lyrics.value = null;
-                loadedFor.value = null;
-                loading.value = false;
-                return;
-            }
-            if (on) void load(id);
+        [track, active],
+        ([current, on]) => {
+            if (current && on) void ensureLyrics(current);
         },
         { immediate: true },
     );
 
-    const loaded = computed(() => loadedFor.value !== null && loadedFor.value === (trackId.value ?? null));
-    const lyricsDocument = computed(() => buildLyricsDocument(loaded.value ? lyrics.value : null));
+    const lyricsDocument = computed(() => buildLyricsDocument(lyrics.value));
 
-    return { lyricsDocument, loaded, loading };
+    return { lyricsDocument, searching };
 }

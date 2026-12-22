@@ -55,8 +55,8 @@ withDefaults(
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  min-height: 84px;
-  padding: var(--space-3-5) var(--space-5);
+  min-height: var(--density-header-h);
+  padding: var(--density-card-pad) var(--density-panel-pad);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
   border: 1px solid var(--border);

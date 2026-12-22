@@ -2056,6 +2056,105 @@ async fn completed_download_primes_at_eof_and_writes_reusable_marker() {
     assert_eq!(engine_loaded_path(&app), Some(download.cache_path.clone()));
 }
 
+/// La siguiente pista en streaming se baja mientras suena la actual: al pasar
+/// a ella suena sin resolver fuente ni pedir nada a la red.
+#[tokio::test]
+async fn la_siguiente_pista_adelantada_se_abre_sin_red() {
+    let body = wav_prefix(WAV_SAMPLE_RATE, 100 * 1024, 100 * 1024);
+    let server = spawn_fake_stream_server(
+        Some(100 * 1024),
+        body,
+        vec![vec![ServerStep::Send(100 * 1024), ServerStep::Finish]],
+    )
+    .await;
+    let (resolver, calls) = fake_resolver(server.url.clone());
+    let db = test_db().await;
+    let app = mock_player_app_with_resolver(db.clone(), &VirtualClock::new(), Some(resolver));
+    let dir = tempfile::tempdir().expect("tmp");
+    set_cache_override(&app, dir.path());
+    let current = insert_track(&db, "Actual").await;
+    let wav = dir.path().join("actual.wav");
+    write_wav_file(&wav, WAV_SAMPLE_RATE, 5.0);
+    insert_download(&db, current, &wav).await;
+    let next = insert_track(&db, "Siguiente").await;
+    let seq = load_track(&app, current, true, 1.0).await.unwrap().seq;
+
+    let warmed = app
+        .state::<PlayerState>()
+        .warm_stream_cache(
+            app.handle(),
+            &db,
+            crate::services::streaming::StreamTarget::Library(next),
+            seq,
+        )
+        .await
+        .expect("la siguiente se adelanta");
+    assert!(warmed);
+    assert_eq!(engine_loaded_path(&app), Some(wav), "sigue la pista actual");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(server.request_count(), 1);
+
+    let loaded = load_track(&app, next, true, 1.0).await.expect("suena");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no vuelve a resolver");
+    assert_eq!(server.request_count(), 1, "no vuelve a pedir el stream");
+    assert_eq!(
+        loaded.stream.expect("fuente publicada").quality_label,
+        sample_info().quality_label
+    );
+}
+
+#[tokio::test]
+async fn pasar_a_otra_pista_cancela_la_descarga_adelantada_sin_dejar_restos() {
+    let (release, barrier) = tokio::sync::oneshot::channel();
+    let body = wav_prefix(WAV_SAMPLE_RATE, 100 * 1024, 100 * 1024);
+    let server = spawn_fake_stream_server(
+        Some(100 * 1024),
+        body,
+        vec![vec![
+            ServerStep::Send(10 * 1024),
+            ServerStep::Wait(barrier),
+            ServerStep::Send(90 * 1024),
+            ServerStep::Finish,
+        ]],
+    )
+    .await;
+    let (resolver, _calls) = fake_resolver(server.url.clone());
+    let db = test_db().await;
+    let app = mock_player_app_with_resolver(db.clone(), &VirtualClock::new(), Some(resolver));
+    let dir = tempfile::tempdir().expect("tmp");
+    let cache_dir = dir.path().join("cache");
+    set_cache_override(&app, &cache_dir);
+    let current = insert_track(&db, "Actual").await;
+    let wav = dir.path().join("actual.wav");
+    write_wav_file(&wav, WAV_SAMPLE_RATE, 5.0);
+    insert_download(&db, current, &wav).await;
+    let next = insert_track(&db, "Siguiente").await;
+    let seq = load_track(&app, current, true, 1.0).await.unwrap().seq;
+
+    let handle = app.handle().clone();
+    let warm_db = db.clone();
+    let warm = tokio::spawn(async move {
+        handle
+            .state::<PlayerState>()
+            .warm_stream_cache(
+                &handle,
+                &warm_db,
+                crate::services::streaming::StreamTarget::Library(next),
+                seq,
+            )
+            .await
+    });
+    wait_until(|| server.request_count() == 1, "la descarga empezó").await;
+    load_track(&app, current, true, 1.0).await.unwrap();
+    release.send(()).expect("servidor vivo");
+
+    assert_eq!(warm.await.unwrap(), Ok(false));
+    let leftovers: Vec<_> = std::fs::read_dir(&cache_dir)
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(leftovers.is_empty(), "restos en la caché: {leftovers:?}");
+}
+
 #[tokio::test]
 async fn cancel_after_prime_deletes_partial_and_marks_session() {
     let app = mock_player_app(test_db().await, &VirtualClock::new());

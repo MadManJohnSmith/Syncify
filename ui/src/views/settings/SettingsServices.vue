@@ -352,7 +352,7 @@ const serviceConfigs: Record<string, { displayName: string; icon: string; color:
 const serviceAutoImportOverrides = ref<Record<string, boolean>>({})
 
 const orderedServicePreferences = computed(() => {
-  // Apple Music no descarga: su fila solo guarda «Auto-import favorites».
+  // Apple Music no descarga: su fila solo guarda «Auto-import library».
   return syncSettings.servicePreferences.value
     .filter(p => p.service_name !== 'apple_music')
     .sort((a, b) => a.priority - b.priority)
@@ -577,7 +577,7 @@ async function handleConnect(serviceIdOrName?: string | number) {
     const outcome = await runLogin(name)
     if (outcome === 'completed') {
       // La importación de favoritos la lanza el backend al completar el login,
-      // según «Auto-import favorites»; conectar no cambia ese ajuste (#782).
+      // según «Auto-import library»; conectar no cambia ese ajuste (#782).
       await loadServicesAndAccounts()
     } else {
       showServiceModal.value = true
