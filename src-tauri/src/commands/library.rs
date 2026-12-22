@@ -984,6 +984,10 @@ pub struct LibraryArtistDetail {
     pub tracks_total: i64,
     #[serde(default)]
     pub appearances: Vec<ArtistAppearanceTrack>,
+    /// C-01: el corazón del detalle arrancaba vacío y al pulsarlo quitaba un
+    /// favorito existente.
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1081,6 +1085,15 @@ pub async fn fetch_artist(
         .await
         .unwrap_or_default();
 
+    let is_favorite: bool =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(is_favorite, 0) FROM artists WHERE id = ?")
+            .bind(artist_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Database error fetching artist favorite: {}", e))?
+            .unwrap_or(0)
+            != 0;
+
     Ok(LibraryArtistDetail {
         id: artist.0,
         name: artist.1,
@@ -1091,6 +1104,7 @@ pub async fn fetch_artist(
         top_tracks: first_page.tracks,
         tracks_total: first_page.total,
         appearances,
+        is_favorite,
     })
 }
 
@@ -1146,6 +1160,9 @@ pub struct LibraryAlbumDetail {
     pub total_duration_ms: i64,
     pub genre: Option<String>,
     pub tracks: Vec<AlbumTrack>,
+    /// C-01: estado real del favorito para el corazón del detalle.
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1209,6 +1226,15 @@ pub async fn fetch_album(
         .await
         .map_err(|e| format!("Database error fetching album tracks: {}", e))?;
 
+    let is_favorite: bool =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(is_favorite, 0) FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Database error fetching album favorite: {}", e))?
+            .unwrap_or(0)
+            != 0;
+
     Ok(LibraryAlbumDetail {
         id: album.0,
         title: album.1,
@@ -1219,6 +1245,7 @@ pub async fn fetch_album(
         total_duration_ms: tracks.iter().filter_map(|t| t.duration_ms).sum(),
         genre,
         tracks,
+        is_favorite,
     })
 }
 

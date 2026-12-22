@@ -78,7 +78,7 @@ export function useEntityActions() {
         return {
             playNow: () => player.play?.(pt),
             playNext: () => player.playNext?.(pt),
-            addToQueue: () => player.enqueue?.(pt),
+            addToPlayQueue: () => player.enqueue?.(pt),
             download: () => download(track.id),
             downloadFrom: (service, quality) => download(track.id, {
                 serviceName: service,
@@ -185,7 +185,7 @@ export function useEntityActions() {
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
-            addToQueue: () => playTracks(load, 'queue'),
+            addToPlayQueue: () => playTracks(load, 'queue'),
             download: () => downloadTracks(load, 'album'),
             open: () => router.push({ name: 'AlbumDetail', params: { id: String(album.id) } }),
             goToArtist: album.artistId ? () => router.push({ name: 'ArtistDetail', params: { id: String(album.artistId) } }) : undefined,

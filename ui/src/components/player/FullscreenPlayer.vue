@@ -1058,7 +1058,7 @@ const queueMenuItems = computed<MenuItem[]>(() => {
     // En la cola «Play Now» salta a esa entrada sin duplicarla.
     playNow: () => playEntryNow(entry.entryId),
     playNext: () => moveEntry(entry.entryId, 0),
-    addToQueue: undefined,
+    addToPlayQueue: undefined,
     trailing: [
       { id: 'move-to-end', label: 'Move to end', icon: 'vertical_align_bottom', separatorBefore: true, run: () => moveEntry(entry.entryId, queue.value.length - 1) },
       { id: 'remove-from-queue', label: 'Remove from queue', icon: 'close', danger: true, run: () => removeEntry(entry.entryId) },

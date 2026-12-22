@@ -283,6 +283,7 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle album favorite:', err)
+    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
   }
 }
 
@@ -324,6 +325,7 @@ async function loadAlbum() {
     const result = await getAlbum(albumId)
     if (result) {
       album.value = result
+      isFavorite.value = result.is_favorite === true
     } else {
       error.value = 'Failed to load album'
     }

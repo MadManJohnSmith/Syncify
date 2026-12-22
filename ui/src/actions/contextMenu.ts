@@ -45,7 +45,7 @@ export interface TrackMenuHandlers {
     playNow?: () => unknown
     playFromHere?: () => unknown
     playNext?: () => unknown
-    addToQueue?: () => unknown
+    addToPlayQueue?: () => unknown
     download?: () => unknown
     downloadFrom?: (service: 'qobuz' | 'tidal' | 'deezer', quality?: 'HI_RES_LOSSLESS' | 'LOSSLESS' | 'HIGH') => unknown
     playlists?: ReadonlyArray<{ id: number; name: string }>
@@ -114,7 +114,7 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
         item('play-now', 'Play Now', h.playNow, { icon: 'play_arrow', shortcut: 'Space', separatorBefore: !!h.leading?.length }),
         item('play-from-here', 'Play From Here', h.playFromHere, { icon: 'playlist_play' }),
         item('play-next', 'Play Next', h.playNext, { icon: 'queue_play_next', shortcut: 'N' }),
-        item('add-to-queue', 'Add to Play Queue', h.addToQueue, { icon: 'playlist_add' }),
+        item('add-to-queue', 'Add to Play Queue', h.addToPlayQueue, { icon: 'playlist_add' }),
         downloadChildren.length > 0 && {
             id: 'download',
             label: 'Download',
@@ -148,7 +148,7 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
 export interface CollectionMenuHandlers {
     play?: () => unknown
     shuffle?: () => unknown
-    addToQueue?: () => unknown
+    addToPlayQueue?: () => unknown
     download?: () => unknown
     open?: () => unknown
     goToArtist?: () => unknown
@@ -161,7 +161,7 @@ export function albumMenu(h: CollectionMenuHandlers): MenuItem[] {
     return compact([
         item('play', 'Play Album', h.play, { icon: 'play_arrow' }),
         item('shuffle', 'Shuffle', h.shuffle, { icon: 'shuffle' }),
-        item('add-to-queue', 'Add to Play Queue', h.addToQueue, { icon: 'playlist_add' }),
+        item('add-to-queue', 'Add to Play Queue', h.addToPlayQueue, { icon: 'playlist_add' }),
         item('download', 'Download Album', h.download, { icon: 'download', separatorBefore: true }),
         item('favorite', h.isFavorite ? 'Remove from Favorites' : 'Add to Favorites', h.toggleFavorite, { icon: h.isFavorite ? 'favorite' : 'favorite_border', iconFilled: !!h.isFavorite }),
         item('open', 'Open Album', h.open, { icon: 'album', separatorBefore: true }),

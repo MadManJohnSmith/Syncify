@@ -143,7 +143,7 @@ const miniTrackMenu = computed<MenuItem[]>(() => {
     ...entityActions.trackHandlers(track),
     playNow: undefined,
     playNext: undefined,
-    addToQueue: undefined,
+    addToPlayQueue: undefined,
     leading: [{ id: 'open-player', label: 'Open Full Player', icon: 'open_in_full', run: () => emit('open') }],
   })
 })

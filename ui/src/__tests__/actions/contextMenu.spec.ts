@@ -5,7 +5,7 @@ const ids = (items: { id: string }[]) => items.map(i => i.id)
 
 describe('menú contextual central (#49)', () => {
   it('solo muestra las acciones con manejador, en el orden del registro', () => {
-    const items = trackMenu({ id: 1, title: 'Song' }, { playNow: () => {}, addToQueue: () => {}, showMetadata: () => {} })
+    const items = trackMenu({ id: 1, title: 'Song' }, { playNow: () => {}, addToPlayQueue: () => {}, showMetadata: () => {} })
     expect(ids(items)).toEqual(['play-now', 'add-to-queue', 'show-metadata'])
   })
 

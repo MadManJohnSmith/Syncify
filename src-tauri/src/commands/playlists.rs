@@ -3483,7 +3483,11 @@ pub async fn create_smart_playlist_core(
     };
 
     let service_playlist_id = format!("smart_{}", uuid::Uuid::new_v4());
-    let target_account_id = account_id.unwrap_or(1);
+    // P-01: una smart playlist es local (sin cuenta, con local_uuid), como las
+    // playlists locales de 0110. Con cuenta 1 fija, borrar esa cuenta las
+    // borraba todas y sin cuenta 1 no se podían crear. `account_id` se ignora.
+    let _ = account_id;
+    let local_uuid = uuid::Uuid::new_v4().to_string();
     let track_count = track_ids.len() as i64;
 
     let mut tx = pool
@@ -3494,13 +3498,13 @@ pub async fn create_smart_playlist_core(
     let playlist_id: i64 = sqlx::query_scalar(
         r#"
         INSERT INTO playlists (
-            account_id, service_playlist_id, name, description, is_public, track_count, is_smart, rules_json, created_at
+            account_id, local_uuid, service_playlist_id, name, description, is_public, track_count, is_smart, rules_json, created_at
         )
-        VALUES (?, ?, ?, NULL, 0, ?, 1, ?, CURRENT_TIMESTAMP)
+        VALUES (NULL, ?, ?, ?, NULL, 0, ?, 1, ?, CURRENT_TIMESTAMP)
         RETURNING id
         "#,
     )
-    .bind(target_account_id)
+    .bind(&local_uuid)
     .bind(&service_playlist_id)
     .bind(&playlist_name)
     .bind(track_count)

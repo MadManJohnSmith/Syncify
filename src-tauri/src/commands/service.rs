@@ -5231,6 +5231,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                             .as_ref()
                             .and_then(|e| e.upc.clone().or_else(|| e.ean.clone()));
 
+                        // L-63: álbumes en los que quedaron las pistas de ESTE álbum;
+                        // solo esos se marcan favoritos (antes, todo álbum con el
+                        // mismo título).
+                        let mut favorited_album_ids: std::collections::BTreeSet<i64> =
+                            std::collections::BTreeSet::new();
                         let t_exp = std::time::Instant::now();
                         let tracks_res = if let Some(ref tracks_pag) = album.tracks {
                             Ok(tracks_pag.clone())
@@ -5296,6 +5301,9 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 )
                                 .await
                                 {
+                                    if let Some(id) = res.album_id {
+                                        favorited_album_ids.insert(id);
+                                    }
                                     arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                     arm.tracks_processed += 1;
                                     if res.is_new_global_track {
@@ -5324,9 +5332,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE title = ? COLLATE NOCASE")
-                            .bind(&album.name)
-                            .execute(db)).await;
+                        for favorited_album_id in &favorited_album_ids {
+                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                .bind(favorited_album_id)
+                                .execute(db)).await;
+                        }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
                     offset += limit;
@@ -7639,6 +7649,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         };
                         let label_val = full_album.label.as_ref().and_then(|l| l.name.clone());
 
+                        // L-63: álbumes en los que quedaron las pistas de ESTE álbum;
+                        // solo esos se marcan favoritos (antes, todo álbum con el
+                        // mismo título).
+                        let mut favorited_album_ids: std::collections::BTreeSet<i64> =
+                            std::collections::BTreeSet::new();
                         if let Some(ref container) = full_album.tracks {
                             for track in &container.items {
                                 arm.album_expansion_metrics.tracks_received += 1;
@@ -7729,6 +7744,9 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                 .await
                                 {
                                     Ok(res) => {
+                                        if let Some(id) = res.album_id {
+                                            favorited_album_ids.insert(id);
+                                        }
                                         arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                         if res.is_new_global_track {
                                             arm.tracks_new_global += 1;
@@ -7762,9 +7780,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE title = ? COLLATE NOCASE")
-                            .bind(&full_album.title)
-                            .execute(db)).await;
+                        for favorited_album_id in &favorited_album_ids {
+                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                .bind(favorited_album_id)
+                                .execute(db)).await;
+                        }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
                     offset += limit;

@@ -3583,7 +3583,7 @@ const libraryTrackMenu = computed<MenuItem[]>(() => {
     // #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta.
     playFromHere: groupBy.value === 'none' ? () => handlePlayFromHere(track) : undefined,
     playNext: () => handlePlayNext(track),
-    addToQueue: () => handleAddToPlayQueue(track),
+    addToPlayQueue: () => handleAddToPlayQueue(track),
     // #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón.
     download: () => handleDownloadBestQuality(track),
     downloadFrom: (service, quality) => handleDownloadFromService(track, service, quality),

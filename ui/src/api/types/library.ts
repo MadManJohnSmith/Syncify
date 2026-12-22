@@ -561,6 +561,8 @@ export interface ArtistDetail {
      * con roles duplicados y pistas no vivas) se retiró en #336.
      */
     tracks_total?: number;
+    /** C-01: estado real del favorito del artista. */
+    is_favorite?: boolean;
 }
 
 export interface ArtistAlbum {
@@ -581,6 +583,8 @@ export interface AlbumDetail {
     total_duration_ms: number;
     genre: string | null;
     tracks: AlbumTrack[];
+    /** C-01: estado real del favorito del álbum. */
+    is_favorite?: boolean;
 }
 
 export interface AlbumTrack {

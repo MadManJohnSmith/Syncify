@@ -538,6 +538,7 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle artist favorite:', err)
+    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
   }
 }
 
@@ -575,6 +576,7 @@ async function loadArtist() {
     const result = await getArtist(artistId.value)
     if (result) {
       artist.value = result
+      isFavorite.value = result.is_favorite === true
       // `top_tracks` ES la primera página de la consulta del detalle (L08) y
       // ya llega normalizada por `getArtist` (un solo normalizador, #336).
       tracksRequestSeq += 1
