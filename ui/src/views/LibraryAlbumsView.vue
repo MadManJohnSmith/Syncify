@@ -13,6 +13,9 @@
  * cobertura sigue siendo `downloadedCount / trackCount` y `null` con total
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu as buildAlbumMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import AccountsSummary from '@/components/AccountsSummary.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -260,6 +263,12 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
+const entityActions = useEntityActions()
+const albumMenu = ref<{ x: number; y: number; row: { albumId: number } } | null>(null)
+const albumMenuItems = computed<MenuItem[]>(() =>
+  albumMenu.value ? buildAlbumMenu(entityActions.albumHandlers({ id: albumMenu.value.row.albumId })) : [],
+)
+
 function openAlbum(albumId: number, event?: Event): void {
   rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
@@ -467,6 +476,7 @@ onDeactivated(() => {
             :style="{ height: rowHeight + 'px' }"
             :class="['album-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
+            @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
           >
             <TrackCover
               :src="album.coverArtUrl"
@@ -537,5 +547,14 @@ onDeactivated(() => {
       </div>
       <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more albums…</div>
     </div>
+    <!-- #49: menú contextual central -->
+    <ContextMenu
+      :open="!!albumMenu"
+      :x="albumMenu?.x ?? 0"
+      :y="albumMenu?.y ?? 0"
+      :items="albumMenuItems"
+      testid-prefix="album-context"
+      @close="albumMenu = null"
+    />
   </div>
 </template>

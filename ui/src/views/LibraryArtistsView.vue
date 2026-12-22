@@ -8,6 +8,9 @@
  * compartido y solo pide la página siguiente al acercarse al final. No se
  * cargan todos los artistas ni se filtra en el cliente.
  */
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { artistMenu as buildArtistMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -243,6 +246,12 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && artists.value.length === 0)
 
+const entityActions = useEntityActions()
+const artistMenu = ref<{ x: number; y: number; row: { artistId: number; name: string } } | null>(null)
+const artistMenuItems = computed<MenuItem[]>(() =>
+  artistMenu.value ? buildArtistMenu(entityActions.artistHandlers({ id: artistMenu.value.row.artistId, name: artistMenu.value.row.name })) : [],
+)
+
 function openArtist(artistId: number, event?: Event): void {
   rememberCoverOrigin(sharedCoverName.artist(artistId), event)
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
@@ -429,6 +438,7 @@ onDeactivated(() => {
             :style="{ height: rowHeight + 'px' }"
             :class="['artist-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openArtist(artist.artistId, $event)"
+            @contextmenu.prevent="artistMenu = { x: $event.clientX, y: $event.clientY, row: artist }"
           >
             <TrackCover
               :src="artist.imageUrl"
@@ -469,5 +479,14 @@ onDeactivated(() => {
       </div>
       <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more artists…</div>
     </div>
+    <!-- #49: menú contextual central -->
+    <ContextMenu
+      :open="!!artistMenu"
+      :x="artistMenu?.x ?? 0"
+      :y="artistMenu?.y ?? 0"
+      :items="artistMenuItems"
+      testid-prefix="artist-context"
+      @close="artistMenu = null"
+    />
   </div>
 </template>
