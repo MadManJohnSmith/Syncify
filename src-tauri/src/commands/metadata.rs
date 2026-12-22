@@ -98,7 +98,7 @@ fn artista_de_edicion(nombre: &str) -> Result<ArtistaDeEdicion, String> {
         return Ok(ArtistaDeEdicion::SinCambios);
     }
     if crate::services::enrichment::es_artista_no_utilizable(&limpio) {
-        return Err("El artista no puede llamarse «Unknown» ni «Unknown Artist».".to_string());
+        return Err("The artist can't be named \"Unknown\" or \"Unknown Artist\".".to_string());
     }
     Ok(ArtistaDeEdicion::Usar(limpio))
 }

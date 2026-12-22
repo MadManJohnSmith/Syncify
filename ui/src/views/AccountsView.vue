@@ -2557,8 +2557,8 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'succes
 function safeAuthError(error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown authentication error'
   return message
-    .replace(/https?:\/\/\S+/gi, '[URL omitida]')
-    .replace(/\b(?:Bearer\s+|sp_dc\s*[=:]\s*|sp_key\s*[=:]\s*|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credencial omitida]')
+    .replace(/https?:\/\/\S+/gi, '[URL hidden]')
+    .replace(/\b(?:Bearer\s+|sp_dc\s*[=:]\s*|sp_key\s*[=:]\s*|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credential hidden]')
     .slice(0, 300)
 }
 
