@@ -855,7 +855,7 @@
               ]"
             >
               <button @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Best Quality</button>
-              <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleDownloadFromService(contextMenu.track!, 'qobuz')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Qobuz (24/96)</button>
+              <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleDownloadFromService(contextMenu.track!, 'qobuz')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Qobuz (Hi-Res)</button>
               <div v-if="contextMenu.track?.services.includes('Tidal')" class="menu-item-submenu relative group">
                 <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
                   <span class="flex-1 text-left">From Tidal</span>
@@ -893,7 +893,7 @@
                 contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
               ]"
             >
-              <button class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors flex items-center gap-2 target-min" @click="libraryApi.createPlaylist(1, 'New Playlist'); loadPlaylists()">
+              <button class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors flex items-center gap-2 target-min" data-testid="context-new-playlist" @click="createPlaylistWithTrack(contextMenu.track!)">
                 <span class="material-symbols-outlined text-[14px]">add</span> New Playlist...
               </button>
               <div class="h-px bg-line my-1"></div>
@@ -1837,6 +1837,7 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
 import type {
@@ -3128,6 +3129,23 @@ async function loadPlaylists() {
 
 loadPlaylists();
 
+/**
+ * #49: «New Playlist…» del menú contextual. Antes creaba una playlist con la
+ * cuenta 1 fija, sin esperar y sin añadir la pista. Ahora crea una playlist
+ * local con el mismo comando que la vista Playlists y le añade la pista.
+ */
+async function createPlaylistWithTrack(track: Track) {
+  closeContextMenu()
+  try {
+    const playlist = await playlistsApi.createPlaylist({ name: 'New Playlist' })
+    await loadPlaylists()
+    await addTrackToPlaylist(playlist.id, track.id)
+    toast.success('Playlist created', `"${track.title}" is in "New Playlist". You can rename it in Playlists.`)
+  } catch (error) {
+    toast.error('Could not create the playlist', String(error))
+  }
+}
+
 async function addTrackToPlaylist(playlistId: number, trackId: number) {
   try {
     const track = tracks.value.find(t => t.id === trackId);
@@ -3782,17 +3800,17 @@ function isNonEmptySpotifyId(value: string | null | undefined): value is string 
 function handleViewOnSpotify(track: Track) {
   const spotifyId = track.spotifyTrackId;
   if (isNonEmptySpotifyId(spotifyId)) {
-    window.open(`https://open.spotify.com/track/${encodeURIComponent(spotifyId.trim())}`, '_blank', 'noopener,noreferrer');
+    void openExternal(`https://open.spotify.com/track/${encodeURIComponent(spotifyId.trim())}`).catch(e => toast.error('Could not open Spotify', String(e)));
   } else {
     const query = `${track.title || ''} ${track.artist || ''}`.trim();
-    window.open(`https://open.spotify.com/search/${encodeURIComponent(query)}`, '_blank', 'noopener,noreferrer');
+    void openExternal(`https://open.spotify.com/search/${encodeURIComponent(query)}`).catch(e => toast.error('Could not open Spotify', String(e)));
   }
   closeContextMenu();
 }
 
 function handleViewOnQobuz(track: Track) {
   const query = `${track.title || ''} ${track.artist || ''}`.trim();
-  window.open(`https://www.qobuz.com/search?q=${encodeURIComponent(query)}`, '_blank', 'noopener,noreferrer');
+  void openExternal(`https://www.qobuz.com/search?q=${encodeURIComponent(query)}`).catch(e => toast.error('Could not open Qobuz', String(e)));
   closeContextMenu();
 }
 
