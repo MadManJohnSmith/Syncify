@@ -4269,10 +4269,16 @@ watch(quarantineMode, () => {
 })
 
 function handleKeydown(event: KeyboardEvent) {
+  // X-01/L-20: la vista queda viva en el KeepAlive; sus atajos solo valen
+  // mientras se ve. Ctrl+F, Alt+D o un atajo ya atendido no son suyos.
+  if (!viewActive) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.defaultPrevented) return
   const target = event.target as HTMLElement
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
     return
   }
+  if (target?.closest?.('[role="dialog"], [role="menu"]')) return
 
   if (event.key === 'd' || event.key === 'D') {
     if (selectedCount.value > 0) {
@@ -4306,7 +4312,7 @@ function handleKeydown(event: KeyboardEvent) {
     if (contextMenu.value.visible && contextMenu.value.track && !playerCurrent.value) {
       event.preventDefault()
       void handleTrackPlay(contextMenu.value.track)
-    } else if (!event.defaultPrevented) {
+    } else {
       event.preventDefault()
       togglePlayback()
     }

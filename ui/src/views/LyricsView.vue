@@ -1279,6 +1279,7 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
+import { confirm } from '@/composables/useToast'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -2638,16 +2639,34 @@ async function embedSelectedLyrics() {
 
 async function deleteSelectedLyrics() {
   if (selectedTracks.value.length === 0) return
-  try {
-    for (const trackId of selectedTracks.value) {
+  // X-02: borrar quita letras y archivos .lrc; antes iba sin confirmar e
+  // incluía pistas ocultas por el filtro. Solo cuenta lo que se ve.
+  const visible = new Set(filteredTracks.value.map(t => t.id))
+  const ids = selectedTracks.value.filter(id => visible.has(id))
+  if (ids.length === 0) return
+  const hidden = selectedTracks.value.length - ids.length
+  const ok = await confirm(
+    `Delete lyrics from ${ids.length} track${ids.length === 1 ? '' : 's'}? This also removes their .lrc files.`
+      + (hidden > 0 ? ` ${hidden} selected track${hidden === 1 ? ' is' : 's are'} hidden by the filter and won't be touched.` : ''),
+    { title: 'Delete Lyrics', variant: 'danger' },
+  )
+  if (ok !== true) return
+  const failed: string[] = []
+  for (const trackId of ids) {
+    try {
       await lyricsApi.deleteLyrics(trackId)
+    } catch (err) {
+      console.error('Failed to delete lyrics:', trackId, err)
+      failed.push(err instanceof Error ? err.message : String(err))
     }
-    await refreshAfterBatch()
-    notify('Lyrics deleted from the selected tracks', 'success')
+  }
+  await refreshAfterBatch()
+  const deleted = ids.length - failed.length
+  if (failed.length === 0) {
+    notify(`Lyrics deleted from ${deleted} track${deleted === 1 ? '' : 's'}`, 'success')
     clearSelection()
-  } catch (err) {
-    console.error('Failed to delete selected lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+  } else {
+    notify(`Deleted lyrics from ${deleted} of ${ids.length} tracks. ${failed.length} failed: ${failed[0]}`, 'error')
   }
 }
 
