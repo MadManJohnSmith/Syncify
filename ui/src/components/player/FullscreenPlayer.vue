@@ -157,13 +157,6 @@
               data-glide
               class="now-playing-hero__cover relative aspect-square rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
             >
-              <span
-                v-if="!heroDocked && current && metadata?.track_number"
-                data-testid="fullscreen-now-playing-pill"
-                class="absolute left-3 top-3 z-10 rounded-full bg-shell/80 border border-line px-3 py-1 text-label-sm uppercase tracking-wide text-ink-2"
-              >
-                Now playing · Track {{ String(metadata.track_number).padStart(2, '0') }}
-              </span>
               <img
                 v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
                 :src="animatedCoverUrl!"
@@ -215,11 +208,21 @@
               </h2>
               <div class="now-playing-hero__credit text-title-md font-medium">
                 <p data-testid="fullscreen-artist" class="min-w-0 text-ink-2">
-                  <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
+                  <button
+                    v-if="metadata?.artist_id"
+                    type="button"
+                    data-testid="fullscreen-artist-link"
+                    class="now-playing-link inline-block max-w-full truncate align-top"
+                    data-glide
+                    data-shared-element="now-playing-artist"
+                    :title="`Go to ${current?.artist ?? 'artist'}`"
+                    @click="goToArtist"
+                  >{{ current?.artist ?? '—' }}</button>
+                  <span v-else class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
                 </p>
                 <p v-if="current?.album" data-testid="fullscreen-album" class="min-w-0 text-ink-2">
                   <span class="inline-block max-w-full truncate align-top" data-glide>
-                    <span aria-hidden="true">· </span><span class="font-semibold text-ink">{{ current.album }}</span><template v-if="metadata?.release_year"> · {{ metadata.release_year }}</template>
+                    <span aria-hidden="true">· </span><button v-if="metadata?.album_id" type="button" data-testid="fullscreen-album-link" class="now-playing-link font-semibold text-ink" :title="`Go to ${current.album}`" @click="goToAlbum">{{ current.album }}</button><span v-else class="font-semibold text-ink">{{ current.album }}</span><template v-if="metadata?.release_year"> · {{ metadata.release_year }}</template>
                   </span>
                 </p>
               </div>
@@ -713,7 +716,7 @@
                   <span data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
                 </h2>
                 <p data-testid="fullscreen-artist" class="text-xs text-ink-2 truncate">
-                  <span data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span><template v-if="current?.album"><span aria-hidden="true"> · </span><span data-testid="fullscreen-album" class="font-semibold text-ink">{{ current.album }}</span></template>
+                  <button v-if="metadata?.artist_id" type="button" class="now-playing-link" data-shared-element="now-playing-artist" @click="goToArtist">{{ current?.artist ?? '—' }}</button><span v-else data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span><template v-if="current?.album"><span aria-hidden="true"> · </span><button v-if="metadata?.album_id" type="button" data-testid="fullscreen-album" class="now-playing-link font-semibold text-ink" @click="goToAlbum">{{ current.album }}</button><span v-else data-testid="fullscreen-album" class="font-semibold text-ink">{{ current.album }}</span></template>
                 </p>
               </div>
               <AppBadge
@@ -832,6 +835,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { ensureAnimatedCover, ensureLyrics, useTrackLyricsLookup } from '../../composables/useNowPlayingExtras'
@@ -930,6 +934,23 @@ const activeTab = ref<'lyrics' | 'metadata' | 'booklet' | 'queue'>('lyrics')
 // Fuera de la escena de letras, la portada y los datos bajan a la esquina
 // inferior izquierda y los controles les hacen sitio; al volver, suben.
 const heroDocked = computed(() => activeTab.value !== 'lyrics')
+
+// #28 (pruebas v0.6.6): artista y álbum de lo que suena llevan a su vista.
+// Se cierra el reproductor (con el vuelo de vuelta al mini reproductor) y se
+// navega con el router de la app: el Teleport conserva el contexto.
+const router = useRouter()
+function goToArtist() {
+  const id = metadata.value?.artist_id
+  if (!id) return
+  closeFullscreen()
+  void router.push({ name: 'ArtistDetail', params: { id: String(id) } })
+}
+function goToAlbum() {
+  const id = metadata.value?.album_id
+  if (!id) return
+  closeFullscreen()
+  void router.push({ name: 'AlbumDetail', params: { id: String(id) } })
+}
 
 // Ventanas estrechas (< 64rem, el mismo corte que el CSS): la portada grande
 // y los datos taparían casi todo el escenario, así que viajan dentro del dock
@@ -1491,6 +1512,20 @@ onUnmounted(() => {
   font-size: calc(var(--type-headline) * 1.2);
 }
 
+.now-playing-link {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+.now-playing-link:hover,
+.now-playing-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .now-playing-hero__credit {
   display: flex;
   justify-content: center;

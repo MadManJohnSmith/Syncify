@@ -282,7 +282,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       })
     }
 
-    it('Stitch 14: etiqueta «Playback Queue (N)» y marca «Now playing · Track NN» con el número real', async () => {
+    it('Stitch 14: etiqueta «Playback Queue (N)» y ninguna píldora encima de la portada (pruebas v0.6.6)', async () => {
       useRichMetadata({ track_number: 3 })
       const wrapper = mount(FullscreenPlayer)
       player.current.value = sampleTrack
@@ -290,17 +290,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       await paint()
 
       expect(docQuery('[data-testid="tab-queue"]')!.textContent).toMatch(/Playback Queue \(\d+\)/)
-      expect(docQuery('[data-testid="fullscreen-now-playing-pill"]')!.textContent).toContain('Track 03')
-      wrapper.unmount()
-    })
-
-    it('Stitch 14: sin número de pista no hay etiqueta «Now playing» inventada', async () => {
-      useRichMetadata({ track_number: null })
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
       expect(docQuery('[data-testid="fullscreen-now-playing-pill"]')).toBe(null)
       wrapper.unmount()
     })
