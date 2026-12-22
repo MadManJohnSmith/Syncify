@@ -12,7 +12,7 @@ body:
     attributes:
       label: Syncify version / candidate
       description: Release tag, commit SHA, or AppImage/installer filename.
-      placeholder: v0.6.5 / Syncify_0.6.5_amd64.AppImage
+      placeholder: v0.6.6 / Syncify_0.6.6_amd64.AppImage
     validations:
       required: true
   - type: dropdown

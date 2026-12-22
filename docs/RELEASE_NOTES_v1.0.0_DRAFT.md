@@ -83,9 +83,9 @@ Every temporary beta indicator is wrapped in `<!-- BETA-TAG:START --> ... <!-- B
 so official `v1.0.0` can remove them cleanly without rewriting layout or copy:
 
 - [ ] [`README.md`](../README.md): remove the 2 `BETA-TAG` blocks (Public Beta
-  badge and `v0.6.5` line under Verification and limitations).
+  badge and `v0.6.6` line under Verification and limitations).
 - [ ] [`README.es.md`](../README.es.md): remove the 2 `BETA-TAG` blocks (Beta
-  pública badge and `v0.6.5` line under Verificación y limitaciones).
+  pública badge and `v0.6.6` line under Verificación y limitaciones).
 - [ ] [`website/index.html`](../website/index.html): remove the `BETA-TAG`
   block (`<span class="beta-tag">[BETA]</span>` inside the hero eyebrow).
 - [ ] External profile repo `MadManJohnSmith/MadManJohnSmith`: remove the

@@ -7,20 +7,43 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-Path to `v1.0.0` (beta exit):
+## [0.6.6] - 2026-12-21
+
+The redesigned interface plus the fixes from the first desktop test of it. Brings migrations `0152`–`0153`.
+Full release notes live in [`docs/historico/RELEASE_NOTES_v0.6.6.md`](docs/historico/RELEASE_NOTES_v0.6.6.md).
 
 ### Added
+- The welcome wizard opens on a first launch with no accounts. It signs in through the same in-app login as Accounts and can be skipped.
+- Animated covers for whatever is playing, downloaded or not, kept in the app cache (last 200 albums) and only when dynamic covers are on.
+- The next track is prepared while the current one plays: audio, lyrics, and animated cover.
+- Downloading a playlist writes `Playlists/<name>.m3u8` in the library (#874).
+- Migrate transfers favorites, playlists, albums, and artists, with a dry run per source (#873).
 - GNU General Public License v3.0 or later (`LICENSE`), `SECURITY.md`, `CHANGELOG.md`, GitHub issue/PR templates, and `docs/RELEASE_NOTES_v1.0.0_DRAFT.md`.
 - Centralized Stitch design system tokens (`ui/src/styles/tokens.css`, `ui/src/design/system.ts`), shared UI primitives (`ui/src/components/ui/`), and ESLint `syncify/design-scale` enforcement across all views and components.
 - Eleven runtime-switchable themes (five standard: `syncify`, `tinta`, `camaleon`, `consola`, `riso`; six service palettes) with dynamic cover-art accents adjusted for WCAG AA contrast.
 - Encrypted DB credential wiring and syllable-first lyrics maximization (`syllable > word > line > plain`) across LyricsPlus V2, Kugou KRC, NetEase YRC, Spotify Color Lyrics, QQ Music, Musixmatch, LRCLIB, and Tekstowo.pl.
 
 ### Changed
+- Every screen shares one skeleton (header, tabs, filters, content), so switching screens changes the content and not the frame. Cozy/Compact now resizes that frame and the track rows on every screen.
+- Full-screen player, as in the Stitch design: on Track Metadata, Playback Queue, and Booklet the cover and track details glide to the bottom left, the controls move to the right, and the lyrics stay where they were. The bars, lyrics, and controls slide in on open; the service shows as its logo.
+- Favorites and Playlists use the shared filter bar, and drop-down lists follow the theme instead of the desktop colors.
+- Playback lyrics ask all enabled sources at once instead of one after another, and appear without waiting for the rest of the track details.
+- Signing in to a service imports the whole account, playlists included, not only favorites.
 - Aligned documentation (`README.md`, `README.es.md`, `docs/README.md`, `docs/README.en.md`, `docs/design-system.md`, `docs/features/lyrics.md`) with current architecture, warm-paper Riso palette, and `GPL-3.0-or-later` licensing.
 - Refined the product site (`website/`) with a single unified Split Pulse + Axis Pivot intro transition, clean background (no blueprint grid), and responsive layouts for phone, tablet, and desktop.
 - Migrated all views off obsolete legacy CSS aliases and removed `@custom-variant dark` from `ui/src/styles/main.css`.
 
 ### Fixed
+- The queue skipped a track when the finished one was streaming and the next was still loading.
+- Lyrics never appeared for tracks without saved lyrics: the player did not search for them and discarded the answer when asked to.
+- A lyrics source that was offline or rate-limiting was set aside for a week for that track; now for ten minutes.
+- Valid downloads were rejected with `duration out of tolerance` when the library had another provider's duration for the same recording (same ISRC).
+- Animated covers failed or arrived late because FFmpeg read every variant of the video.
+- Deezer, SoundCloud, and Apple Music sign-in windows froze in the AppImage, which was missing GStreamer plugins.
+- Copy buttons could fail with `NotAllowedError`; they now have a fallback and report a failed copy.
+- Qobuz resumes a cut download instead of starting over (#808).
+- Downloads of a compilation track pick the artist's original release more reliably (#860, #871, #881).
+- Favorite albums and artists are stored per account (#887).
 - Preserved WCAG AA text contrast across Settings, Logs, Lyrics, Metadata, and Accounts surfaces and prevented unread toast loss on eviction.
 - Restored track-detail drawer scrolling and kept virtual-row touch targets within row bounds in Library.
 - Improved WebKitGTK accelerated-composition startup recovery handling on Linux.

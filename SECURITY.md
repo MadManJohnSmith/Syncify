@@ -8,7 +8,7 @@
 
 | Version | Supported |
 |---|---|
-| `v0.6.5` (current stabilization release) | Yes |
+| `v0.6.6` (current stabilization release) | Yes |
 | `v1.0.0` (upcoming beta exit) | Yes |
 | Older releases | No |
 
@@ -40,7 +40,7 @@ Never attach real account cookies, tokens (`sp_dc`, Musixmatch `usertoken`, OAut
 
 | Versión | Soporte |
 |---|---|
-| `v0.6.5` (estabilización actual) | Sí |
+| `v0.6.6` (estabilización actual) | Sí |
 | `v1.0.0` (próxima salida de beta) | Sí |
 | Versiones anteriores | No |
 
