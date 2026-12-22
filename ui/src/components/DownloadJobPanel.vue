@@ -91,6 +91,7 @@
 </template>
 
 <script setup lang="ts">
+import { qualityTierLabel } from '@/utils/downloadQuality'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed } from 'vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
@@ -214,12 +215,8 @@ function accountLabel(job: DownloadJob): string {
 }
 
 function qualityLabel(quality: string | null | undefined): string {
-  if (!quality) return 'Default'
-  if (quality === 'hires') return 'Hi-Res lossless'
-  if (quality === 'lossless') return 'Lossless'
-  if (quality === 'high') return 'High (lossy)'
-  if (quality === 'any') return 'Any'
-  return quality
+  // C-11: nombres de la tabla única de niveles.
+  return qualityTierLabel(quality)
 }
 
 function serviceLabel(service: string | null | undefined): string {

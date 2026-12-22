@@ -21,9 +21,7 @@
               class="w-full px-3 py-2.5 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent focus:border-transparent outline-none appearance-none cursor-pointer"
             >
               <option value="any">No ceiling (default)</option>
-              <option value="hires">Hi-Res max. (24-bit / up to 192kHz FLAC)</option>
-              <option value="lossless">Lossless max. (16-bit / 44.1kHz FLAC)</option>
-              <option value="high">High max. (320 kbps MP3 / AAC)</option>
+              <option v-for="tier in QUALITY_TIER_OPTIONS" :key="tier.value" :value="tier.value">{{ tier.text }}</option>
             </select>
             <div class="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-ink-3">
               <span class="material-symbols-outlined text-[18px]">expand_more</span>
@@ -105,6 +103,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useToast } from '@/composables/useToast'
+import { QUALITY_TIERS } from '@/utils/downloadQuality'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
@@ -128,12 +127,14 @@ const globalCeiling = ref<GlobalMaxQuality>('any')
 // AQ-05: qualities each service declares in services.max_quality.
 const availableQualities = ref<Record<string, { value: string; label: string }[]>>({})
 
+// C-11: nombres de la tabla única de niveles.
 const QUALITY_LABELS: Record<string, string> = {
   inherit: 'Inherit global ceiling',
-  hires: 'Hi-Res (24-bit/96kHz+)',
-  lossless: 'Lossless (16-bit/44.1kHz)',
-  high: 'High (320 kbps)',
+  hires: `${QUALITY_TIERS.hires.long} (${QUALITY_TIERS.hires.spec})`,
+  lossless: `${QUALITY_TIERS.lossless.long} (${QUALITY_TIERS.lossless.spec})`,
+  high: `${QUALITY_TIERS.high.long} (${QUALITY_TIERS.high.spec})`,
 }
+const QUALITY_TIER_OPTIONS = (['hires', 'lossless', 'high'] as const).map(value => ({ value, text: `Max. ${QUALITY_TIERS[value].long} (${QUALITY_TIERS[value].spec})` }))
 
 /**
  * Options of a service selector. If the backend capability lookup failed, the

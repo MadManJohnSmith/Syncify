@@ -471,6 +471,7 @@
 </template>
 
 <script setup lang="ts">
+import { QUALITY_TIERS } from '@/utils/downloadQuality'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -533,9 +534,11 @@ const connectedServiceName = computed(() => services.value.find(s => s.connected
 const selectedQuality = ref('audiophile')
 
 const qualityPresets = ref([
-  { id: 'audiophile', name: 'Maximum Quality', description: '24-bit Hi-Res FLAC when available', storage: '1 GB', icon: 'star', recommended: true },
-  { id: 'balanced', name: 'High Quality', description: '16-bit CD Quality FLAC', storage: '300 MB', icon: 'star_half' },
-  { id: 'saver', name: 'Good Quality', description: '320kbps MP3', storage: '100 MB', icon: 'star_outline' },
+  // C-10: mismos nombres que Ajustes (tabla única); antes «High Quality» era
+  // lossless aquí y 320 kbps en Ajustes.
+  { id: 'audiophile', name: QUALITY_TIERS.hires.long, description: `${QUALITY_TIERS.hires.spec} when available`, storage: '1 GB', icon: 'star', recommended: true },
+  { id: 'balanced', name: QUALITY_TIERS.lossless.long, description: QUALITY_TIERS.lossless.spec, storage: '300 MB', icon: 'star_half' },
+  { id: 'saver', name: QUALITY_TIERS.high.long, description: QUALITY_TIERS.high.spec, storage: '100 MB', icon: 'star_outline' },
 ])
 
 /**
