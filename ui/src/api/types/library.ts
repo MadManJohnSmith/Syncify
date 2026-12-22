@@ -280,6 +280,8 @@ export interface LibraryAlbumRow {
     releaseYear: number | null;
     /** Pistas distintas con pertenencia viva en el filtro. */
     trackCount: number;
+    /** C-16: pistas que declara el servicio (`null` si no consta). */
+    declaredTracks?: number | null;
     downloadedCount: number;
     /** L14 (#109): los otros estados del mismo badge de descarga. */
     queuedCount: number;
@@ -571,6 +573,10 @@ export interface ArtistAlbum {
     cover_url: string | null;
     release_year: number | null;
     track_count: number;
+    /** C-16: pistas que declara el servicio. */
+    declared_tracks?: number | null;
+    /** C-18: álbum sin lista de pistas expandida. */
+    is_stub?: boolean;
 }
 
 export interface AlbumDetail {
@@ -580,6 +586,8 @@ export interface AlbumDetail {
     release_year: number | null;
     cover_art_url: string | null;
     track_count: number;
+    /** C-16: pistas que declara el servicio. */
+    declared_tracks?: number | null;
     total_duration_ms: number;
     genre: string | null;
     tracks: AlbumTrack[];

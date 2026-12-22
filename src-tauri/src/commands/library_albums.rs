@@ -132,6 +132,10 @@ pub struct LibraryAlbumRow {
     pub release_year: Option<i64>,
     /// Pistas distintas con pertenencia viva en el filtro actual.
     pub track_count: i64,
+    /// C-16 (decisión 3 del usuario, 22 dic): pistas que declara el servicio
+    /// (`albums.total_tracks`). La UI muestra «8 of 12» cuando difiere.
+    #[serde(default)]
+    pub declared_tracks: Option<i64>,
     /// De esas pistas, las que tienen descarga con fichero.
     pub downloaded_count: i64,
     /// L14 (#109): pistas en cola (esperando al worker).
@@ -214,6 +218,7 @@ fn album_rows_cte(track_where: &str) -> String {
                      MAX(m.release_year) \
                  ) AS release_year, \
                  COUNT(DISTINCT m.track_id) AS track_count, \
+                 NULLIF(al.total_tracks, 0) AS declared_tracks, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'downloaded' THEN m.track_id END) AS downloaded_count, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'queued' THEN m.track_id END) AS queued_count, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'downloading' THEN m.track_id END) AS downloading_count, \
@@ -295,6 +300,7 @@ struct AlbumRowBase {
     artist_name: Option<String>,
     release_year: Option<i64>,
     track_count: i64,
+    declared_tracks: Option<i64>,
     downloaded_count: i64,
     queued_count: i64,
     downloading_count: i64,
@@ -351,7 +357,7 @@ pub async fn query_library_albums_inner(
     // Página agregada y ordenada en servidor.
     let page_sql = format!(
         "{cte} SELECT album_id, title, artist_name, release_year, track_count, \
-         downloaded_count, queued_count, downloading_count, failed_count, \
+         declared_tracks, downloaded_count, queued_count, downloading_count, failed_count, \
          not_downloaded_count, date_added, cover_art_url \
          FROM album_rows{coverage_filter} ORDER BY {order} LIMIT {limit} OFFSET {offset}"
     );
@@ -373,6 +379,7 @@ pub async fn query_library_albums_inner(
             artist_name: row.artist_name,
             release_year: row.release_year,
             track_count: row.track_count,
+            declared_tracks: row.declared_tracks,
             downloaded_count: row.downloaded_count,
             queued_count: row.queued_count,
             downloading_count: row.downloading_count,

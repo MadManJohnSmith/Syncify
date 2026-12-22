@@ -1008,6 +1008,12 @@ pub struct ArtistAlbum {
     pub cover_url: Option<String>,
     pub release_year: Option<i64>,
     pub track_count: i64,
+    /// C-16 (decisión 3): pistas que declara el servicio, para «8 of 12».
+    #[serde(default)]
+    pub declared_tracks: Option<i64>,
+    /// C-18: álbum sin lista de pistas expandida (stub). No se oculta.
+    #[serde(default)]
+    pub is_stub: bool,
 }
 
 /// Retrieve artist details, albums, and top tracks
@@ -1058,7 +1064,9 @@ pub async fn fetch_artist(
               WHERE t.album_id = al.id
                 AND NOT EXISTS (SELECT 1 FROM track_merges tm
                                 WHERE tm.source_track_id = t.id AND tm.status = 'applied'))
-            + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count
+            + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count,
+            NULLIF(al.total_tracks, 0) as declared_tracks,
+            COALESCE(al.is_stub, 0) != 0 as is_stub
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id
         WHERE aa.artist_id = ?
@@ -1157,6 +1165,9 @@ pub struct LibraryAlbumDetail {
     pub release_year: Option<i64>,
     pub cover_art_url: Option<String>,
     pub track_count: i64,
+    /// C-16 (decisión 3): pistas que declara el servicio, para «8 of 12».
+    #[serde(default)]
+    pub declared_tracks: Option<i64>,
     pub total_duration_ms: i64,
     pub genre: Option<String>,
     pub tracks: Vec<AlbumTrack>,
@@ -1242,6 +1253,7 @@ pub async fn fetch_album(
         release_year: album.3,
         cover_art_url: album.4,
         track_count: tracks.len() as i64,
+        declared_tracks: album.6.filter(|n| *n > 0),
         total_duration_ms: tracks.iter().filter_map(|t| t.duration_ms).sum(),
         genre,
         tracks,

@@ -162,7 +162,7 @@
               />
               <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">{{ album.title }}</h4>
               <p class="text-xs text-ink-2">
-                {{ album.release_year || 'Unknown' }} • {{ album.track_count }} tracks
+                {{ album.release_year || 'Year unknown' }} • {{ formatAlbumTrackCount(album.track_count, album.declared_tracks, album.is_stub) }}
               </p>
             </div>
           </div>
@@ -255,6 +255,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'

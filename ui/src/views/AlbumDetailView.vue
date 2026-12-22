@@ -59,7 +59,7 @@
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.media.track" size="sm" />
-                {{ album.track_count }} tracks
+                {{ formatAlbumTrackCount(album.track_count, album.declared_tracks) }}
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.status.scheduled" size="sm" />
@@ -176,6 +176,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
 import { ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'

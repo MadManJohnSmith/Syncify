@@ -411,3 +411,23 @@ async fn plan_de_consulta_usa_indices() {
         "plan={plan}"
     );
 }
+
+// ==========================================================================
+// C-16 (decisión 3): el total que declara el servicio viaja con la fila
+// ==========================================================================
+
+#[tokio::test]
+async fn la_fila_trae_las_pistas_que_declara_el_servicio() {
+    let pool = seed().await;
+    sqlx::query("UPDATE albums SET total_tracks = 12 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let result = query_library_albums_inner(&pool, q()).await.unwrap();
+    let nightfall = result.albums.iter().find(|a| a.album_id == 1).unwrap();
+    assert_eq!(nightfall.track_count, 3);
+    assert_eq!(nightfall.declared_tracks, Some(12));
+    // Sin total declarado no se inventa uno.
+    let dawn = result.albums.iter().find(|a| a.album_id == 2).unwrap();
+    assert_eq!(dawn.declared_tracks, None);
+}

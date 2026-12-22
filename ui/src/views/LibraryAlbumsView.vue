@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 /**
  * LibraryAlbumsView.vue — L07 (#104, spec #96): pestaña de álbumes.
  *
@@ -494,7 +495,7 @@ onDeactivated(() => {
               </p>
             </div>
             <div class="w-40 text-xs text-ink-2 shrink-0 space-y-1">
-              <p>{{ album.trackCount }} track{{ album.trackCount === 1 ? '' : 's' }}</p>
+              <p>{{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}</p>
               <p data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
               <!-- L14 (#109): los mismos cinco estados que el badge de la
                    pista; los contadores salen de la consulta de la página,
