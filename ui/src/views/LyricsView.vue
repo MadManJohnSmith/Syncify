@@ -1335,12 +1335,18 @@ function notify(message: string, type: 'success' | 'error' | 'info' = 'info'): v
 // Audio playback via the usePlayer singleton (native player engine)
 const player = usePlayer()
 const isPlayingAudio = computed(() => player.isPlaying.value)
-const playbackPosition = computed(() => player.positionSec.value)
 const playbackRateValue = computed(() => player.playbackRate.value)
 const playerTrackId = computed(() => {
   const id = player.current.value?.id
   return id !== undefined && id > 0 ? id : null
 })
+// PL-36: el reloj del reproductor solo vale para la pista seleccionada si es la
+// que suena. Antes la vista resaltaba B con el tiempo de A y tocar una línea
+// de B movía A.
+const isSelectedPlaying = computed(() =>
+  playerTrackId.value !== null && playerTrackId.value === selectedTrackId.value,
+)
+const playbackPosition = computed(() => (isSelectedPlaying.value ? player.positionSec.value : 0))
 
 // Real data refs
 const tracks = ref<LibraryTrack[]>([])
@@ -1696,15 +1702,31 @@ async function playCurrentTrack(): Promise<void> {
   }
 }
 
+// PL-36: si suena otra pista, tocar una línea o la barra reproduce primero la
+// seleccionada y después busca en ella.
+async function seekSelected(sec: number): Promise<void> {
+  if (!isSelectedPlaying.value) {
+    await playCurrentTrack()
+    if (!isSelectedPlaying.value) return
+  }
+  player.seek(sec)
+}
+
 function seekToLine(index: number): void {
   const line = syncedLyrics.value[index]
   if (!line) return
-  player.seek(line.t)
+  void seekSelected(line.t)
 }
 
 function onSeekPercent(pct: number): void {
   const dur = effectiveDurationSec.value
-  if (dur > 0) player.seek((pct / 100) * dur)
+  if (dur > 0) void seekSelected((pct / 100) * dur)
+}
+
+function requireSelectedPlaying(): boolean {
+  if (isSelectedPlaying.value) return true
+  notify('Play this track to sync its lyrics.', 'info')
+  return false
 }
 
 // ==============================================
@@ -2204,7 +2226,7 @@ function nudgeVisualLine(idx: number, delta: number) {
 
 function setVisualLineFromPlayer(idx: number) {
   const line = visualLines.value[idx]
-  if (!line) return
+  if (!line || !requireSelectedPlaying()) return
   const t = player.positionSec.value || 0
   line.label = formatTimestampSec(t)
   updateTextFromVisualLines()
@@ -3115,7 +3137,7 @@ function addSyncLine() {
 function markLineAtPlayhead(index?: number) {
   const idx = index ?? syncSelectedIdx.value
   const line = syncLines.value[idx]
-  if (!line) return
+  if (!line || !requireSelectedPlaying()) return
   line.t = Math.max(0, Math.round(playbackPosition.value * 100) / 100)
   if (idx < syncLines.value.length - 1) syncSelectedIdx.value = idx + 1
 }
