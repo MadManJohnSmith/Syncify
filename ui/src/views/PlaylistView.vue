@@ -94,8 +94,21 @@
           </div>
         </div>
         
+        <div v-if="playlistsLoadError" class="px-2 mt-4" data-testid="playlists-load-error">
+          <ErrorMessage
+            title="Could not load your playlists"
+            :message="playlistsLoadError"
+            retry-label="Retry"
+            retry-testid="playlists-retry"
+            @retry="loadPlaylists()"
+          />
+        </div>
+        <div v-else-if="playlistsLoading && playlists.length === 0" class="px-2 mt-4" data-testid="playlists-loading">
+          <SkeletonRows :count="6" label="Loading playlists…" />
+        </div>
+
         <!-- My Playlists -->
-        <div v-if="playlistKind === 'all' || playlistKind === 'local'" class="mt-4">
+        <div v-if="!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'local')" class="mt-4">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -144,7 +157,7 @@
         </div>
         
         <!-- Imported Playlists (per service) -->
-        <div v-for="service in (playlistKind === 'all' || playlistKind === 'imported' ? filteredImportedServices : [])" :key="service.id" class="mt-2">
+        <div v-for="service in (!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'imported') ? filteredImportedServices : [])" :key="service.id" class="mt-2">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -200,7 +213,7 @@
         </div>
 
         <!-- Smart Playlists -->
-        <div v-if="playlistKind === 'all' || playlistKind === 'smart'" class="mt-2">
+        <div v-if="!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'smart')" class="mt-2">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -1517,8 +1530,14 @@ function requestPlaylistArtwork(playlist: Playlist) {
   pumpArtworkQueue()
 }
 
+// P-13: primera carga con esqueleto y un fallo con Retry, en vez de
+// «My Playlists (0)», que parecía que no había playlists.
+const playlistsLoading = ref(true)
+const playlistsLoadError = ref<string | null>(null)
+
 async function loadPlaylists() {
   const seq = ++playlistCatalogLoadSeq
+  playlistsLoadError.value = null
   try {
     const loadedPlaylists = await libraryApi.getPlaylists()
     if (seq !== playlistCatalogLoadSeq) return
@@ -1538,6 +1557,9 @@ async function loadPlaylists() {
     }
   } catch (error) {
     console.error('Failed to load playlists:', error)
+    if (seq === playlistCatalogLoadSeq) playlistsLoadError.value = String(error)
+  } finally {
+    if (seq === playlistCatalogLoadSeq) playlistsLoading.value = false
   }
 }
 

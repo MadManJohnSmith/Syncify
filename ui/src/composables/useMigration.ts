@@ -468,7 +468,9 @@ export function useMigration() {
             successCount: job.completed_items,
             totalCount: job.total_items,
             failedCount: job.failed_items,
-            skippedCount: job.skipped_items
+            skippedCount: job.skipped_items,
+            // M-07: el motivo del fallo del trabajo, antes nunca se mostraba.
+            errorMessage: job.error_message ?? null
         };
     }
 

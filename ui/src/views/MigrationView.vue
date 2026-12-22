@@ -967,7 +967,7 @@
                 </td>
                 <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
                 <td class="px-4 py-3">
-                  <span :class="[
+                  <span :title="mig.errorMessage || undefined" :class="[
                     'px-2 py-1 rounded-full text-xs font-medium',
                     mig.status === 'completed' ? 'bg-ok/10 text-ok' :
                     mig.status === 'partial' ? 'bg-warn/10 text-warn' :
@@ -1074,6 +1074,14 @@
         </span>
       </template>
       <div>
+        <!-- M-07: motivo del fallo del trabajo, seleccionable y con Copy. -->
+        <ErrorMessage
+          v-if="selectedMigration?.errorMessage"
+          class="mb-4"
+          title="This migration stopped with an error"
+          :message="selectedMigration.errorMessage"
+          data-testid="migration-job-error"
+        />
         <!-- Summary Stats -->
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 fluid-gap mb-6">
           <div class="rounded-xl bg-elevated fluid-card-pad text-center">
@@ -1565,6 +1573,7 @@ interface MigrationDetailsCard {
   successCount: number
   failedCount: number
   skippedCount: number
+  errorMessage?: string | null
 }
 
 const showDetailsModal = ref(false)
