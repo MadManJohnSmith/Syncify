@@ -160,7 +160,9 @@ export function planDownloadNotification(
     return {
         category: 'download',
         critical: false,
-        batchKey: isShortfall || isFallback ? 'download:shortfall' : 'download:completed',
+        // Completadas y completadas con menos calidad van en el MISMO aviso
+        // contado (#12): una descarga produce un solo aviso discreto.
+        batchKey: 'download:completed',
         actions
     };
 }
@@ -303,6 +305,23 @@ export function planBackgroundNotification(category: NoticeCategory, kind: Notic
  */
 export const NAVIGATE_EVENT = 'syncify:navigate';
 
+function currentPath(): string {
+    return typeof window === 'undefined' ? '' : window.location?.pathname ?? '';
+}
+
+/**
+ * #12 (pruebas v0.6.6): en Downloads el progreso y los fallos ya se ven en la
+ * propia lista, así que los avisos de descarga van solo al historial y no
+ * tapan contenido. La excepción es reconectar una cuenta, que se arregla en
+ * otra vista. Fuera de Downloads siguen el batch normal: un solo aviso
+ * contado para lo completado y el de fallos, que se queda fijo.
+ */
+export function downloadPopupAllowed(plan: NoticePlan, path: string): boolean {
+    if (plan.category !== 'download') return true;
+    if (!path.startsWith('/downloads')) return true;
+    return plan.batchKey === 'download:auth';
+}
+
 export function emitNavigate(route: string): void {
     if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
     window.dispatchEvent(new CustomEvent(NAVIGATE_EVENT, { detail: { route } }));
@@ -357,7 +376,8 @@ export function useNotificationListener() {
             category: plan.category,
             batchKey: plan.batchKey,
             critical: plan.critical,
-            actions: actionsFor(plan)
+            actions: actionsFor(plan),
+            popup: downloadPopupAllowed(plan, currentPath())
         });
     }
 
