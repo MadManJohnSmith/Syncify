@@ -24,6 +24,7 @@
       class="rounded-xl border border-line bg-surface"
       :class="[track && !collapsed ? 'p-2' : 'p-1', collapsed ? 'self-center' : '']"
       data-testid="sidebar-player-card"
+      @contextmenu.prevent="openTrackMenu"
     >
       <NowPlayingNavButton :track="track" :collapsed="collapsed" @open="emit('open')" />
       <SeekBar
@@ -99,6 +100,15 @@
         </div>
       </div>
     </div>
+    <!-- #49: el menú contextual central también en el mini reproductor -->
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="miniTrackMenu"
+      testid-prefix="mini-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
@@ -107,6 +117,9 @@ import { computed, ref, watch } from 'vue'
 import NowPlayingNavButton from '../player/NowPlayingNavButton.vue'
 import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
+import ContextMenu from '../ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '../../actions/contextMenu'
+import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 
@@ -117,6 +130,23 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'open'): void }>()
 
 const player = usePlayer()
+const entityActions = useEntityActions()
+const trackMenuAt = ref<{ x: number; y: number } | null>(null)
+function openTrackMenu(event: MouseEvent) {
+  if (props.track) trackMenuAt.value = { x: event.clientX, y: event.clientY }
+}
+const miniTrackMenu = computed<MenuItem[]>(() => {
+  const track = props.track
+  if (!track || !trackMenuAt.value) return []
+  // Lo que ya suena no se vuelve a poner: «Play Now» abre el reproductor completo.
+  return trackMenu(track, {
+    ...entityActions.trackHandlers(track),
+    playNow: undefined,
+    playNext: undefined,
+    addToQueue: undefined,
+    leading: [{ id: 'open-player', label: 'Open Full Player', icon: 'open_in_full', run: () => emit('open') }],
+  })
+})
 const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
