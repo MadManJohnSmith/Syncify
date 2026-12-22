@@ -24,8 +24,8 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { listPlaylistConflictReviews } from '@/api/playlists'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
@@ -52,7 +52,14 @@ interface QueueItem {
   title: string
   detail: string
 }
-const kind = ref<ReviewKind>('all')
+// C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
+const route = useRoute()
+const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'conflict', 'duplicate', 'metadata']
+function kindFromQuery(value: unknown): ReviewKind {
+  return typeof value === 'string' && (REVIEW_KINDS as readonly string[]).includes(value) ? value as ReviewKind : 'all'
+}
+const kind = ref<ReviewKind>(kindFromQuery(route?.query?.tab))
+watch(() => route?.query?.tab, (tab) => { kind.value = kindFromQuery(tab) })
 const queueItems = ref<QueueItem[]>([])
 const identityFailed = ref(false)
 const queueSources = ref({ conflict: true, duplicate: true, metadata: true })

@@ -15,7 +15,7 @@ import IdentityReviewsView from '@/views/IdentityReviewsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
 const push = vi.fn()
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: {} }) }))
 
 interface ReviewFixture {
     id: number

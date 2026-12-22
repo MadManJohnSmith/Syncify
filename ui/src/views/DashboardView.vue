@@ -127,7 +127,7 @@
               <p class="tp-kpi-value" data-testid="kpi-reviews-value">{{ pendingReviews.total.toLocaleString() }}</p>
               <span v-if="pendingReviews.total > 0" class="text-xs font-medium text-warn truncate">Action</span>
             </div>
-            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} duplicate {{ pendingReviews.duplicates === 1 ? 'group' : 'groups' }} · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags</p>
+            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} duplicate {{ pendingReviews.duplicates === 1 ? 'group' : 'groups' }} · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags<template v-if="pendingReviews.conflicts > 0"> · {{ pendingReviews.conflicts }} playlist</template></p>
           </button>
 
           <!-- Storage -->
@@ -645,6 +645,7 @@
 </template>
 
 <script setup lang="ts">
+import { listPlaylistConflictReviews } from '@/api/playlists'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
@@ -713,6 +714,7 @@ const duplicateStats = ref<number | null>(null)
 // Paneles: cada uno muestra su propio vacío o error.
 const identityReviewCount = ref(0)
 const metadataReviewCount = ref(0)
+const conflictReviewCount = ref(0)
 const listening = ref<ListeningOverview | null>(null)
 const listeningError = ref<string | null>(null)
 const accounts = ref<Account[]>([])
@@ -768,16 +770,22 @@ function playsLabel(count: number): string {
 
 const stats = computed(() => {
   const lib = libraryStats.value
-  const downloadedPercent = lib && lib.total_tracks > 0
-    ? Math.round((lib.total_downloads / lib.total_tracks) * 100)
+  // C-13/L-05 (#896): pistas, álbumes, artistas y descargadas con la MISMA
+  // definición que Library (pertenencia viva, fichero presente). El snapshot
+  // contaba tablas crudas; queda solo de respaldo hasta que llegan las cifras.
+  const live = libraryCounts.value
+  const totalTracks = live?.total ?? lib?.total_tracks ?? 0
+  const downloadedTracks = live?.downloaded ?? lib?.total_downloads ?? 0
+  const downloadedPercent = totalTracks > 0
+    ? Math.round((downloadedTracks / totalTracks) * 100)
     : 0
   return {
-    totalTracks: lib?.total_tracks ?? 0,
-    totalAlbums: lib?.total_albums ?? 0,
-    totalArtists: lib?.total_artists ?? 0,
+    totalTracks,
+    totalAlbums: live?.albums ?? lib?.total_albums ?? 0,
+    totalArtists: live?.artists ?? lib?.total_artists ?? 0,
     totalPlaylists: lib?.playlists ?? 0,
-    downloadedTracks: lib?.total_downloads ?? 0,
-    streamingTracks: (lib?.total_tracks ?? 0) - (lib?.total_downloads ?? 0),
+    downloadedTracks,
+    streamingTracks: Math.max(0, totalTracks - downloadedTracks),
     downloadedPercent,
     storageUsed: storageData.value ? formatBytes(storageData.value.used_bytes) : '-- GB',
   }
@@ -801,7 +809,8 @@ const pendingReviews = computed(() => {
   const duplicates = duplicateStats.value ?? 0
   const identity = identityReviewCount.value
   const metadata = metadataReviewCount.value
-  return { duplicates, identity, metadata, total: duplicates + identity + metadata }
+  const conflicts = conflictReviewCount.value
+  return { duplicates, identity, metadata, conflicts, total: duplicates + identity + metadata + conflicts }
 })
 
 // `get_storage_stats` returns total_bytes = 0 when it cannot locate the disk
@@ -1132,12 +1141,15 @@ function randomOffset(total: number, size: number): number {
 }
 
 async function loadReviews() {
-  const [identity, metadata] = await Promise.allSettled([
+  // C-15: las cuatro fuentes de la bandeja de Reviews, también los conflictos de playlist.
+  const [identity, metadata, conflicts] = await Promise.allSettled([
     getPendingTrackIdentityReviews(),
     listMetadataReviews('pending'),
+    listPlaylistConflictReviews(),
   ])
   identityReviewCount.value = identity.status === 'fulfilled' ? identity.value.length : 0
   metadataReviewCount.value = metadata.status === 'fulfilled' ? metadata.value.length : 0
+  conflictReviewCount.value = conflicts.status === 'fulfilled' ? conflicts.value.length : 0
 }
 
 async function loadListening() {
@@ -1344,10 +1356,16 @@ async function refresh() {
 }
 
 function goToReviews() {
+  // C-15: siempre la bandeja única de Reviews, en la pestaña de lo pendiente.
   const reviews = pendingReviews.value
-  if (reviews.identity > 0) router.push('/reviews')
-  else if (reviews.duplicates > 0) router.push('/library/duplicates')
-  else if (reviews.metadata > 0) router.push('/metadata')
+  const kinds = [
+    ['identity', reviews.identity],
+    ['conflict', reviews.conflicts],
+    ['duplicate', reviews.duplicates],
+    ['metadata', reviews.metadata],
+  ] as const
+  const pending = kinds.filter(([, count]) => count > 0)
+  if (pending.length === 1) router.push(`/reviews?tab=${pending[0][0]}`)
   else router.push('/reviews')
 }
 

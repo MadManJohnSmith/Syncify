@@ -219,6 +219,8 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
       }),
       get_queue_stats: { total: 10, queued: 3, downloading: 2, completed: 4, failed: 1, paused: 0 },
       get_duplicate_stats: 2,
+      // C-13: los KPIs leen las cifras vivas de Library.
+      query_library_counts: { total: 100, downloaded: 60, albums: 12, artists: 7, byService: [], byAccount: [] },
       list_track_identity_reviews: [{ id: 1, service_id: 1, service_name: 'qobuz', service_track_id: 'q1', reason: 'ambiguous' }],
       list_metadata_reviews: [{ id: 1, track_id: 5 }, { id: 2, track_id: 6 }, { id: 3, track_id: 7 }],
       get_service_statuses: [
@@ -289,14 +291,14 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
   })
 
-  it('sends reviews to duplicates when only duplicates are pending', async () => {
+  it('C-15: opens the Reviews inbox on the Duplicates tab when only duplicates are pending', async () => {
     mockInvoke(populated({ list_track_identity_reviews: [], list_metadata_reviews: [] }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('2')
     await wrapper.get('[data-testid="review-conflicts"]').trigger('click')
-    expect(mockPush).toHaveBeenLastCalledWith('/library/duplicates')
+    expect(mockPush).toHaveBeenLastCalledWith('/reviews?tab=duplicate')
   })
 
   it('keeps the page when a review list fails, counting it as zero', async () => {
@@ -306,6 +308,16 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
 
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('3')
     expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+  })
+
+  it('C-13: con las cifras de Library, los KPIs no usan las tablas crudas del snapshot', async () => {
+    mockInvoke(populated({
+      get_dashboard_snapshot: unifiedSnapshot({ stats: { total_tracks: 140, total_downloads: 90, total_albums: 30 } }),
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(testText(wrapper, 'kpi-tracks-foot')).toBe('60 downloaded · 60%')
   })
 
   it('shows no delta without history', async () => {
