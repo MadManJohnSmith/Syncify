@@ -1436,7 +1436,7 @@ import { useRoute } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
-import type { BrowserFixedPage } from '@/composables/useTrackBrowser'
+import type { BrowserSourcePage } from '@/composables/useTrackBrowser'
 import { libraryApi } from '@/api/library'
 import { lyricsApi, type AnimatedCoverSweepResult } from '@/api/lyrics'
 import { metadataApi } from '@/api/metadata'
@@ -1541,7 +1541,7 @@ const METADATA_PAGE_SIZE = 500
 // de página fija (se elige al cargar según `filterType`), el mapeo y el límite;
 // el composable posee la carga, el mapeo y la selección por ids.
 const browser = useTrackBrowser<LibraryTrack, MetadataTrack>({
-  source: { kind: 'fixed', load: fetchMetadataPage },
+  source: { kind: 'paged', load: fetchMetadataPage },
   mapRow: mapToMetadataTrack,
   pageSize: METADATA_PAGE_SIZE,
   onLoadError: () => {
@@ -1760,15 +1760,51 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
   }
 }
 
-// Fuente de página fija declarada por la vista (sin `has_more`): el endpoint
-// especializado para «missing», la biblioteca general para el resto.
-async function fetchMetadataPage(limit: number): Promise<BrowserFixedPage<LibraryTrack>> {
+// #25 (pruebas v0.6.6): la lista cargaba una sola tanda de 500 pistas y al
+// bajar no traía más. Ahora es paginada como Library > Tracks y la ventana
+// virtual pide la página siguiente al acercarse al final. «Missing» usa su
+// endpoint especializado, que solo acepta un límite: se pide hasta el final
+// de la página y se recorta.
+async function fetchMetadataPage(offset: number, limit: number): Promise<BrowserSourcePage<LibraryTrack>> {
   if (filterType.value === 'missing') {
-    const rawTracks = await metadataApi.getTracksNeedingMetadata(limit)
-    return { tracks: rawTracks, total: rawTracks.length } // Estimate
+    const rawTracks = await metadataApi.getTracksNeedingMetadata(offset + limit)
+    const pageTracks = rawTracks.slice(offset, offset + limit)
+    return {
+      tracks: pageTracks,
+      total: rawTracks.length, // Estimate
+      offset,
+      has_more: rawTracks.length >= offset + limit,
+    }
   }
-  const page = await libraryApi.getLibrary(0, limit)
-  return { tracks: page.tracks, total: page.total }
+  // #24/#26: el buscador consulta toda la biblioteca en el servidor (mismo
+  // `query_library` y mismo texto libre que Library > Tracks), no solo las
+  // filas ya cargadas.
+  const text = searchQuery.value.trim()
+  const page = text
+    ? await libraryApi.queryLibrary({
+      text,
+      serviceIds: [],
+      accountIds: [],
+      collections: [],
+      favoritesOnly: false,
+      downloadStatuses: [],
+      qualityBuckets: [],
+      inPlaylists: null,
+      duplicates: null,
+      quarantine: 'exclude',
+      genre: [],
+      sort: 'title',
+      direction: 'asc',
+      offset,
+      limit,
+    })
+    : await libraryApi.getLibrary(offset, limit)
+  return {
+    tracks: page.tracks,
+    total: page.total,
+    offset,
+    has_more: offset + page.tracks.length < page.total,
+  }
 }
 
 // Load tracks from backend (MET-01: supports silent background refresh)
@@ -2009,12 +2045,23 @@ onMounted(async () => {
     filterType.value = 'needs_work'
   }
 
+  // #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
+  // pista puede no estar en la primera página: se siguen pidiendo páginas
+  // hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
   const trackIdParam = route.query.trackId
   if (trackIdParam) {
     const targetId = Number(trackIdParam)
-    const found = tracks.value.find(t => t.id === targetId)
-    if (found) {
+    let found = tracks.value.find(t => t.id === targetId)
+    for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted; page++) {
+      await browser.loadMore()
+      found = tracks.value.find(t => t.id === targetId)
+    }
+    if (found && isMounted) {
+      if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+        filterType.value = 'all'
+      }
       selectTrack(found)
+      await nextTick()
       scrollToTrack(targetId)
     }
   }
@@ -2124,6 +2171,9 @@ const {
   rowHeight,
   overscan: OVERSCAN,
   emptyViewportHeight: 800,
+  onScrollMeasured: (scrollBottom) => {
+    if (scrollBottom < 600 && !isLoading.value) void browser.loadMore()
+  },
 })
 
 function scrollToTrack(trackId: number) {
@@ -2135,6 +2185,23 @@ function scrollToTrack(trackId: number) {
 
 watch([searchQuery, filterType, sortBy], () => {
   resetVirtualScroll()
+})
+
+// La búsqueda y el filtro «missing» cambian la fuente: se recarga desde la
+// primera página (con la misma espera de 250 ms que Library al teclear).
+let searchReloadTimer: ReturnType<typeof setTimeout> | null = null
+watch(searchQuery, () => {
+  if (searchReloadTimer) clearTimeout(searchReloadTimer)
+  searchReloadTimer = setTimeout(() => {
+    searchReloadTimer = null
+    if (isMounted) void loadTracks()
+  }, 250)
+})
+watch(filterType, (next, previous) => {
+  if (next === 'missing' || previous === 'missing') void loadTracks()
+})
+onUnmounted(() => {
+  if (searchReloadTimer) clearTimeout(searchReloadTimer)
 })
 
 // Current track being edited
