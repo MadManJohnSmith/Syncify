@@ -1279,7 +1279,7 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
-import { confirm } from '@/composables/useToast'
+import { confirm, useToast } from '@/composables/useToast'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1326,7 +1326,15 @@ const showExportDropdown = ref(false)
 const actionMessage = ref<string | null>(null)
 const actionMessageType = ref<'success' | 'error' | 'info'>('info')
 let actionTimer: ReturnType<typeof setTimeout> | null = null
+const lyricsToast = useToast()
 function notify(message: string, type: 'success' | 'error' | 'info' = 'info'): void {
+  // X-30: los errores van al aviso de la app, que no se cierra solo, deja
+  // seleccionar el texto y tiene «Copy full message». El banner propio se
+  // queda para éxitos e información.
+  if (type === 'error') {
+    lyricsToast.error('Lyrics', message)
+    return
+  }
   actionMessage.value = message
   actionMessageType.value = type
   if (actionTimer) clearTimeout(actionTimer)

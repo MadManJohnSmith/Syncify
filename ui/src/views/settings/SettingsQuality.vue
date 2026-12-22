@@ -80,7 +80,7 @@
               <label class="block text-xs font-medium text-ink-2 mb-1">Max Quality</label>
               <select 
                 :value="normalizeServiceQuality(pref.max_quality)"
-                @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format)"
+                @change="handleQualityChange(pref.service_name, getEventValue($event), pref.preferred_format, $event, normalizeServiceQuality(pref.max_quality))"
                 class="w-full px-3 py-2 bg-lowest border border-line rounded-lg text-ink text-sm focus:ring-2 focus:ring-accent outline-none transition-all"
               >
                 <!-- AQ-05: options come from services.max_quality via
@@ -104,6 +104,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useToast } from '@/composables/useToast'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
@@ -121,6 +122,7 @@ import {
 const downloadSettings = useDownloadSettings()
 
 // Global download quality ceiling (AQ-01, FS-02)
+const toast = useToast()
 const globalCeiling = ref<GlobalMaxQuality>('any')
 
 // AQ-05: qualities each service declares in services.max_quality.
@@ -175,6 +177,7 @@ async function loadAvailableQualities(serviceNames: string[]) {
 // Los niveles disponibles dependen de las cuentas conectadas, que cambian fuera.
 useRefreshOnReactivate(async () => {
   globalCeiling.value = await getGlobalMaxQuality().catch(() => globalCeiling.value)
+  savedGlobalCeiling = globalCeiling.value
   await loadAvailableQualities(downloadSettings.qualityPreferences.value.map(p => p.service_name))
 })
 
@@ -184,17 +187,24 @@ onMounted(async () => {
     await downloadSettings.loadSettings()
   }
   globalCeiling.value = await getGlobalMaxQuality().catch(() => 'any' as GlobalMaxQuality)
+  savedGlobalCeiling = globalCeiling.value
   // AQ-05: limit each selector to what the service actually offers.
   await loadAvailableQualities(
     downloadSettings.qualityPreferences.value.map(p => p.service_name)
   )
 })
 
+// D-14: si guardar falla, el selector vuelve al valor guardado y se avisa;
+// antes quedaba mostrando un valor que no se había guardado.
+let savedGlobalCeiling: GlobalMaxQuality = 'any'
 async function handleGlobalCeilingChange() {
   try {
     await setGlobalMaxQuality(globalCeiling.value)
+    savedGlobalCeiling = globalCeiling.value
   } catch (err) {
     console.error('Failed to save global max quality:', err)
+    globalCeiling.value = savedGlobalCeiling
+    toast.error('Could not save the download ceiling', String(err))
   }
 }
 
@@ -232,13 +242,15 @@ async function updateQuality(
 }
 
 // Handle quality change from UI
-async function handleQualityChange(serviceName: string, maxQuality: string, preferredFormat: string) {
+async function handleQualityChange(serviceName: string, maxQuality: string, preferredFormat: string, event?: Event, previous?: string) {
   try {
-    console.log(`[SettingsQuality] Quality change initiated for ${serviceName}: ${maxQuality}, ${preferredFormat}`)
     await updateQuality(serviceName, maxQuality, preferredFormat)
-    console.log(`[SettingsQuality] Quality update confirmed for ${serviceName}`)
   } catch (e) {
     console.error(`[SettingsQuality] Failed to update quality for ${serviceName}:`, e)
+    // D-14: el selector vuelve a lo guardado.
+    const target = event?.target as HTMLSelectElement | undefined
+    if (target && previous !== undefined) target.value = previous
+    toast.error(`Could not save the quality for ${formatServiceName(serviceName)}`, String(e))
   }
 }
 </script>

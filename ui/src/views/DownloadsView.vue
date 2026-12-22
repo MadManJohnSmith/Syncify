@@ -1870,6 +1870,9 @@ async function clearCompleted() {
     await queueApi.clearQueue('complete')
     await fetchData()
     toast.success('Completed downloads cleared')
+  } catch (e) {
+    // D-14: un fallo ya no queda solo en la consola.
+    toast.error('Could not clear completed downloads', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -1889,6 +1892,8 @@ async function clearPendingQueue() {
     await queueApi.clearQueue('queued')
     await fetchData()
     toast.success(`Cleared ${count.toLocaleString()} queued items`)
+  } catch (e) {
+    toast.error('Could not clear the pending downloads', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -1907,6 +1912,8 @@ async function removeQueueItem(id: number) {
     if (selectedId.value === id) selectedId.value = null
     rawQueueItems.value = currentQueueItems().filter(q => q.id !== id)
     lastProgressTimestamps.delete(id)
+  } catch (e) {
+    toast.error('Could not remove the track from the queue', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -1932,6 +1939,8 @@ async function retryFailed() {
     for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
     await fetchData()
     toast.success('Retrying failed downloads')
+  } catch (e) {
+    toast.error('Could not retry the failed downloads', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -2030,10 +2039,14 @@ async function retryCause(classes: string[]) {
 }
 
 async function retryItem(id: number) {
-  await queueApi.retryItem(id)
-  lastProgressTimestamps.delete(id)
-  terminalSeen.delete(id)
-  await fetchData()
+  try {
+    await queueApi.retryItem(id)
+    lastProgressTimestamps.delete(id)
+    terminalSeen.delete(id)
+    await fetchData()
+  } catch (e) {
+    toast.error('Could not retry this download', String(e))
+  }
 }
 
 // Settings

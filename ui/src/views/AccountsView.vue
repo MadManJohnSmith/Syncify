@@ -2535,6 +2535,11 @@ async function syncAccountInScope(acct: any, scope: ManualSyncScope): Promise<vo
     }
 }
 
+/** Tapa tokens largos (sesión, cookies) antes de mostrar un error del proveedor. */
+function redactSecrets(message: string): string {
+  return message.replace(/[A-Za-z0-9_\-.~+/=]{32,}/g, '…')
+}
+
 function showToast(message: string, type: 'success' | 'error' | 'info' = 'success') {
   if (type === 'success') {
     toast.success(message)
@@ -3011,12 +3016,17 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     // are handled in the catch below. A resolved sync result with per-item
     // errors is never an auth failure: classifying those strings by substring
     // turned provider IDs containing "401" into a false reconnect prompt.
-    if (!syncRes.success && syncRes.errors?.length > 0) {
-      // Generic failures are also reduced to a safe message: a provider string
-      // may carry session/cookie material.
+    if (!syncRes.success) {
+      // S-35: el motivo real va en el aviso (con «Copy full message»), con los
+      // tokens largos tapados porque un texto del proveedor puede llevar
+      // material de sesión. Un fallo sin errores listados también es un fallo
+      // (antes salía «Synced 0 items»).
+      const firstError = redactSecrets(String(syncRes.errors?.[0] ?? ''))
       const safeErr = 'Sync failed — check the service connection'
+      // La tarea guarda el texto seguro: clasifica por subcadenas («401») y un
+      // ID de proveedor no puede pasar por error de autenticación.
       globalTasks.completeTask(taskId, false, safeErr)
-      showToast(`${safeErr}`, 'error')
+      toast.error(`${serviceName} sync failed`, firstError || 'The service did not report a reason.')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3143,10 +3153,11 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     } else if (errorMsg.includes('SPOTIFY_CLIENT_ID') || errorMsg.includes('SPOTIFY_CLIENT_SECRET')) {
       showToast(`Missing Spotify API credentials — configure them in the popup`, 'error')
       showSpotifyApiModal.value = true
-    } else if (errorMsg.includes('400') || errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient')) {
-      showToast(`Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
+    } else if (serviceKey.replace(/[\s_-]/g, '') === 'applemusic' && (errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient') || /\b400\b/.test(errorMsg))) {
+      // S-35: la pista de Apple Music solo para Apple Music.
+      toast.error('Apple Music sync failed', `Enable "Sync Library" in your Apple Music or iTunes app to allow syncing.\n${redactSecrets(errorMsg)}`)
     } else {
-      showToast(`Sync failed: something went wrong with ${formattedServiceName}`, 'error')
+      toast.error(`${formattedServiceName} sync failed`, redactSecrets(errorMsg) || 'The service did not report a reason.')
     }
 
     await fetchData()
