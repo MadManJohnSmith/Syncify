@@ -3371,7 +3371,8 @@ async function handleLocalSyncCompleted(report: { imported: number; errors: stri
     toast.error(report.errors[0])
     return
   }
-  toast.success(`Local library updated: ${report.imported} tracks imported`)
+  if (report.imported === 0) toast.info('Local library is up to date', 'No new tracks were found in your folders.')
+  else toast.success(`Local library updated: ${report.imported} tracks imported`)
   await loadLibraryPaths()
 }
 

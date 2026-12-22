@@ -2745,7 +2745,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
         await toolsApi.writeTextFile(`${dir}/${f.name}`, f.content)
         written++
       }
-      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, 'success')
+      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)
@@ -2901,7 +2901,8 @@ async function autoFixAll() {
     const upgraded = await runUpgradeUnsyncedQuiet(50)
     await loadAllLyrics()
     await loadLyricsStats()
-    notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
+    if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
+    else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
     notify(err instanceof Error ? err.message : String(err), 'error')

@@ -509,7 +509,7 @@
               <template v-else>
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-ink">
-                    Download queue: {{ downloadResult.enqueued }} queued<template v-if="downloadResult.deduplicated !== undefined"> · {{ downloadResult.deduplicated }} already downloaded or queued</template><template v-if="downloadResult.skipped > 0"> · {{ downloadResult.skipped }} skipped</template>.
+                    Download queue: {{ downloadResult.enqueued }} queued<template v-if="downloadResult.deduplicated !== undefined"> · {{ downloadResult.deduplicated }} already downloaded or queued</template><template v-if="downloadResult.skipped > 0"> · {{ downloadResult.skipped }} skipped<template v-if="downloadResult.skipReason"> ({{ downloadResult.skipReason }})</template></template>.
                   </span>
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 shrink-0" aria-label="Close" @click="downloadResult = null">
                     <AppIcon :name="ICONS.nav.close" size="sm" />
@@ -1104,7 +1104,7 @@ const isDownloadBusy = computed(() => isExportingM3u.value || isQueueingMissing.
 
 type DownloadPlaylistBanner =
   | { mode: 'm3u'; total: number; verified: number; missing: MissingPlaylistFile[]; filePath?: string | null }
-  | { mode: 'queue'; enqueued: number; deduplicated?: number; skipped: number }
+  | { mode: 'queue'; enqueued: number; deduplicated?: number; skipped: number; skipReason?: string }
 const downloadResult = ref<DownloadPlaylistBanner | null>(null)
 const showMissingDetails = ref(false)
 const isEditingName = ref(false)
@@ -2131,7 +2131,8 @@ async function importPlaylist() {
     if (result.errors.length > 0 && result.imported === 0) {
       throw new Error(result.errors.join('; '))
     }
-    toast.success(`Imported ${result.imported} playlist${result.imported === 1 ? '' : 's'} from ${service}`)
+    if (result.imported === 0) toast.info('No new playlists', `Nothing new to import from ${service}.`)
+    else toast.success(`Imported ${result.imported} playlist${result.imported === 1 ? '' : 's'} from ${service}`)
     showImportModal.value = false
     importUrl.value = ''
     await loadPlaylists()
@@ -2291,7 +2292,8 @@ async function downloadExistingAsM3u() {
       missing: res.missing_tracks,
       filePath: res.file_path,
     }
-    toast.success('M3U exported', `${res.verified_count}/${res.total_tracks} tracks verified`)
+    if (res.verified_count === 0) toast.warning('M3U exported with no tracks', `None of the ${res.total_tracks} tracks has a downloaded file yet.`)
+    else toast.success('M3U exported', `${res.verified_count}/${res.total_tracks} tracks verified`)
     showDownloadModal.value = false
   } catch (error: any) {
     toast.error('Could not export M3U', String(error?.message || error || ''))
@@ -2369,6 +2371,7 @@ async function downloadMissingTracks() {
       enqueued,
       deduplicated: res.deduplicated,
       skipped: res.skipped,
+      skipReason: res.skipReasons[0],
     }
     // P-10: con 0 en cola no hay éxito que anunciar; se dice por qué.
     const refusal = enqueueRefusal(res)

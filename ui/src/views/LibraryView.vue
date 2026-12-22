@@ -3737,7 +3737,8 @@ async function handleBulkRemove() {
     tracks.value = tracks.value.filter(t => !selection.isSelected(t.id));
     clearSelection();
     await reconcilePlaylistCounts();
-    toast.success('Tracks removed', `${removed} tracks removed from library`);
+    if (removed === 0) toast.warning('No tracks removed', 'The selected tracks were already gone or could not be removed.');
+    else toast.success('Tracks removed', `${removed} tracks removed from library`);
   } catch (error) {
     toast.error('Failed to remove tracks', String(error));
   }

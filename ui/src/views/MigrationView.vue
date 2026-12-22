@@ -1655,6 +1655,8 @@ async function handleUndoMigration(): Promise<void> {
     const notRemoved = report.failed + report.unsupported
     if (notRemoved > 0) {
       toast.warning('Undo partially applied', `${report.undone} removed, ${notRemoved} not removed by the provider.`)
+    } else if (report.undone === 0) {
+      toast.info('Nothing to undo', `${report.skipped_preexisting + report.skipped_unknown} item(s) kept because they already existed before the migration.`)
     } else {
       toast.success('Undo completed', `${report.undone} item(s) removed; ${report.skipped_preexisting + report.skipped_unknown} kept because they already existed.`)
     }

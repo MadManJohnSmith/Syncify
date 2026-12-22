@@ -47,7 +47,8 @@ const QUALITY_MAP: Record<string, string> = {
 
 function normalizeQuality(q?: string | null): string | undefined {
     if (!q) return undefined;
-    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || 'hires';
+    // D-30: un valor desconocido ya no sube a Hi-Res; sin valor, manda Settings.
+    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || undefined;
 }
 
 function normalizePreflightSummary(raw: unknown): PreflightSummaryCounts {

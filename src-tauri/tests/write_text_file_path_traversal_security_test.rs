@@ -46,8 +46,8 @@ async fn test_rejected_paths_explain_why() {
     let download_dir = secondary_allowed_write_dir();
     let doc_dir = resolve_writable_documents_test_dir();
 
-    let sandbox_errors: &[&str] = &["sandbox violation", "Acceso denegado"];
-    let relative_errors: &[&str] = &["absoluta"];
+    let sandbox_errors: &[&str] = &["sandbox violation", "Acceso denegado", "Access denied"];
+    let relative_errors: &[&str] = &["absoluta", "absolute"];
     // (ruta, contenido, mensajes de error aceptables)
     let cases: Vec<(String, &str, &[&str])> = vec![
         // Traversal usando componentes .. hacia objetivos sensibles

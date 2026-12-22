@@ -758,7 +758,8 @@ async function handleClearFinishedJobs() {
     const remainingProgress = { ...jobProgress.value }
     for (const id of finishedIds) delete remainingProgress[id]
     jobProgress.value = remainingProgress
-    toast.success('Finished jobs cleared', `${removed} job${removed === 1 ? '' : 's'} removed; the downloads ledger is untouched.`)
+    if (removed === 0) toast.info('No finished jobs to clear')
+    else toast.success('Finished jobs cleared', `${removed} job${removed === 1 ? '' : 's'} removed; the downloads ledger is untouched.`)
   } catch (e) {
     toast.error('Could not clear finished jobs', String(e))
   } finally {
@@ -2019,7 +2020,8 @@ async function retryCause(classes: string[]) {
     for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
     causeFilter.value = null
     await fetchData()
-    toast.success(`Retrying ${retried.toLocaleString()} failed download${retried === 1 ? '' : 's'}`)
+    if (retried === 0) toast.info('Nothing to retry', 'No failed download matches this filter anymore.')
+    else toast.success(`Retrying ${retried.toLocaleString()} failed download${retried === 1 ? '' : 's'}`)
   } catch (e) {
     toast.error('Could not retry these downloads', String(e))
   } finally {

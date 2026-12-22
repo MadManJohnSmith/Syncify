@@ -632,7 +632,8 @@ async function runAction(action: any) {
         })
         if (!confirmed) return
         const removed = await clearQueue()
-        toast.success('Download queue cleared', `${removed} item(s) removed.`)
+        if (removed === 0) toast.info('Queue already empty', 'There was nothing to clear.')
+        else toast.success('Download queue cleared', `${removed} item(s) removed.`)
         return
       }
       case 4: {
