@@ -141,6 +141,9 @@ against the code.
   - `0026-capa-de-decisiones-tipadas.md`: optional decision engines (none, local,
     own network, API key); the signal never decides; anything needing a model is
     post-beta (proposed).
+  - `0027-decisiones-del-dueno-cierre-beta.md`: the owner's decisions during the
+    beta-close test (2026-12-22): import and edition rules, lyrics, duplicates,
+    empty albums, answers to the quality audit and working rules (Spanish).
 - `APP_FLOW.en.md`: an end-to-end walkthrough of the current flow, from
   connecting an account through library import to a verified download on disk.
 - `design-system.md`: the 11 themes (5 standard + 6 service), CSS tokens and

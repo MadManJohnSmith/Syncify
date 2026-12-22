@@ -123,3 +123,90 @@ de calidad de audio (`ui/src/utils/serviceBadges.ts`).
   construye un backdrop `fixed inset-0` manual nuevo.
 - Las reglas base globales (select, scrollbar, `.glass-panel`,
   `.material-symbols-filled`) van en `@layer base` de `main.css`, tokenizadas.
+
+## Reglas de diseño acordadas con el dueño
+
+Decisiones del dueño durante el rediseño en Stitch (diciembre de 2026) y la
+prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
+`docs/adr/0027-decisiones-del-dueno-cierre-beta.md`. Las fuentes del diseño
+(sistema de Stitch, prompts e inventarios por pantalla) están en
+`docs/design-mockups/stitch/README.md`.
+
+**Fuente del diseño**
+
+- Las pantallas finales son las del proyecto de Stitch «Syncify»
+  (12729779746826381548), dadas por finales el 2026-12-18.
+- El esqueleto maestro de Stitch manda solo en la distribución: posición,
+  disposición y espaciado. Colores, tipografía, iconos y componentes salen del
+  sistema de diseño (2026-12-15).
+- La paleta violeta y dorado de Stitch es el tema por defecto, «Syncify»; Tinta
+  sigue como tema seleccionable (2026-12-18). Se conservan Camaleón, Consola y
+  Riso.
+- Los textos de la interfaz van en inglés (2026-12-15).
+- Espaciado 10/14 px y filas compactas de 38 px (2026-12-15).
+
+**Estructura de las vistas**
+
+- El título de cada vista coincide con su entrada en la barra lateral; Library
+  se titula «Library» aunque la pestaña activa sea Tracks, Albums o Artists
+  (2026-12-22).
+- Las pestañas van siempre dentro de la tarjeta de cabecera de su vista, como
+  en Library, en todas las vistas que tengan pestañas, con un solo componente
+  de pestañas (2026-12-22).
+- Las sub-vistas y pestañas (por ejemplo Tracks, Albums y Artists de Library)
+  son transiciones dentro de la misma pantalla, no pantallas aparte
+  (2026-12-15).
+- Las migas de pan siguen los grupos de la barra lateral.
+- La tarjeta de filtros de «06 · Downloads» (tarjeta, iconos y botones de
+  filtro) es el estándar de filtros de toda la app (2026-12-18). Los filtros
+  caben en una sola fila; lo demás va en un botón «Filters» que muestra cuántos
+  hay activos (informe 7, 2026-12-22).
+- Las cifras de cabecera van como texto en el subtítulo, no como píldoras
+  (informe 19, 2026-12-22).
+- La galería va debajo de la vista principal. Los ajustes de Lyrics y de
+  Downloads son atajos a Settings. Reviews es un solo buzón con pestañas, y los
+  avisos que piden una decisión llevan a Reviews.
+- Favorites reúne pistas, álbumes y artistas, y conserva la pestaña Tracks
+  (2026-12-22).
+- En Library y Favorites, cada pestaña tiene selector de cuadrícula o lista
+  (recordado por pestaña) y usa el estilo de lista de Tracks con carga
+  automática al bajar (2026-12-22).
+- En móvil, la barra inferior tiene Dashboard, Library, Playlists, Downloads y
+  More.
+
+**Calidad y conteos**
+
+- La pastilla de calidad de Library se separa en **Hi-Res** y **Lossless**, con
+  los colores de hoy y más pequeñas y discretas (2026-12-22).
+- Las pistas de un álbum muestran «8 of 12» cuando la biblioteca y el
+  lanzamiento no coinciden (2026-12-22).
+- Los duplicados se cuentan por grupos en todas las vistas, y cada grupo se
+  despliega para ver sus pistas (2026-12-22).
+
+**Errores y avisos** (2026-12-15)
+
+- Todo error tiene un botón para copiar el mensaje completo, y su texto es
+  seleccionable y se puede expandir.
+- Los avisos de error son persistentes: no desaparecen solos ni los desplaza
+  otro aviso. Hoy hay un test de UI que exige lo contrario (que un error se
+  descarte al pasar de tres avisos); la auditoría lo recoge en X-25 a X-27 y
+  C-03.
+- Los avisos se pausan al pasar el cursor por encima.
+- En la vista de descargas no salen avisos salvo los de autenticación, y las
+  descargas completadas se agrupan en uno (informe 12, 2026-12-22).
+
+**Reproductor**
+
+- Mini reproductor al pie de la barra lateral, con barra de progreso real de la
+  canción (2026-12-18).
+- Sus letras se abren con un botón: la tarjeta sube desde el mini reproductor y
+  se queda fija hasta cerrarla. No se abre al pasar el cursor (2026-12-22, deja
+  sin efecto el hover del 2026-12-18).
+- Animaciones en las transiciones, en particular la portada y los datos de la
+  pista que viajan del mini reproductor a la pantalla completa (2026-12-18).
+- Reproductor completo: artista y álbum navegan a su vista, no hay píldora
+  sobre la portada, y «Up next» va junto a «Back to Library» (2026-12-22).
+- Por debajo de 1024 px, la portada y los datos van dentro del dock de
+  controles (informe 2, 2026-12-22).
+- El cambio Cozy/Compact es un fundido corto; con «reducir movimiento» es
+  inmediato (informe 1, 2026-12-22).

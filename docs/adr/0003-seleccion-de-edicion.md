@@ -374,3 +374,11 @@ actuales:** la app está en desarrollo y el propietario lo ha excluido. Sí se
 necesitan pruebas de compatibilidad del esquema y conflictos para instalaciones
 de desarrollo. El éxito es ausencia verificable de contaminación silenciosa,
 no contar cuántas carpetas `Various Artists` quedaron.
+
+## Enmienda 2026-12-22 — Reglas de importación y ediciones del dueño
+
+Las reglas que el dueño fijó al probar la 0.6.6 (álbum original sobre
+recopilatorios, sencillos, remaster, explícita, en vivo y las 11 reglas de
+ediciones) están en `docs/adr/0027-decisiones-del-dueno-cierre-beta.md`,
+secciones 1 a 3. Respetan las invariantes de este ADR: la duda va a revisión,
+nunca a una fusión silenciosa.
