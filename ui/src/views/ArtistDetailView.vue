@@ -1,8 +1,8 @@
 <template>
-  <div class="flex flex-col h-full bg-base">
+  <div class="h-full flex flex-col bg-base overflow-hidden">
     <!-- Header with back navigation -->
-    <header class="sticky top-0 z-10 bg-shell border-b border-line shrink-0">
-      <div class="flex items-center gap-4 px-6 py-4">
+    <div class="page-top">
+      <header class="flex items-center gap-4 rounded-lg border border-line bg-surface fluid-card-pad">
         <button
           type="button"
           class="btn btn--ghost btn--compact target-min p-2"
@@ -15,8 +15,8 @@
           <h1 class="select-text text-xl font-semibold text-ink truncate">{{ artist?.name || 'Artist' }}</h1>
           <p class="text-sm text-ink-2">Artist</p>
         </div>
-      </div>
-    </header>
+      </header>
+    </div>
 
     <!-- Main content -->
     <main class="flex-1 min-h-0 flex flex-col">
@@ -29,13 +29,13 @@
       </div>
 
       <!-- Error state -->
-      <div v-else-if="error" class="px-6 py-8 max-w-xl mx-auto">
+      <div v-else-if="error" class="page-body max-w-xl mx-auto">
         <ErrorMessage title="Failed to load artist" :message="error" retry-label="Try Again" @retry="loadArtist" />
       </div>
 
       <!-- Artist content -->
       <div v-else-if="artist" class="flex-1 min-h-0 flex flex-col">
-        <div class="p-6 pb-0 space-y-6 shrink-0">
+        <div class="page-gutter pt-(--density-gutter) space-y-(--density-gutter) shrink-0">
           <!-- Artist header -->
           <div ref="headerEl" class="flex gap-6">
             <TrackCover
@@ -104,7 +104,7 @@
           </div>
 
           <!-- Tabs -->
-          <div class="border-b border-line pb-2">
+          <div class="page-tabs border-b border-line pb-2">
             <div role="tablist" aria-label="Artist sections" class="view-tabs">
               <button
                 type="button"
@@ -129,12 +129,12 @@
         </div>
 
         <!-- Albums tab -->
-        <section v-if="activeTab === 'albums'" class="flex-1 min-h-0 overflow-y-auto p-6" data-testid="artist-albums">
+        <section v-if="activeTab === 'albums'" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-albums">
           <div v-if="!artist.albums || artist.albums.length === 0" class="py-8">
             <EmptyState :icon="ICONS.media.album" title="No albums found for this artist" />
           </div>
 
-          <div v-else class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+          <div v-else class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
             <div
               v-for="album in artist.albums"
               :key="album.id"
@@ -167,7 +167,7 @@
           class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line"
           @scroll="handleScroll"
         >
-          <div v-if="tracksError" class="px-6 py-4" data-testid="artist-tracks-error">
+          <div v-if="tracksError" class="page-body" data-testid="artist-tracks-error">
             <ShellBanner tone="error">
               <span class="select-text">Could not load more tracks: {{ tracksError }}</span>
               <template #actions>
@@ -194,15 +194,15 @@
                   :key="track.id"
                   data-testid="artist-track-row"
                   :data-track-id="track.id"
-                  :style="{ height: TRACK_ROW_HEIGHT + 'px' }"
-                  class="flex items-center gap-4 px-6 border-b border-line box-border group hover:bg-surface"
+                  :style="{ height: trackRowHeight + 'px' }"
+                  class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
                 >
                   <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ virtualStartIndex + index + 1 }}</span>
                   <TrackCover
                     :src="coverByAlbumTitle(track.album)"
                     :item-id="track.id"
                     :alt="track.album || track.title"
-                    size-class="w-9 h-9"
+                    :size-class="density === 'compact' ? 'w-8 h-8' : 'w-9 h-9'"
                   />
                   <div class="flex-1 min-w-0">
                     <p class="font-medium text-ink truncate">{{ track.title }}</p>
@@ -252,6 +252,8 @@ import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { useDensity } from '@/composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { AppBadge, AppIcon, EmptyState, ErrorMessage, ShellBanner } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
@@ -260,7 +262,6 @@ import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
 const TRACK_PAGE_SIZE = 100
 /** Página máxima que acepta el servidor: la enumeración completa va a bloque lleno. */
 const FULL_COLLECTION_PAGE_SIZE = 200
-const TRACK_ROW_HEIGHT = 64
 const TRACK_OVERSCAN = 8
 const TRACK_SCROLL_THROTTLE_MS = 120
 
@@ -291,6 +292,9 @@ const hasMoreTracks = computed(() => tracks.value.length < tracksTotal.value)
 // instancia y `onMounted` no se repite (mismo registro de ruta = mismo componente).
 const artistId = computed(() => Number(route.params.id))
 
+const { density } = useDensity()
+const trackRowHeight = computed(() => DENSITY_ROW_HEIGHTS.artistTrack[density.value])
+
 const {
   containerRef,
   totalHeight: totalVirtualHeight,
@@ -300,7 +304,7 @@ const {
   handleScroll,
   reset: resetVirtualTracks,
 } = useVirtualWindow(tracks, {
-  rowHeight: TRACK_ROW_HEIGHT,
+  rowHeight: trackRowHeight,
   overscan: TRACK_OVERSCAN,
   scrollThrottleMs: TRACK_SCROLL_THROTTLE_MS,
   onScrollMeasured: (scrollBottom) => {

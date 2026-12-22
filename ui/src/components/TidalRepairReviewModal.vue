@@ -238,6 +238,7 @@ import EmptyState from '@/components/ui/EmptyState.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ICONS } from '@/design/icons';
 import { ref, watch } from 'vue';
+import { copyText } from '@/utils/clipboard';
 import { getTidalRepairDryRun } from '@/api/metadata';
 import type { DownloadRepairDryRunItem } from '@/api/types';
 
@@ -300,7 +301,7 @@ async function copyRepairPlan() {
   try {
     const sanitized = sanitizeForExport(repairItems.value);
     const jsonStr = JSON.stringify(sanitized, null, 2);
-    await navigator.clipboard.writeText(jsonStr);
+    await copyText(jsonStr);
     isCopied.value = true;
     setTimeout(() => {
       isCopied.value = false;

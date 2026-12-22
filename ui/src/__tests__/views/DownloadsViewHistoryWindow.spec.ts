@@ -12,6 +12,7 @@
  *     vez para que la búsqueda no diga «No completed downloads yet» sobre lo
  *     no cargado.
  */
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DownloadsView from '@/views/DownloadsView.vue'
@@ -115,8 +116,8 @@ function findShowMore(wrapper: ReturnType<typeof mount>) {
 }
 
 /** La lista es virtual: para ver el final hay que llevar el scroll allí. */
-// Alto de fila de la vista (h-9); el test calcula el scroll a partir de él.
-const ROW_HEIGHT = 36
+// Alto de fila de la vista en Cozy; el test calcula el scroll a partir de él.
+const ROW_HEIGHT = DENSITY_ROW_HEIGHTS.download.cozy
 
 async function scrollToRow(wrapper: ReturnType<typeof mount>, index: number) {
     const list = wrapper.find('[data-testid="download-list"]')

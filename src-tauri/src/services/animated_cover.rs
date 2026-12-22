@@ -11,6 +11,7 @@
 //! 4. Preserva la portada JPEG estándar dentro del FLAC, manteniendo el
 //!    artwork animado puramente como sidecar externo.
 
+use futures::StreamExt;
 use reqwest::Client;
 use std::path::{Path, PathBuf};
 use syncify_core_domain::byte_validators::ImageByteValidator;
@@ -250,6 +251,80 @@ pub fn strip_album_edition_suffixes(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stream_line(codec: &str, size: u32, bandwidth: u64) -> String {
+        format!(
+            "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=1,BANDWIDTH={bandwidth},CODECS=\"{codec}\",RESOLUTION={size}x{size}\nv/{codec}-{size}-{bandwidth}.m3u8"
+        )
+    }
+
+    /// Prueba de escritorio de la 0.6.5: FFmpeg abría el máster entero y la
+    /// portada tardaba ~25 s (o caía en el límite de 30 s).
+    #[test]
+    fn hls_variant_is_the_smallest_h264_that_covers_the_artwork() {
+        let master = [
+            "#EXTM3U".to_string(),
+            stream_line("hvc1.2", 768, 1_800_000),
+            stream_line("avc1.64", 486, 1_700_000),
+            stream_line("avc1.64", 2160, 20_000_000),
+            stream_line("avc1.64", 768, 900_000),
+            stream_line("avc1.64", 768, 2_400_000),
+        ]
+        .join("\n");
+        let base = reqwest::Url::parse("https://mvod.itunes.apple.com/a/master.m3u8").unwrap();
+
+        assert_eq!(
+            pick_hls_variant(&master, &base).map(|url| url.to_string()),
+            Some("https://mvod.itunes.apple.com/a/v/avc1.64-768-2400000.m3u8".to_string())
+        );
+        assert_eq!(
+            pick_hls_variant("#EXTM3U\n#EXTINF:6,\nseg0.mp4\n", &base),
+            None,
+            "un manifiesto que no es máster se usa tal cual"
+        );
+    }
+
+    /// Con la portada o la marca en la caché no se toca la red: el cliente de
+    /// la prueba apunta a un proxy cerrado y cualquier petición fallaría.
+    #[tokio::test]
+    async fn playback_cover_reuses_the_cache_and_remembers_albums_without_motion() {
+        let offline = Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\xf3\x01\0\xf3\x01\0".to_vec();
+        webp.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        for _ in 0..2 {
+            webp.extend_from_slice(b"ANMF\x18\0\0\0");
+            webp.extend_from_slice(&[0u8; 16]);
+            webp.extend_from_slice(b"VP8L\0\0\0\0");
+        }
+        let riff = (webp.len() as u32 - 8).to_le_bytes();
+        webp[4..8].copy_from_slice(&riff);
+        assert!(validate_animated_webp_bytes(&webp).is_ok(), "fixture");
+
+        let hit = playback_cover_dir(root.path(), "Artist", "Album");
+        std::fs::create_dir_all(&hit).unwrap();
+        std::fs::write(hit.join(PLAYBACK_COVER_FILE), &webp).unwrap();
+        assert_eq!(
+            resolve_playback_animated_cover(&offline, " artist", "ALBUM ", root.path()).await,
+            Ok(Some(hit.join(PLAYBACK_COVER_FILE)))
+        );
+
+        let miss = playback_cover_dir(root.path(), "Artist", "Other");
+        std::fs::create_dir_all(&miss).unwrap();
+        std::fs::write(miss.join(PLAYBACK_COVER_MISS), b"").unwrap();
+        assert_eq!(
+            resolve_playback_animated_cover(&offline, "Artist", "Other", root.path()).await,
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_playback_animated_cover(&offline, "Artist", "", root.path()).await,
+            Ok(None),
+            "sin álbum no hay portada que buscar"
+        );
+    }
 
     /// #849: la variante de mayor resolución se prueba primero.
     #[test]
@@ -1038,6 +1113,449 @@ pub async fn resolve_and_download_animated_cover(
     status
 }
 
+/// Tiendas de Apple Music en orden de sondeo.
+const MOTION_STOREFRONTS: [&str; 12] = [
+    "us", "gb", "es", "de", "fr", "mx", "it", "ca", "au", "jp", "nl", "br",
+];
+/// Para la pista que suena bastan las primeras: cuenta más responder pronto.
+const PLAYBACK_STOREFRONTS: usize = 3;
+/// Consultas al catálogo en vuelo a la vez.
+const MOTION_LOOKUP_CONCURRENCY: usize = 4;
+
+/// Vídeo de portada de un álbum del catálogo de Apple Music.
+fn motion_video_url(attributes: &serde_json::Value) -> Option<&str> {
+    let editorial = &attributes["editorialVideo"];
+    editorial["motionDetailSquare"]["video"]
+        .as_str()
+        .or_else(|| editorial["motionSquareVideo1x1"]["video"].as_str())
+        .or_else(|| editorial["motionDetailTall"]["video"].as_str())
+        .or_else(|| attributes["editorialArtwork"]["motionDetailSquare"]["video"].as_str())
+}
+
+/// GET al catálogo de Apple Music. `None` ante cualquier fallo: esa tienda no
+/// aporta nada y se sigue con la siguiente.
+async fn apple_catalog_json(
+    client: &Client,
+    am_token: &str,
+    url: String,
+) -> Option<serde_json::Value> {
+    let response = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", am_token))
+        .header("Origin", "https://music.apple.com")
+        .header("Referer", "https://music.apple.com/")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        )
+        .send()
+        .await
+        .ok()?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        return None;
+    }
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json().await.ok()
+}
+
+/// Consulta con dueño de sus datos: así cabe en un stream con concurrencia.
+fn catalog_lookup(
+    client: &Client,
+    am_token: &str,
+    storefront: &str,
+    url: String,
+) -> futures::future::BoxFuture<'static, (String, Option<serde_json::Value>)> {
+    let (client, am_token, storefront) =
+        (client.clone(), am_token.to_string(), storefront.to_string());
+    Box::pin(async move {
+        let json = apple_catalog_json(&client, &am_token, url).await;
+        (storefront, json)
+    })
+}
+
+/// Términos de búsqueda, del más preciso al más laxo y sin repetidos.
+fn motion_search_terms(artist: &str, album: &str) -> Vec<String> {
+    let clean_album = strip_album_edition_suffixes(album);
+    let stripped_album = strip_leading_punctuation(&clean_album);
+    let un_ellipsed_album = album.replace('…', "...");
+
+    let mut terms = vec![
+        format!("{} {}", artist, stripped_album),
+        format!("{} {}", artist, clean_album),
+        format!("{} {}", artist, album),
+        stripped_album,
+        clean_album,
+    ];
+    if album.contains('&') {
+        let and_variant = album.replace('&', "and");
+        terms.push(format!(
+            "{} {}",
+            artist,
+            strip_leading_punctuation(&and_variant)
+        ));
+    }
+    if un_ellipsed_album != album {
+        terms.push(format!(
+            "{} {}",
+            artist,
+            strip_leading_punctuation(&un_ellipsed_album)
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    terms.retain(|term| seen.insert(term.clone()));
+    terms
+}
+
+/// Álbumes de iTunes que casan con `artist - album` para un término.
+async fn itunes_collection_ids(client: &Client, term: &str, artist: &str, album: &str) -> Vec<u64> {
+    let itunes_url = format!(
+        "https://itunes.apple.com/search?term={}&entity=album&limit=15",
+        urlencoding::encode(term)
+    );
+    let Ok(response) = client.get(&itunes_url).send().await else {
+        return Vec::new();
+    };
+    if !response.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(json) = response.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    let Some(results) = json["results"].as_array() else {
+        return Vec::new();
+    };
+    results
+        .iter()
+        .filter(|item| {
+            matches_artist_and_album(
+                item["artistName"].as_str().unwrap_or(""),
+                item["collectionName"].as_str().unwrap_or(""),
+                artist,
+                album,
+            )
+        })
+        .filter_map(|item| item["collectionId"].as_u64())
+        .collect()
+}
+
+/// Vídeo de portada en Apple Music: primero por id de álbum y, si ninguno lo
+/// tiene, por búsqueda en el catálogo de cada tienda. Acaba en el primero.
+async fn apple_motion_stream(
+    client: &Client,
+    am_token: &str,
+    artist: &str,
+    album: &str,
+    storefronts: &[&str],
+) -> Option<String> {
+    let mut tried = std::collections::HashSet::new();
+    for term in motion_search_terms(artist, album) {
+        for cid in itunes_collection_ids(client, &term, artist, album).await {
+            if !tried.insert(cid) {
+                continue;
+            }
+            // `buffered` conserva el orden de las tiendas.
+            let requests: Vec<_> = storefronts
+                .iter()
+                .map(|sf| {
+                    let url = format!(
+                        "https://amp-api.music.apple.com/v1/catalog/{}/albums/{}?extend=editorialVideo",
+                        sf, cid
+                    );
+                    catalog_lookup(client, am_token, sf, url)
+                })
+                .collect();
+            let mut lookups = futures::stream::iter(requests).buffered(MOTION_LOOKUP_CONCURRENCY);
+            while let Some((sf, json)) = lookups.next().await {
+                let video = json
+                    .as_ref()
+                    .and_then(|json| motion_video_url(&json["data"][0]["attributes"]));
+                if let Some(video) = video {
+                    info!("[AnimatedCover] ✓ Found animated cover HLS stream via ID {} on '{}' for '{} - {}'", cid, sf, artist, album);
+                    return Some(video.to_string());
+                }
+            }
+        }
+    }
+
+    let clean_album = strip_album_edition_suffixes(album);
+    let mut catalog_terms = vec![
+        format!("{} {}", artist, strip_leading_punctuation(&clean_album)),
+        format!("{} {}", artist, clean_album),
+    ];
+    catalog_terms.dedup();
+    let mut requests = Vec::new();
+    for sf in storefronts {
+        for term in &catalog_terms {
+            let url = format!(
+                "https://amp-api.music.apple.com/v1/catalog/{}/search?term={}&types=albums&extend=editorialVideo&limit=10",
+                sf,
+                urlencoding::encode(term)
+            );
+            requests.push(catalog_lookup(client, am_token, sf, url));
+        }
+    }
+    let mut searches = futures::stream::iter(requests).buffered(MOTION_LOOKUP_CONCURRENCY);
+    while let Some((sf, json)) = searches.next().await {
+        let Some(json) = json else { continue };
+        let Some(albums) = json["results"]["albums"]["data"].as_array() else {
+            continue;
+        };
+        for item in albums {
+            let attributes = &item["attributes"];
+            if !matches_artist_and_album(
+                attributes["artistName"].as_str().unwrap_or(""),
+                attributes["name"].as_str().unwrap_or(""),
+                artist,
+                album,
+            ) {
+                continue;
+            }
+            if let Some(video) = motion_video_url(attributes) {
+                info!(
+                    "[AnimatedCover] ✓ Found animated cover HLS stream on '{}' for '{} - {}'",
+                    sf, artist, album
+                );
+                return Some(video.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Vídeos de portada en orden de preferencia: Apple Music (HLS) y Tidal (MP4,
+/// fallback anónimo). `Err` si Apple Music no dio token.
+async fn motion_stream_candidates(
+    client: &Client,
+    artist: &str,
+    album: &str,
+    storefronts: &[&str],
+) -> Result<Vec<String>, String> {
+    let am_token = extract_apple_music_token(client).await.ok_or_else(|| {
+        "Could not extract Apple Music developer token from web player".to_string()
+    })?;
+    let mut candidates = Vec::new();
+    if let Some(url) = apple_motion_stream(client, &am_token, artist, album, storefronts).await {
+        info!(
+            "[AnimatedCover] Found animated artwork HLS stream: {}",
+            redact_stream_url(&url)
+        );
+        candidates.push(sufficient_hls_variant(client, url).await);
+    }
+    candidates.extend(tidal_motion_cover_candidates(client, artist, album).await);
+    Ok(candidates)
+}
+
+/// Lado de la portada animada que se guarda (px).
+const MOTION_COVER_SIZE: u32 = 500;
+
+/// Variante H.264 más pequeña que cubre la portada, con el mejor bitrate de
+/// ese tamaño. `None` si el manifiesto no es un máster o ninguna llega.
+pub(crate) fn pick_hls_variant(master: &str, master_url: &reqwest::Url) -> Option<reqwest::Url> {
+    let mut best: Option<(u32, u64, reqwest::Url)> = None;
+    let mut lines = master.lines();
+    while let Some(line) = lines.next() {
+        let Some(attributes) = line.strip_prefix("#EXT-X-STREAM-INF:") else {
+            continue;
+        };
+        let Some(uri) = lines
+            .by_ref()
+            .map(str::trim)
+            .find(|next| !next.is_empty() && !next.starts_with('#'))
+        else {
+            break;
+        };
+        if !attributes.contains("avc1") {
+            continue;
+        }
+        let attribute = |name: &str| {
+            attributes
+                .split(',')
+                .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+        };
+        let Some((width, height)) = attribute("RESOLUTION")
+            .and_then(|size| size.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+        else {
+            continue;
+        };
+        let size = width.min(height);
+        let bandwidth = attribute("BANDWIDTH")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if size < MOTION_COVER_SIZE {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|(best_size, best_bandwidth, _)| {
+            size < *best_size || (size == *best_size && bandwidth > *best_bandwidth)
+        });
+        if better {
+            if let Ok(url) = master_url.join(uri) {
+                best = Some((size, bandwidth, url));
+            }
+        }
+    }
+    best.map(|(_, _, url)| url)
+}
+
+/// Con el máster, FFmpeg abre las ~20 variantes y convierte la mayor: 25 s
+/// medidos para una portada de 500 px, frente a 3 s con la variante justa.
+/// Ante cualquier duda devuelve el máster, que también vale.
+async fn sufficient_hls_variant(client: &Client, master: String) -> String {
+    let Ok(master_url) = validate_hls_stream_url(&master) else {
+        return master;
+    };
+    let playlist = async {
+        let response = client
+            .get(master_url.clone())
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?;
+        response.text().await
+    };
+    match playlist.await {
+        Ok(text) => pick_hls_variant(&text, &master_url)
+            .filter(|variant| validate_hls_stream_url(variant.as_str()).is_ok())
+            .map_or(master, |variant| variant.to_string()),
+        Err(error) => {
+            debug!(
+                "[AnimatedCover] Could not read the HLS master: {}",
+                error.without_url()
+            );
+            master
+        }
+    }
+}
+
+/// Nombre de la portada animada en la caché de reproducción.
+const PLAYBACK_COVER_FILE: &str = "cover.animated.webp";
+/// Marca de «este álbum no tiene»: evita repetir la búsqueda en cada pista.
+const PLAYBACK_COVER_MISS: &str = "none";
+const PLAYBACK_COVER_MISS_TTL: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
+/// Álbumes que conserva la caché de reproducción (~1 MB cada uno).
+const PLAYBACK_COVER_MAX_ALBUMS: usize = 200;
+
+fn playback_cover_dir(cache_root: &Path, artist: &str, album: &str) -> std::path::PathBuf {
+    use sha2::Digest;
+    let key = format!(
+        "{}\u{0}{}",
+        artist.trim().to_lowercase(),
+        album.trim().to_lowercase()
+    );
+    cache_root.join(format!("{:x}", sha2::Sha256::digest(key.as_bytes())))
+}
+
+fn is_animated_webp_file(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| validate_animated_webp_bytes(&bytes).is_ok())
+}
+
+fn is_recent_miss(marker: &Path) -> bool {
+    std::fs::metadata(marker)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < PLAYBACK_COVER_MISS_TTL))
+}
+
+/// Deja los `PLAYBACK_COVER_MAX_ALBUMS` álbumes más recientes.
+fn prune_playback_covers(cache_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache_root) else {
+        return;
+    };
+    let mut albums: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .filter(|(_, path)| path.is_dir())
+        .collect();
+    albums.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (_, path) in albums.into_iter().skip(PLAYBACK_COVER_MAX_ALBUMS) {
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            warn!("[AnimatedCover] Could not prune {:?}: {}", path, error);
+        }
+    }
+}
+
+/// Portada animada del álbum que suena, para pistas sin descargar. Vive en la
+/// caché de la app (`cache_root`), nunca en la biblioteca de música.
+///
+/// `Ok(None)`: el álbum no tiene. Los fallos de red no dejan marca, así que se
+/// reintentan en la siguiente pista.
+pub async fn resolve_playback_animated_cover(
+    client: &Client,
+    artist: &str,
+    album: &str,
+    cache_root: &Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    if artist.trim().is_empty() || album.trim().is_empty() {
+        return Ok(None);
+    }
+    let dir = playback_cover_dir(cache_root, artist, album);
+    let cover = dir.join(PLAYBACK_COVER_FILE);
+    if is_animated_webp_file(&cover) {
+        return Ok(Some(cover));
+    }
+    let miss = dir.join(PLAYBACK_COVER_MISS);
+    if is_recent_miss(&miss) {
+        return Ok(None);
+    }
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("Failed to create the cover cache: {e}"))?;
+
+    let candidates = motion_stream_candidates(
+        client,
+        artist,
+        album,
+        &MOTION_STOREFRONTS[..PLAYBACK_STOREFRONTS],
+    )
+    .await?;
+    if candidates.is_empty() {
+        tokio::fs::write(&miss, b"")
+            .await
+            .map_err(|e| format!("Failed to remember the missing cover: {e}"))?;
+        return Ok(None);
+    }
+
+    let staged = dir.join("cover.part.webp");
+    let mut last_error = "no trusted motion cover stream".to_string();
+    for candidate in &candidates {
+        let url = match validate_hls_stream_url(candidate) {
+            Ok(url) => url,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        let staged_str = staged.to_string_lossy();
+        let mut args = build_ffmpeg_animated_cover_args(url.as_str(), &staged_str);
+        // Compresión rápida: el fichero solo vive en la caché.
+        let output = args.pop().expect("la salida cierra los argumentos");
+        args.extend(["-compression_level", "1", output]);
+        let conversion = crate::cmd_utils::create_tokio_command("ffmpeg")
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        match tokio::time::timeout(std::time::Duration::from_secs(30), conversion).await {
+            Ok(Ok(_)) if is_animated_webp_file(&staged) => {
+                tokio::fs::rename(&staged, &cover)
+                    .await
+                    .map_err(|e| format!("Failed to store the animated cover: {e}"))?;
+                prune_playback_covers(cache_root);
+                return Ok(Some(cover));
+            }
+            Ok(Ok(status)) => last_error = format!("ffmpeg produced no animation ({status})"),
+            Ok(Err(error)) => last_error = format!("Failed to spawn ffmpeg: {error}"),
+            Err(_) => last_error = "ffmpeg conversion timed out after 30s".to_string(),
+        }
+    }
+    let _ = tokio::fs::remove_file(&staged).await;
+    Err(last_error)
+}
+
 async fn resolve_and_download_animated_cover_uncached(
     client: &Client,
     artist: &str,
@@ -1048,216 +1566,11 @@ async fn resolve_and_download_animated_cover_uncached(
         return AnimatedCoverStatus::Failed(format!("Failed to create target directory: {}", e));
     }
 
-    // Step 1: Extract Apple Music developer token
-    let am_token = match extract_apple_music_token(client).await {
-        Some(token) => token,
-        None => {
-            return AnimatedCoverStatus::SourceUnavailable(
-                "Could not extract Apple Music developer token from web player".to_string(),
-            );
-        }
-    };
-
-    // Step 2A: Query iTunes Search API to resolve exact Apple Music collectionIds
-    let clean_album = strip_album_edition_suffixes(album);
-    let stripped_album = strip_leading_punctuation(&clean_album);
-    let un_ellipsed_album = album.replace('…', "...");
-
-    let mut search_terms = vec![
-        format!("{} {}", artist, stripped_album),
-        format!("{} {}", artist, clean_album),
-        format!("{} {}", artist, album),
-        stripped_album.clone(),
-        clean_album.clone(),
-    ];
-
-    if album.contains('&') {
-        let and_variant = album.replace('&', "and");
-        search_terms.push(format!(
-            "{} {}",
-            artist,
-            strip_leading_punctuation(&and_variant)
-        ));
-    }
-    if un_ellipsed_album != album {
-        search_terms.push(format!(
-            "{} {}",
-            artist,
-            strip_leading_punctuation(&un_ellipsed_album)
-        ));
-    }
-
-    let mut collection_ids = Vec::new();
-    let storefronts = vec![
-        "us", "gb", "es", "de", "fr", "mx", "it", "ca", "au", "jp", "nl", "br",
-    ];
-
-    for term in &search_terms {
-        let itunes_url = format!(
-            "https://itunes.apple.com/search?term={}&entity=album&limit=15",
-            urlencoding::encode(term)
-        );
-        if let Ok(res) = client.get(&itunes_url).send().await {
-            if res.status().is_success() {
-                if let Ok(json) = res.json::<serde_json::Value>().await {
-                    if let Some(results) = json["results"].as_array() {
-                        for item in results {
-                            let r_artist = item["artistName"].as_str().unwrap_or("");
-                            let r_album = item["collectionName"].as_str().unwrap_or("");
-
-                            if matches_artist_and_album(r_artist, r_album, artist, album) {
-                                if let Some(cid) = item["collectionId"].as_u64() {
-                                    if !collection_ids.contains(&cid) {
-                                        collection_ids.push(cid);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut m3u8_url: Option<String> = None;
-
-    // Step 2B: Direct lookup by collectionId on Apple Music catalog API
-    'id_lookup: for cid in &collection_ids {
-        for sf in &storefronts {
-            let album_url = format!(
-                "https://amp-api.music.apple.com/v1/catalog/{}/albums/{}?extend=editorialVideo",
-                sf, cid
-            );
-            let req = client
-                .get(&album_url)
-                .header("Authorization", format!("Bearer {}", am_token))
-                .header("Origin", "https://music.apple.com")
-                .header("Referer", "https://music.apple.com/")
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                );
-
-            if let Ok(res) = req.send().await {
-                if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-                    continue;
-                }
-                if res.status().is_success() {
-                    if let Ok(json) = res.json::<serde_json::Value>().await {
-                        if let Some(albums_arr) = json["data"].as_array() {
-                            if let Some(item) = albums_arr.first() {
-                                let attrs = &item["attributes"];
-                                let video = attrs["editorialVideo"]["motionDetailSquare"]["video"]
-                                    .as_str()
-                                    .or_else(|| {
-                                        attrs["editorialVideo"]["motionSquareVideo1x1"]["video"]
-                                            .as_str()
-                                    })
-                                    .or_else(|| {
-                                        attrs["editorialVideo"]["motionDetailTall"]["video"]
-                                            .as_str()
-                                    })
-                                    .or_else(|| {
-                                        attrs["editorialArtwork"]["motionDetailSquare"]["video"]
-                                            .as_str()
-                                    });
-
-                                if let Some(vid_url) = video {
-                                    info!("[AnimatedCover] ✓ Found animated cover HLS stream via ID {} on '{}' for '{} - {}'", cid, sf, artist, album);
-                                    m3u8_url = Some(vid_url.to_string());
-                                    break 'id_lookup;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 2C: Fallback to Catalog Search across storefronts
-    if m3u8_url.is_none() {
-        let catalog_query_terms = vec![
-            format!("{} {}", artist, stripped_album),
-            format!("{} {}", artist, clean_album),
-        ];
-
-        'sf_search: for sf in &storefronts {
-            for term in &catalog_query_terms {
-                let catalog_search_url = format!(
-                    "https://amp-api.music.apple.com/v1/catalog/{}/search?term={}&types=albums&extend=editorialVideo&limit=10",
-                    sf,
-                    urlencoding::encode(term)
-                );
-
-                let req = client
-                    .get(&catalog_search_url)
-                    .header("Authorization", format!("Bearer {}", am_token))
-                    .header("Origin", "https://music.apple.com")
-                    .header("Referer", "https://music.apple.com/")
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    );
-
-                if let Ok(res) = req.send().await {
-                    if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-                        continue;
-                    }
-                    if res.status().is_success() {
-                        if let Ok(json) = res.json::<serde_json::Value>().await {
-                            if let Some(albums_arr) = json["results"]["albums"]["data"].as_array() {
-                                for item in albums_arr {
-                                    let attrs = &item["attributes"];
-                                    let r_artist = attrs["artistName"].as_str().unwrap_or("");
-                                    let r_album = attrs["name"].as_str().unwrap_or("");
-
-                                    if matches_artist_and_album(r_artist, r_album, artist, album) {
-                                        let video = attrs["editorialVideo"]["motionDetailSquare"]
-                                            ["video"]
-                                            .as_str()
-                                            .or_else(|| {
-                                                attrs["editorialVideo"]["motionSquareVideo1x1"]
-                                                    ["video"]
-                                                    .as_str()
-                                            })
-                                            .or_else(|| {
-                                                attrs["editorialVideo"]["motionDetailTall"]["video"]
-                                                    .as_str()
-                                            })
-                                            .or_else(|| {
-                                                attrs["editorialArtwork"]["motionDetailSquare"]
-                                                    ["video"]
-                                                    .as_str()
-                                            });
-
-                                        if let Some(vid_url) = video {
-                                            info!("[AnimatedCover] ✓ Found animated cover HLS stream on '{}' for '{} - {}'", sf, artist, album);
-                                            m3u8_url = Some(vid_url.to_string());
-                                            break 'sf_search;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Fuentes en orden: Apple Music (HLS) y Tidal (MP4, fallback anónimo).
-    let mut stream_candidates = Vec::new();
-    if let Some(url) = m3u8_url {
-        info!(
-            "[AnimatedCover] Found animated artwork HLS stream: {}",
-            redact_stream_url(&url)
-        );
-        stream_candidates.push(url);
-    }
-    stream_candidates.extend(tidal_motion_cover_candidates(client, artist, album).await);
+    let stream_candidates =
+        match motion_stream_candidates(client, artist, album, &MOTION_STOREFRONTS).await {
+            Ok(candidates) => candidates,
+            Err(reason) => return AnimatedCoverStatus::SourceUnavailable(reason),
+        };
 
     if stream_candidates.is_empty() {
         info!(

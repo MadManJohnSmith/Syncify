@@ -1,8 +1,8 @@
 <template>
-  <div class="flex flex-col h-full bg-base">
+  <div class="h-full flex flex-col bg-base overflow-hidden">
     <!-- Header with back navigation -->
-    <header class="sticky top-0 z-10 bg-shell border-b border-line">
-      <div class="flex items-center gap-4 px-6 py-4">
+    <div class="page-top">
+      <header class="flex items-center gap-4 rounded-lg border border-line bg-surface fluid-card-pad">
         <button
           type="button"
           class="btn btn--ghost btn--compact target-min p-2"
@@ -15,8 +15,8 @@
           <h1 class="select-text text-xl font-semibold text-ink truncate">{{ album?.title || 'Album' }}</h1>
           <p class="text-sm text-ink-2 truncate">{{ album?.artist_name }}</p>
         </div>
-      </div>
-    </header>
+      </header>
+    </div>
 
     <!-- Main content -->
     <main class="flex-1 overflow-y-auto">
@@ -29,12 +29,12 @@
       </div>
 
       <!-- Error state -->
-      <div v-else-if="error" class="px-6 py-8 max-w-xl mx-auto">
+      <div v-else-if="error" class="page-body max-w-xl mx-auto">
         <ErrorMessage title="Failed to load album" :message="error" retry-label="Try Again" @retry="loadAlbum" />
       </div>
 
       <!-- Album content -->
-      <div v-else-if="album" class="p-6 space-y-8">
+      <div v-else-if="album" class="page-body space-y-(--density-margin)">
         <!-- Album header -->
         <div ref="headerEl" class="flex gap-6">
           <TrackCover

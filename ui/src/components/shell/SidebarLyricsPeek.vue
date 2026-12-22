@@ -30,11 +30,11 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
 import LyricsPane from '../player/LyricsPane.vue'
-import { usePlayer } from '../../composables/usePlayer'
+import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { useTrackLyrics } from '../../composables/useTrackLyrics'
 
 const props = defineProps<{
-  trackId: number | null
+  track: PlayerTrack | null
   /** El usuario está sobre el reproductor (o le dio foco). */
   open: boolean
   /** El cursor acaba de entrar: pedir ya la letra para que esté al abrir. */
@@ -46,9 +46,9 @@ const positionSec = computed(() => player.positionSec?.value ?? 0)
 const playing = computed(() => player.isPlaying?.value ?? false)
 const playbackRate = computed(() => player.playbackRate?.value ?? 1)
 
-const { lyricsDocument, loaded } = useTrackLyrics(toRef(props, 'trackId'), computed(() => props.open || props.prefetch === true))
+const { lyricsDocument } = useTrackLyrics(toRef(props, 'track'), computed(() => props.open || props.prefetch === true))
 
-const hasLyrics = computed(() => loaded.value && lyricsDocument.value.quality !== 'none')
+const hasLyrics = computed(() => lyricsDocument.value.quality !== 'none')
 const visible = computed(() => props.open && hasLyrics.value)
 
 const lastSeek = ref<number | null>(null)

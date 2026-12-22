@@ -128,8 +128,15 @@ gst-inspect-1.0 > "$WORK/gst-elements.txt"
 # gst-inspect lista como "plugin:  elemento: descripcion", asi que el
 # elemento NO va al principio de la linea. Con "^$el:" no coincidia nunca y
 # el paso rechazaba un AppImage con los sinks correctos.
+#
+# appsrc/appsink, giostreamsrc y typefind/queue (coreelements) no son opcionales:
+# sin ellos, la primera pagina que arranca un AudioContext bloquea su
+# WebProcess para siempre. Era el congelamiento de las ventanas de login de
+# Deezer, SoundCloud y Apple Music a los pocos segundos de abrirse.
 REQUIRED="autoaudiosink autovideosink playbin decodebin audioconvert
-           audioresample videoconvert typefindfunctions"
+           audioresample videoconvert typefindfunctions
+           typefind queue appsrc appsink giostreamsrc volume scaletempo
+           interleave deinterleave fakevideosink"
 for el in $REQUIRED; do
   if ! grep -qE "(^|[[:space:]])$el:" "$WORK/gst-elements.txt"; then
     die "elemento obligatorio ausente del registro de gst-inspect: $el"

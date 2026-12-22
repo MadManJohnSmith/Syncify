@@ -357,91 +357,90 @@ onDeactivated(() => {
 
 <template>
   <div class="library-albums-page h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-8 pt-6 shrink-0">
+    <div class="page-top">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
         <template #badges>
           <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
         </template>
-        <template #actions>
-          <LibraryTabs current="albums" variant="band" />
-        </template>
       </PageHeader>
-    </div>
-
-    <div class="library-album-filters filter-card mx-8 my-3 shrink-0 justify-start" data-testid="albums-filters">
-      <div class="filter-search" style="width: 16rem">
-        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
-        <input
-          v-model="text"
-          type="search"
-          data-testid="albums-filter-text"
-          placeholder="Filter by title, artist, album..."
-          class="filter-field"
-        />
+      <div class="page-tabs">
+        <LibraryTabs current="albums" />
       </div>
-      <select
-        v-model="accountId"
-        data-testid="albums-filter-account"
-        aria-label="Filter by account"
-        class="filter-field"
-      >
-        <option :value="null">All accounts</option>
-        <option v-for="account in accounts" :key="account.id" :value="account.id">
-          {{ accountLabel(account) }}
-        </option>
-      </select>
-      <select
-        v-model="serviceId"
-        data-testid="albums-filter-service"
-        aria-label="Filter by service"
-        class="filter-field"
-      >
-        <option :value="null">All services</option>
-        <option v-for="service in services" :key="service.id" :value="service.id">
-          {{ serviceLabel(service) }}
-        </option>
-      </select>
-      <select
-        v-model="coverage"
-        data-testid="albums-filter-coverage"
-        aria-label="Filter by download coverage"
-        class="filter-field"
-      >
-        <option value="">Any coverage</option>
-        <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
-      <select
-        v-model="sort"
-        data-testid="albums-sort"
-        aria-label="Sort albums"
-        class="filter-field"
-      >
-        <option v-for="option in sortOptions" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
-      <button
-        type="button"
-        data-testid="albums-direction"
-        class="filter-chip target-min"
-        :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
-        @click="direction = direction === 'desc' ? 'asc' : 'desc'"
-      >
-        <AppIcon :name="direction === 'desc' ? ICONS.nav.sortDescending : ICONS.nav.sortAscending" size="sm" />
-      </button>
+      <div class="library-album-filters filter-card justify-start" data-testid="albums-filters">
+        <div class="filter-search" style="width: 16rem">
+          <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+          <input
+            v-model="text"
+            type="search"
+            data-testid="albums-filter-text"
+            placeholder="Filter by title, artist, album..."
+            class="filter-field"
+          />
+        </div>
+        <select
+          v-model="accountId"
+          data-testid="albums-filter-account"
+          aria-label="Filter by account"
+          class="filter-field"
+        >
+          <option :value="null">All accounts</option>
+          <option v-for="account in accounts" :key="account.id" :value="account.id">
+            {{ accountLabel(account) }}
+          </option>
+        </select>
+        <select
+          v-model="serviceId"
+          data-testid="albums-filter-service"
+          aria-label="Filter by service"
+          class="filter-field"
+        >
+          <option :value="null">All services</option>
+          <option v-for="service in services" :key="service.id" :value="service.id">
+            {{ serviceLabel(service) }}
+          </option>
+        </select>
+        <select
+          v-model="coverage"
+          data-testid="albums-filter-coverage"
+          aria-label="Filter by download coverage"
+          class="filter-field"
+        >
+          <option value="">Any coverage</option>
+          <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <select
+          v-model="sort"
+          data-testid="albums-sort"
+          aria-label="Sort albums"
+          class="filter-field"
+        >
+          <option v-for="option in sortOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <button
+          type="button"
+          data-testid="albums-direction"
+          class="filter-chip target-min"
+          :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
+          @click="direction = direction === 'desc' ? 'asc' : 'desc'"
+        >
+          <AppIcon :name="direction === 'desc' ? ICONS.nav.sortDescending : ICONS.nav.sortAscending" size="sm" />
+        </button>
+      </div>
     </div>
 
-    <div v-if="error" class="px-8 py-6" data-testid="albums-error">
+    <div v-if="error" class="page-body" data-testid="albums-error">
       <ErrorMessage title="Could not load albums" :message="error" retry-label="Try again" @retry="reload" />
     </div>
 
-    <div v-else-if="loading" class="flex-1 min-h-0 border-t border-line" data-testid="albums-loading">
+    <div v-else-if="loading" class="flex-1 min-h-0 mt-(--density-gutter) border-t border-line" data-testid="albums-loading">
       <SkeletonRows variant="avatars" :count="8" label="Loading albums…" />
     </div>
 
-    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8" data-testid="albums-empty">
+    <div v-else-if="isEmpty" class="page-body flex-1 flex items-center justify-center" data-testid="albums-empty">
       <EmptyState
         :kind="text ? 'filtered' : 'empty'"
         :icon="text ? undefined : ICONS.media.album"
@@ -454,7 +453,7 @@ onDeactivated(() => {
       v-else
       ref="containerRef"
       data-testid="albums-scroll"
-      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line relative"
+      class="flex-1 min-h-0 mt-(--density-gutter) overflow-y-auto custom-scrollbar border-t border-line relative"
       style="contain: strict;"
       @scroll="handleScroll"
     >
@@ -466,7 +465,7 @@ onDeactivated(() => {
             data-testid="album-row"
             :data-album-id="album.albumId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['album-row flex items-center gap-3 px-6 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['album-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
           >
             <TrackCover

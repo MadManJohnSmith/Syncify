@@ -163,6 +163,9 @@ pub struct TidalSingleTrackResponse {
     /// when the entity was rebuilt from the database or the request.
     #[serde(default)]
     pub item_isrc: Option<String>,
+    /// Duration the API declares for the delivered item, in seconds.
+    #[serde(default)]
+    pub item_duration_secs: Option<f64>,
     #[serde(default)]
     pub item_release_id: Option<String>,
     #[serde(default)]
@@ -4146,6 +4149,8 @@ where
         .isrc
         .clone()
         .filter(|isrc| item_from_api && !isrc.trim().is_empty());
+    let item_duration_secs =
+        (item_from_api && track.duration > 0).then(|| f64::from(track.duration as u32));
     let item_release_id = track
         .album
         .as_ref()
@@ -4162,6 +4167,7 @@ where
 
     Ok(TidalSingleTrackResponse {
         item_isrc,
+        item_duration_secs,
         item_release_id,
         item_release_kind,
         item_track_number,

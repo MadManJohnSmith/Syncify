@@ -376,6 +376,7 @@ import {
   type ReconciliationOptions,
 } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { copyText } from '@/utils/clipboard'
 
 const toast = useToast()
 const isExporting = ref(false)
@@ -478,10 +479,14 @@ async function handleReconciliation() {
   }
 }
 
-function copyReportJson() {
+async function copyReportJson() {
   if (!lastReconcileReport.value) return
-  navigator.clipboard.writeText(JSON.stringify(lastReconcileReport.value, null, 2))
-  toast.success('Report copied to clipboard')
+  try {
+    await copyText(JSON.stringify(lastReconcileReport.value, null, 2))
+    toast.success('Report copied to clipboard')
+  } catch {
+    toast.error('Could not copy the report: use Download to save it instead')
+  }
 }
 
 function exportReportJson() {

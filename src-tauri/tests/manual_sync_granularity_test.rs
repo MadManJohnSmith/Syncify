@@ -360,10 +360,11 @@ async fn alcance_parcial_comparte_setup_sin_barrer_la_cuenta() {
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
 }
 
-/// #782 — «Auto-import favorites»: conectar una cuenta importa sus favoritos,
-/// salvo que el servicio, «Sync favorites» o la cuenta lo tengan apagado.
+/// #782 — «Auto-import library»: conectar una cuenta importa las colecciones
+/// activas del servicio, playlists incluidas, salvo que el servicio o todas sus
+/// colecciones estén apagadas.
 #[tokio::test]
-async fn auto_import_importa_los_favoritos_al_conectar_la_cuenta() {
+async fn auto_import_importa_las_colecciones_activas_al_conectar_la_cuenta() {
     let _env = lock_env();
     let (pool, account_id) = setup().await;
     let mock = spawn_mock().await;
@@ -384,28 +385,40 @@ async fn auto_import_importa_los_favoritos_al_conectar_la_cuenta() {
         .await
         .expect("turn auto-import on");
     sqlx::query(
-        "INSERT INTO service_sync_settings (service_name, sync_favorites) VALUES ('qobuz', 0)
-         ON CONFLICT(service_name) DO UPDATE SET sync_favorites = 0",
+        "INSERT INTO service_sync_settings \
+             (service_name, sync_favorites, sync_albums, sync_favorite_artists, sync_playlists) \
+         VALUES ('qobuz', 0, 0, 0, 0) \
+         ON CONFLICT(service_name) DO UPDATE SET \
+             sync_favorites = 0, sync_albums = 0, sync_favorite_artists = 0, sync_playlists = 0",
     )
     .execute(&pool)
     .await
-    .expect("turn sync favorites off");
+    .expect("turn every collection off");
     let skipped = perform_auto_import_after_login::<Collector>(&pool, account_id, None)
         .await
-        .expect("favorites sync disabled");
+        .expect("nothing left to import");
     assert!(skipped.is_none());
     assert!(mock.paths().is_empty(), "{:?}", mock.paths());
 
-    sqlx::query("UPDATE service_sync_settings SET sync_favorites = 1 WHERE service_name = 'qobuz'")
-        .execute(&pool)
-        .await
-        .expect("turn sync favorites on");
+    sqlx::query(
+        "UPDATE service_sync_settings SET sync_favorites = 1, sync_playlists = 1 \
+         WHERE service_name = 'qobuz'",
+    )
+    .execute(&pool)
+    .await
+    .expect("turn favorites and playlists on");
     let imported = perform_auto_import_after_login::<Collector>(&pool, account_id, None)
         .await
         .expect("auto-import")
         .expect("the import runs");
     assert_eq!(imported.favorite_tracks_total, 1);
-    assert_eq!(imported.playlists_total, 0);
+    assert_eq!(imported.playlists_total, 2);
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM playlists WHERE deleted_at IS NULL ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(names, ["Dos", "Uno"]);
 
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
 }

@@ -28,6 +28,7 @@
   --density-panel-pad: clamp(16px, 1.35vw, 24px);
   --density-card-pad: clamp(12px, 1vw, 16px);
   --density-row-height: clamp(44px, 3vw, 52px);
+  --density-header-h: 84px;
   --density-nav-pad-y: 8px;
   --density-nav-pad-x: 12px;
 
@@ -149,6 +150,7 @@
   --density-panel-pad: clamp(12px, 0.9vw, 16px);
   --density-card-pad: clamp(8px, 0.75vw, 12px);
   --density-row-height: 38px; /* Master Skeleton compact rows (conflict #3) */
+  --density-header-h: 64px;
   --density-nav-pad-y: 4px;
   --density-nav-pad-x: 12px;
   --type-headline: clamp(19px, 1.3vw, 21px);

@@ -1,6 +1,6 @@
 <template>
   <div class="h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-8 pt-6 pb-4 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.settings"
         eyebrow="Workspace"
@@ -9,14 +9,14 @@
       >
         <template #badges>
           <AppBadge tone="accent">{{ settingsCategories.length }} Categories</AppBadge>
-        </template>
-        <template #actions>
           <!-- #782: todo se guarda solo; este es el único indicador. -->
           <div class="min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
             <span v-if="saveStatus === 'saving'" class="text-xs text-ink-2">Saving…</span>
             <span v-else-if="saveStatus === 'saved'" class="text-xs text-ink-2">Changes saved</span>
             <span v-else-if="saveStatus === 'error'" class="select-text text-xs text-error">Could not save: {{ saveError }}</span>
           </div>
+        </template>
+        <template #actions>
           <button
             type="button"
             class="btn btn--compact btn--secondary"
@@ -28,23 +28,28 @@
           </button>
         </template>
       </PageHeader>
+
+      <!-- Stitch 12 Category Group Filter Bar -->
+      <div class="page-tabs">
+        <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
+          <button
+            v-for="grp in categoryGroups"
+            :key="grp.id"
+            type="button"
+            role="tab"
+            :aria-selected="activeGroup === grp.id"
+            :tabindex="activeGroup === grp.id ? 0 : -1"
+            :data-testid="`settings-group-${grp.id}`"
+            class="view-tab"
+            @click="selectGroup(grp.id)"
+          >
+            {{ grp.label }}
+          </button>
+        </div>
+      </div>
     </div>
 
-    <!-- Stitch 12 Category Group Filter Bar -->
-    <nav class="px-8 pb-4 shrink-0 flex flex-wrap items-center gap-2" aria-label="Settings groups">
-      <button
-        v-for="grp in categoryGroups"
-        :key="grp.id"
-        type="button"
-        :aria-pressed="activeGroup === grp.id"
-        :class="['btn btn--compact', activeGroup === grp.id ? 'btn--primary' : 'btn--secondary']"
-        @click="selectGroup(grp.id)"
-      >
-        {{ grp.label }}
-      </button>
-    </nav>
-
-  <div class="flex-1 min-h-0 flex gap-4 px-8 pb-6">
+  <div class="page-body flex-1 min-h-0 flex fluid-gap">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
     <aside class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
       <nav class="space-y-1" aria-label="Settings categories">
@@ -68,7 +73,7 @@
     </aside>
 
     <!-- Settings Content Panel -->
-    <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar p-6">
+    <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
       <div :class="['mx-auto space-y-8', activeCategory === 'general' ? 'max-w-7xl' : 'max-w-4xl']">
         
         <!-- Headers for Active Category -->
@@ -244,6 +249,17 @@ function selectGroup(group: CategoryGroup) {
   if (!next.some(c => c.id === activeCategory.value) && next.length > 0) {
     activeCategory.value = next[0].id
   }
+}
+
+function onGroupKeydown(event: KeyboardEvent) {
+  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+  if (!step) return
+  event.preventDefault()
+  const ids = categoryGroups.map(g => g.id)
+  const next = ids[(ids.indexOf(activeGroup.value) + step + ids.length) % ids.length]
+  selectGroup(next)
+  const list = event.currentTarget as HTMLElement
+  list.querySelector<HTMLElement>(`[data-testid="settings-group-${next}"]`)?.focus()
 }
 
 watch(() => route?.query?.tab || route?.query?.category, (newTab) => {

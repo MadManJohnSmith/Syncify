@@ -330,80 +330,79 @@ onDeactivated(() => {
 
 <template>
   <div class="library-artists-page h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-8 pt-6 shrink-0">
+    <div class="page-top">
       <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Artists" subtitle="One row per artist with at least one live track in the library">
         <template #badges>
           <AppBadge tone="accent" data-testid="library-artists-total">{{ total.toLocaleString() }} Artists</AppBadge>
         </template>
-        <template #actions>
-          <LibraryTabs current="artists" variant="band" />
-        </template>
       </PageHeader>
-    </div>
-
-    <div class="library-artist-filters filter-card mx-8 my-3 shrink-0 justify-start" data-testid="artists-filters">
-      <div class="filter-search" style="width: 16rem">
-        <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
-        <input
-          v-model="text"
-          type="search"
-          data-testid="artists-filter-text"
-          placeholder="Filter by name, track, album..."
-          class="filter-field"
-        />
+      <div class="page-tabs">
+        <LibraryTabs current="artists" />
       </div>
-      <select
-        v-model="accountId"
-        data-testid="artists-filter-account"
-        aria-label="Filter by account"
-        class="filter-field"
-      >
-        <option :value="null">All accounts</option>
-        <option v-for="account in accounts" :key="account.id" :value="account.id">
-          {{ accountLabel(account) }}
-        </option>
-      </select>
-      <select
-        v-model="serviceId"
-        data-testid="artists-filter-service"
-        aria-label="Filter by service"
-        class="filter-field"
-      >
-        <option :value="null">All services</option>
-        <option v-for="service in services" :key="service.id" :value="service.id">
-          {{ serviceLabel(service) }}
-        </option>
-      </select>
-      <select
-        v-model="sort"
-        data-testid="artists-sort"
-        aria-label="Sort artists"
-        class="filter-field"
-      >
-        <option v-for="option in sortOptions" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
-      <button
-        type="button"
-        data-testid="artists-direction"
-        class="filter-chip target-min"
-        :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
-        @click="direction = direction === 'asc' ? 'desc' : 'asc'"
-      >
-        <AppIcon :name="direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending" size="sm" />
-      </button>
+      <div class="library-artist-filters filter-card justify-start" data-testid="artists-filters">
+        <div class="filter-search" style="width: 16rem">
+          <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+          <input
+            v-model="text"
+            type="search"
+            data-testid="artists-filter-text"
+            placeholder="Filter by name, track, album..."
+            class="filter-field"
+          />
+        </div>
+        <select
+          v-model="accountId"
+          data-testid="artists-filter-account"
+          aria-label="Filter by account"
+          class="filter-field"
+        >
+          <option :value="null">All accounts</option>
+          <option v-for="account in accounts" :key="account.id" :value="account.id">
+            {{ accountLabel(account) }}
+          </option>
+        </select>
+        <select
+          v-model="serviceId"
+          data-testid="artists-filter-service"
+          aria-label="Filter by service"
+          class="filter-field"
+        >
+          <option :value="null">All services</option>
+          <option v-for="service in services" :key="service.id" :value="service.id">
+            {{ serviceLabel(service) }}
+          </option>
+        </select>
+        <select
+          v-model="sort"
+          data-testid="artists-sort"
+          aria-label="Sort artists"
+          class="filter-field"
+        >
+          <option v-for="option in sortOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <button
+          type="button"
+          data-testid="artists-direction"
+          class="filter-chip target-min"
+          :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
+          @click="direction = direction === 'asc' ? 'desc' : 'asc'"
+        >
+          <AppIcon :name="direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending" size="sm" />
+        </button>
+      </div>
     </div>
 
-    <div v-if="error" class="px-8 py-6" data-testid="artists-error">
+    <div v-if="error" class="page-body" data-testid="artists-error">
       <ErrorMessage title="Could not load artists" :message="error" retry-label="Try again" @retry="reload" />
     </div>
 
-    <div v-else-if="loading" class="flex-1 min-h-0 border-t border-line" data-testid="artists-loading">
+    <div v-else-if="loading" class="flex-1 min-h-0 mt-(--density-gutter) border-t border-line" data-testid="artists-loading">
       <SkeletonRows variant="avatars" :count="8" label="Loading artists…" />
     </div>
 
-    <div v-else-if="isEmpty" class="flex-1 flex items-center justify-center px-8" data-testid="artists-empty">
+    <div v-else-if="isEmpty" class="page-body flex-1 flex items-center justify-center" data-testid="artists-empty">
       <EmptyState
         :kind="text ? 'filtered' : 'empty'"
         :icon="text ? undefined : ICONS.media.artist"
@@ -416,7 +415,7 @@ onDeactivated(() => {
       v-else
       ref="containerRef"
       data-testid="artists-scroll"
-      class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-t border-line relative"
+      class="flex-1 min-h-0 mt-(--density-gutter) overflow-y-auto custom-scrollbar border-t border-line relative"
       style="contain: strict;"
       @scroll="handleScroll"
     >
@@ -428,7 +427,7 @@ onDeactivated(() => {
             data-testid="artist-row"
             :data-artist-id="artist.artistId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['artist-row flex items-center gap-3 px-6 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['artist-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openArtist(artist.artistId, $event)"
           >
             <TrackCover

@@ -197,3 +197,18 @@ muestra de inmediato el campo para pegar la dirección final con «Finish»
 («Copy» conserva el enlace). La ventana propia solo vuelve con
 `SYNCIFY_TIDAL_WINDOW_LOGIN=1` (diagnóstico); `SYNCIFY_TIDAL_BROWSER_LOGIN` ya
 no existe porque es el comportamiento por defecto.
+
+## Enmienda 2026-12-21: el primer arranque sin cuentas abre el asistente
+
+Por petición del dueño tras la prueba de escritorio de la 0.6.5 (abrió la app
+limpia y no vio ningún onboarding), cambia la decisión 15; el texto original se
+conserva arriba.
+
+- Con cero cuentas y el asistente nunca terminado ni saltado, el arranque abre el
+  asistente de bienvenida. Al cerrarlo sin cuentas se aterriza en la pantalla de
+  cuentas.
+- Con el asistente ya terminado o saltado, cero cuentas sigue siendo el estado
+  vacío de la pantalla de cuentas. Con un recuento que no se pudo leer no se abre
+  ni se navega.
+- El asistente conecta servicios con el mismo login dentro de la app que la
+  pantalla de cuentas, y se puede saltar o cerrar con Escape.

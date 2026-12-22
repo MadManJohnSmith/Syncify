@@ -1,0 +1,39 @@
+/* ==========================================================================
+   Page skeleton. Every screen is the same frame, so moving between screens
+   changes the content and never where the header, tabs or filters sit:
+
+     <div class="h-full flex flex-col bg-base overflow-hidden">
+       <div class="page-top">
+         <PageHeader … />            1 · always first, actions on its right
+         <div class="page-tabs">     2 · only screens with sub-views
+         <div class="filter-card">   3 · only screens with filters
+       </div>
+       <div class="page-body">…</div>
+     </div>
+
+   Margins and gaps read the --density-* tokens, so Cozy/Compact moves the
+   frame of every screen at once. Do not add padding utilities to these blocks.
+
+   .page-top     header, tabs and filters, stacked with the same gap
+   .page-tabs    the row for the .view-tabs group; scrolls sideways if needed
+   .page-body    the content area under them
+   .page-gutter  only the side margins, for a full-width scroller
+   ========================================================================== */
+@layer components {
+  .page-top {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: var(--density-gutter);
+    padding: var(--density-gutter) var(--density-margin) 0;
+  }
+  .page-tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .page-body { padding: var(--density-gutter) var(--density-margin); }
+  .page-gutter { padding-inline: var(--density-margin); }
+}

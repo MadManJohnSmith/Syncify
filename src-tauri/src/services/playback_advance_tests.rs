@@ -117,11 +117,22 @@ async fn mock_advance_app_with_broken_resolution(
     db: sqlx::SqlitePool,
     clock: &VirtualClock,
 ) -> tauri::App<tauri::test::MockRuntime> {
-    let app = tauri::test::mock_app();
-    let resolver: crate::services::playback_session::StreamResolver =
+    mock_advance_app_with_resolver(
+        db,
+        clock,
         Arc::new(|_db, _http, _target| {
             Box::pin(async { Err("sin fuente: la resolución falló".into()) })
-        });
+        }),
+    )
+}
+
+/// App de prueba con un resolver de streaming propio.
+fn mock_advance_app_with_resolver(
+    db: sqlx::SqlitePool,
+    clock: &VirtualClock,
+    resolver: crate::services::playback_session::StreamResolver,
+) -> tauri::App<tauri::test::MockRuntime> {
+    let app = tauri::test::mock_app();
     let state = PlayerState::with_resolver(resolver);
     {
         let mut core = lock_core(&state).expect("player core");
@@ -137,6 +148,27 @@ async fn mock_advance_app_with_broken_resolution(
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
     });
     app
+}
+
+/// Servidor que responde las cabeceras del stream y no envía audio: la carga
+/// se queda esperando el buffer inicial.
+async fn spawn_stalled_stream_server() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/stream", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+                .await;
+            open.push(socket);
+        }
+    });
+    url
 }
 
 async fn memory_pool() -> sqlx::SqlitePool {
@@ -259,6 +291,85 @@ async fn al_terminar_una_pista_suena_la_siguiente_sin_intervencion_de_la_ui() {
     assert_eq!(snapshot.pending.len(), 0);
     assert_eq!(snapshot.history.last().expect("A en historial").track_id, a);
     assert_eq!(snapshot.position_sec, 0.0);
+}
+
+/// Prueba de escritorio de la 0.6.5: al terminar una pista, la cola saltaba la
+/// siguiente. Mientras la siguiente llena su buffer, el motor sigue con la
+/// anterior (ya terminada) y ese final no puede avisarse otra vez.
+#[tokio::test]
+async fn el_final_no_se_avisa_dos_veces_mientras_la_siguiente_carga_por_streaming() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let mut streamed = Vec::new();
+    for title in ["B", "C"] {
+        let id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(title)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        streamed.push(id);
+    }
+    let url = spawn_stalled_stream_server().await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app_with_resolver(
+        db.clone(),
+        &clock,
+        Arc::new(move |_db, _http, _target| {
+            let url = url.clone();
+            Box::pin(async move {
+                Ok(crate::services::streaming::ResolvedStream {
+                    url,
+                    dash: None,
+                    info: crate::services::streaming::StreamSourceInfo {
+                        service_name: "qobuz".to_string(),
+                        service_track_id: "1".to_string(),
+                        format: "FLAC".to_string(),
+                        codec: Some("flac".to_string()),
+                        container: Some("FLAC".to_string()),
+                        extension: "flac".to_string(),
+                        bit_depth: Some(16),
+                        sample_rate: Some(44100),
+                        quality_label: "FLAC 16 bits / 44.1 kHz".to_string(),
+                        quality_tier: "lossless".to_string(),
+                        source_name: "Qobuz API oficial".to_string(),
+                        match_method: "direct".to_string(),
+                    },
+                })
+            })
+        }),
+    );
+    app.state::<StreamCacheState>()
+        .set_cache_dir_override(dir.path().join("cache"));
+    let state = app.state::<PlayerState>();
+
+    let ids = perform_enqueue(&db, &[a, streamed[0], streamed[1]], false)
+        .await
+        .unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    let seq_a = load_playing(&app, a).await;
+    let ended = tick_step(&state, &clock, 6.0).ended.expect("fin de A");
+
+    let handle = app.handle().clone();
+    let advance = tokio::spawn(async move { run_auto_advance(&handle, ended.seq).await });
+    for _ in 0..150 {
+        if lock_core(&state).unwrap().seq > seq_a {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        lock_core(&state).unwrap().seq > seq_a,
+        "la carga de B publicó su generación"
+    );
+
+    for _ in 0..8 {
+        assert!(
+            tick_step(&state, &clock, 0.25).ended.is_none(),
+            "el final de A ya se atendió: avisarlo otra vez saltaría B"
+        );
+    }
+    advance.abort();
 }
 
 // ---------------------------------------------------------------------------

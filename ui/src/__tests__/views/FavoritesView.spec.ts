@@ -250,8 +250,8 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         });
 
         const { wrapper } = await mountFavorites();
-        // El backend no envía display_name para servicios: la opción muestra el nombre crudo.
-        expect(wrapper.find('[data-testid="favorites-filter-service"]').text()).toContain('qobuz');
+        // La píldora muestra el nombre del servicio; al backend viaja su clave («qobuz», abajo).
+        expect(wrapper.find('[data-testid="favorites-filter-service"]').text()).toContain('Qobuz');
 
         // El servicio es una píldora del filtro estándar (06 · Downloads).
         await wrapper.get('[data-testid="favorites-service-qobuz"]').trigger('click');

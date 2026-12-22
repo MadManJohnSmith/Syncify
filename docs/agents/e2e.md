@@ -24,7 +24,9 @@ No toca `~/.local/share/com.syncify.app`, la biblioteca, el audio ni el
 escritorio del usuario. `session.launch()` no devuelve hasta que la splash de
 arranque se retira: mientras siga el overlay, la barra lateral está en el DOM
 pero tapada, y la navegación de inicio de la app (cero cuentas → `/accounts`)
-puede pisar la primera navegación del escenario (#592). El informe `REPORT.md`
+puede pisar la primera navegación del escenario (#592). En un perfil
+sin cuentas también salta el asistente de bienvenida, que tapa toda la app;
+`session.onboarding_shown` dice si salió. El informe `REPORT.md`
 queda en el directorio de salida (por defecto
 `~/.cache/syncify-e2e/<fecha>/`). Por cada escenario hay:
 

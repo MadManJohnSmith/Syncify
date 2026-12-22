@@ -82,6 +82,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { accountsApi } from '@/api/accounts'
 import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
+import { copyText } from '@/utils/clipboard'
 
 const props = defineProps<{ profileKey: string }>()
 
@@ -133,7 +134,7 @@ async function openInBrowser() {
 async function copyLink() {
   if (!link.value) return
   try {
-    await navigator.clipboard.writeText(link.value)
+    await copyText(link.value)
     toast.success('Tidal sign-in link copied')
   } catch {
     toast.error('Could not copy: select the link and copy it by hand')

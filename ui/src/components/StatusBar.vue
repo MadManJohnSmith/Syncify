@@ -484,6 +484,7 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '../composables/useEventBus'
 import { useToast } from '../composables/useToast'
 import { usePlayer } from '../composables/usePlayer'
+import { useNowPlayingPreload } from '../composables/useNowPlayingExtras'
 import {
   derivePlaybackStatus,
   describePlaybackStatus,
@@ -594,6 +595,7 @@ const qualityBadge = computed(() => {
 const toast = useToast()
 
 const player = usePlayer()
+useNowPlayingPreload()
 const current = player.current ?? ref(null)
 const isPlaying = player.isPlaying ?? ref(false)
 const isBuffering = player.isBuffering ?? ref(false)

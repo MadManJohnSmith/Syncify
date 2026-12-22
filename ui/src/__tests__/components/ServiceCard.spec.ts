@@ -204,7 +204,7 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, { profile_key: 'pk-spec-123' })
     await flushPromises()
 
-    // #782: Qobuz tiene apagado «Auto-import favorites»; conectar no lo
+    // #782: Qobuz tiene apagado «Auto-import library»; conectar no lo
     // vuelve a encender (la importación la decide el backend).
     expect(invokedCommands.some(c => c.command === 'update_service_preference')).toBe(false)
   })

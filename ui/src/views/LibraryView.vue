@@ -4,7 +4,7 @@
     <!-- Cabecera de página compartida (PageHeader): icono, título, total,
          resumen y subnavegación de la biblioteca. Los chips Álbumes y
          Artistas viven en el resumen: cuentan y navegan como antes (L07/L08). -->
-    <div class="px-(--lp-margin) pt-(--lp-gap) shrink-0 flex flex-col gap-(--lp-gap)">
+    <div class="page-top">
     <PageHeader
       class="library-header"
       :icon="ICONS.nav.library"
@@ -40,13 +40,14 @@
           </button>
         </div>
       </template>
-      <template #actions>
-        <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-             cambio conserva los filtros compatibles (`libraryTabQuery`) y
-             descarta solo los que no aplican. -->
-        <LibraryTabs current="tracks" variant="band" />
-      </template>
     </PageHeader>
+
+    <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
+         cambio conserva los filtros compatibles (`libraryTabQuery`) y
+         descarta solo los que no aplican. -->
+    <div class="page-tabs">
+      <LibraryTabs current="tracks" />
+    </div>
 
     <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
          horizontal en pantallas estrechas en lugar de partirse en filas. -->
@@ -454,7 +455,7 @@
     </div>
 
     <!-- MB dump catalog import (#264 punto 1): panel mínimo colapsable -->
-    <div v-if="mbDumpPanelOpen" class="px-(--lp-margin) pt-(--lp-gap)">
+    <div v-if="mbDumpPanelOpen" class="page-gutter pt-(--lp-gap)">
       <div class="p-3 bg-surface border border-line rounded-[12px] space-y-2.5">
         <div class="flex items-center gap-2 flex-wrap">
           <input
@@ -483,7 +484,7 @@
     </div>
 
     <!-- Active Filters Bar -->
-    <div v-if="hasRemovableFilters || searchQuery" class="active-filters px-(--lp-margin) pt-2 flex items-center gap-2 shrink-0 flex-wrap">
+    <div v-if="hasRemovableFilters || searchQuery" class="active-filters page-gutter pt-2 flex items-center gap-2 shrink-0 flex-wrap">
       <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Active filters</span>
       <div class="flex items-center gap-2 flex-wrap">
         <span 
@@ -991,7 +992,7 @@
     </BaseModal>
 
     <!-- Content Area -->
-    <div class="flex-1 overflow-hidden px-(--lp-margin) pt-(--lp-gap) pb-(--lp-margin) flex flex-col">
+    <div class="page-body flex-1 min-h-0 overflow-hidden flex flex-col">
       
       <!-- ERROR STATE: a load failure is not an empty library -->
       <div v-if="loadError && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" data-testid="library-load-error" role="alert">
@@ -4839,11 +4840,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* Tinta: márgenes fluidos de la vista de pistas (12px en teléfono, hasta 32px
-   en escritorio ancho). El título lo pone PageHeader. */
+/* Márgenes de la vista de pistas: los de densidad, como el resto de páginas. */
 .tinta-library {
-  --lp-margin: clamp(12px, 1.8vw, 32px);
-  --lp-gap: clamp(10px, 1vw, 16px);
+  --lp-margin: var(--density-margin);
+  --lp-gap: var(--density-gutter);
 }
 
 .library-toolbar,

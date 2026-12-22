@@ -157,31 +157,11 @@ describe('OnboardingWizard persistence (FE-5)', () => {
 
     await vm.completeSetup()
 
-    const batch = calls.find(c => c.command === 'save_settings_batch')
-    expect(batch).toBeTruthy()
-    const settings = batch!.args?.settings as Record<string, string>
-    expect(settings.dl_download_path).toBeUndefined()
-    expect(settings.download_dir).toBeUndefined()
+    expect(calls.some(c => c.command === 'save_settings_batch')).toBe(false)
     // Nothing real to sync into the folder settings table either
     expect(calls.some(c => c.command === 'update_folder_settings')).toBe(false)
     // Without a location there is nothing to measure
     expect(calls.some(c => c.command === 'validate_directory_path')).toBe(false)
-  })
-
-  it('persists the auto-update toggle with the same auto_updates key as Settings > General', async () => {
-    const wrapper = await mountWizard(calls)
-    const vm = wrapper.vm as any
-
-    expect(vm.autoUpdate).toBe(true)
-    await vm.completeSetup()
-    let batch = calls.find(c => c.command === 'save_settings_batch')
-    expect((batch!.args?.settings as Record<string, string>).auto_updates).toBe('true')
-
-    vm.autoUpdate = false
-    calls.length = 0
-    await vm.completeSetup()
-    batch = calls.find(c => c.command === 'save_settings_batch')
-    expect((batch!.args?.settings as Record<string, string>).auto_updates).toBe('false')
   })
 
   it('persists the selected import options per connected service, preserving unmanaged fields', async () => {

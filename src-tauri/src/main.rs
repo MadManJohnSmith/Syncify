@@ -274,6 +274,20 @@ fn main() {
             // registra su veredicto, que la política de #54 ya consumió.
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
+            // Los botones «Copy» de la ventana principal: sin este permiso
+            // WebKitGTK rechaza la copia (`NotAllowedError`) en cuanto no la ve
+            // ligada a una pulsación. Las ventanas de login no lo tienen.
+            #[cfg(target_os = "linux")]
+            if let Some(main_window) = app.get_webview_window("main") {
+                if let Err(error) = main_window.with_webview(|webview| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_javascript_can_access_clipboard(true);
+                    }
+                }) {
+                    tracing::warn!(%error, "Could not allow clipboard writes in the main window");
+                }
+            }
             #[cfg(target_os = "linux")]
             if startup_rendering.tracks_auto_fallback() {
                 if let Some(main_window) = app.get_webview_window("main") {
@@ -1268,6 +1282,7 @@ fn main() {
             commands::show_in_folder,
             commands::open_local_sidecar,
             commands::get_track_metadata,
+            commands::get_playback_animated_cover,
             commands::get_track_sources_availability,
             commands::check_track_availability,
             commands::check_tracks_availability,

@@ -2,7 +2,7 @@
   <div class="migrate-page h-full min-w-0 flex flex-col bg-base overflow-hidden">
 
     <!-- Page Header -->
-    <div class="px-4 sm:px-8 pt-6 pb-6 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.migrate"
         eyebrow="Sync & Transfer"
@@ -50,7 +50,10 @@
           </button>
         </template>
       </PageHeader>
-      <div v-if="migration.migrationAudit.value" class="mt-4 rounded-xl border p-4 text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-error/30 bg-error/10 text-error'">
+    </div>
+
+    <div v-if="migration.migrationAudit.value" class="page-body shrink-0">
+      <div class="rounded-xl border fluid-card-pad text-sm" :class="migration.migrationAudit.value.schema_ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-error/30 bg-error/10 text-error'">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 font-semibold">
                   <span class="material-symbols-outlined text-[20px]">{{ migration.migrationAudit.value.schema_ok ? 'check_circle' : 'error' }}</span>
@@ -71,7 +74,7 @@
     </div>
 
     <!-- Scrollable Content -->
-    <div class="flex-1 min-w-0 overflow-y-auto custom-scrollbar px-4 sm:px-8 pb-8">
+    <div class="page-body flex-1 min-w-0 overflow-y-auto custom-scrollbar">
 
       <!-- In-Flight Migration Banner (M-03 / M-04) -->
       <div
@@ -120,15 +123,16 @@
 
           <!-- Assistant Mode Switch: direct service → service migration or the transfer wizard -->
           <div class="assistant-mode px-4 sm:px-8 pt-6 pb-2">
-            <div class="inline-flex rounded-lg border border-line bg-lowest p-1">
+            <div role="tablist" aria-label="Assistant mode" class="view-tabs" @keydown="onModeKeydown">
               <button
                 data-testid="mode-service-to-service"
                 @click="setAssistantMode('service')"
+                type="button"
+                role="tab"
+                :aria-selected="assistantMode === 'service'"
+                :tabindex="assistantMode === 'service' ? 0 : -1"
                 :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
-                :class="[
-                  'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
-                  assistantMode === 'service' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
-                ]"
+                class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
                   <span class="material-symbols-outlined text-[16px]">sync_alt</span>
@@ -138,11 +142,12 @@
               <button
                 data-testid="mode-transfer"
                 @click="setAssistantMode('transfer')"
+                type="button"
+                role="tab"
+                :aria-selected="assistantMode === 'transfer'"
+                :tabindex="assistantMode === 'transfer' ? 0 : -1"
                 :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
-                :class="[
-                  'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
-                  assistantMode === 'transfer' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
-                ]"
+                class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
                   <span class="material-symbols-outlined text-[16px]">queue_music</span>
@@ -152,11 +157,12 @@
               <button
                 data-testid="mode-multi-source"
                 @click="setAssistantMode('multi')"
+                type="button"
+                role="tab"
+                :aria-selected="assistantMode === 'multi'"
+                :tabindex="assistantMode === 'multi' ? 0 : -1"
                 :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
-                :class="[
-                  'px-4 py-2 rounded-md text-sm font-medium transition-all disabled:opacity-50',
-                  assistantMode === 'multi' ? 'bg-accent text-on-accent shadow' : 'text-ink-2 hover:bg-surface'
-                ]"
+                class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
                   <span class="material-symbols-outlined text-[16px]">merge</span>
@@ -211,7 +217,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Your saved tracks from this service are migrated to the destination you pick next</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -219,7 +225,7 @@
                     @click="selectSvcSource(service.id)"
                     :disabled="!isConnected(service.id)"
                     :class="[
-                      'service-card relative p-6 rounded-xl border-2 transition-all text-center',
+                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
                       !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
                       svcSource === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
                       'border-line hover:border-accent/50 hover:bg-elevated'
@@ -259,7 +265,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
                 <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds your saved tracks there</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -267,7 +273,7 @@
                     @click="selectSvcDestination(service.id)"
                     :disabled="!isConnected(service.id) || (service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
-                      'service-card relative p-6 rounded-xl border-2 transition-all text-center',
+                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
                       service.id === svcSource && (!selectedAccountExists(service.id, svcSourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
                       !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
                       svcDestination === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
@@ -321,8 +327,8 @@
 
                 <template v-else>
                   <!-- Summary Cards (real preview numbers) -->
-                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-                    <div class="p-4 rounded-xl bg-accent-soft border border-accent/20">
+                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 fluid-gap mb-6">
+                    <div class="fluid-card-pad rounded-xl bg-accent-soft border border-accent/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
                           <span class="material-symbols-outlined text-accent">library_music</span>
@@ -333,7 +339,7 @@
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-ok/5 border border-ok/20">
+                    <div class="fluid-card-pad rounded-xl bg-ok/5 border border-ok/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-ok/10 flex items-center justify-center">
                           <span class="material-symbols-outlined text-ok">verified</span>
@@ -344,7 +350,7 @@
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-warn/5 border border-warn/20">
+                    <div class="fluid-card-pad rounded-xl bg-warn/5 border border-warn/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-warn/10 flex items-center justify-center">
                           <span class="material-symbols-outlined text-warn">help</span>
@@ -501,7 +507,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
                 <p class="text-ink-2 mb-8">Choose where to transfer from</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
                     v-for="service in sourceServices"
                     :key="service.id"
@@ -509,7 +515,7 @@
                     @click="selectTransferSource(service.id)"
                     :disabled="!isConnected(service.id)"
                     :class="[
-                      'service-card relative p-6 rounded-xl border-2 transition-all text-center',
+                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
                       !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
                       sourceService === service.id ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
                       'border-line hover:border-accent/50 hover:bg-elevated'
@@ -544,7 +550,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">What do you want to transfer?</h2>
                 <p class="text-ink-2 mb-8">Select the content types to transfer from your source library to the destination service</p>
 
-                <div class="content-cards grid grid-cols-2 gap-4">
+                <div class="content-cards grid grid-cols-2 fluid-gap">
                   <button
                     v-for="content in contentTypes"
                     :key="content.id"
@@ -552,7 +558,7 @@
                     :disabled="content.disabled"
                     :aria-pressed="selectedContent.includes(content.id)"
                     :class="[
-                      'content-card relative p-6 rounded-xl border-2 transition-all text-left',
+                      'content-card relative fluid-panel-pad rounded-xl border-2 transition-all text-left',
                       content.disabled ? 'disabled:opacity-50 cursor-not-allowed border-line' :
                       selectedContent.includes(content.id) ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent/50'
                     ]"
@@ -583,7 +589,7 @@
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
                 <p class="text-ink-2 mb-8">Select one or more destination services (a separate migration runs for each)</p>
 
-                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
                     v-for="service in destinationChoices"
                     :key="service.id"
@@ -591,7 +597,7 @@
                     @click="toggleDestination(service.id)"
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
                     :class="[
-                      'service-card relative p-6 rounded-xl border-2 transition-all text-center',
+                      'service-card relative fluid-panel-pad rounded-xl border-2 transition-all text-center',
                       service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1) ? 'disabled:opacity-30 cursor-not-allowed border-line' :
                       !isConnected(service.id) ? 'disabled:opacity-50 cursor-not-allowed border-line bg-elevated' :
                       destinationServices.includes(service.id) ? 'border-accent bg-accent-soft shadow-lg shadow-accent/10' :
@@ -661,8 +667,8 @@
 
                 <template v-else>
                   <!-- Summary Cards (real preview numbers) -->
-                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-                    <div class="p-4 rounded-xl bg-accent-soft border border-accent/20">
+                  <div v-if="previewSummary.total !== null && previewSummary.total > 0" class="grid grid-cols-1 sm:grid-cols-3 fluid-gap mb-6">
+                    <div class="fluid-card-pad rounded-xl bg-accent-soft border border-accent/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-accent-soft flex items-center justify-center">
                           <span class="material-symbols-outlined text-accent">library_music</span>
@@ -673,7 +679,7 @@
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-ok/5 border border-ok/20">
+                    <div class="fluid-card-pad rounded-xl bg-ok/5 border border-ok/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-ok/10 flex items-center justify-center">
                           <span class="material-symbols-outlined text-ok">verified</span>
@@ -684,7 +690,7 @@
                         </div>
                       </div>
                     </div>
-                    <div class="p-4 rounded-xl bg-warn/5 border border-warn/20">
+                    <div class="fluid-card-pad rounded-xl bg-warn/5 border border-warn/20">
                       <div class="flex items-center gap-3">
                         <div class="w-10 h-10 rounded-lg bg-warn/10 flex items-center justify-center">
                           <span class="material-symbols-outlined text-warn">help</span>
@@ -1015,11 +1021,11 @@
           <p class="text-sm text-ink-2">No migration presets saved yet. Configure a transfer in the wizard and save it here as a preset for quick reuse.</p>
         </div>
 
-        <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
           <div
             v-for="template in backendTemplates"
             :key="template.id"
-            class="template-item bg-surface border border-line rounded-xl p-4 hover:border-accent/30 transition-colors"
+            class="template-item bg-surface border border-line rounded-xl fluid-card-pad hover:border-accent/30 transition-colors"
           >
             <div class="flex items-start justify-between mb-3">
               <div>
@@ -1069,20 +1075,20 @@
       </template>
       <div>
         <!-- Summary Stats -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-          <div class="rounded-xl bg-elevated p-4 text-center">
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 fluid-gap mb-6">
+          <div class="rounded-xl bg-elevated fluid-card-pad text-center">
             <p class="text-2xl font-bold text-ink">{{ selectedMigration?.totalCount }}</p>
             <p class="form-hint">Total Items</p>
           </div>
-          <div class="text-center p-4 bg-ok/5 rounded-xl">
+          <div class="text-center fluid-card-pad bg-ok/5 rounded-xl">
             <p class="text-2xl font-bold text-ok">{{ selectedMigration?.successCount }}</p>
             <p class="form-hint">Successful</p>
           </div>
-          <div class="text-center p-4 bg-error/5 rounded-xl">
+          <div class="text-center fluid-card-pad bg-error/5 rounded-xl">
             <p class="text-2xl font-bold text-error">{{ selectedMigration?.failedCount }}</p>
             <p class="form-hint">Failed</p>
           </div>
-          <div class="rounded-xl bg-elevated p-4 text-center">
+          <div class="rounded-xl bg-elevated fluid-card-pad text-center">
             <p class="text-2xl font-bold text-ink-2">{{ selectedMigration?.skippedCount }}</p>
             <p class="form-hint">Skipped</p>
           </div>
@@ -1780,6 +1786,16 @@ const svcSteps = [
 ]
 
 /** Switch assistant mode; each mode keeps its own selection and progress. */
+function onModeKeydown(event: KeyboardEvent): void {
+  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+  if (!step) return
+  event.preventDefault()
+  const tabs = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)'))
+  const next = tabs[(tabs.indexOf(event.target as HTMLButtonElement) + step + tabs.length) % tabs.length]
+  next?.click()
+  next?.focus()
+}
+
 function setAssistantMode(mode: AssistantMode): void {
   transferConfirmed.value = false
   assistantMode.value = mode

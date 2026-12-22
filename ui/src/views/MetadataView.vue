@@ -1,6 +1,6 @@
 <template>
   <div class="metadata-page h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-6 pt-4 pb-3 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.metadata"
         eyebrow="Enrichment"
@@ -28,65 +28,60 @@
           </button>
         </template>
       </PageHeader>
+
+      <!-- Tarjeta de filtros a todo el ancho (Stitch 09): filtros, búsqueda, orden y revisiones. -->
+      <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
+      <FilterBar
+        v-model="filterType"
+        v-model:query="searchQuery"
+        :options="metadataFilterTabs"
+        label="Filter tracks"
+        searchable
+        search-placeholder="Search tracks..."
+        search-label="Search tracks: title, artist or album"
+      >
+        <template #controls>
+          <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
+            <option value="title">Title</option>
+            <option value="artist">Artist</option>
+            <option value="album">Album</option>
+            <option value="score">Metadata Score</option>
+            <option value="date">Date Added</option>
+          </select>
+          <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
+        </template>
+        <template #trailing>
+          <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
+
+          <!-- S158: Tidal Repair Dry-Run Review Button -->
+          <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
+            <span class="material-symbols-outlined text-[20px]">build_circle</span>
+          </button>
+
+          <!-- S163: Applied Repairs History Button -->
+          <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
+            <span class="material-symbols-outlined text-[20px]">history_edu</span>
+          </button>
+
+          <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
+          <button
+            @click="openMetadataReviews"
+            data-testid="open-metadata-reviews"
+            class="btn btn--icon btn--secondary relative text-warn"
+            title="Review metadata contradictions"
+            aria-label="Review metadata contradictions"
+          >
+            <span class="material-symbols-outlined text-[20px]">rule</span>
+            <span
+              v-if="pendingMetadataReviewCount > 0"
+              data-testid="metadata-review-count"
+              class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-warn text-on-accent text-label-sm font-semibold leading-4 text-center tabular-nums"
+            >{{ pendingMetadataReviewCount }}</span>
+          </button>
+        </template>
+      </FilterBar>
     </div>
-    <!-- Tarjeta de filtros a todo el ancho (Stitch 09): filtros, búsqueda, orden y revisiones. -->
-    <div class="px-6 pb-3 shrink-0">
-      <div class="rounded-xl bg-surface border border-line p-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <!-- Filtros: estándar de la tarjeta de 06 · Downloads (FilterBar). -->
-            <FilterBar
-              v-model="filterType"
-              v-model:query="searchQuery"
-              :options="metadataFilterTabs"
-              label="Filter tracks"
-              searchable
-              search-placeholder="Search tracks..."
-              search-label="Search tracks: title, artist or album"
-              class="flex-1 min-w-0"
-            >
-              <template #controls>
-                <select v-model="sortBy" aria-label="Sort tracks by" class="filter-field">
-                  <option value="title">Title</option>
-                  <option value="artist">Artist</option>
-                  <option value="album">Album</option>
-                  <option value="score">Metadata Score</option>
-                  <option value="date">Date Added</option>
-                </select>
-                <span v-if="isRefreshing" class="material-symbols-outlined text-accent text-[16px] animate-spin" title="Refreshing tracks..." aria-label="Refreshing tracks">sync</span>
-              </template>
-            </FilterBar>
-
-            <!-- Analyze Quality y Animated Covers viven en la cabecera de página. -->
-
-            <!-- S158: Tidal Repair Dry-Run Review Button -->
-            <button @click="showTidalRepairModal = true" class="btn btn--icon btn--secondary text-info" title="Review Tidal Repair Dry-Run Plan" aria-label="Review Tidal Repair Dry-Run Plan">
-              <span class="material-symbols-outlined text-[20px]">build_circle</span>
-            </button>
-
-            <!-- S163: Applied Repairs History Button -->
-            <button @click="showRepairHistoryModal = true" class="btn btn--icon btn--secondary text-accent-ink" title="View Applied Repairs History" aria-label="View Applied Repairs History">
-              <span class="material-symbols-outlined text-[20px]">history_edu</span>
-            </button>
-
-            <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
-            <button
-              @click="openMetadataReviews"
-              data-testid="open-metadata-reviews"
-              class="btn btn--icon btn--secondary relative text-warn"
-              title="Review metadata contradictions"
-              aria-label="Review metadata contradictions"
-            >
-              <span class="material-symbols-outlined text-[20px]">rule</span>
-              <span
-                v-if="pendingMetadataReviewCount > 0"
-                data-testid="metadata-review-count"
-                class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-warn text-on-accent text-label-sm font-semibold leading-4 text-center tabular-nums"
-              >{{ pendingMetadataReviewCount }}</span>
-            </button>
-          </div>
-      </div>
-    </div>
-    <div class="flex-1 min-h-0 flex">
+    <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
 
     <!-- Left Panel: Track Selector (40%) -->
     <div class="track-selector w-2/5 flex flex-col border-r border-line">
@@ -176,9 +171,10 @@
               v-for="track in visibleTracks"
               :key="track.id"
               @click="handleRowClick(track, $event)"
-              :style="{ height: ROW_HEIGHT + 'px' }"
+              :style="{ height: rowHeight + 'px' }"
               :class="[
-                'track-row flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors border-l-2 box-border',
+                'track-row flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
+                density === 'compact' ? 'py-1' : 'py-3',
                 selectedTracks.includes(track.id) ? 'bg-accent-soft border-l-accent' :
                 track.issues > 0 ? 'border-l-warn hover:bg-elevated' :
                 'border-l-transparent hover:bg-elevated'
@@ -193,7 +189,7 @@
               >
 
               <!-- Album Art -->
-              <div class="w-10 h-10 rounded bg-lowest border border-line/60 shrink-0 overflow-hidden">
+              <div :class="['rounded bg-lowest border border-line/60 shrink-0 overflow-hidden', density === 'compact' ? 'w-9 h-9' : 'w-10 h-10']">
                 <img v-if="track.coverUrl" :src="track.coverUrl" :alt="track.album" class="w-full h-full object-cover" loading="lazy">
                 <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
                   <span class="material-symbols-outlined text-ink-3 text-[18px]">album</span>
@@ -252,9 +248,9 @@
             <span class="material-symbols-outlined text-ink-3">expand_less</span>
           </button>
 
-          <div class="p-4 grid grid-cols-2 gap-3">
+          <div class="fluid-card-pad grid grid-cols-2 gap-3">
             <!-- MusicBrainz Lookup -->
-            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card fluid-card-pad rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-info/10 text-info flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">database</span>
@@ -285,7 +281,7 @@
             </div>
 
             <!-- AcoustID Fingerprint -->
-            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card fluid-card-pad rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-ok/10 text-ok flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">fingerprint</span>
@@ -309,7 +305,7 @@
             </div>
 
             <!-- Last.fm Tags -->
-            <div class="fix-tool-card p-4 rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card fluid-card-pad rounded-xl bg-surface border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-error/10 text-error flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">sell</span>
@@ -359,7 +355,7 @@
             </div>
 
             <!-- Album Art Search -->
-            <div class="fix-tool-card p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card fluid-card-pad rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-warn/10 text-warn flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">image</span>
@@ -383,7 +379,7 @@
             </div>
 
             <!-- Fix Common Issues (full width) -->
-            <div class="fix-tool-card col-span-2 p-4 rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
+            <div class="fix-tool-card col-span-2 fluid-card-pad rounded-xl bg-elevated border border-line hover:border-accent/50 transition-colors">
               <div class="flex items-start gap-3">
                 <div class="h-10 w-10 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
                   <span class="material-symbols-outlined text-[20px]">build</span>
@@ -663,7 +659,7 @@
                 </div>
               </div>
               <!-- Audio Feature Meters (Read-only from Spotify enrichment) -->
-              <div v-if="currentTrack?.energy || currentTrack?.danceability" class="mt-4 p-4 bg-elevated rounded-xl">
+              <div v-if="currentTrack?.energy || currentTrack?.danceability" class="mt-4 fluid-card-pad bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div v-if="currentTrack?.energy">
                     <span class="text-xs text-ink-2">Energy</span>
@@ -733,7 +729,7 @@
                 </h4>
               </div>
 
-              <div class="p-4 bg-elevated rounded-xl space-y-4">
+              <div class="fluid-card-pad bg-elevated rounded-xl space-y-4">
                 <!-- Provenance Overview -->
                 <div class="grid grid-cols-2 gap-4 pb-3 border-b border-line">
                   <div>
@@ -794,7 +790,7 @@
                 <span class="material-symbols-outlined text-[18px] text-ink-3">graphic_eq</span>
                 Audio Info
               </h4>
-              <div class="p-4 bg-elevated rounded-xl">
+              <div class="fluid-card-pad bg-elevated rounded-xl">
                 <div class="grid grid-cols-3 gap-4">
                   <div>
                     <span class="text-xs text-ink-2">Format</span>
@@ -838,7 +834,7 @@
           </div>
 
           <!-- S191: File Tag Editor (FLAC facets written by the container) -->
-          <div class="form-section mt-8 p-4 border border-line rounded-xl">
+          <div class="form-section mt-8 fluid-card-pad border border-line rounded-xl">
             <div class="flex items-center justify-between mb-3">
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
                 <span class="material-symbols-outlined text-[18px] text-ink-3">sell</span>
@@ -1424,6 +1420,8 @@
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import { useDensity } from '@/composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
@@ -1566,8 +1564,9 @@ const {
 } = useEnrichmentProgress()
 
 // Virtual Scrolling: kernel compartido useVirtualWindow (ADR-0025).
-// Paridad congelada: filas de 64 px y overscan 5, sin footer ni throttle.
-const ROW_HEIGHT = 64 // px per track row
+// Overscan 5, sin footer ni throttle; el alto de fila sigue a Cozy/Compact.
+const { density } = useDensity()
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.metadataTrack[density.value])
 const OVERSCAN = 5
 
 // Background enrichment status
@@ -2122,7 +2121,7 @@ const {
   reset: resetVirtualScroll,
   scrollToOffset,
 } = useVirtualWindow(filteredTracks, {
-  rowHeight: ROW_HEIGHT,
+  rowHeight,
   overscan: OVERSCAN,
   emptyViewportHeight: 800,
 })
@@ -2130,7 +2129,7 @@ const {
 function scrollToTrack(trackId: number) {
   const index = filteredTracks.value.findIndex(t => t.id === trackId)
   if (index !== -1) {
-    scrollToOffset(Math.max(0, (index - 1) * ROW_HEIGHT))
+    scrollToOffset(Math.max(0, (index - 1) * rowHeight.value))
   }
 }
 

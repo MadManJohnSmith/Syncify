@@ -1456,7 +1456,7 @@ mod quality_cascade {
     use anyhow::anyhow;
 
     use super::*;
-    use crate::client::CascadeLimits;
+    use crate::client::{CascadeLimits, RaceLimits};
     use crate::failures::{LyricsCascadeReport, LyricsFailureKind};
 
     const TITLE: &str = "Song";
@@ -1872,6 +1872,108 @@ mod quality_cascade {
             report.failures[0].kind,
             LyricsFailureKind::SourceUnavailable
         );
+    }
+
+    /// Carrera con respuestas a un retardo dado (ms). Devuelve el informe y lo
+    /// que tardó.
+    async fn race(
+        sources: &[(&str, i64, u64, Option<Delivery>)],
+        limits: RaceLimits,
+    ) -> (LyricsCascadeReport, Duration) {
+        let script: HashMap<String, (u64, Option<LyricsResponse>)> = sources
+            .iter()
+            .map(|(id, _, delay, delivery)| {
+                (
+                    id.to_string(),
+                    (
+                        *delay,
+                        delivery.map(|d| answer(&format!("fixture {id}"), d)),
+                    ),
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let report = LyricsClient::run_race(
+            &LyricsEngineConfig::default(),
+            sources.iter().map(|(id, p, ..)| setting(id, *p)).collect(),
+            TITLE,
+            &std::collections::HashSet::new(),
+            limits,
+            move |id: String| {
+                let (delay, found) = script.get(&id).cloned().expect("fuente del guion");
+                async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    found.ok_or_else(|| anyhow!("No lyrics found"))
+                }
+            },
+        )
+        .await;
+        (report, started.elapsed())
+    }
+
+    fn race_limits() -> RaceLimits {
+        RaceLimits {
+            budget: Duration::from_secs(20),
+            settle_synced: Duration::from_millis(100),
+            settle_plain: Duration::from_millis(400),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_race_answers_with_the_first_synced_lyrics_instead_of_waiting_for_slow_sources() {
+        let (report, elapsed) = race(
+            &[
+                ("spotify_color", 1, 15_000, Some(Delivery::Syllable)),
+                ("lyricsplus", 2, 0, None),
+                ("lrclib_synced", 3, 20, Some(Delivery::Line)),
+            ],
+            race_limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lrclib_synced");
+        assert!(elapsed < Duration::from_secs(5), "tardó {elapsed:?}");
+        // La fuente abandonada no respondió: no es un fallo que recordar.
+        let failed: Vec<&str> = report
+            .failures
+            .iter()
+            .map(|failure| failure.provider_id.as_str())
+            .collect();
+        assert_eq!(failed, ["lyricsplus"]);
+    }
+
+    #[tokio::test]
+    async fn a_race_keeps_the_finer_lyrics_that_arrive_within_the_margin() {
+        let (report, _) = race(
+            &[
+                ("lrclib_synced", 1, 0, Some(Delivery::Line)),
+                ("lyricsplus", 9, 30, Some(Delivery::MarkedSyllable)),
+                ("lrclib_plain", 2, 0, Some(Delivery::Plain)),
+            ],
+            RaceLimits {
+                settle_synced: Duration::from_secs(10),
+                ..race_limits()
+            },
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lyricsplus");
+    }
+
+    #[tokio::test]
+    async fn a_race_without_answers_ends_with_its_budget() {
+        let (report, elapsed) = race(
+            &[("lyricsplus", 1, 15_000, Some(Delivery::Line))],
+            RaceLimits {
+                budget: Duration::from_millis(50),
+                ..race_limits()
+            },
+        )
+        .await;
+
+        assert!(report.response.is_none());
+        assert!(report.error.is_some());
+        assert!(elapsed < Duration::from_secs(5), "tardó {elapsed:?}");
     }
 
     #[tokio::test]

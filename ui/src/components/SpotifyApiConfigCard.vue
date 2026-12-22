@@ -249,6 +249,8 @@ import {
   SPOTIFY_DEFAULT_REDIRECT_URI,
   type SpotifyApiConfig,
 } from '@/api/accounts'
+import { useToast } from '@/composables/useToast'
+import { copyText } from '@/utils/clipboard'
 
 const emit = defineEmits<{
   /** Fired after credentials were saved or cleared successfully. */
@@ -276,6 +278,7 @@ const showSecret = ref(false)
 const instructionsOpen = ref(false)
 const redirectUri = ref(SPOTIFY_DEFAULT_REDIRECT_URI)
 const redirectCopied = ref(false)
+const toast = useToast()
 
 const canSave = computed(() => {
   const idOk = clientId.value.trim() !== ''
@@ -387,16 +390,10 @@ async function clearCredentials() {
 
 async function copyRedirectUri() {
   try {
-    await navigator.clipboard.writeText(redirectUri.value)
+    await copyText(redirectUri.value)
   } catch {
-    // Clipboard API can be unavailable inside some WebViews: fall back.
-    const textarea = document.createElement('textarea')
-    textarea.value = redirectUri.value
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    try { document.execCommand('copy') } finally { document.body.removeChild(textarea) }
+    toast.error('Could not copy: select the redirect URI and copy it by hand')
+    return
   }
   redirectCopied.value = true
   setTimeout(() => { redirectCopied.value = false }, 2000)

@@ -126,8 +126,8 @@
     <KeyboardShortcuts @search="openSearchModal" @command-palette="showCommandPalette = true" />
     <OnboardingWizard
       v-if="showOnboarding"
-      @complete="handleOnboardingComplete"
-      @skip="handleOnboardingSkip"
+      @complete="closeOnboarding"
+      @skip="closeOnboarding"
     />
   </div>
 </template>
@@ -298,7 +298,7 @@ const showOnboarding = ref(false)
 
 // --- Sidebar (PL-01) ------------------------------------------------
 // During onboarding the sidebar must exist: the tour looks for its targets with
-// `document.querySelector` on `[data-tour]` (`OnboardingWizard.vue:606`) and,
+// `document.querySelector` on `[data-tour]` (`OnboardingWizard.vue`) and,
 // if the element does not exist, skips that step. `sidebarVisible` covers it.
 
 // Classic sidebar: always visible on desktop, collapsible to icons.
@@ -416,18 +416,24 @@ function closeSearchModal() {
 }
 
 const ONBOARDING_COMPLETED_KEY = 'syncify_onboarding_completed'
-const ONBOARDING_COMPLETE_KEY = 'syncify_onboarding_complete'
+/** Older installs may only carry this one: read, never written. */
+const LEGACY_ONBOARDING_KEY = 'syncify_onboarding_complete'
 
-function handleOnboardingComplete() {
-  localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true')
-  localStorage.setItem(ONBOARDING_COMPLETE_KEY, 'true')
-  showOnboarding.value = false
+function onboardingDone(): boolean {
+  return [ONBOARDING_COMPLETED_KEY, LEGACY_ONBOARDING_KEY].some(key => localStorage.getItem(key) === 'true')
 }
 
-function handleOnboardingSkip() {
+/** Finished or skipped: with still no account, land on the accounts screen. */
+async function closeOnboarding() {
   localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true')
-  localStorage.setItem(ONBOARDING_COMPLETE_KEY, 'true')
   showOnboarding.value = false
+  try {
+    const accounts = await accountsApi.getAccounts()
+    // `router` can be missing when the shell mounts without one (tests).
+    if (accounts.length === 0) void router?.push('/accounts')
+  } catch (error) {
+    console.warn('[App] Could not read the accounts after onboarding:', error)
+  }
 }
 
 async function initializeApp() {
@@ -496,14 +502,16 @@ async function initializeApp() {
     // Smooth transition
     showSplash.value = false
 
-    // ADR-0007 decisión 15 (#93): cero cuentas ES el estado vacío de la
-    // pantalla de cuentas (seis tarjetas con «conectar»), no un flujo de
-    // bienvenida aparte. El arranque aterriza ahí y el wizard automático
-    // desaparece; `showOnboarding` queda solo para usos manuales. Si el
-    // recuento no se pudo leer, el estado es desconocido y no se navega.
+    // ADR-0007 decisión 15, enmienda 2026-12-21: el primer arranque sin
+    // cuentas abre el asistente; ya terminado o saltado, se aterriza en la
+    // pantalla de cuentas. Si el recuento no se pudo leer, no se hace nada.
     if (startupAccounts !== null && startupAccounts.length === 0) {
-      // `router` puede faltar al montar el shell sin router (tests).
-      void router?.push('/accounts')
+      if (onboardingDone()) {
+        // `router` puede faltar al montar el shell sin router (tests).
+        void router?.push('/accounts')
+      } else {
+        showOnboarding.value = true
+      }
     }
   } catch (err: any) {
     console.error('[App] Critical initialization failure:', err)

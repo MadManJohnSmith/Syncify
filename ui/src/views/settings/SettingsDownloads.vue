@@ -192,8 +192,11 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { settingsApi, normalizeServiceQuality } from '@/api/settings'
 import { reportSaveError } from '@/api/saveStatus'
+import { useToast } from '@/composables/useToast'
+import { copyText } from '@/utils/clipboard'
 
 const downloadSettings = useDownloadSettings()
+const toast = useToast()
 
 const showVariables = ref(false)
 const selectedPreset = ref('Symfonium-optimized')
@@ -361,8 +364,12 @@ const previewPath = computed(() => {
   return path.replace(/\{[^}]*\}/g, '')
 })
 
-const insertVariable = (v: string) => {
-  navigator.clipboard?.writeText(v)
+const insertVariable = async (v: string) => {
+  try {
+    await copyText(v)
+  } catch {
+    toast.error(`Could not copy ${v}: type it by hand`)
+  }
 }
 
 // Las plantillas se guardan solas: con una pausa al teclear o al salir del

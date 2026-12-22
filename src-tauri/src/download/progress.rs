@@ -322,6 +322,10 @@ pub struct DownloadResult {
     /// proof of what was delivered.
     #[serde(default)]
     pub item_isrc: Option<String>,
+    /// Duration the provider API reported for the delivered item, in seconds.
+    /// `None` means unknown.
+    #[serde(default)]
+    pub item_duration_secs: Option<f64>,
     /// Release of the delivered item according to the provider API.
     #[serde(default)]
     pub item_release_id: Option<String>,
@@ -980,6 +984,7 @@ impl Default for DownloadResult {
             disc_number: 1,
             isrc: None,
             item_isrc: None,
+            item_duration_secs: None,
             item_release_id: None,
             item_release_kind: Default::default(),
             service: String::new(),

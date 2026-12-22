@@ -307,7 +307,7 @@ onMounted(load)
 
 <template>
   <div class="identity-reviews h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-8 pt-6 pb-4 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.reviews"
         eyebrow="Collection"
@@ -330,10 +330,8 @@ onMounted(load)
           </button>
         </template>
       </PageHeader>
-    </div>
 
-    <div class="px-8 pb-4 shrink-0">
-      <div class="rounded-xl bg-surface border border-line p-3">
+      <div class="page-tabs">
         <div role="tablist" aria-label="Review types" class="view-tabs">
           <button
             v-for="tab in tabs"
@@ -351,7 +349,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="flex-1 min-h-0 px-8 pb-8 overflow-y-auto custom-scrollbar">
+    <div class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar">
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
         <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
       </div>
@@ -394,7 +392,7 @@ onMounted(load)
       </div>
 
       <template v-else>
-      <div v-if="showIdentity" class="min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div v-if="showIdentity" class="min-h-0 grid grid-cols-1 lg:grid-cols-12 fluid-gap items-start">
         <aside
           class="lg:col-span-5 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
           aria-label="Pending identity reviews"
@@ -435,7 +433,7 @@ onMounted(load)
         <section
           v-if="selectedReview"
           data-testid="identity-review-detail"
-          class="lg:col-span-7 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface p-5 space-y-4"
+          class="lg:col-span-7 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface fluid-panel-pad space-y-4"
           :aria-label="`Identity review ${selectedReview.id}`"
         >
           <div class="flex items-start justify-between gap-4 border-b border-line pb-4">
@@ -456,7 +454,7 @@ onMounted(load)
           </p>
 
           <div class="space-y-4">
-            <article class="rounded-xl border border-line p-4 bg-lowest">
+            <article class="rounded-xl border border-line fluid-card-pad bg-lowest">
               <h3 class="text-label-sm font-semibold uppercase tracking-wider text-accent-ink mb-3">Provider item</h3>
               <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
                 <div class="flex justify-between gap-3">
@@ -488,7 +486,7 @@ onMounted(load)
               </p>
             </article>
 
-            <article class="rounded-xl border border-line p-4">
+            <article class="rounded-xl border border-line fluid-card-pad">
               <h3 class="text-label-sm font-semibold uppercase tracking-wider text-accent-ink mb-3">Local candidates</h3>
               <p v-if="selectedReview.candidates.length === 0" class="text-sm text-ink-2">
                 The frozen evidence has no candidates; do not merge it.

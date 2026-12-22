@@ -97,6 +97,11 @@ impl StreamFillError {
 }
 /// Cadencia máxima de eventos `player:stream-state` durante la descarga.
 const STREAM_EVENT_INTERVAL: Duration = Duration::from_millis(750);
+/// Cada cuánto se comprueba si la pista actual ya terminó de bajar, antes de
+/// adelantar la siguiente.
+const WARM_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Pasado este tiempo sin que la actual termine de bajar, no se adelanta nada.
+const WARM_MAX_WAIT: Duration = Duration::from_secs(10 * 60);
 /// Estados HTTP que permiten la re-resolución única (ADR-0010.enm.4): fuente
 /// sin autorización (401), URL firmada caducada (403) o recurso retirado del
 /// catálogo (410). Otros fallos no re-resuelven.
@@ -205,6 +210,9 @@ pub(crate) enum PrefetchOutcome {
     Unavailable {
         entry_id: Option<String>,
         reason: String,
+        /// La siguiente pista solo existe en streaming: conviene bajarla a la
+        /// caché mientras suena la actual.
+        warm: Option<StreamTarget>,
     },
     Failed {
         entry_id: String,
@@ -571,10 +579,88 @@ impl PlayerState {
         autoplay: bool,
         volume: f64,
     ) -> Result<PlayerLoadResult, String> {
-        retry_if_cache_vanished(|| {
+        let result = retry_if_cache_vanished(|| {
             self.open_target_once(app, cache, db, target.clone(), autoplay, volume)
         })
-        .await
+        .await;
+        if let Err(error) = &result {
+            if !is_replaced_load(error) {
+                self.rearm_end_of_loaded_track();
+            }
+        }
+        result
+    }
+
+    /// Una carga fallida deja en el motor la pista anterior: si aún suena, su
+    /// final natural debe volver a avisarse. Si ya había terminado, no (ese
+    /// final es el que pidió la carga que acaba de fallar).
+    fn rearm_end_of_loaded_track(&self) {
+        if let Ok(mut core) = lock_core(self) {
+            let still_playing = core
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.loaded().is_some() && !engine.track_ended());
+            if still_playing {
+                core.ended_reported = false;
+            }
+        }
+    }
+
+    /// Publica una generación nueva para una carga por streaming: cancela la
+    /// sesión anterior y devuelve su `seq`. Falla si otra petición más reciente
+    /// ya tomó el relevo.
+    ///
+    /// El motor sigue con la pista anterior hasta que el stream haga prime. Si
+    /// esa pista ya terminó, su final está atendido: sin marcarlo aquí, el
+    /// siguiente tick lo avisaba otra vez con el `seq` nuevo y la cola avanzaba
+    /// dos entradas.
+    fn publish_stream_generation(
+        &self,
+        cache: &StreamCacheState,
+        ticket: u64,
+    ) -> Result<u64, String> {
+        let mut core = lock_core(self)?;
+        if core.is_superseded(ticket) {
+            return Err(REPLACED_LOAD_ERROR.to_string());
+        }
+        cache.cancel_current();
+        core.seq += 1;
+        core.ended_reported = true;
+        Ok(core.seq)
+    }
+
+    /// Carga en el motor una caché de streaming ya completa: sin red.
+    #[allow(clippy::too_many_arguments)]
+    fn load_complete_cache<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        cache: &StreamCacheState,
+        seq: u64,
+        target: StreamTarget,
+        info: StreamSourceInfo,
+        path: PathBuf,
+        autoplay: bool,
+        volume: f64,
+    ) -> Result<PlayerLoadResult, String> {
+        let session = StreamSession::for_target(seq, target.clone(), info.clone(), path.clone());
+        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        session.total_bytes.store(total, Ordering::SeqCst);
+        session.downloaded_bytes.store(total, Ordering::SeqCst);
+        session.complete.store(true, Ordering::SeqCst);
+        cache.install(session.clone());
+        let mut core = lock_core(self)?;
+        if core.seq != seq {
+            return Err(REPLACED_LOAD_ERROR.to_string());
+        }
+        let duration = load_path_into_core(&mut core, &path, autoplay, volume)?;
+        begin_listen_session(&mut core, target);
+        session.started.store(true, Ordering::SeqCst);
+        stream_cache::emit_state(app, &session, None);
+        Ok(PlayerLoadResult {
+            seq,
+            duration_sec: duration.map(|d| d.as_secs_f64()),
+            stream: Some(info),
+        })
     }
 
     async fn open_target_once<R: tauri::Runtime>(
@@ -646,6 +732,16 @@ impl PlayerState {
                         stream: None,
                     });
                 }
+            }
+        }
+
+        // 1b) Caché completa (ya escuchada o precalentada): suena sin
+        // resolver fuente ni tocar la red.
+        if let Some(path) = Self::complete_cache_for_target(app, &target)? {
+            if let Some(info) = stream_cache::read_complete_cache(&path) {
+                let seq = self.publish_stream_generation(cache, ticket)?;
+                return self
+                    .load_complete_cache(app, cache, seq, target, info, path, autoplay, volume);
             }
         }
 
@@ -741,42 +837,12 @@ impl PlayerState {
             }
         }
 
-        // Nueva generación: la sesión anterior se cancela antes de publicar el seq.
-        // Una petición más reciente ya tomó el relevo: esta se retira sin
-        // cancelar su sesión ni tocar el motor.
-        let seq = {
-            let mut core = lock_core(self)?;
-            if core.is_superseded(ticket) {
-                return Err(REPLACED_LOAD_ERROR.to_string());
-            }
-            cache.cancel_current();
-            core.seq += 1;
-            core.ended_reported = false;
-            core.seq
-        };
+        let seq = self.publish_stream_generation(cache, ticket)?;
 
-        // 2a) Caché completa de una reproducción anterior: sin red.
+        // 2a) La caché se completó mientras se resolvía la fuente.
         if let Some(info) = stream_cache::read_complete_cache(&cache_path) {
-            let session =
-                StreamSession::for_target(seq, target.clone(), info.clone(), cache_path.clone());
-            let total = std::fs::metadata(&cache_path).map(|m| m.len()).unwrap_or(0);
-            session.total_bytes.store(total, Ordering::SeqCst);
-            session.downloaded_bytes.store(total, Ordering::SeqCst);
-            session.complete.store(true, Ordering::SeqCst);
-            cache.install(session.clone());
-            let mut core = lock_core(self)?;
-            if core.seq != seq {
-                return Err("carga reemplazada por otra pista".to_string());
-            }
-            let duration = load_path_into_core(&mut core, &cache_path, autoplay, volume)?;
-            begin_listen_session(&mut core, target.clone());
-            session.started.store(true, Ordering::SeqCst);
-            stream_cache::emit_state(app, &session, None);
-            return Ok(PlayerLoadResult {
-                seq,
-                duration_sec: duration.map(|d| d.as_secs_f64()),
-                stream: Some(info),
-            });
+            return self
+                .load_complete_cache(app, cache, seq, target, info, cache_path, autoplay, volume);
         }
 
         // 2b) Descarga progresiva: prime (buffer inicial) + tarea de fondo.
@@ -1223,6 +1289,7 @@ impl PlayerState {
                 return Ok(PrefetchOutcome::Unavailable {
                     entry_id: Some(entry_id),
                     reason: "la entrada de cola ya no existe".to_string(),
+                    warm: None,
                 });
             };
             let (Some(service_id), Some(service_track_id)) =
@@ -1231,6 +1298,7 @@ impl PlayerState {
                 return Ok(PrefetchOutcome::Unavailable {
                     entry_id: Some(entry_id),
                     reason: "la entrada efímera no tiene identidad de proveedor".to_string(),
+                    warm: None,
                 });
             };
             StreamTarget::Provider(ProviderStreamItem {
@@ -1264,12 +1332,14 @@ impl PlayerState {
                         return Ok(PrefetchOutcome::Unavailable {
                             entry_id: Some(entry_id),
                             reason: "sin fichero local ni caché completa del stream".to_string(),
+                            warm: Some(target),
                         })
                     }
                     Err(reason) => {
                         return Ok(PrefetchOutcome::Unavailable {
                             entry_id: Some(entry_id),
                             reason,
+                            warm: None,
                         })
                     }
                 }
@@ -1351,7 +1421,11 @@ impl PlayerState {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if !name.starts_with(&prefix) || name.ends_with(".done") || name.ends_with(".partial") {
+            if !name.starts_with(&prefix)
+                || name.ends_with(".done")
+                || name.ends_with(".partial")
+                || name.ends_with(stream_cache::WARM_SUFFIX)
+            {
                 continue;
             }
             if stream_cache::read_complete_cache(&path).is_some() {
@@ -1360,53 +1434,204 @@ impl PlayerState {
         }
         Ok(None)
     }
+
+    fn is_current_generation(&self, seq: u64) -> bool {
+        lock_core(self).is_ok_and(|core| core.seq == seq)
+    }
+
+    /// Baja a la caché el stream completo de la siguiente pista mientras suena
+    /// la generación `after_seq`. No toca el motor: solo deja el fichero listo
+    /// para que «siguiente» y el encadenado lo abran sin red.
+    ///
+    /// Espera a que la pista actual termine de bajar para no quitarle ancho de
+    /// banda. Devuelve `true` si el fichero quedó completo; una generación
+    /// nueva cancela la descarga.
+    pub(crate) async fn warm_stream_cache<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        db: &SqlitePool,
+        target: StreamTarget,
+        after_seq: u64,
+    ) -> Result<bool, String> {
+        let waiting_since = Instant::now();
+        loop {
+            if !self.is_current_generation(after_seq) || waiting_since.elapsed() > WARM_MAX_WAIT {
+                return Ok(false);
+            }
+            let settled = app
+                .state::<StreamCacheState>()
+                .for_seq(after_seq)
+                .is_none_or(|session| session.complete.load(Ordering::SeqCst));
+            if settled {
+                break;
+            }
+            tokio::time::sleep(WARM_POLL_INTERVAL).await;
+        }
+
+        let http = stream_http_client();
+        let resolved = (self.resolver)(db.clone(), http.clone(), target.clone()).await?;
+        let final_path = stream_cache::cache_file_path_for_target(app, &target, &resolved.info)?;
+        let session = StreamSession::for_target(
+            after_seq,
+            target,
+            resolved.info.clone(),
+            stream_cache::warm_path(&final_path),
+        );
+        let downloaded = self
+            .download_warm_stream(&http, &session, &resolved, after_seq)
+            .await;
+        if !matches!(downloaded, Ok(true)) {
+            stream_cache::discard_partial(&session.path);
+            return downloaded;
+        }
+        let in_use = app
+            .state::<StreamCacheState>()
+            .current()
+            .is_some_and(|current| current.path == final_path);
+        stream_cache::publish_warm(&session, &final_path, in_use)?;
+        stream_cache::cleanup_cache(app, Some(&final_path));
+        Ok(!in_use)
+    }
+
+    async fn download_warm_stream(
+        &self,
+        http: &reqwest::Client,
+        session: &StreamSession,
+        resolved: &ResolvedStream,
+        after_seq: u64,
+    ) -> Result<bool, String> {
+        if let Some(dash) = &resolved.dash {
+            let mut cancel_if_stale = || {
+                if !self.is_current_generation(after_seq) {
+                    session.canceled.store(true, Ordering::SeqCst);
+                }
+            };
+            stream_cache::download_dash_to_cache(
+                http,
+                session,
+                dash,
+                &mut || Ok(()),
+                &mut cancel_if_stale,
+                false,
+            )
+            .await
+            .map_err(|fail| fail.message)?;
+            return Ok(session.complete.load(Ordering::SeqCst));
+        }
+
+        let mut response = http
+            .get(&resolved.url)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .map_err(|e| e.without_url().to_string())?;
+        let expected = response.content_length();
+        let mut file = tokio::fs::File::create(&session.path)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut written = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| e.without_url().to_string())?
+        {
+            if !self.is_current_generation(after_seq) {
+                return Ok(false);
+            }
+            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            written += chunk.len() as u64;
+        }
+        file.flush().await.map_err(|e| e.to_string())?;
+        if expected.is_some_and(|total| total != written) {
+            return Err("el stream de la siguiente pista llegó incompleto".to_string());
+        }
+        session.downloaded_bytes.store(written, Ordering::SeqCst);
+        Ok(written > 0)
+    }
 }
 
 /// Lanza el prefetch de la siguiente entrada sin bloquear la carga actual.
 /// El evento `player:prefetch-state` publica `queued`, `unavailable` o
 /// `failed`: nunca se pretende que hubo encadenado cuando no lo hubo.
+///
+/// Si la siguiente solo está en streaming, la baja a la caché y vuelve a
+/// intentar el encadenado con el fichero ya completo.
 pub fn spawn_gapless_prefetch<R: tauri::Runtime + 'static>(app: AppHandle<R>, seq: u64) {
     tauri::async_runtime::spawn(async move {
+        let Some(target) = run_gapless_prefetch(&app, seq).await else {
+            return;
+        };
         let Some(app_state) = app.try_state::<crate::AppState>() else {
             return;
         };
         let db = app_state.db.clone();
-        let outcome = {
-            let state = app.state::<PlayerState>();
-            state.prefetch_for_queue(&app, &db, seq).await
-        };
-        let payload = match outcome {
-            Ok(PrefetchOutcome::Queued { entry_id }) => PrefetchStatePayload {
-                seq,
-                state: "queued",
-                entry_id: Some(entry_id),
-                error: None,
-            },
-            Ok(PrefetchOutcome::Unavailable { entry_id, reason }) => PrefetchStatePayload {
+        let warmed = app
+            .state::<PlayerState>()
+            .warm_stream_cache(&app, &db, target, seq)
+            .await;
+        match warmed {
+            Ok(true) => {
+                run_gapless_prefetch(&app, seq).await;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!("streaming: no se pudo adelantar la siguiente pista: {error}");
+            }
+        }
+    });
+}
+
+/// Un intento de encadenado. Devuelve el target cuando la siguiente pista solo
+/// existe en streaming y falta en la caché.
+async fn run_gapless_prefetch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    seq: u64,
+) -> Option<StreamTarget> {
+    let db = app.try_state::<crate::AppState>()?.db.clone();
+    let outcome = {
+        let state = app.state::<PlayerState>();
+        state.prefetch_for_queue(app, &db, seq).await
+    };
+    let mut to_warm = None;
+    let payload = match outcome {
+        Ok(PrefetchOutcome::Queued { entry_id }) => PrefetchStatePayload {
+            seq,
+            state: "queued",
+            entry_id: Some(entry_id),
+            error: None,
+        },
+        Ok(PrefetchOutcome::Unavailable {
+            entry_id,
+            reason,
+            warm,
+        }) => {
+            to_warm = warm;
+            PrefetchStatePayload {
                 seq,
                 state: "unavailable",
                 entry_id,
                 error: Some(reason),
-            },
-            Ok(PrefetchOutcome::Failed { entry_id, reason }) => PrefetchStatePayload {
+            }
+        }
+        Ok(PrefetchOutcome::Failed { entry_id, reason }) => PrefetchStatePayload {
+            seq,
+            state: "failed",
+            entry_id: Some(entry_id),
+            error: Some(reason),
+        },
+        Ok(PrefetchOutcome::Skipped) => return None,
+        Err(error) => {
+            tracing::warn!("gapless: no se pudo preparar la siguiente pista: {error}");
+            PrefetchStatePayload {
                 seq,
                 state: "failed",
-                entry_id: Some(entry_id),
-                error: Some(reason),
-            },
-            Ok(PrefetchOutcome::Skipped) => return,
-            Err(error) => {
-                tracing::warn!("gapless: no se pudo preparar la siguiente pista: {error}");
-                PrefetchStatePayload {
-                    seq,
-                    state: "failed",
-                    entry_id: None,
-                    error: Some(error),
-                }
+                entry_id: None,
+                error: Some(error),
             }
-        };
-        let _ = app.emit(PLAYER_PREFETCH_STATE_EVENT, payload);
-    });
+        }
+    };
+    let _ = app.emit(PLAYER_PREFETCH_STATE_EVENT, payload);
+    to_warm
 }
 
 /// Cliente HTTP para streaming: sin timeout global (una pista puede tardar

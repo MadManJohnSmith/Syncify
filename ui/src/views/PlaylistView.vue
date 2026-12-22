@@ -1,6 +1,6 @@
 <template>
-  <div class="playlist-page h-full flex flex-col overflow-hidden">
-    <div class="px-6 pt-4 pb-3 shrink-0">
+  <div class="playlist-page h-full flex flex-col bg-base overflow-hidden">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.playlists"
         eyebrow="Collection"
@@ -29,37 +29,35 @@
           </button>
         </template>
       </PageHeader>
+      <!-- Tarjeta de filtros a todo el ancho (Stitch 03): tipo, búsqueda y orden. -->
+      <FilterBar
+        v-model="playlistKind"
+        v-model:query="searchQuery"
+        :options="playlistKindTabs"
+        label="Playlist type"
+        searchable
+        search-placeholder="Search playlists..."
+        search-label="Search playlists by name"
+      >
+        <template #controls>
+          <select
+            v-model="playlistSort"
+            data-testid="playlist-sort"
+            class="filter-field"
+            aria-label="Sort playlists"
+          >
+            <option value="default">Default order</option>
+            <option value="name">Name</option>
+            <option value="tracks">Track count</option>
+          </select>
+        </template>
+      </FilterBar>
     </div>
-    <!-- Tarjeta de filtros a todo el ancho (Stitch 03): tipo, búsqueda y orden. -->
-    <div class="px-6 pb-3 shrink-0">
-      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
-        <FilterBar
-          v-model="playlistKind"
-          v-model:query="searchQuery"
-          :options="playlistKindTabs"
-          label="Playlist type"
-          searchable
-          search-placeholder="Search playlists..."
-          search-label="Search playlists by name"
-          class="flex-1 min-w-0"
-        />
-        <select
-          v-model="playlistSort"
-          data-testid="playlist-sort"
-          class="input shrink-0"
-          aria-label="Sort playlists"
-        >
-          <option value="default">Default order</option>
-          <option value="name">Name</option>
-          <option value="tracks">Track count</option>
-        </select>
-      </div>
-    </div>
-    <div class="playlist-view flex flex-1 min-h-0 gap-4 px-6 pb-4">
+    <div class="playlist-view page-body flex flex-1 min-h-0 fluid-gap">
     <!-- Playlist Sidebar (30%) -->
     <div class="playlist-sidebar w-80 shrink-0 rounded-xl border border-line flex flex-col bg-surface overflow-hidden">
       <!-- #410: conflictos de playlist pendientes de revisión -->
-      <div v-if="pendingConflictReviews.length" class="p-4 border-b border-line">
+      <div v-if="pendingConflictReviews.length" class="fluid-card-pad border-b border-line">
         <button
           v-if="pendingConflictReviews.length"
           type="button"
@@ -652,9 +650,9 @@
                   v-for="(track, index) in visiblePlaylistTracks"
                   :key="track.rowKey"
                   :data-track-id="track.id"
-                  :style="{ height: PLAYLIST_ROW_HEIGHT + 'px' }"
-                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border border-b border-line/60"
-                  :class="selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60'"
+                  :style="{ height: playlistRowHeight + 'px' }"
+                  class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60"
+                  :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60']"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
@@ -674,7 +672,7 @@
                       :src="track.albumArt"
                       :item-id="track.id"
                       :alt="track.album || track.title"
-                      size-class="w-10 h-10"
+                      :size-class="density === 'compact' ? 'w-8 h-8' : 'w-10 h-10'"
                     />
                   </div>
 
@@ -705,7 +703,7 @@
               <div
                 v-if="playlistFooterHeight > 0"
                 class="absolute left-0 right-0 flex items-center justify-center gap-2 px-4 text-sm text-ink-2"
-                :style="{ top: playlistTracks.length * PLAYLIST_ROW_HEIGHT + 'px', height: PLAYLIST_FOOTER_HEIGHT + 'px' }"
+                :style="{ top: playlistTracks.length * playlistRowHeight + 'px', height: PLAYLIST_FOOTER_HEIGHT + 'px' }"
               >
                 <div v-if="isLoadingMore" class="flex items-center gap-2" data-testid="playlist-tracks-loading-more">
                   <AppIcon :name="ICONS.status.loading" size="md" class="animate-spin" />
@@ -989,6 +987,8 @@ import type {
 import { useToast, confirm, prompt } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { useDensity } from '@/composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
@@ -1124,7 +1124,6 @@ const tracksError = ref<string | null>(null)
 const tracksLoadMoreError = ref<string | null>(null)
 const PLAYLIST_PAGE_SIZE = 100
 const PLAYLIST_ARTWORK_PAGE_SIZE = 4
-const PLAYLIST_ROW_HEIGHT = 56
 const PLAYLIST_OVERSCAN = 6
 const PLAYLIST_LOAD_MORE_THRESHOLD_PX = 280
 const PLAYLIST_FOOTER_HEIGHT = 56
@@ -1248,6 +1247,9 @@ function mapToTrack(item: LibraryTrack, index: number) {
   };
 }
 
+const { density } = useDensity()
+const playlistRowHeight = computed(() => DENSITY_ROW_HEIGHTS.playlistTrack[density.value])
+
 const {
   containerRef: playlistTracksContainer,
   totalHeight: totalPlaylistTracksHeight,
@@ -1257,7 +1259,7 @@ const {
   handleScroll: handlePlaylistTracksScroll,
   reset: resetPlaylistVirtualScroll,
 } = useVirtualWindow(playlistTracks, {
-  rowHeight: PLAYLIST_ROW_HEIGHT,
+  rowHeight: playlistRowHeight,
   overscan: PLAYLIST_OVERSCAN,
   footerHeight: playlistFooterHeight,
   onScrollMeasured: (scrollBottom) => {

@@ -32,6 +32,9 @@ use super::streaming::{DashManifest, StreamSourceInfo, StreamTarget};
 
 /// Presupuesto máximo de la caché de streaming (se limpia la más antigua).
 const CACHE_BUDGET_BYTES: u64 = 3 * 1024 * 1024 * 1024; // 3 GiB
+/// Sufijo del fichero que se baja por adelantado: no es una caché servible
+/// hasta que [`publish_warm`] lo renombra.
+pub(crate) const WARM_SUFFIX: &str = ".warm";
 /// Los parciales abandonados (crash) se limpian al arrancar la siguiente sesión.
 const PARTIAL_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -561,6 +564,41 @@ pub fn read_complete_cache(path: &Path) -> Option<StreamSourceInfo> {
     } else {
         None
     }
+}
+
+/// Ruta provisional de una descarga adelantada para `final_path`.
+pub(crate) fn warm_path(final_path: &Path) -> PathBuf {
+    with_suffix(final_path, WARM_SUFFIX)
+}
+
+/// Convierte una descarga adelantada completa en caché servible. Si la pista ya
+/// se está reproduciendo desde `final_path` (`in_use`), manda esa sesión y lo
+/// adelantado se descarta.
+pub(crate) fn publish_warm(
+    warm: &StreamSession,
+    final_path: &Path,
+    in_use: bool,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(marker_path(&warm.path));
+    if in_use {
+        discard_partial(&warm.path);
+        return Ok(());
+    }
+    discard_partial(final_path);
+    std::fs::rename(&warm.path, final_path)
+        .map_err(|e| format!("No se pudo publicar la caché adelantada: {}", e))?;
+    let _ = std::fs::remove_file(partial_marker_path(&warm.path));
+    let ready = StreamSession::for_target(
+        warm.seq,
+        warm.target.clone(),
+        warm.info.clone(),
+        final_path.to_path_buf(),
+    );
+    ready.downloaded_bytes.store(
+        warm.downloaded_bytes.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
+    write_done_marker(&ready)
 }
 
 /// Lo que una reanudación de parcial necesita saber (Fase C).

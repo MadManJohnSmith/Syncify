@@ -44,13 +44,20 @@ pub fn ttl_hours(retry_frequency: &str) -> i64 {
 }
 
 /// Fuentes cuyo último fallo para esta pista todavía no ha caducado.
+///
+/// Sin red o con la tasa limitada la Fuente no ha dicho nada de la pista: ese
+/// fallo solo la aparta diez minutos, o lo que se escuchó una vez sin conexión
+/// se quedaría sin letra una semana. `expires_at` no cambia: es la cadencia de
+/// reintento elegida, que rige los barridos.
 pub async fn active_failed_sources(
     db: &SqlitePool,
     track_id: i64,
 ) -> Result<HashSet<String>, String> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT provider_id FROM lyrics_resolution_failures \
-         WHERE track_id = ? AND expires_at > datetime('now')",
+         WHERE track_id = ? AND expires_at > datetime('now') \
+           AND NOT (reason IN ('rate_limited', 'source_unavailable') \
+                    AND recorded_at <= datetime('now', '-10 minutes'))",
     )
     .bind(track_id)
     .fetch_all(db)
@@ -361,6 +368,38 @@ mod tests {
         assert_eq!(
             remaining, 0,
             "una resolución positiva limpia la evidencia negativa de la pista"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_only_sets_the_source_aside_for_minutes() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (provider, reason, recorded) in [
+            ("kugou", "source_unavailable", "-1 hour"),
+            ("qqmusic", "rate_limited", "-1 hour"),
+            ("netease_synced", "source_unavailable", "-1 minute"),
+            ("lrclib_synced", "not_found", "-1 hour"),
+        ] {
+            sqlx::query(
+                "INSERT INTO lyrics_resolution_failures \
+                     (track_id, provider_id, reason, recorded_at, expires_at) \
+                 VALUES (1, ?, ?, datetime('now', ?), datetime('now', '+7 days'))",
+            )
+            .bind(provider)
+            .bind(reason)
+            .bind(recorded)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(
+            active_failed_sources(&pool, 1).await.unwrap(),
+            HashSet::from(["netease_synced".to_string(), "lrclib_synced".to_string()])
         );
     }
 

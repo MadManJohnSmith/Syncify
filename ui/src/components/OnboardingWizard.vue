@@ -1,6 +1,14 @@
 <template>
   <Transition name="fade">
-    <div v-if="isVisible" class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-shell via-base to-shell flex items-center justify-center overflow-hidden">
+    <div
+      v-if="isVisible"
+      ref="dialogEl"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Welcome to Syncify"
+      tabindex="-1"
+      class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-shell via-base to-shell flex items-center justify-center overflow-hidden"
+    >
       
       <!-- Step Indicator (not on welcome) -->
       <div v-if="currentStep > 0 && currentStep < 5" class="step-indicator absolute top-8 left-1/2 -translate-x-1/2 flex items-center gap-2">
@@ -131,7 +139,8 @@
                 :key="service.id"
                 type="button"
                 @click="connectService(service)"
-                :disabled="service.loading"
+                :disabled="isConnecting"
+                :data-testid="`onboarding-service-${service.id}`"
                 :class="[
                   'p-6 rounded-2xl border transition-all text-center relative disabled:opacity-70 disabled:cursor-wait',
                   service.connected 
@@ -155,9 +164,23 @@
                   Connected
                 </p>
                 <p v-else class="text-sm text-ink-2">Click to connect</p>
-                <p v-if="service.tracks" class="text-xs text-ink-2 mt-1">Found {{ service.tracks.toLocaleString() }} tracks</p>
                 <p v-if="service.error" class="text-xs text-error mt-1 truncate" :title="service.error">{{ service.error }}</p>
               </button>
+            </div>
+
+            <!-- Login in progress: the same window/browser flow as Accounts -->
+            <div v-if="activeLogin" class="mb-6" data-testid="onboarding-login-pending">
+              <div class="flex items-center justify-between gap-3 text-sm text-ink-2">
+                <p>Finish signing in to continue.</p>
+                <button type="button" @click="cancelActiveLogin" class="min-h-8 px-3 py-1 rounded border border-line hover:bg-elevated text-ink">
+                  Cancel
+                </button>
+              </div>
+              <TidalLoginPanel
+                v-if="activeLogin.serviceId === 'tidal'"
+                :key="activeLogin.profileKey"
+                :profile-key="activeLogin.profileKey"
+              />
             </div>
             
             <!-- Info Box -->
@@ -402,10 +425,6 @@
                 <input type="checkbox" v-model="takeTour" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
                 <span class="text-ink">Take a quick tour</span>
               </label>
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="autoUpdate" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
-                <span class="text-ink">Check for updates automatically</span>
-              </label>
             </div>
 
             <!-- Start Button -->
@@ -453,8 +472,11 @@
 
 <script setup lang="ts">
 import BrandMark from '@/components/ui/BrandMark.vue'
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { TauriEvents } from '@/api/tauri'
+import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { accountsApi } from '@/api/accounts'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
@@ -471,7 +493,6 @@ export interface OnboardingService {
   bgClass: string
   bgColor?: string
   connected: boolean
-  tracks: number
   loading?: boolean
   error?: string | null
 }
@@ -486,6 +507,7 @@ const downloadSettings = useDownloadSettings()
 
 // Wizard State
 const isVisible = ref(true)
+const dialogEl = ref<HTMLElement | null>(null)
 const currentStep = ref(0)
 
 // Step 1: Download Location
@@ -496,12 +518,12 @@ const isChoosingFolder = ref(false)
 
 // Step 2: Services
 const services = ref<OnboardingService[]>([
-  { id: 'spotify', name: 'Spotify', letter: 'S', bgClass: 'bg-provider-spotify/15 text-provider-spotify', connected: false, tracks: 0 },
-  { id: 'apple', name: 'Apple Music', letter: 'A', bgClass: 'bg-provider-apple/15 text-provider-apple', connected: false, tracks: 0 },
-  { id: 'qobuz', name: 'Qobuz', letter: 'Q', bgClass: 'bg-provider-qobuz/15 text-provider-qobuz', connected: false, tracks: 0 },
-  { id: 'tidal', name: 'Tidal', letter: 'T', bgClass: 'bg-provider-tidal/15 text-provider-tidal', connected: false, tracks: 0 },
-  { id: 'deezer', name: 'Deezer', letter: 'D', bgClass: 'bg-provider-deezer/15 text-provider-deezer', connected: false, tracks: 0 },
-  { id: 'soundcloud', name: 'SoundCloud', letter: 'S', bgClass: 'bg-provider-soundcloud/15 text-provider-soundcloud', connected: false, tracks: 0 },
+  { id: 'spotify', name: 'Spotify', letter: 'S', bgClass: 'bg-provider-spotify/15 text-provider-spotify', connected: false },
+  { id: 'apple', name: 'Apple Music', letter: 'A', bgClass: 'bg-provider-apple/15 text-provider-apple', connected: false },
+  { id: 'qobuz', name: 'Qobuz', letter: 'Q', bgClass: 'bg-provider-qobuz/15 text-provider-qobuz', connected: false },
+  { id: 'tidal', name: 'Tidal', letter: 'T', bgClass: 'bg-provider-tidal/15 text-provider-tidal', connected: false },
+  { id: 'deezer', name: 'Deezer', letter: 'D', bgClass: 'bg-provider-deezer/15 text-provider-deezer', connected: false },
+  { id: 'soundcloud', name: 'SoundCloud', letter: 'S', bgClass: 'bg-provider-soundcloud/15 text-provider-soundcloud', connected: false },
 ])
 
 const hasConnectedService = computed(() => services.value.some(s => s.connected))
@@ -511,9 +533,9 @@ const connectedServiceName = computed(() => services.value.find(s => s.connected
 const selectedQuality = ref('audiophile')
 
 const qualityPresets = ref([
-  { id: 'audiophile', name: 'Maximum Quality', description: '24-bit Hi-Res FLAC when available', storage: '100 MB', icon: 'star', recommended: true },
-  { id: 'balanced', name: 'High Quality', description: '16-bit CD Quality FLAC', storage: '50 MB', icon: 'star_half' },
-  { id: 'saver', name: 'Good Quality', description: '320kbps MP3', storage: '10 MB', icon: 'star_outline' },
+  { id: 'audiophile', name: 'Maximum Quality', description: '24-bit Hi-Res FLAC when available', storage: '1 GB', icon: 'star', recommended: true },
+  { id: 'balanced', name: 'High Quality', description: '16-bit CD Quality FLAC', storage: '300 MB', icon: 'star_half' },
+  { id: 'saver', name: 'Good Quality', description: '320kbps MP3', storage: '100 MB', icon: 'star_outline' },
 ])
 
 /**
@@ -557,21 +579,20 @@ const importPlanLabel = computed(() => {
 
 // Step 5: Completion
 const takeTour = ref(false)
-const autoUpdate = ref(true)
 // Item 44: save state of the final step. While `isSavingSetup` the button
 // waits for the settings API confirmation; `setupSaveErrors` lists what
 // did NOT save so the user can retry before closing.
 const isSavingSetup = ref(false)
 const setupSaveErrors = ref<string[]>([])
 
-// Tour State — targets are real app elements marked with data-tour in App.vue
+// Tour State — targets are real shell elements marked with data-tour
 const showTourOverlay = ref(false)
 const tourIndex = ref(0)
 const tourSteps = ref([
   { title: 'Library Tab', description: 'This is your unified music collection from all connected services.', target: '[data-tour="library"]' },
   { title: 'Downloads Tab', description: 'Manage your download queue and see progress here.', target: '[data-tour="downloads"]' },
   { title: 'Connect Services', description: 'Click here to add more streaming services to Syncify.', target: '[data-tour="accounts"]' },
-  { title: 'Quick Search', description: 'Press Ctrl+K anytime to search your entire library.', target: '[data-tour="search"]' },
+  { title: 'Quick Search', description: 'Press Ctrl+F anytime to search your entire library.', target: '[data-tour="search"]' },
   { title: 'Settings', description: 'Customize quality, storage, and other preferences here.', target: '[data-tour="settings"]' },
 ])
 
@@ -774,7 +795,6 @@ async function importFromUrlInput() {
 /**
  * Persists the onboarding choices with the existing settings APIs:
  *  - download location (KV + folder settings, same keys as Settings > General)
- *  - auto-updates toggle (KV `auto_updates`, same key as Settings > General)
  *  - quality preset (per-service quality preferences, same as Settings > Quality)
  *  - import options (per-service import preferences, upserted)
  * Returns the list of failures so the user is told exactly what did not save.
@@ -785,28 +805,19 @@ async function importFromUrlInput() {
 async function persistOnboardingChoices(): Promise<string[]> {
   const failures: string[] = []
 
-  // 1. Download location (only when one was actually resolved or chosen) +
-  //    the auto-updates preference from the last step
+  // 1. Download location (only when one was actually resolved or chosen)
   const path = downloadPath.value.trim()
-  const batch: Record<string, string> = {
-    auto_updates: autoUpdate.value ? 'true' : 'false',
-  }
   if (path) {
-    batch.dl_download_path = path
-    batch.download_dir = path
-  }
-  try {
-    await saveSettingsBatch(batch)
-    if (path) {
+    try {
+      await saveSettingsBatch({ dl_download_path: path, download_dir: path })
       const folder = await getFolderSettings()
       if (folder && typeof folder === 'object') {
         folder.base_folder = path
         await updateFolderSettings(folder)
       }
+    } catch (err) {
+      failures.push(`download location (${err instanceof Error ? err.message : String(err)})`)
     }
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err)
-    failures.push(path ? `download location (${detail})` : `general settings (${detail})`)
   }
 
   // 2. Quality preset across all services (same path as Settings > Quality)
@@ -852,105 +863,153 @@ async function persistOnboardingChoices(): Promise<string[]> {
 }
 
 /**
- * Deterministically verifies account/connection status using real IPC commands / APIs.
- * Does not use Math.random().
+ * A service is connected only when the database holds an active account for it.
+ * The bridge's status action answers `success` even when nobody is signed in.
  */
 async function testConnection(serviceOrId: OnboardingService | string): Promise<boolean> {
   const service = typeof serviceOrId === 'string'
     ? services.value.find(s => s.id === serviceOrId)
     : serviceOrId
+  if (!service) return false
 
-  const serviceId = typeof serviceOrId === 'string'
-    ? serviceOrId
-    : serviceOrId.id
-
-  const backendServiceName = backendServiceNameOf(serviceId)
-
-  if (service) {
-    service.loading = true
-    service.error = null
-  }
-
+  const backendName = backendServiceNameOf(service.id)
+  service.error = null
   try {
-    // 1. Query auth status via IPC / API
-    const authStatus = await accountsApi.checkAuthStatus(backendServiceName)
-    if (authStatus && authStatus.success) {
-      if (service) {
-        service.connected = true
-        const trackCount = (authStatus.data && typeof authStatus.data.track_count === 'number')
-          ? (authStatus.data.track_count as number)
-          : (authStatus.data && typeof authStatus.data.tracks === 'number')
-            ? (authStatus.data.tracks as number)
-            : 0
-        service.tracks = trackCount
-      }
-      return true
-    }
-
-    // 2. Query configured accounts from DB
-    const accounts = await accountsApi.getAccounts()
-    const servicesList = await accountsApi.getServices()
-    const matchedService = servicesList.find(
-      s => s.name.toLowerCase() === backendServiceName.toLowerCase()
-    )
-    const activeAccount = matchedService
-      ? accounts.find(a => a.service_id === matchedService.id && a.is_active)
-      : null
-
-    if (activeAccount) {
-      if (service) {
-        service.connected = true
-        service.tracks = 0
-      }
-      return true
-    }
-
-    if (service) {
-      service.connected = false
-      service.error = authStatus?.error || null
-    }
-    return false
+    const [accounts, servicesList] = await Promise.all([accountsApi.getAccounts(), accountsApi.getServices()])
+    const matched = servicesList.find(s => s.name.toLowerCase() === backendName)
+    service.connected = !!matched && accounts.some(a => a.service_id === matched.id && a.is_active)
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err)
-    if (service) {
-      service.connected = false
-      service.error = msg
+    service.connected = false
+    service.error = safeError(err)
+  }
+  return service.connected
+}
+
+// ── In-app login (#84): the same path Accounts and Settings use ────────────
+type LoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
+interface LoginPayload { profile_key?: string; error?: string | null }
+
+const activeLogin = ref<{ serviceId: string; profileKey: string } | null>(null)
+const isConnecting = computed(() => services.value.some(s => s.loading))
+let loginUnlisteners: UnlistenFn[] = []
+let settlePendingLogin: (() => void) | null = null
+let disposed = false
+
+/** Never render URLs (they may carry tokens) from a provider error. */
+function safeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/https?:\/\/\S+/gi, '[URL omitted]').slice(0, 300)
+}
+
+function awaitLoginOutcome(profileKey: string): Promise<{ outcome: LoginOutcome; payload: LoginPayload }> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const release = () => {
+      settled = true
+      settlePendingLogin = null
+      loginUnlisteners.forEach(unlisten => unlisten())
+      loginUnlisteners = []
     }
-    return false
-  } finally {
-    if (service) {
-      service.loading = false
+    const finish = (outcome: LoginOutcome, payload: LoginPayload = {}) => {
+      if (settled) return
+      release()
+      resolve({ outcome, payload })
     }
+    settlePendingLogin = () => finish('cancelled')
+    const register = (outcome: LoginOutcome, event: string) =>
+      listen<LoginPayload>(event, e => {
+        const payload = e?.payload ?? {}
+        if (payload.profile_key && payload.profile_key !== profileKey) return
+        finish(outcome, payload)
+      }).then(unlisten => {
+        if (settled) unlisten()
+        else loginUnlisteners.push(unlisten)
+      })
+    void Promise.all([
+      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
+      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
+      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+    ]).then(async () => {
+      if (settled) return
+      // #565/#576: the attempt may have ended before the listeners existed.
+      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
+      if (settled || alive) return
+      const recorded = await accountsApi.getAccountLoginOutcome(profileKey).catch(() => null)
+      if (recorded) finish(recorded.outcome, recorded.payload as LoginPayload)
+      else finish('gone')
+    }).catch((err: unknown) => {
+      if (settled) return
+      release()
+      reject(err)
+    })
+  })
+}
+
+async function cancelActiveLogin() {
+  const attempt = activeLogin.value
+  if (!attempt) return
+  try {
+    await accountsApi.cancelAccountLogin(attempt.profileKey)
+    settlePendingLogin?.()
+  } catch (err) {
+    toast.error(`Could not cancel the login: ${safeError(err)}`)
   }
 }
 
 async function connectService(service: OnboardingService) {
-  // First check if already connected or has viable auth
-  const isAlreadyConnected = await testConnection(service)
-  if (isAlreadyConnected) return
-
-  const backendServiceName = backendServiceNameOf(service.id)
+  // One login at a time (#662).
+  if (isConnecting.value) return
   service.loading = true
-  service.error = null
   try {
-    const result = await accountsApi.startAuthAndSave(backendServiceName)
-    if (result.success) {
+    if (await testConnection(service)) return
+    const backendName = backendServiceNameOf(service.id)
+    if (backendName === 'spotify') {
+      // #597: without API credentials the backend rejects the attempt mutely.
+      const config = await accountsApi.getSpotifyApiConfig().catch(() => null)
+      if (config && !config.configured) {
+        service.error = 'Add your Spotify API credentials in Accounts first'
+        return
+      }
+    }
+    const started = await accountsApi.startAccountLogin(backendName)
+    if (disposed) {
+      await accountsApi.cancelAccountLogin(started.profile_key).catch(() => {})
+      return
+    }
+    activeLogin.value = { serviceId: service.id, profileKey: started.profile_key }
+    const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
+    if (outcome === 'completed') {
       service.connected = true
-      const trackCount = (result.data && typeof result.data.track_count === 'number')
-        ? (result.data.track_count as number)
-        : (result.data && typeof result.data.tracks === 'number')
-          ? (result.data.tracks as number)
-          : 0
-      service.tracks = trackCount
-    } else {
-      service.error = result.error || `Failed to connect to ${service.name}`
+    } else if (outcome === 'failed') {
+      service.error = safeError(payload.error || `Failed to connect to ${service.name}`)
+    } else if (outcome === 'gone') {
+      await testConnection(service)
     }
   } catch (err: unknown) {
-    service.error = err instanceof Error ? err.message : `Failed to connect to ${service.name}`
+    service.error = safeError(err)
   } finally {
+    activeLogin.value = null
     service.loading = false
   }
 }
+
+/** Escape cancels a pending login first, then skips the tour or the setup. */
+function handleEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || isSavingSetup.value) return
+  if (showTourOverlay.value) skipTour()
+  else if (!isVisible.value) return
+  else if (activeLogin.value) void cancelActiveLogin()
+  else skipSetup()
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('keydown', handleEscape)
+  window.removeEventListener('resize', handleTourResize)
+  const attempt = activeLogin.value
+  if (attempt) void accountsApi.cancelAccountLogin(attempt.profileKey).catch(() => {})
+  settlePendingLogin?.()
+})
 
 /**
  * Persists every onboarding choice, waits for the settings API to confirm and
@@ -1015,6 +1074,9 @@ function skipTour() {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', handleEscape)
+  dialogEl.value?.focus()
+
   // Asynchronously query default download location if available
   try {
     const defaultPath = await getDefaultDownloadPath()
@@ -1030,16 +1092,10 @@ onMounted(async () => {
 
   // Check initial account states
   try {
-    const accounts = await accountsApi.getAccounts()
-    const servicesList = await accountsApi.getServices()
-    if (accounts && accounts.length > 0 && servicesList && servicesList.length > 0) {
-      for (const service of services.value) {
-        const backendName = backendServiceNameOf(service.id)
-        const matched = servicesList.find(s => s.name.toLowerCase() === backendName.toLowerCase())
-        if (matched && accounts.some(a => a.service_id === matched.id && a.is_active)) {
-          service.connected = true
-        }
-      }
+    const [accounts, servicesList] = await Promise.all([accountsApi.getAccounts(), accountsApi.getServices()])
+    for (const service of services.value) {
+      const matched = servicesList.find(s => s.name.toLowerCase() === backendServiceNameOf(service.id))
+      if (matched && accounts.some(a => a.service_id === matched.id && a.is_active)) service.connected = true
     }
   } catch {
     // Non-blocking initialization

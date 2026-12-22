@@ -11,12 +11,7 @@ import { LIBRARY_TABS, libraryTabQuery, type LibraryTabId } from '@/composables/
 
 defineOptions({ name: 'LibraryTabs' })
 
-// `band`: pestañas compactas dentro de la cabecera en banda (Tinta, vista
-// de pistas). `underline` es el armazón de siempre para las demás vistas.
-const props = withDefaults(
-  defineProps<{ current: LibraryTabId; variant?: 'underline' | 'band' }>(),
-  { variant: 'underline' },
-)
+const props = defineProps<{ current: LibraryTabId }>()
 
 const route = useRoute()
 
@@ -54,12 +49,7 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
 </script>
 
 <template>
-  <nav
-    v-if="props.variant === 'band'"
-    class="library-tabs view-tabs"
-    data-testid="library-tabs"
-    aria-label="Library sections"
-  >
+  <nav class="library-tabs view-tabs" data-testid="library-tabs" aria-label="Library sections">
     <RouterLink
       v-for="tab in tabs"
       :key="tab.id"
@@ -67,23 +57,6 @@ function isCurrent(tab: (typeof LIBRARY_TABS)[number]): boolean {
       :data-testid="`library-tab-${tab.id}`"
       :aria-current="isCurrent(tab) ? 'page' : undefined"
       class="view-tab"
-      @pointerenter="prefetchTab(tab.id)"
-      @focus="prefetchTab(tab.id)"
-    >{{ tab.label }}</RouterLink>
-  </nav>
-  <nav v-else class="library-tabs px-8 flex items-center gap-1 border-b border-line shrink-0" data-testid="library-tabs" aria-label="Library sections">
-    <RouterLink
-      v-for="tab in tabs"
-      :key="tab.id"
-      :to="targetFor(tab)"
-      :data-testid="`library-tab-${tab.id}`"
-      :aria-current="isCurrent(tab) ? 'page' : undefined"
-      :class="[
-        'px-3 py-2 text-sm font-semibold border-b-2 -mb-px transition-colors',
-        isCurrent(tab)
-          ? 'border-accent text-accent'
-          : 'border-transparent text-ink-2 hover:text-ink'
-      ]"
       @pointerenter="prefetchTab(tab.id)"
       @focus="prefetchTab(tab.id)"
     >{{ tab.label }}</RouterLink>

@@ -27,7 +27,10 @@ vi.mock('@/composables/usePlayer', () => ({
 }))
 
 const getLyrics = vi.fn()
-vi.mock('@/api/lyrics', () => ({ getLyrics: (id: number) => getLyrics(id) }))
+vi.mock('@/api/lyrics', () => ({
+  getLyrics: (id: number) => getLyrics(id),
+  resolveTrackLyrics: async () => ({ status: 'not_found', provider: '', strategy: '' }),
+}))
 
 import SidebarPlayerDock from '@/components/shell/SidebarPlayerDock.vue'
 

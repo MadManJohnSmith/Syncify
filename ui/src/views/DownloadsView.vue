@@ -1,6 +1,6 @@
 <template>
   <div class="downloads-page h-full flex flex-col overflow-hidden bg-base text-ink">
-    <div class="downloads-header px-8 pt-6 pb-2 shrink-0">
+    <div class="downloads-header page-top">
       <PageHeader
         :icon="ICONS.nav.downloads"
         eyebrow="Sync & Transfer"
@@ -9,8 +9,6 @@
       >
         <template #badges>
           <AppBadge tone="accent" data-testid="queue-total">{{ statsTotalCount.toLocaleString() }} Tracks</AppBadge>
-        </template>
-        <template #actions>
           <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
             <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
             <StatusPill icon="schedule" icon-class="text-warn" label="Queued" :value="queuedTotal" title="Queued tracks" />
@@ -18,12 +16,90 @@
             <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
           </div>
         </template>
+        <template #actions>
+          <div class="downloads-toolbar flex flex-wrap items-center justify-end gap-2">
+            <button type="button" data-testid="queue-pause" :class="compactSecondaryButton" :disabled="isProcessing" @click="togglePause">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
+              {{ isPaused ? 'Resume' : 'Pause' }}
+            </button>
+
+            <button type="button" data-testid="clear-completed" :class="compactSecondaryButton" :disabled="isProcessing || totalCompletedCount === 0" title="Remove completed rows from the list; downloaded files stay on disk" @click="clearCompleted">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">done_all</span>
+              Clear completed
+            </button>
+
+            <QualitySplitButton testid="download-favorites" :button-class="compactPrimaryButton" @choose="openFavorites">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">favorite</span>
+              Download Favorites
+            </QualitySplitButton>
+
+            <div class="relative" @keydown.esc="showSecondaryMenu = false">
+              <button type="button" :class="compactSecondaryButton" title="More actions" aria-haspopup="menu" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
+                More
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span>
+              </button>
+              <div
+                v-show="showSecondaryMenu"
+                role="menu"
+                class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-line bg-surface py-1 text-xs font-semibold shadow-lg"
+                @click="showSecondaryMenu = false"
+              >
+                <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
+                <div class="my-1 border-t border-line" role="separator"></div>
+                <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
+                <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
+              </div>
+            </div>
+          </div>
+        </template>
       </PageHeader>
+
+      <!-- App-wide filter standard: the 06 · Downloads filter card (FilterBar). -->
+        <FilterBar
+          v-model="viewFilter"
+          v-model:query="searchQuery"
+          :options="filterTabs"
+          label="Show"
+          searchable
+          search-placeholder="Filter queue…"
+          search-label="Filter queue: title, artist, album or error"
+          search-width="16rem"
+        >
+          <template #controls>
+            <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" class="filter-field">
+              <option :value="null">Job: all</option>
+              <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
+            </select>
+            <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" class="filter-field">
+              <option value="">Service: all</option>
+              <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
+            </select>
+          </template>
+          <template #trailing>
+            <span v-if="missingRowsNotice" class="text-xs text-ink-2" data-testid="missing-rows-notice" role="status">{{ missingRowsNotice }}</span>
+            <button
+              v-if="viewFilter === 'all'"
+              type="button"
+              data-testid="history-toggle"
+              :aria-expanded="!historyCollapsed"
+              class="filter-chip"
+              :title="historyCollapsed ? 'Show the finished rows again' : 'Hide finished rows and keep only what needs attention'"
+              @click="toggleHistory"
+            >
+              <AppIcon :name="historyCollapsed ? ICONS.nav.expand : ICONS.nav.less" size="xs" />
+              {{ historyCollapsed ? 'Show history' : 'Hide history' }}
+              <strong class="tabular-nums">{{ historyCount.toLocaleString() }}</strong>
+            </button>
+          </template>
+        </FilterBar>
     </div>
 
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
-    <section class="px-8 py-2 shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 gap-3" aria-label="Queue metrics">
-      <div class="rounded-xl border border-line bg-surface px-4 py-3 flex flex-col justify-center gap-1 min-w-0">
+    <section class="page-body shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 fluid-gap" aria-label="Queue metrics">
+      <div class="rounded-xl border border-line bg-surface fluid-card-pad flex flex-col justify-center gap-1 min-w-0">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
         <div
           v-if="activeDownloads.length > 0"
@@ -37,7 +113,7 @@
         <div v-else class="text-lg font-bold text-ink tabular-nums">{{ formattedThroughput }}</div>
       </div>
 
-      <div class="rounded-xl border border-line bg-surface px-4 py-3">
+      <div class="rounded-xl border border-line bg-surface fluid-card-pad">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Completed / Verified</div>
         <div class="flex items-baseline gap-2 mt-1">
           <span class="text-lg font-bold text-ok tabular-nums">{{ totalCompletedCount.toLocaleString() }}</span>
@@ -45,7 +121,7 @@
         </div>
       </div>
 
-      <div class="rounded-xl border border-line bg-surface px-4 py-3">
+      <div class="rounded-xl border border-line bg-surface fluid-card-pad">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Failed Transfers</div>
         <div class="flex items-baseline gap-2 mt-1">
           <span :class="['text-lg font-bold tabular-nums', totalFailedCount > 0 ? 'text-error' : 'text-ink-2']">{{ totalFailedCount.toLocaleString() }}</span>
@@ -53,7 +129,7 @@
         </div>
       </div>
 
-      <div class="rounded-xl border border-line bg-surface px-4 py-3 flex items-center justify-between gap-2">
+      <div class="rounded-xl border border-line bg-surface fluid-card-pad flex items-center justify-between gap-2">
         <div>
           <div class="text-label-sm uppercase tracking-wider text-ink-2">Parallel Workers</div>
           <div class="text-lg font-bold text-accent-ink tabular-nums mt-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</div>
@@ -79,86 +155,6 @@
       </div>
     </section>
 
-    <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
-      <span class="flex-1"></span>
-
-      <button type="button" data-testid="queue-pause" :class="compactSecondaryButton" :disabled="isProcessing" @click="togglePause">
-        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
-        {{ isPaused ? 'Resume' : 'Pause' }}
-      </button>
-
-      <button type="button" data-testid="clear-completed" :class="compactSecondaryButton" :disabled="isProcessing || totalCompletedCount === 0" title="Remove completed rows from the list; downloaded files stay on disk" @click="clearCompleted">
-        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">done_all</span>
-        Clear completed
-      </button>
-
-      <QualitySplitButton testid="download-favorites" :button-class="compactPrimaryButton" @choose="openFavorites">
-        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">favorite</span>
-        Download Favorites
-      </QualitySplitButton>
-
-      <div class="relative" @keydown.esc="showSecondaryMenu = false">
-        <button type="button" :class="compactSecondaryButton" title="More actions" aria-haspopup="menu" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
-          More
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span>
-        </button>
-        <div
-          v-show="showSecondaryMenu"
-          role="menu"
-          class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-line bg-surface py-1 text-xs font-semibold shadow-lg"
-          @click="showSecondaryMenu = false"
-        >
-          <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
-          <button type="button" role="menuitem" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
-          <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
-          <button type="button" role="menuitem" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
-          <div class="my-1 border-t border-line" role="separator"></div>
-          <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
-          <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- App-wide filter standard: the 06 · Downloads filter card (FilterBar). -->
-    <div class="px-8 py-2 shrink-0">
-      <FilterBar
-        v-model="viewFilter"
-        v-model:query="searchQuery"
-        :options="filterTabs"
-        label="Show"
-        searchable
-        search-placeholder="Filter queue…"
-        search-label="Filter queue: title, artist, album or error"
-        search-width="16rem"
-      >
-        <template #controls>
-          <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" class="filter-field">
-            <option :value="null">Job: all</option>
-            <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
-          </select>
-          <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" class="filter-field">
-            <option value="">Service: all</option>
-            <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
-          </select>
-        </template>
-        <template #trailing>
-          <span v-if="missingRowsNotice" class="text-xs text-ink-2" data-testid="missing-rows-notice" role="status">{{ missingRowsNotice }}</span>
-          <button
-            v-if="viewFilter === 'all'"
-            type="button"
-            data-testid="history-toggle"
-            :aria-expanded="!historyCollapsed"
-            class="filter-chip"
-            :title="historyCollapsed ? 'Show the finished rows again' : 'Hide finished rows and keep only what needs attention'"
-            @click="toggleHistory"
-          >
-            <AppIcon :name="historyCollapsed ? ICONS.nav.expand : ICONS.nav.less" size="xs" />
-            {{ historyCollapsed ? 'Show history' : 'Hide history' }}
-            <strong class="tabular-nums">{{ historyCount.toLocaleString() }}</strong>
-          </button>
-        </template>
-      </FilterBar>
-    </div>
 
     <DownloadFailureGroups
       :groups="causeChips"
@@ -170,7 +166,7 @@
       @action="runGroupAction"
     />
 
-    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 px-8 py-2 text-label-sm text-ink-2" data-testid="queue-report">
+    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
       <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
@@ -235,9 +231,10 @@
               <div
                 v-for="row in visibleRows"
                 :key="row.id"
-                :class="['queue-grid queue-row h-9 cursor-pointer border-b border-line/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
+                :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
                 :data-row-id="row.id"
+                :style="{ height: rowHeight + 'px' }"
                 :draggable="row.status === 'queued'"
                 role="listitem"
                 :aria-current="selectedId === row.id ? 'true' : undefined"
@@ -314,7 +311,7 @@
           </div>
         </div>
 
-        <div v-if="historyFooter.length > 0" class="flex shrink-0 px-8 border-t border-line">
+        <div v-if="historyFooter.length > 0" class="page-gutter flex shrink-0 border-t border-line">
           <button
             v-for="more in historyFooter"
             :key="more.status"
@@ -448,6 +445,8 @@ import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { settingsApi } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { useDensity } from '@/composables/useDensity'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import DownloadJobPanel from '@/components/DownloadJobPanel.vue'
@@ -500,6 +499,7 @@ import {
   type RowContext,
   type RowStatus,
 } from '@/utils/downloadRow'
+import { copyText } from '@/utils/clipboard'
 
 export interface ExtendedQueueStats extends QueueStats {
   initial_eligible_total?: number
@@ -533,7 +533,8 @@ const router = useRouter()
 const route = useRoute()
 
 // Constants for high performance rendering & IPC throttling
-const ROW_HEIGHT = 36 // px per virtual row (h-9)
+const { density } = useDensity()
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.download[density.value])
 const OVERSCAN = 10   // extra rows above and below visible area
 // Hasta el primer scroll no se mide: de sobra para una ventana alta (#770: la
 // vista se queda en unos cientos de nodos).
@@ -1157,7 +1158,7 @@ const {
   reset: resetScroll,
   scrollToOffset,
 } = useVirtualWindow(listItems, {
-  rowHeight: ROW_HEIGHT,
+  rowHeight,
   overscan: OVERSCAN,
   initialViewportHeight: INITIAL_VIEWPORT,
   emptyViewportHeight: INITIAL_VIEWPORT,
@@ -1260,10 +1261,10 @@ function focusRowAt(index: number) {
   const id = items[clamped].id
   const container = listRef.value
   if (container) {
-    const top = clamped * ROW_HEIGHT
+    const top = clamped * rowHeight.value
     const view = container.clientHeight || INITIAL_VIEWPORT
     if (top < container.scrollTop) scrollToOffset(top)
-    else if (top + ROW_HEIGHT > container.scrollTop + view) scrollToOffset(top + ROW_HEIGHT - view)
+    else if (top + rowHeight.value > container.scrollTop + view) scrollToOffset(top + rowHeight.value - view)
   }
   void nextTick(() => {
     container?.querySelector<HTMLElement>(`[data-row-id="${id}"]`)?.focus()
@@ -1321,10 +1322,10 @@ function onRowKeydown(event: KeyboardEvent, row: DownloadRow) {
 async function copyReport() {
   if (!selected.value) return
   try {
-    await navigator.clipboard.writeText(buildDownloadReport(selected.value.row, selected.value.item))
+    await copyText(buildDownloadReport(selected.value.row, selected.value.item))
     toast.success('Report copied')
-  } catch (e) {
-    toast.error('Could not copy the report', String(e))
+  } catch {
+    toast.error('Could not copy the report', 'Click Copy again, or open Logs and export the log to a file instead.')
   }
 }
 
@@ -2181,7 +2182,7 @@ onUnmounted(() => {
   grid-template-columns: 112px minmax(0, 1.5fr) minmax(0, 0.9fr) 104px 108px 172px minmax(0, 1.7fr);
   align-items: center;
   column-gap: 12px;
-  padding: 0 32px;
+  padding: 0 var(--density-margin);
   white-space: nowrap;
 }
 

@@ -1,10 +1,9 @@
 /**
- * First-run landing (issue #93, ADR-0007 decision 15).
+ * First-run landing (issue #93, ADR-0007 decision 15, amended 2026-12-21).
  *
- * Zero accounts IS the empty state of the accounts screen: the shell lands on
- * /accounts (six service cards with Connect) and never opens a separate
- * welcome wizard. With accounts on file, the shell stays on the default
- * dashboard, and an unreadable account count means "unknown": no navigation.
+ * Zero accounts on a fresh install opens the welcome wizard; once it was
+ * finished or skipped, the shell lands on /accounts (the empty state). With
+ * accounts on file nothing changes, and an unreadable count means "unknown".
  */
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -66,36 +65,59 @@ beforeEach(() => {
   localStorage.clear()
 })
 
-describe('first-run landing on the accounts empty state (#93)', () => {
-  it('lands on /accounts with zero accounts and never opens the wizard', async () => {
-    stubBackend([])
-    const router = testRouter()
-    router.push('/')
-    await router.isReady()
-    const wrapper = mountApp(router)
+type Vm = { showOnboarding: boolean }
+
+async function mountAt(accounts: unknown[]) {
+  stubBackend(accounts)
+  const router = testRouter()
+  router.push('/')
+  await router.isReady()
+  const wrapper = mountApp(router)
+  await flushPromises()
+  return { wrapper, router, vm: wrapper.vm as unknown as Vm }
+}
+
+describe('first-run landing (#93)', () => {
+  it('opens the wizard on a first launch with zero accounts, and lands on /accounts when it closes', async () => {
+    const { wrapper, router, vm } = await mountAt([])
+
+    expect(vm.showOnboarding).toBe(true)
+    const wizard = wrapper.findComponent({ name: 'OnboardingWizard' })
+    expect(wizard.exists()).toBe(true)
+
+    wizard.vm.$emit('skip')
     await flushPromises()
 
+    expect(vm.showOnboarding).toBe(false)
     expect(router.currentRoute.value.path).toBe('/accounts')
-    expect((wrapper.vm as unknown as { showOnboarding: boolean }).showOnboarding).toBe(false)
+    expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
     wrapper.unmount()
   })
 
-  it('does not navigate when the account count cannot be read', async () => {
+  it('does not open the wizard when there are accounts', async () => {
+    const { wrapper, router, vm } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
+
+    expect(vm.showOnboarding).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    wrapper.unmount()
+  })
+
+  it.each(['syncify_onboarding_completed', 'syncify_onboarding_complete'])(
+    'goes to /accounts without the wizard when %s says it was already done',
+    async (key) => {
+      localStorage.setItem(key, 'true')
+      const { wrapper, router, vm } = await mountAt([])
+
+      expect(vm.showOnboarding).toBe(false)
+      expect(router.currentRoute.value.path).toBe('/accounts')
+      wrapper.unmount()
+    },
+  )
+
+  it('neither opens the wizard nor navigates when the account count cannot be read', async () => {
     mockInvoke((cmd: string) => {
-      if (cmd === 'run_health_check') {
-        return {
-          database_ok: true,
-          python_ok: true,
-          ffmpeg_available: true,
-          chromaprint_available: true,
-          services_configured: ['qobuz'],
-          errors: [],
-        }
-      }
+      if (cmd === 'run_health_check') return { database_ok: true, errors: [] }
       if (cmd === 'get_accounts') throw new Error('backend unavailable')
-      if (cmd === 'get_download_settings') {
-        return { library_root: '/music/library', staging_root: '/music/library/.staging' }
-      }
       return []
     })
     const router = testRouter()
@@ -105,7 +127,7 @@ describe('first-run landing on the accounts empty state (#93)', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.path).toBe('/dashboard')
-    expect((wrapper.vm as unknown as { showOnboarding: boolean }).showOnboarding).toBe(false)
+    expect((wrapper.vm as unknown as Vm).showOnboarding).toBe(false)
     wrapper.unmount()
   })
 })

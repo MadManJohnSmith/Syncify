@@ -1472,6 +1472,23 @@ export async function getTrackMetadata(trackId: number): Promise<TrackMetadataWi
 }
 
 /**
+ * Local path of the album's animated cover, downloaded or not. `null` when the
+ * album has none or dynamic covers are off in Settings.
+ */
+export async function getPlaybackAnimatedCover(track: {
+    id: number;
+    artist: string;
+    album?: string | null;
+}): Promise<string | null> {
+    const raw = await invokeCommand<unknown>('get_playback_animated_cover', {
+        trackId: track.id > 0 ? track.id : null,
+        artist: track.artist,
+        album: track.album ?? '',
+    });
+    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+}
+
+/**
  * The listen crediting (`record_local_play`) is no longer an IPC command
  * (P01, #132): the backend accumulates the 30 real seconds in its ticker and
  * credits once per session on its own — the UI never times playback.
@@ -1654,6 +1671,7 @@ export const libraryApi = {
     checkTrackAvailability,
     checkTracksAvailability,
     getTrackMetadata,
+    getPlaybackAnimatedCover,
     repairArtistLinks,
     resolveGhostArtists,
     hydrateStubAlbums,

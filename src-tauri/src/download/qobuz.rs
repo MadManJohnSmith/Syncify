@@ -2632,6 +2632,7 @@ impl QobuzDownloader {
                 .unwrap_or(1) as u32;
             // What the API reports for this item, and the fallback used for tags.
             let item_isrc = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
+            let item_duration_secs = (track.duration > 0).then(|| f64::from(track.duration));
             let item_release_id = track.album.as_ref().and_then(|a| a.id.clone());
             let item_release_kind = Self::release_kind(&track);
             let isrc_val = item_isrc.clone().or_else(|| request.isrc.clone());
@@ -3705,6 +3706,7 @@ impl QobuzDownloader {
                 disc_number: disc_num as i32,
                 isrc: isrc_val,
                 item_isrc,
+                item_duration_secs,
                 item_release_id,
                 item_release_kind,
                 service: "qobuz".to_string(),

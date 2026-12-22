@@ -1,64 +1,58 @@
 <template>
-  <div class="tinta-page stats-dashboard h-full min-h-0 overflow-y-auto bg-base">
-    <div class="mx-auto w-full max-w-[1440px] px-(--tp-margin) py-(--tp-gutter) flex flex-col gap-(--tp-gutter)">
-      <!-- Page header -->
-      <header class="flex flex-wrap items-center justify-between gap-3 pb-(--tp-card) border-b border-line">
-        <div class="flex items-center gap-4 min-w-0">
-          <div class="w-11 h-11 shrink-0 rounded-[12px] bg-surface border border-line flex items-center justify-center text-accent" aria-hidden="true">
-            <span class="material-symbols-outlined text-[20px]">dashboard</span>
-          </div>
-          <div class="min-w-0">
-            <p class="text-[10px] leading-[14px] font-medium uppercase tracking-[0.05em] text-accent">Overview</p>
-            <h1 class="text-[clamp(22px,1.65vw,28px)] leading-tight font-bold text-ink truncate">Dashboard</h1>
-            <p class="text-xs text-ink-2 truncate">
-              Your library, storage, providers and listening at a glance.
-              <span v-if="!loading && !error" class="text-ink-3">Updated {{ lastUpdated }}.</span>
-            </p>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
+  <div class="tinta-page stats-dashboard h-full flex flex-col bg-base overflow-hidden">
+    <div class="page-top">
+      <PageHeader :icon="ICONS.nav.dashboard" eyebrow="Overview" title="Dashboard">
+        <template #subtitle>
+          Your library, storage, providers and listening at a glance.
+          <span v-if="!loading && !error" class="text-ink-3">Updated {{ lastUpdated }}.</span>
+        </template>
+        <template #actions>
           <button
             type="button"
-            class="tp-icon-btn"
+            class="btn btn--icon btn--secondary"
             :disabled="isRefreshing"
             aria-label="Refresh dashboard"
             title="Refresh dashboard"
             @click="refresh"
           >
-            <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isRefreshing }">refresh</span>
+            <span class="material-symbols-outlined" :class="{ 'animate-spin': isRefreshing }">refresh</span>
           </button>
-          <button type="button" class="tp-btn-secondary" data-testid="export-report" @click="exportReport">
-            <span class="material-symbols-outlined text-[16px]">download</span>
+          <button type="button" class="btn btn--compact btn--secondary" data-testid="export-report" @click="exportReport">
+            <span class="material-symbols-outlined">download</span>
             Export Report
           </button>
           <button
             v-if="(duplicateStats ?? 0) > 0"
             type="button"
-            class="tp-btn-secondary"
+            class="btn btn--compact btn--secondary"
             data-testid="auto-resolve"
             :disabled="isAutoResolving"
             @click="handleAutoResolveDuplicates"
           >
-            <span class="material-symbols-outlined text-[16px]" :class="{ 'animate-spin': isAutoResolving }">{{ isAutoResolving ? 'progress_activity' : 'auto_fix_high' }}</span>
+            <span class="material-symbols-outlined" :class="{ 'animate-spin': isAutoResolving }">{{ isAutoResolving ? 'progress_activity' : 'auto_fix_high' }}</span>
             Auto-resolve duplicates
           </button>
           <button
             v-if="pendingReviews.total > 0"
             type="button"
-            class="tp-btn-secondary"
+            class="btn btn--compact btn--secondary"
             data-testid="review-conflicts"
             @click="goToReviews"
           >
-            <span class="material-symbols-outlined text-[16px] text-accent">fact_check</span>
+            <span class="material-symbols-outlined text-accent">fact_check</span>
             Review {{ pendingReviews.total.toLocaleString() }}
           </button>
-          <button type="button" class="tp-btn-primary" data-testid="sync-accounts" @click="goToAccounts">
-            <span class="material-symbols-outlined text-[16px]">sync</span>
+          <button type="button" class="btn btn--compact btn--primary" data-testid="sync-accounts" @click="goToAccounts">
+            <span class="material-symbols-outlined">sync</span>
             Sync accounts
           </button>
-        </div>
-      </header>
+        </template>
+      </PageHeader>
+    </div>
 
+    <div class="flex-1 min-h-0 overflow-y-auto">
+    <div class="page-body">
+    <div class="w-full max-w-[1440px] flex flex-col gap-(--tp-gutter)">
       <!-- Loading -->
       <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" aria-busy="true" data-testid="dashboard-loading">
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-(--tp-gutter)">
@@ -219,7 +213,7 @@
             <!-- Listening tabs -->
             <section aria-label="Listening" class="tp-panel flex flex-col gap-3" data-testid="listening-panel">
               <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
-                <div role="tablist" aria-label="Listening views" class="flex items-center gap-1 min-w-0 overflow-x-auto" @keydown="onTabKeydown">
+                <div role="tablist" aria-label="Listening views" class="view-tabs min-w-0 shrink" @keydown="onTabKeydown">
                   <button
                     v-for="tab in listeningTabs"
                     :id="`listening-tab-${tab.id}`"
@@ -230,10 +224,7 @@
                     :aria-selected="activeTab === tab.id"
                     :aria-controls="`listening-panel-${tab.id}`"
                     :tabindex="activeTab === tab.id ? 0 : -1"
-                    class="px-3 h-8 rounded-[8px] text-xs whitespace-nowrap transition-colors border"
-                    :class="activeTab === tab.id
-                      ? 'bg-accent-soft border-accent text-ink font-semibold'
-                      : 'border-transparent text-ink-2 hover:text-ink hover:bg-elevated'"
+                    class="view-tab"
                     :data-testid="`listening-tab-${tab.id}`"
                     @click="activeTab = tab.id"
                   >{{ tab.label }}</button>
@@ -636,10 +627,14 @@
         </div>
       </template>
     </div>
+    </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import PageHeader from '@/components/ui/PageHeader.vue'
+import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DashboardView' })
@@ -1464,12 +1459,11 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-/* Tinta: medidas fluidas de la guía de diseño, solo en esta vista. */
+/* Tinta: medidas de esta vista, tomadas de los tokens de densidad. */
 .tinta-page {
-  --tp-margin: clamp(16px, 1.8vw, 32px);
-  --tp-gutter: clamp(14px, 1.35vw, 24px);
-  --tp-panel: clamp(16px, 1.35vw, 24px);
-  --tp-card: clamp(12px, 1vw, 18px);
+  --tp-gutter: var(--density-gutter);
+  --tp-panel: var(--density-panel-pad);
+  --tp-card: var(--density-card-pad);
 }
 
 .tp-card {
@@ -1538,8 +1532,7 @@ onMounted(async () => {
   color: var(--text-1);
 }
 
-.tp-btn-secondary,
-.tp-btn-primary {
+.tp-btn-secondary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1561,16 +1554,6 @@ onMounted(async () => {
   border-color: var(--text-3);
 }
 
-.tp-btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 600;
-}
-
-.tp-btn-primary:hover {
-  background: var(--accent-hover);
-}
-
 .tp-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -1589,14 +1572,12 @@ onMounted(async () => {
 }
 
 .tp-btn-secondary:disabled,
-.tp-btn-primary:disabled,
 .tp-icon-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
 .tp-btn-secondary:focus-visible,
-.tp-btn-primary:focus-visible,
 .tp-icon-btn:focus-visible,
 .tp-media-row:focus-visible,
 .tp-tile:focus-visible,

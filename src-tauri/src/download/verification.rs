@@ -97,6 +97,8 @@ pub struct DeliveredItemEvidence {
     pub album: Option<String>,
     /// Qué es ese release según la API (#664).
     pub release_kind: ReleaseKind,
+    /// Duración que la API declara para ese ítem, en segundos.
+    pub duration_secs: Option<f64>,
 }
 
 /// #860: el ítem que el refinamiento de compilaciones (#830) eligió como
@@ -341,7 +343,13 @@ pub fn verify_delivery_snapshot(
         let catalog_secs = catalog_ms as f64 / 1000.0;
         let tolerance = DURATION_TOLERANCE_SECS + extra_tolerance_secs;
         let delta = (phys - catalog_secs).abs();
-        if delta > tolerance {
+        if delta > tolerance && item_vouches_for_duration(expected, item, phys, tolerance) {
+            tracing::info!(
+                physical_secs = phys,
+                catalog_secs,
+                "[Delivery gate] same ISRC and the file lasts what the provider declares for the item; catalog duration comes from another service, accepted"
+            );
+        } else if delta > tolerance {
             failures.push(format!(
                 "duration out of tolerance: physical {:.1}s vs catalog {:.1}s (allowed ±{:.1}s)",
                 phys, catalog_secs, tolerance
@@ -433,6 +441,30 @@ fn read_delivery_snapshot(
 /// del pipeline significa «desconocida» y no se compara.
 fn non_zero_catalog_duration(expected: &ExpectedDelivery) -> Option<i64> {
     expected.catalog_duration_ms.filter(|ms| *ms > 0)
+}
+
+/// La duración del catálogo es la del servicio que importó la pista primero, y
+/// otro servicio puede publicar la misma grabación con más o menos silencio.
+/// Vale la del ítem entregado si su ISRC es el del catálogo y el fichero dura lo
+/// que la API declara: una descarga truncada o un avance de 30 s no lo cumplen.
+fn item_vouches_for_duration(
+    expected: &ExpectedDelivery,
+    item: Option<&DeliveredItemEvidence>,
+    physical_secs: f64,
+    tolerance: f64,
+) -> bool {
+    let Some(item) = item else { return false };
+    let same_isrc = match (
+        expected.isrc.as_deref().and_then(normalized_isrc),
+        item.isrc.as_deref().and_then(normalized_isrc),
+    ) {
+        (Some(catalog), Some(delivered)) => catalog == delivered,
+        _ => false,
+    };
+    same_isrc
+        && item
+            .duration_secs
+            .is_some_and(|declared| (physical_secs - declared).abs() <= tolerance)
 }
 
 /// Corrobora los tags releídos contra el catálogo. Un tag ausente cuando el
@@ -2287,6 +2319,7 @@ mod tests {
             isrc: Some("GBAYE0000001".to_string()),
             album: Some("Kid A".to_string()),
             release_kind: ReleaseKind::Album,
+            duration_secs: None,
         }
     }
 
@@ -2359,6 +2392,7 @@ mod tests {
             isrc: Some("GBAYE0100002".to_string()),
             album: Some("I Might Be Wrong".to_string()),
             release_kind: ReleaseKind::Album,
+            duration_secs: None,
         };
 
         let evidence =
@@ -2395,6 +2429,7 @@ mod tests {
             isrc: Some("GBAYE0000001".to_string()),
             album: Some("Now That's What I Call Hits".to_string()),
             release_kind: ReleaseKind::Compilation,
+            duration_secs: None,
         };
 
         let outcome =
@@ -2458,6 +2493,7 @@ mod tests {
             isrc: Some(SAME_RECORDING_ISRC.to_string()),
             album: None,
             release_kind: ReleaseKind::Album,
+            duration_secs: None,
         };
         verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None)
     }
@@ -2692,6 +2728,7 @@ mod tests {
             isrc: Some(SAME_RECORDING_ISRC.to_string()),
             album: None,
             release_kind: ReleaseKind::Album,
+            duration_secs: None,
         };
         let failures = rejected_failures(verify_delivery_snapshot(
             &path,
@@ -2783,11 +2820,13 @@ mod tests {
                 isrc: None,
                 album: None,
                 release_kind: ReleaseKind::Album,
+                duration_secs: None,
             }),
             Some(DeliveredItemEvidence {
                 isrc: Some("GBAYE0000797".to_string()),
                 album: None,
                 release_kind: ReleaseKind::Album,
+                duration_secs: None,
             }),
         ];
         for item in items {
@@ -2894,6 +2933,7 @@ mod tests {
             isrc: Some(isrc.to_string()),
             album: Some(album.to_string()),
             release_kind: kind,
+            duration_secs: None,
         }
     }
 
@@ -3085,6 +3125,56 @@ mod tests {
                 .any(|f| f.contains("duration out of tolerance")),
             "{failures:?}"
         );
+    }
+
+    /// «Burn (with Astrus*)»: 177.1 s en el catálogo (primer servicio que la
+    /// importó) y 183 s en Qobuz, con el mismo ISRC. Manda lo que declara el
+    /// ítem entregado; con otro ISRC, o si el fichero dura menos de lo
+    /// declarado (truncado), sigue siendo un rechazo.
+    #[test]
+    fn the_delivered_item_vouches_for_its_own_duration() {
+        const ISRC: &str = "QM6P42222839";
+        let dir = tempfile::TempDir::new().unwrap();
+        let gate = |file_secs: u64, item_isrc: &str, declared: Option<f64>| {
+            let path = dir.path().join(format!("{file_secs}-{item_isrc}.flac"));
+            write_flac_for_edition_case(
+                &path,
+                "Burn",
+                "Call Me Karizma",
+                "Francis",
+                item_isrc,
+                file_secs,
+            );
+            verify_delivery_snapshot(
+                &path,
+                &ExpectedDelivery {
+                    catalog_duration_ms: Some(177_147),
+                    ..edition_catalog("Burn", "Call Me Karizma", "Francis", ISRC)
+                },
+                Some(&DeliveredItemEvidence {
+                    duration_secs: declared,
+                    ..edition_item("Francis", item_isrc, ReleaseKind::Album)
+                }),
+                false,
+                2.0,
+                None,
+            )
+        };
+
+        assert!(gate(182, ISRC, Some(183.0)).is_ok());
+        for (secs, isrc, declared) in [
+            (182, ISRC, None),
+            (182, "QM6P42200000", Some(183.0)),
+            (30, ISRC, Some(183.0)),
+        ] {
+            let failures = rejected_failures(gate(secs, isrc, declared));
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.contains("duration out of tolerance")),
+                "{secs}s / {isrc} / {declared:?}: {failures:?}"
+            );
+        }
     }
 
     // ---- #861: mismo ISRC, título o pista que el álbum explica ----

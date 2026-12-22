@@ -44,6 +44,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { useToast } from '@/composables/useToast'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
@@ -75,7 +76,7 @@ const services = ref<Service[]>([])
 const serviceTabs = computed<FilterOption[]>(() => [
   { value: '', label: 'All services', icon: ICONS.system.batches, testid: 'favorites-service-all' },
   { value: 'local', label: 'Local', icon: ICONS.system.storage, testid: 'favorites-service-local' },
-  ...services.value.map(s => ({ value: s.name, label: s.name, icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
+  ...services.value.map(s => ({ value: s.name, label: formatServiceName(s.name), icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
 ])
 
 const service = ref('')
@@ -513,7 +514,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
 
 <template>
   <div class="favorites-page h-full flex flex-col bg-base overflow-hidden">
-    <div class="px-8 pt-6 shrink-0">
+    <div class="page-top">
       <PageHeader
         :icon="ICONS.nav.favorites"
         eyebrow="Collection"
@@ -526,7 +527,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         <template #actions>
           <button
             type="button"
-            class="btn btn--secondary target-min"
+            class="btn btn--compact btn--secondary target-min"
             data-testid="favorites-sync"
             :disabled="syncingFavorites"
             @click="syncAllFavorites"
@@ -537,92 +538,92 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <QualitySplitButton
             testid="favorites-download-all"
             title="Download favorites"
+            button-class="btn btn--compact btn--secondary target-min"
             @choose="openDownloadFavorites($event)"
           >
             <AppIcon :name="ICONS.nav.downloads" size="sm" /> Download favorites
           </QualitySplitButton>
-          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
-            <button
-              v-for="tab in tabs"
-              :id="`favorites-tab-${tab.id}`"
-              :key="tab.id"
-              type="button"
-              role="tab"
-              :aria-selected="activeTab === tab.id"
-              :aria-controls="`favorites-panel-${tab.id}`"
-              :data-testid="`favorites-tab-${tab.id}`"
-              class="view-tab target-min"
-              @click="selectTab(tab.id)"
-            >
-              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
-            </button>
-          </div>
         </template>
       </PageHeader>
-    </div>
-
-    <!-- Filtro de servicio + vista: tarjeta redondeada (Stitch 04). -->
-    <div class="px-8 pt-3 shrink-0">
-      <div class="rounded-xl bg-surface border border-line p-3 flex flex-wrap items-center justify-between gap-3">
-        <FilterBar
-          v-model="service"
-          :options="serviceTabs"
-          label="Filter by service"
-          data-testid="favorites-filter-service"
-          class="flex-1 min-w-0"
-        />
-        <div
-          v-if="activeTab === 'tracks'"
-          class="flex items-center gap-2 shrink-0"
-        >
-          <input
-            v-model="trackQuery"
-            type="search"
-            data-testid="favorites-tracks-filter"
-            class="input"
-            placeholder="Filter by title, artist…"
-            aria-label="Filter favorite tracks"
-          />
-          <select
-            v-model="trackSort"
-            data-testid="favorites-tracks-sort"
-            class="input"
-            aria-label="Sort favorite tracks"
-          >
-            <option value="recent">Recently favorited</option>
-            <option value="title">Title</option>
-            <option value="artist">Artist</option>
-          </select>
-        </div>
-        <div v-else class="inline-flex rounded-lg border border-line bg-lowest p-0.5 shrink-0" role="group" aria-label="View mode">
+      <div class="page-tabs">
+        <div role="tablist" aria-label="Favorites sections" class="view-tabs">
           <button
+            v-for="tab in tabs"
+            :id="`favorites-tab-${tab.id}`"
+            :key="tab.id"
             type="button"
-            data-testid="favorites-view-grid"
-            class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
-            :class="viewMode === 'grid' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
-            :aria-pressed="viewMode === 'grid'"
-            aria-label="Grid view"
-            @click="viewMode = 'grid'"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            :aria-controls="`favorites-panel-${tab.id}`"
+            :data-testid="`favorites-tab-${tab.id}`"
+            class="view-tab target-min"
+            @click="selectTab(tab.id)"
           >
-            <AppIcon :name="ICONS.library.gridView" size="sm" />
-          </button>
-          <button
-            type="button"
-            data-testid="favorites-view-list"
-            class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
-            :class="viewMode === 'list' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
-            :aria-pressed="viewMode === 'list'"
-            aria-label="List view"
-            @click="viewMode = 'list'"
-          >
-            <AppIcon :name="ICONS.library.listView" size="sm" />
+            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
           </button>
         </div>
       </div>
+      <!-- Filtro de servicio + vista: tarjeta redondeada (Stitch 04). -->
+      <FilterBar
+        v-model="service"
+        :options="serviceTabs"
+        label="Filter by service"
+        data-testid="favorites-filter-service"
+      >
+        <template #controls>
+          <template v-if="activeTab === 'tracks'">
+            <div class="filter-search">
+              <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
+              <input
+                v-model="trackQuery"
+                type="search"
+                data-testid="favorites-tracks-filter"
+                class="filter-field"
+                placeholder="Filter by title, artist…"
+                aria-label="Filter favorite tracks"
+              />
+            </div>
+            <select
+              v-model="trackSort"
+              data-testid="favorites-tracks-sort"
+              class="filter-field"
+              aria-label="Sort favorite tracks"
+            >
+              <option value="recent">Recently favorited</option>
+              <option value="title">Title</option>
+              <option value="artist">Artist</option>
+            </select>
+          </template>
+          <div v-else class="inline-flex rounded-lg border border-line bg-lowest p-0.5 shrink-0" role="group" aria-label="View mode">
+            <button
+              type="button"
+              data-testid="favorites-view-grid"
+              class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
+              :class="viewMode === 'grid' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="viewMode === 'grid'"
+              aria-label="Grid view"
+              @click="viewMode = 'grid'"
+            >
+              <AppIcon :name="ICONS.library.gridView" size="sm" />
+            </button>
+            <button
+              type="button"
+              data-testid="favorites-view-list"
+              class="min-h-8 min-w-8 rounded-md flex items-center justify-center transition-colors"
+              :class="viewMode === 'list' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="viewMode === 'list'"
+              aria-label="List view"
+              @click="viewMode = 'list'"
+            >
+              <AppIcon :name="ICONS.library.listView" size="sm" />
+            </button>
+          </div>
+        </template>
+      </FilterBar>
     </div>
 
     <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
-      <div class="px-8 pt-3">
+      <div v-if="trackedDownloads.length || downloadError" class="page-gutter pt-(--density-gutter)">
         <DownloadJobStatusList
           v-if="trackedDownloads.length"
           :jobs="trackedDownloads"
@@ -639,7 +640,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         id="favorites-panel-tracks"
         role="tabpanel"
         aria-labelledby="favorites-tab-tracks"
-        class="px-8 py-4"
+        class="page-body"
         data-testid="favorites-tracks-section"
       >
         <div v-if="tracksError" class="py-4" data-testid="favorites-tracks-error">
@@ -731,7 +732,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         id="favorites-panel-albums"
         role="tabpanel"
         aria-labelledby="favorites-tab-albums"
-        class="px-8 py-4"
+        class="page-body"
         data-testid="favorites-albums-section"
       >
 
@@ -755,7 +756,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         <template v-else>
           <div
             :class="viewMode === 'grid'
-              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4'
+              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap'
               : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
           >
             <div
@@ -764,7 +765,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-album-card"
               :data-album-id="album.id"
               :class="viewMode === 'grid'
-                ? 'group cursor-pointer rounded-xl bg-surface border border-line p-3 hover:border-line-strong transition-colors'
+                ? 'group cursor-pointer rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openAlbum(album.id, $event)"
             >
@@ -853,7 +854,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         id="favorites-panel-artists"
         role="tabpanel"
         aria-labelledby="favorites-tab-artists"
-        class="px-8 py-4"
+        class="page-body"
         data-testid="favorites-artists-section"
       >
 
@@ -876,7 +877,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
         <template v-else>
           <div
             :class="viewMode === 'grid'
-              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4'
+              ? 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap'
               : 'rounded-xl bg-surface border border-line divide-y divide-line/60 overflow-hidden'"
           >
             <div
@@ -885,7 +886,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
               :class="viewMode === 'grid'
-                ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line p-4 hover:border-line-strong transition-colors'
+                ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openArtist(artist.id, $event)"
             >
