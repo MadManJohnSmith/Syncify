@@ -335,10 +335,10 @@ onDeactivated(() => {
         <template #badges>
           <AppBadge tone="accent" data-testid="library-artists-total">{{ total.toLocaleString() }} Artists</AppBadge>
         </template>
+        <template #actions>
+          <LibraryTabs current="artists" />
+        </template>
       </PageHeader>
-      <div class="page-tabs">
-        <LibraryTabs current="artists" />
-      </div>
       <div class="library-artist-filters filter-card justify-start" data-testid="artists-filters">
         <div class="filter-search" style="width: 16rem">
           <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />

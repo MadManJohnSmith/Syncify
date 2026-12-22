@@ -362,10 +362,10 @@ onDeactivated(() => {
         <template #badges>
           <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
         </template>
+        <template #actions>
+          <LibraryTabs current="albums" />
+        </template>
       </PageHeader>
-      <div class="page-tabs">
-        <LibraryTabs current="albums" />
-      </div>
       <div class="library-album-filters filter-card justify-start" data-testid="albums-filters">
         <div class="filter-search" style="width: 16rem">
           <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />

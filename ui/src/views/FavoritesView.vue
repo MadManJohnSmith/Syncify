@@ -525,6 +525,22 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <AppBadge tone="accent" data-testid="favorites-total">{{ tracksCountLabel }} tracks · {{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists</AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :id="`favorites-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              :aria-controls="`favorites-panel-${tab.id}`"
+              :data-testid="`favorites-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="selectTab(tab.id)"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary target-min"
@@ -545,24 +561,6 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           </QualitySplitButton>
         </template>
       </PageHeader>
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Favorites sections" class="view-tabs">
-          <button
-            v-for="tab in tabs"
-            :id="`favorites-tab-${tab.id}`"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === tab.id"
-            :aria-controls="`favorites-panel-${tab.id}`"
-            :data-testid="`favorites-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="selectTab(tab.id)"
-          >
-            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
       <!-- Filtro de servicio + vista: tarjeta redondeada (Stitch 04). -->
       <FilterBar
         v-model="service"

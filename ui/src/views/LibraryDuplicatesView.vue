@@ -344,10 +344,10 @@ onUnmounted(() => {
             {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
           </span>
         </template>
+        <template #actions>
+          <LibraryTabs current="duplicates" />
+        </template>
       </PageHeader>
-      <div class="page-tabs">
-        <LibraryTabs current="duplicates" />
-      </div>
     </div>
 
     <div class="page-body flex-1 min-h-0 overflow-auto space-y-(--density-gutter)" data-testid="library-duplicates-view">

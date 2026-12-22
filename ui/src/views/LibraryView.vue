@@ -16,8 +16,8 @@
         <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
       </template>
       <template #subtitle>
-        <div class="flex items-center gap-2 flex-wrap">
-          <span>Your unified music collection from all services</span>
+        <span class="inline-flex items-center gap-1.5">
+          <span>Your unified music collection</span>
           <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
                su pestaña conservando texto y orden. -->
           <button
@@ -28,9 +28,9 @@
             :title="chip.reason"
             :data-testid="`library-chip-${chip.id}`"
             @click="toggleHeaderChip(chip)"
-            class="h-8 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-elevated text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            class="inline-flex items-center gap-1 text-ink-2 hover:text-ink hover:underline transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
           >
-            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <span aria-hidden="true">·</span>
             <strong
               class="font-semibold tabular-nums transition-colors"
               :class="libraryCountsLoading && chip.count !== null ? 'text-ink-3' : 'text-ink'"
@@ -38,16 +38,15 @@
             >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
             <span>{{ chip.label }}</span>
           </button>
-        </div>
+        </span>
+      </template>
+      <!-- L03 (#100): pestañas de la biblioteca dentro de la cabecera, a la
+           derecha, como en el diseño (02 · Library). -->
+      <template #actions>
+        <LibraryTabs current="tracks" />
       </template>
     </PageHeader>
 
-    <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-         cambio conserva los filtros compatibles (`libraryTabQuery`) y
-         descarta solo los que no aplican. -->
-    <div class="page-tabs">
-      <LibraryTabs current="tracks" />
-    </div>
 
     <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
          horizontal en pantallas estrechas en lugar de partirse en filas. -->
