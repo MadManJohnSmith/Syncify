@@ -1222,13 +1222,17 @@
                     >Quarantined</span>
                     <!-- #108: badge «en playlist» con el número de playlists
                          vivas; los nombres y cuentas viven en el panel. -->
-                    <span
+                    <button
                       v-if="track.playlistCount > 0"
-                      class="track-meta-badge inline-flex items-center gap-1 px-1 text-[9px] font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums"
+                      type="button"
+                      class="track-meta-badge inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
-                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
-                    ><span aria-hidden="true" class="material-symbols-outlined track-meta-badge__icon">queue_music</span>{{ track.playlistCount }}</span>
+                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} · click to see which`"
+                      :aria-label="`Show the ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} with this track`"
+                      @click.stop="openTrackPlaylists($event, track)"
+                      @dblclick.stop
+                    ><span aria-hidden="true" class="material-symbols-outlined track-meta-badge__icon">queue_music</span>{{ track.playlistCount }}</button>
                   </div>
                 </div>
               </div>
@@ -1584,6 +1588,35 @@
           <p v-else>No service origins recorded.</p>
         </div>
       </BaseModal>
+
+      <!-- #47: playlists en las que está la pista (desde el badge) -->
+      <div
+        v-if="trackPlaylists"
+        ref="trackPlaylistsRef"
+        class="fixed z-50 w-64 max-h-72 overflow-y-auto rounded-[12px] bg-surface border border-line shadow-xl p-2"
+        :style="{ left: `${trackPlaylists.x}px`, top: `${trackPlaylists.y}px` }"
+        role="dialog"
+        :aria-label="`Playlists with ${trackPlaylists.title}`"
+        data-testid="track-playlists-popover"
+        @keydown.esc="trackPlaylists = null"
+      >
+        <p class="px-2 pt-1 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 truncate">In playlists · {{ trackPlaylists.title }}</p>
+        <p v-if="trackPlaylists.loading" class="px-2 py-2 text-xs text-ink-2">Loading…</p>
+        <p v-else-if="trackPlaylists.error" class="px-2 py-2 text-xs text-error select-text">{{ trackPlaylists.error }}</p>
+        <p v-else-if="trackPlaylists.items.length === 0" class="px-2 py-2 text-xs text-ink-2">No live playlist found for this track.</p>
+        <button
+          v-for="item in trackPlaylists.items"
+          :key="item.id"
+          type="button"
+          class="w-full flex items-center gap-2 px-2 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
+          data-testid="track-playlists-item"
+          @click="openPlaylistFromBadge(item.id)"
+        >
+          <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">queue_music</span>
+          <span class="truncate flex-1">{{ item.name }}</span>
+          <span class="text-[10px] text-ink-3 shrink-0">{{ item.service }}</span>
+        </button>
+      </div>
 
       <!-- Download Favorites Modal -->
       <DownloadFavoritesModal
@@ -1991,6 +2024,44 @@ const sortMenuRef = ref<HTMLElement | null>(null)
 const sortPanelRef = ref<HTMLElement | null>(null)
 const menuAnchorRef = ref<HTMLElement | null>(null)
 const showFiltersMenu = ref(false)
+// #47: lista de playlists de una pista, abierta desde su badge.
+const trackPlaylists = ref<{
+  x: number
+  y: number
+  title: string
+  loading: boolean
+  error: string | null
+  items: Array<{ id: number; name: string; service: string }>
+} | null>(null)
+const trackPlaylistsRef = ref<HTMLElement | null>(null)
+
+async function openTrackPlaylists(event: MouseEvent, track: { id: number; title: string }) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const width = 256
+  const x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+  const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 300))
+  const state = { x, y, title: track.title, loading: true, error: null as string | null, items: [] as Array<{ id: number; name: string; service: string }> }
+  trackPlaylists.value = state
+  try {
+    const detail = await libraryApi.getTrackDetail(track.id)
+    const seen = new Set<number>()
+    const items: Array<{ id: number; name: string; service: string }> = []
+    for (const m of detail.memberships) {
+      if (m.collection !== 'playlist' || m.quarantined || m.collectionId === null || seen.has(m.collectionId)) continue
+      seen.add(m.collectionId)
+      items.push({ id: m.collectionId, name: m.collectionName || `Playlist ${m.collectionId}`, service: m.serviceName })
+    }
+    if (trackPlaylists.value?.title === track.title) trackPlaylists.value = { ...state, loading: false, items }
+  } catch (err) {
+    const message = (err as { message?: string })?.message ?? String((err as { kind?: string })?.kind ?? err)
+    if (trackPlaylists.value?.title === track.title) trackPlaylists.value = { ...state, loading: false, error: `Could not load the playlists: ${message}` }
+  }
+}
+
+function openPlaylistFromBadge(id: number) {
+  trackPlaylists.value = null
+  void router.push({ path: '/playlists', query: { id: String(id) } })
+}
 const filtersMenuRef = ref<HTMLElement | null>(null)
 const sortPanelLeft = ref(0)
 
@@ -2018,6 +2089,9 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
   }
   if (showFiltersMenu.value && !filtersMenuRef.value?.contains(target)) {
     showFiltersMenu.value = false
+  }
+  if (trackPlaylists.value && !trackPlaylistsRef.value?.contains(target)) {
+    trackPlaylists.value = null
   }
   if (showSortDropdown.value
     && !sortMenuRef.value?.contains(target)

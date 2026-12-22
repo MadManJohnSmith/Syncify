@@ -986,7 +986,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -1570,8 +1570,27 @@ async function triggerSyncPlaylists() {
   }
 }
 
+// #47: /playlists?id=N abre esa playlist (lo usa el badge «en N playlists»
+// de Library). Se consume el parámetro para que volver atrás no lo repita.
+async function consumePlaylistIdQuery() {
+  const raw = route?.query?.id
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(id) || id <= 0) return
+  if (playlists.value.length === 0) await loadPlaylists()
+  const target = playlists.value.find(p => p.id === id)
+  const rest: LocationQueryRaw = { ...route.query }
+  delete rest.id
+  await router.replace({ query: rest })
+  if (target) await selectPlaylist(target)
+}
+
+watch(() => route?.query?.id, (id) => {
+  if (id !== undefined) void consumePlaylistIdQuery()
+})
+
 onMounted(() => {
   loadPlaylists()
+  void consumePlaylistIdQuery()
   void loadPendingConflictReviews()
   void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
