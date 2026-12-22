@@ -74,6 +74,18 @@ const undoConfirmation = ref<TrackMerge | null>(null)
 const undoBlockers = ref<Record<number, string[]>>({})
 
 const totalGroups = computed(() => clusters.value.length)
+
+/** Grupos desplegados; todos empiezan plegados para que la lista se lea por grupos. */
+const expandedGroups = ref<Set<number>>(new Set())
+function isExpanded(clusterId: number): boolean {
+  return expandedGroups.value.has(clusterId)
+}
+function toggleGroup(clusterId: number): void {
+  const next = new Set(expandedGroups.value)
+  if (next.has(clusterId)) next.delete(clusterId)
+  else next.add(clusterId)
+  expandedGroups.value = next
+}
 const totalTracks = computed(() =>
   clusters.value.reduce((sum, cluster) => sum + cluster.tracks.length, 0)
 )
@@ -449,10 +461,22 @@ onUnmounted(() => {
         data-testid="duplicate-group"
         :data-cluster-id="cluster.clusterId"
       >
-        <header class="flex flex-wrap items-center gap-2 px-5 py-4 border-b border-line">
-          <h2 class="text-base font-semibold text-ink">
-            Group {{ cluster.clusterId }} · {{ cluster.tracks.length }} tracks
-          </h2>
+        <header class="flex flex-wrap items-center gap-2 px-5 py-4" :class="{ 'border-b border-line': isExpanded(cluster.clusterId) }">
+          <!-- Decisión 2 del usuario (22 dic): se cuenta por grupos y cada grupo
+               se despliega por separado para ver sus pistas. -->
+          <button
+            type="button"
+            class="flex items-center gap-2 text-left target-min rounded focus-visible:ring-2 focus-visible:ring-accent outline-none"
+            data-testid="duplicate-group-toggle"
+            :aria-expanded="isExpanded(cluster.clusterId)"
+            :aria-controls="`duplicate-group-body-${cluster.clusterId}`"
+            @click="toggleGroup(cluster.clusterId)"
+          >
+            <span class="material-symbols-outlined text-base text-ink-2" aria-hidden="true">{{ isExpanded(cluster.clusterId) ? 'expand_less' : 'expand_more' }}</span>
+            <h2 class="text-base font-semibold text-ink">
+              {{ cluster.tracks[0]?.title ?? `Group ${cluster.clusterId}` }} · {{ cluster.tracks.length }} tracks
+            </h2>
+          </button>
           <AppBadge
             v-for="reason in cluster.reasons"
             :key="reason"
@@ -461,6 +485,7 @@ onUnmounted(() => {
             :data-reason="reason"
           >{{ reasonLabel(reason) }}</AppBadge>
         </header>
+        <div v-show="isExpanded(cluster.clusterId)" :id="`duplicate-group-body-${cluster.clusterId}`" data-testid="duplicate-group-body">
 
         <div class="px-5 py-3 border-b border-line">
           <span class="text-xs font-semibold uppercase tracking-wide text-ink-2">Shared keys</span>
@@ -598,6 +623,7 @@ onUnmounted(() => {
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       </section>
 

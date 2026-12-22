@@ -127,7 +127,7 @@
               <p class="tp-kpi-value" data-testid="kpi-reviews-value">{{ pendingReviews.total.toLocaleString() }}</p>
               <span v-if="pendingReviews.total > 0" class="text-xs font-medium text-warn truncate">Action</span>
             </div>
-            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} dupes · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags</p>
+            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} duplicate {{ pendingReviews.duplicates === 1 ? 'group' : 'groups' }} · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags</p>
           </button>
 
           <!-- Storage -->

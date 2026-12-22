@@ -240,7 +240,7 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(testText(wrapper, 'kpi-identified-value')).toBe('45')
     expect(testText(wrapper, 'kpi-identified-percent')).toBe('45%')
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('6')
-    expect(testText(wrapper, 'kpi-reviews-breakdown')).toBe('2 dupes · 1 identity · 3 tags')
+    expect(testText(wrapper, 'kpi-reviews-breakdown')).toBe('2 duplicate groups · 1 identity · 3 tags')
     expect(testText(wrapper, 'kpi-queue-value')).toBe('5')
     expect(testText(wrapper, 'kpi-queue-failed')).toBe('1 failed')
     // Una cuenta con credenciales caducadas no cuenta como conectada.

@@ -401,27 +401,18 @@ pub async fn reset_to_defaults(
     }
 }
 
-/// Get duplicate tracks statistics (by Title + Primary Artist)
+/// C-14/L-02 (decisión del usuario, 22 dic: «Grupos»): el número de grupos
+/// de duplicados, el MISMO `list_clusters` que listan Reviews y Duplicates.
+/// Antes contaba filas sobrantes por título + artista, sin vivacidad.
 #[tauri::command]
 pub async fn get_duplicate_stats(state: State<'_, AppState>) -> Result<i64, String> {
     tracing::info!("get_duplicate_stats");
+    duplicate_group_count(&state.db).await
+}
 
-    let (extra_tracks,): (i64,) = sqlx::query_as(
-        r#"
-        SELECT IFNULL(SUM(cnt - 1), 0) FROM (
-            SELECT t.title, ta.artist_id, COUNT(*) as cnt
-            FROM tracks t
-            JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-            GROUP BY t.title, ta.artist_id
-            HAVING COUNT(*) > 1
-        )
-        "#,
-    )
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
-
-    Ok(extra_tracks)
+pub async fn duplicate_group_count(db: &sqlx::SqlitePool) -> Result<i64, String> {
+    let clusters = crate::services::track_duplicates::list_clusters(db).await?;
+    Ok(clusters.len() as i64)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
