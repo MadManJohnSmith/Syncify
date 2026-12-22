@@ -162,11 +162,21 @@ fn rebuild_cycle_decision(snapshot: &PlaybackQueueSnapshot) -> Option<AdvanceDec
     })
 }
 
-/// Resuelve la siguiente entrada tras un fin natural, con la semántica que la
-/// UI aplicaba antes de P01: los pendientes mandan sobre cualquier modo de
-/// repeat; `one` sólo repite cuando la cola se agotó; `all` reconstruye el
-/// ciclo deduplicado por identidad de entrada.
+/// Resuelve la siguiente entrada tras un fin natural: `repeat one` repite la
+/// actual aunque haya pendientes (PL-20: antes la cabeza de la cola ganaba y
+/// el modo no hacía nada con un álbum sonando); si no, los pendientes mandan;
+/// `all` reconstruye el ciclo deduplicado por identidad de entrada. El Next
+/// manual (`decide_manual_next`) sigue saltando a la cabeza. El precargado
+/// gapless usa esta misma decisión, así que con `one` prepara la actual.
 pub fn decide_auto_advance(snapshot: &PlaybackQueueSnapshot) -> AdvanceDecision {
+    if snapshot.repeat == "one" {
+        if let Some(current) = snapshot.current.as_ref() {
+            return AdvanceDecision::ReplayCurrent {
+                entry_id: current.entry_id.clone(),
+                track_id: current.track_id,
+            };
+        }
+    }
     if let Some(head) = snapshot.pending.first() {
         return AdvanceDecision::PlayHead {
             entry_id: head.entry_id.clone(),
