@@ -865,7 +865,7 @@
                             </span>
                             <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
                           </div>
-                          <div class="flex flex-wrap items-center gap-1.5 w-full min-w-0 pt-2 border-t border-line" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
+                          <div class="flex flex-wrap items-center gap-2 w-full min-w-0 pt-2 border-t border-line" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
 <span v-if="isAccountBusy(acct.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
                             <button
                               v-if="!acct.is_active"

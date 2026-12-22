@@ -16,7 +16,7 @@
         <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
       </template>
       <template #subtitle>
-        <span class="inline-flex items-center gap-1.5">
+        <span class="inline-flex items-center gap-2">
           <span>Your unified music collection</span>
           <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
                su pestaña conservando texto y orden. -->
@@ -100,7 +100,7 @@
           aria-controls="library-filters-panel"
           data-testid="library-filters-toggle"
           :class="[
-            'h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+            'h-8 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
             showFiltersMenu || secondaryFilterCount > 0 ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
           ]"
           title="Status, quarantine, download state and grouping"
@@ -116,7 +116,7 @@
           role="group"
           aria-label="More filters"
         >
-          <div class="flex flex-col gap-1.5">
+          <div class="flex flex-col gap-2">
             <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Status</span>
             <div
               class="library-chips filter-tray"
@@ -161,7 +161,7 @@
               </template>
             </div>
           </div>
-          <div class="flex flex-col gap-1.5">
+          <div class="flex flex-col gap-2">
             <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Download state</span>
             <div class="filter-tray self-start" role="group" aria-label="Download state filters">
               <button
@@ -174,7 +174,7 @@
               >{{ filter.label }}</button>
             </div>
           </div>
-          <div class="flex flex-col gap-1.5">
+          <div class="flex flex-col gap-2">
             <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Group by</span>
             <label class="flex items-center">
               <span class="sr-only">Group tracks</span>
