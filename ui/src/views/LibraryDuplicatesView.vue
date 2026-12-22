@@ -55,6 +55,8 @@ const proposals = ref<MergeProposal[]>([])
 const proposalConfirmation = ref<MergeProposal[] | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+// S-65: si la carga falló, no se afirma «No duplicates» ni «No merges yet».
+const loadFailed = ref(false)
 const notice = ref<string | null>(null)
 const busy = ref(false)
 
@@ -257,6 +259,7 @@ async function confirmUndo(): Promise<void> {
 async function reload(options?: { silent?: boolean }): Promise<void> {
   if (!options?.silent) loading.value = true
   error.value = null
+  loadFailed.value = false
   try {
     const [nextClusters, nextMerges, nextProposals] = await Promise.all([
       getTrackDuplicateClusters(),
@@ -273,6 +276,7 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
     diffByCluster.value = {}
     for (const cluster of nextClusters) initializeSelection(cluster)
   } catch (e) {
+    loadFailed.value = true
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
@@ -352,7 +356,13 @@ onUnmounted(() => {
 
     <div class="page-body flex-1 min-h-0 overflow-auto space-y-(--density-gutter)" data-testid="library-duplicates-view">
       <div v-if="error" data-testid="duplicates-error">
-        <ErrorMessage title="Something went wrong with duplicates" :message="error" />
+        <ErrorMessage
+          title="Something went wrong with duplicates"
+          :message="error"
+          :retry-label="loadFailed ? 'Retry' : undefined"
+          retry-testid="duplicates-retry"
+          @retry="reload()"
+        />
       </div>
       <div v-if="notice" data-testid="duplicates-notice">
         <ShellBanner tone="info">{{ notice }}</ShellBanner>
@@ -362,7 +372,7 @@ onUnmounted(() => {
         <SkeletonRows :count="6" label="Loading duplicate groups…" />
       </div>
 
-      <div v-else-if="!clusters.length && !proposals.length" data-testid="duplicates-empty">
+      <div v-else-if="!loadFailed && !clusters.length && !proposals.length" data-testid="duplicates-empty">
         <EmptyState
           :icon="ICONS.status.ready"
           title="No duplicates"
@@ -602,7 +612,7 @@ onUnmounted(() => {
             never overwrites later changes.
           </p>
         </header>
-        <div v-if="!merges.length" class="px-5 py-4 text-sm text-ink-2" data-testid="duplicate-merge-empty">
+        <div v-if="!merges.length && !loadFailed" class="px-5 py-4 text-sm text-ink-2" data-testid="duplicate-merge-empty">
           No merges yet.
         </div>
         <ul v-else class="divide-y divide-line">
