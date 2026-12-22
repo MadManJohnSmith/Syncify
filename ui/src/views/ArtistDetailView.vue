@@ -15,6 +15,32 @@
           <h1 class="select-text text-xl font-semibold text-ink truncate">{{ artist?.name || 'Artist' }}</h1>
           <p class="text-sm text-ink-2">Artist</p>
         </div>
+        <!-- Pestañas dentro de la tarjeta de título (regla del usuario, 22 dic: en
+             toda vista con pestañas van dentro de la tarjeta de título). -->
+        <div v-if="artist" role="tablist" aria-label="Artist sections" class="view-tabs ml-auto shrink-0" @keydown="onArtistTabKeydown">
+          <button
+            type="button"
+            role="tab"
+            data-tab="albums"
+            :aria-selected="activeTab === 'albums'"
+            :tabindex="activeTab === 'albums' ? 0 : -1"
+            class="view-tab target-min"
+            @click="activeTab = 'albums'"
+          >
+            Albums ({{ artist.album_count }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tab="tracks"
+            :aria-selected="activeTab === 'tracks'"
+            :tabindex="activeTab === 'tracks' ? 0 : -1"
+            class="view-tab target-min"
+            @click="activeTab = 'tracks'"
+          >
+            All Tracks ({{ tracksTotal }})
+          </button>
+        </div>
       </header>
     </div>
 
@@ -114,29 +140,6 @@
             </div>
           </div>
 
-          <!-- Tabs -->
-          <div class="page-tabs border-b border-line pb-2">
-            <div role="tablist" aria-label="Artist sections" class="view-tabs">
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="activeTab === 'albums'"
-                class="view-tab target-min"
-                @click="activeTab = 'albums'"
-              >
-                Albums ({{ artist.album_count }})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="activeTab === 'tracks'"
-                class="view-tab target-min"
-                @click="activeTab = 'tracks'"
-              >
-                All Tracks ({{ tracksTotal }})
-              </button>
-            </div>
-          </div>
         </div>
 
         <!-- Albums tab -->
@@ -634,4 +637,20 @@ watch(() => route.params.id, () => {
 onMounted(() => {
   loadArtist()
 })
+
+/** C-55: flechas, Inicio y Fin mueven entre pestañas, como en las demás vistas. */
+function onArtistTabKeydown(event: KeyboardEvent): void {
+  const order = ['albums', 'tracks'] as const
+  const idx = order.indexOf(activeTab.value as typeof order[number])
+  let next: typeof order[number] | null = null
+  if (event.key === 'ArrowRight') next = order[(idx + 1) % order.length]
+  else if (event.key === 'ArrowLeft') next = order[(idx - 1 + order.length) % order.length]
+  else if (event.key === 'Home') next = order[0]
+  else if (event.key === 'End') next = order[order.length - 1]
+  if (!next) return
+  event.preventDefault()
+  activeTab.value = next
+  const target = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+  target?.focus()
+}
 </script>

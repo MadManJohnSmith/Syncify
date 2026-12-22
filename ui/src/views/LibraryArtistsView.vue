@@ -340,7 +340,7 @@ onDeactivated(() => {
 <template>
   <div class="library-artists-page h-full flex flex-col bg-base overflow-hidden">
     <div class="page-top">
-      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Artists" subtitle="One row per artist with at least one live track in the library">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Collection" title="Library" subtitle="One row per artist with at least one live track in the library">
         <template #badges>
           <AppBadge tone="accent" data-testid="library-artists-total">{{ total.toLocaleString() }} Artists</AppBadge>
         </template>

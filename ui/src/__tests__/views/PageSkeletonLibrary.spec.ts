@@ -97,7 +97,8 @@ describe('esqueleto de página — biblioteca y colección', () => {
         const wrapper = await mountView(ArtistDetailView, '/artist/42')
         await wrapper.findAll('[role="tab"]')[1].trigger('click')
         await flushPromises()
-        expect(wrapper.find('.page-tabs [role="tablist"]').exists()).toBe(true)
+        // Regla del usuario (22 dic): las pestañas viven dentro de la tarjeta de título.
+        expect(wrapper.find('.page-top header [role="tablist"]').exists()).toBe(true)
         const rowHeight = () => wrapper.get<HTMLElement>('[data-testid="artist-track-row"]').element.style.height
         expect(rowHeight()).toBe('64px')
         useDensity().setDensity('compact')

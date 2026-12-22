@@ -8,8 +8,8 @@
     <PageHeader
       class="library-header"
       :icon="ICONS.nav.library"
-      eyebrow="Library"
-      title="Tracks"
+      eyebrow="Collection"
+      title="Library"
       title-id="library-title"
     >
       <template #badges>

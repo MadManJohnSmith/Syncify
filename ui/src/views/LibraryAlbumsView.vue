@@ -368,7 +368,7 @@ onDeactivated(() => {
 <template>
   <div class="library-albums-page h-full flex flex-col bg-base overflow-hidden">
     <div class="page-top">
-      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Collection" title="Library" subtitle="One row per album with at least one live track in the library">
         <template #badges>
           <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
         </template>
