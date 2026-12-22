@@ -145,16 +145,30 @@ puede desplegar por separado para ver sus pistas.
 - **Antes de quitar nada hay que investigar por qué se muestran y si deberían
   estar vacíos** (llamada, 21:09). Nada se borra ni se oculta sin su decisión.
 - La consulta de solo lectura que corrió el agente del dueño (22:30) contó
-  8,364 álbumes sin pistas, todos stubs: 8,184 no favoritos y 180 favoritos.
-  La causa es que la sincronización de favoritos crea la ficha del álbum sin
-  ligar sus pistas, y la vista de artista los cuenta igual.
-- **Pendiente de la respuesta del dueño:** el plan propuesto (22:30) arregla la
-  causa, une de forma reversible los stubs con el mismo UPC o ID de servicio
-  que un álbum con pistas, manda a Reviews los que solo coinciden en título y
-  artista, y deja el resto con la etiqueta «Tracklist not expanded» y un botón
-  para traer sus pistas. Queda abierta una pregunta: si los 8,184 no favoritos
-  se ven con esa etiqueta o se ocultan tras un filtro. Toca datos guardados,
-  así que no se aplica nada hasta su respuesta.
+  8,364 álbumes sin pistas, todos marcados como stub: 8,184 no favoritos y 180
+  favoritos.
+- **Criterio de borrado** (dueño, 22:35, por el canal principal): primero
+  corregir lo que los crea y respaldar la base; después borrar solo los que no
+  tienen pistas, ni UPC, ni ningún ID de servicio o de MusicBrainz, ni son
+  favoritos ni pertenecen a una colección. Los que tienen UPC o ID se ligan a
+  su álbum real o van a Reviews.
+- **Conteo exacto** (segunda consulta de solo lectura del agente del dueño,
+  23:57): 2,988 álbumes cumplen ese criterio. Todos tienen artista y portada, y
+  todos se crearon el 2026-12-11, igual que 27,750 de los álbumes de la base,
+  así que la fecha no distingue nada. Fuera de ese conjunto, entre los álbumes
+  sin pistas hay 191 favoritos, 5,384 con UPC, 156 con algún ID de servicio o
+  de MusicBrainz y 47 con pertenencia a una colección.
+- **Causa:** la hipótesis de la sesión es que la importación crea el álbum
+  nuevo cuando la pista ya estaba en otro, y la pista se queda en el anterior.
+  Encaja con los números (artista y portada en todos) pero es una inferencia,
+  no una prueba directa. La corrección de esa ruta va en #938.
+- **Aprobado** (dueño, 23:58: «Si», a la pregunta de añadir la limpieza con
+  respaldo): la limpieza de los 2,988 va en #938, y en el portátil Syncify hace
+  primero una copia completa de la base y luego borra solo los que cumplen el
+  criterio. Solo corre cuando #938 esté en `main` y el dueño actualice; ese
+  merge se le pregunta aparte.
+- Los 5,384 álbumes sin pistas con UPC no se borran: se ligan a su álbum o van
+  a Reviews.
 
 ## 7. Decisiones de la auditoría
 

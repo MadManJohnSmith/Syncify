@@ -128,9 +128,7 @@ de calidad de audio (`ui/src/utils/serviceBadges.ts`).
 
 Decisiones del dueño durante el rediseño en Stitch (diciembre de 2026) y la
 prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
-`docs/adr/0027-decisiones-del-dueno-cierre-beta.md`. Las fuentes del diseño
-(sistema de Stitch, prompts e inventarios por pantalla) están en
-`docs/design-mockups/stitch/README.md`.
+`docs/adr/0027-decisiones-del-dueno-cierre-beta.md`.
 
 **Fuente del diseño**
 
