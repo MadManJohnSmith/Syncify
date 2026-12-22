@@ -1144,7 +1144,7 @@
               <div v-else-if="col.id === 'quality'" :class="['track-cell w-20 text-center shrink-0 flex items-center justify-center', col.hideBreakpoint || '']">
                 <span 
                   v-if="track.downloadStatus === 'downloaded' && effectiveQuality(track) !== '—'"
-                  :class="['text-[11px] font-medium tracking-wide px-2 py-0.5 rounded-full border', getQualityStyle(effectiveQuality(track))]"
+                  :class="['quality-badge-compact text-[10px] leading-4 px-2 rounded-full border', getQualityStyle(effectiveQuality(track))]"
                   data-testid="track-quality-badge"
                   :data-quality="effectiveQuality(track)"
                   :title="`Effective quality: ${effectiveQuality(track)}`"
@@ -1973,7 +1973,10 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   // #108: pertenencia viva a una playlist (aparición de #77, fila legacy o
   // pertenencia L00). La píldora escribe `inPlaylists=true` en el contrato.
   { id: 'inPlaylist', label: 'In Playlist' },
-  { id: 'flac', label: 'Hi-Res' },
+  // C-09/L-25 (decisión del usuario, 22 dic): «Hi-Res» solo trae 24-bit y
+  // «Lossless» la calidad CD; antes «Hi-Res» traía las dos.
+  { id: 'hires', label: 'Hi-Res' },
+  { id: 'flac', label: 'Lossless' },
   { id: 'mp3', label: 'Lossy' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
   // 107b (#447): las pistas que comparten ISRC canónico o huella con otra.
@@ -1984,7 +1987,7 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
 // Tinta: la línea de filtros muestra los rápidos; los estados de descarga van
 // en una fila compacta debajo. «Downloaded» y «Duplicates» ya son chips con
 // contador y «Multi-Source» no tiene dimensión en el contrato: no se repiten.
-const PRIMARY_FILTER_IDS = ['all', 'favorites', 'flac', 'mp3', 'inPlaylist']
+const PRIMARY_FILTER_IDS = ['all', 'favorites', 'hires', 'flac', 'mp3', 'inPlaylist']
 const STATE_FILTER_IDS = ['queued', 'downloading', 'failed', 'notDownloaded']
 const primaryFilterPills = PRIMARY_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
 const stateFilterPills = STATE_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
@@ -2401,7 +2404,8 @@ function currentLibraryState(): LibraryUrlState {
   // etiquetas que el deep-link FE-10 del dashboard). Orden canónico del
   // contrato para que el round-trip URL → vista → URL sea estable.
   let qualityBuckets: QualityBucketFilter[] = [];
-  if (filters.includes('flac')) qualityBuckets.push('hi_res', 'cd_quality');
+  if (filters.includes('hires')) qualityBuckets.push('hi_res');
+  if (filters.includes('flac')) qualityBuckets.push('cd_quality');
   if (filters.includes('mp3')) qualityBuckets.push('lossy');
   if (filters.includes('quality') && qualityFilter.value) {
     for (const label of qualityFilter.value.split(', ')) {
@@ -2553,9 +2557,13 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
     filters.push('quality');
     return filters;
   }
-  if (buckets.includes('hi_res') && buckets.includes('cd_quality')) {
+  if (buckets.includes('hi_res')) {
+    filters.push('hires');
+    buckets = buckets.filter((b) => b !== 'hi_res');
+  }
+  if (buckets.includes('cd_quality')) {
     filters.push('flac');
-    buckets = buckets.filter((b) => b !== 'hi_res' && b !== 'cd_quality');
+    buckets = buckets.filter((b) => b !== 'cd_quality');
   }
   if (buckets.includes('lossy')) {
     filters.push('mp3');
