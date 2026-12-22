@@ -627,34 +627,21 @@
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
-            <div class="pb-3 mb-2 border-b border-line flex items-center justify-between gap-2 shrink-0">
-              <div class="flex items-center gap-2 min-w-0">
-                <AppIcon :name="ICONS.nav.lyrics" size="md" class="text-accent shrink-0" />
-                <span class="text-title-md text-ink">Lyrics</span>
-                <AppBadge
-                  v-if="lyricsDocument.quality === 'syllable' || lyricsDocument.quality === 'word' || lyricsDocument.quality === 'line'"
-                  tone="accent"
-                  data-testid="lyrics-sync-badge"
-                  :title="lyricsQualityTitle"
-                >
-                  {{ lyricsQualityLabel }}
-                </AppBadge>
-                <AppBadge v-else-if="lyricsDocument.quality === 'plain'" tone="neutral">
-                  Plain Text
-                </AppBadge>
-                <span
-                  v-if="lyricsSelection?.reason === 'pinned'"
-                  data-testid="lyrics-pinned-badge"
-                  class="inline-flex items-center text-accent"
-                  title="Pinned version: shown regardless of quality"
-                >
-                  <AppIcon :name="ICONS.library.pin" size="sm" active />
-                </span>
-              </div>
-
+            <!-- #37 (pruebas v0.6.6): sin título «Lyrics» ni tipo de
+                 sincronización, que ya se ven; solo la fuente, discreta, el
+                 pin si la versión está fijada y refrescar. -->
+            <div class="pb-2 mb-1 flex items-center justify-end gap-2 shrink-0">
+              <span
+                v-if="lyricsSelection?.reason === 'pinned'"
+                data-testid="lyrics-pinned-badge"
+                class="inline-flex items-center text-accent"
+                title="Pinned version: shown regardless of quality"
+              >
+                <AppIcon :name="ICONS.library.pin" size="sm" active />
+              </span>
               <div class="flex items-center gap-2 shrink-0">
-                <span v-if="lyrics?.source" class="text-label-md text-ink-3">
-                  Source: {{ lyrics.source }}
+                <span v-if="lyrics?.source" data-testid="lyrics-source" class="text-label-md text-ink-3" :title="lyricsQualityTitle">
+                  {{ lyrics.source }}
                 </span>
                 <button
                   type="button"

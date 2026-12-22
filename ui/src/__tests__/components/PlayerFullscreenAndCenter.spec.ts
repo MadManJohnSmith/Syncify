@@ -517,9 +517,9 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      // El badge dice la verdad: hay timings de palabra en la fuente almacenada.
-      const badge = docQuery('[data-testid="lyrics-sync-badge"]')!
-      expect(badge.textContent).toContain('Karaoke (word)')
+      // #37 (pruebas v0.6.6): sin etiqueta de sincronización encima de la letra;
+      // los timings de palabra se ven en la propia letra.
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
 
       // La línea 1 arranca en 4.50: "Same" (4.50) · "as" (4.90) · "before" (5.10).
       const same = docQuery('[data-testid="lyric-word-1-0"]')!
@@ -569,7 +569,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Karaoke (word)')
+      // #37 (pruebas v0.6.6): ya no hay etiqueta de sincronización encima de la letra.
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
       const line = docQuery('[data-testid="lyric-line-0"]')!
       expect(line.textContent).toBe('我爱你')
       // 我 (12.00) cantada · 爱 (12.30) activa · 你 (12.60) pendiente.
@@ -616,7 +617,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Karaoke (syllable)')
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
       expect(docQuery('[data-testid="lyrics-pinned-badge"]')).not.toBe(null)
       expect(docQuery('[data-testid="lyric-line-0"]')!.textContent).toBe('Music')
       const first = docQuery('[data-testid="lyric-word-0-0"]')!

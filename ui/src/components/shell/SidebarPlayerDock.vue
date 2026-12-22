@@ -2,15 +2,14 @@
   <!-- Dock del reproductor al pie de la barra lateral (Stitch «Estructura
        Base»): la tarjeta abre el reproductor completo y, con algo sonando y la
        barra expandida, lleva la barra de avance de la pista, el tiempo y
-       anterior / reproducir / siguiente. Al pasar el cursor (o con el foco
-       dentro) emergen encima las letras sincronizadas. -->
+       anterior / reproducir / siguiente. El botón de letras abre encima una
+       tarjeta con las letras sincronizadas que se queda hasta volver a
+       pulsarlo o Esc (pruebas v0.6.6: antes se abría al pasar el cursor). -->
   <div
     class="shrink-0 mt-2 flex flex-col min-h-0"
     data-testid="sidebar-player-dock"
     @pointerenter="onEnter"
     @pointerleave="onLeave"
-    @focusin="onFocusIn"
-    @focusout="onFocusOut"
     @keydown.esc="closePeek"
   >
     <SidebarLyricsPeek
@@ -43,6 +42,18 @@
           {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
         </span>
         <div class="flex items-center gap-0.5">
+          <button
+            type="button"
+            class="w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+            :class="peekOpen ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:bg-elevated hover:text-ink'"
+            :title="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+            :aria-label="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+            :aria-pressed="peekOpen"
+            data-testid="sidebar-player-lyrics"
+            @click="togglePeek"
+          >
+            <span class="material-symbols-outlined text-[16px]">lyrics</span>
+          </button>
           <button
             type="button"
             class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
@@ -90,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import NowPlayingNavButton from '../player/NowPlayingNavButton.vue'
 import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
@@ -116,66 +127,32 @@ const statusView = computed(() =>
   describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null),
 )
 
-// Intención de mirar las letras: abrir tras una pausa corta (pasar el cursor
-// de camino a otro sitio no las despliega) y cerrar con algo de margen (salir
-// un instante del borde no las pliega).
-const OPEN_DELAY_MS = 140
-const CLOSE_DELAY_MS = 260
+// Letras: las abre y las cierra el botón (o Esc); se quedan abiertas aunque
+// el cursor salga. Pasar el cursor por el reproductor solo pide ya la letra,
+// para que esté lista al pulsar.
 const peekOpen = ref(false)
 const pointerHere = ref(false)
-let pointerInside = false
-let focusInside = false
-let timer: ReturnType<typeof setTimeout> | null = null
-
-function clearTimer() {
-  if (timer !== null) clearTimeout(timer)
-  timer = null
-}
-
-function schedule(open: boolean, delay: number) {
-  clearTimer()
-  if (peekOpen.value === open) return
-  timer = setTimeout(() => {
-    timer = null
-    peekOpen.value = open
-  }, delay)
-}
 
 function onEnter(event: PointerEvent) {
   if (event.pointerType === 'touch') return
-  pointerInside = true
   pointerHere.value = true
-  schedule(true, OPEN_DELAY_MS)
 }
 
 function onLeave() {
-  pointerInside = false
   pointerHere.value = false
-  if (!focusInside) schedule(false, CLOSE_DELAY_MS)
 }
 
-function onFocusIn() {
-  focusInside = true
-  clearTimer()
-  peekOpen.value = true
-}
-
-function onFocusOut(event: FocusEvent) {
-  const nextTarget = event.relatedTarget as Node | null
-  if (nextTarget && (event.currentTarget as HTMLElement).contains(nextTarget)) return
-  focusInside = false
-  if (!pointerInside) schedule(false, CLOSE_DELAY_MS)
+function togglePeek() {
+  peekOpen.value = !peekOpen.value
 }
 
 function closePeek() {
-  clearTimer()
   peekOpen.value = false
 }
 
 watch(() => props.collapsed || !props.track, (hidden) => {
   if (hidden) closePeek()
 })
-onBeforeUnmount(clearTimer)
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'
