@@ -1,6 +1,8 @@
 //! Tidal Downloader for `src-tauri` — re-exported from `syncify-tidal-downloader`.
 
-use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, CatalogProof};
+use crate::download::edition_gate::{
+    coverage_of, prefer_catalog_isrc, rank_editions, CatalogEdition, CatalogProof,
+};
 use crate::download::identity::IdentityCandidate;
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
@@ -43,11 +45,14 @@ pub fn planned_tidal_account(request: &DownloadRequest) -> Result<Option<i64>> {
 const SEARCH_PAGE: usize = 50;
 
 /// The copy among `tracks` that the identity and edition gate accepts (#664).
+/// A text search with a known `catalog_isrc` puts the copies with that ISRC
+/// first (#939 point 2).
 fn pick_tidal_edition(
     expected: &IdentityCandidate,
     proof: CatalogProof,
     mut tracks: Vec<TidalTrack>,
     coverage: DiscoveryCoverage,
+    catalog_isrc: Option<&str>,
 ) -> Option<TidalTrack> {
     let editions: Vec<CatalogEdition> = tracks
         .iter()
@@ -79,7 +84,15 @@ fn pick_tidal_edition(
         })
         .collect();
     match rank_editions(expected, proof, &editions, coverage) {
-        Ok(ranked) => ranked.first().map(|&index| tracks.swap_remove(index)),
+        Ok(ranked) => {
+            let ranked = match proof {
+                CatalogProof::Text => {
+                    prefer_catalog_isrc(ranked, catalog_isrc, |index| tracks[index].isrc.as_deref())
+                }
+                CatalogProof::Isrc => ranked,
+            };
+            ranked.first().map(|&index| tracks.swap_remove(index))
+        }
         Err(reason) => {
             if !editions.is_empty() {
                 tracing::warn!(
@@ -144,7 +157,9 @@ pub async fn discover_tidal_edition(
         } else {
             coverage_of(returned, SEARCH_PAGE)
         };
-        if let Some(track) = pick_tidal_edition(expected, CatalogProof::Isrc, raw, coverage) {
+        if let Some(track) =
+            pick_tidal_edition(expected, CatalogProof::Isrc, raw, coverage, Some(isrc))
+        {
             return Ok(track);
         }
     }
@@ -152,7 +167,9 @@ pub async fn discover_tidal_edition(
     if !expected.title.trim().is_empty() {
         let tracks = downloader.search_candidates(&text).await?;
         let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
-        if let Some(track) = pick_tidal_edition(expected, CatalogProof::Text, tracks, coverage) {
+        if let Some(track) =
+            pick_tidal_edition(expected, CatalogProof::Text, tracks, coverage, isrc)
+        {
             return Ok(track);
         }
     }
@@ -520,6 +537,61 @@ impl TidalOrchestratorExt for TidalDownloader {
 
 #[cfg(test)]
 mod tests {
+    fn text_hit(id: i64, album: &str, track_number: i32, isrc: &str) -> super::TidalTrack {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": "Mr. Sandman",
+            "duration": 150,
+            "isrc": isrc,
+            "artist": { "name": "The Chordettes" },
+            "album": { "title": album },
+            "trackNumber": track_number,
+        }))
+        .expect("tidal track")
+    }
+
+    /// #939 (punto 2): por texto, con el ISRC del catálogo conocido, la copia
+    /// con ese ISRC gana a la que coincide por álbum y posición (otro
+    /// recopilatorio con otra grabación). Sin ISRC, el álbum sigue mandando.
+    #[test]
+    fn text_discovery_prefers_the_catalog_isrc_over_album_and_position() {
+        use crate::download::edition_gate::CatalogProof;
+        use crate::download::identity::IdentityCandidate;
+        use crate::download::resolver::DiscoveryCoverage;
+
+        let expected = IdentityCandidate::new("Mr. Sandman", "The Chordettes", 150_000)
+            .with_release(Some("Golden Memories".to_string()), Some(7));
+        let hits = || {
+            vec![
+                text_hit(1, "Golden Memories", 7, "USA560790989"),
+                text_hit(2, "Oldies Collection", 3, "ES64E2403644"),
+            ]
+        };
+
+        let by_album = super::pick_tidal_edition(
+            &expected,
+            CatalogProof::Text,
+            hits(),
+            DiscoveryCoverage::Complete,
+            None,
+        )
+        .expect("a copy without the isrc hint");
+        assert_eq!(by_album.id, 1, "without an ISRC the album decides");
+
+        let by_isrc = super::pick_tidal_edition(
+            &expected,
+            CatalogProof::Text,
+            hits(),
+            DiscoveryCoverage::Complete,
+            Some("ES64E2403644"),
+        )
+        .expect("a copy with the isrc hint");
+        assert_eq!(
+            by_isrc.id, 2,
+            "the catalog ISRC outranks album and position"
+        );
+    }
+
     #[tokio::test]
     async fn test_tidal_multi_account_fallback_priority_and_exclusivity() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

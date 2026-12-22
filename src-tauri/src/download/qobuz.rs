@@ -1119,7 +1119,14 @@ impl QobuzDownloader {
                     .collect();
             }
             if let Some(track) = self
-                .pick_edition(expected, CatalogProof::Isrc, found, coverage, token)
+                .pick_edition(
+                    expected,
+                    CatalogProof::Isrc,
+                    found,
+                    coverage,
+                    token,
+                    Some(isrc),
+                )
                 .await
             {
                 return Ok(track);
@@ -1130,7 +1137,7 @@ impl QobuzDownloader {
             .fetch_metadata_candidates(&expected.title, &expected.artist, token)
             .await?;
         let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
-        self.pick_edition(expected, CatalogProof::Text, tracks, coverage, token)
+        self.pick_edition(expected, CatalogProof::Text, tracks, coverage, token, isrc)
             .await
             .ok_or_else(|| {
                 anyhow!(
@@ -1141,7 +1148,9 @@ impl QobuzDownloader {
             })
     }
 
-    /// Best-ranked copy that is still retrievable (`track/get`).
+    /// Best-ranked copy that is still retrievable (`track/get`). A text search
+    /// with a known `catalog_isrc` tries the copies with that ISRC first (#939
+    /// point 2).
     async fn pick_edition(
         &self,
         expected: &IdentityCandidate,
@@ -1149,6 +1158,7 @@ impl QobuzDownloader {
         tracks: Vec<QobuzTrack>,
         coverage: DiscoveryCoverage,
         token: Option<&str>,
+        catalog_isrc: Option<&str>,
     ) -> Option<QobuzTrack> {
         let editions: Vec<CatalogEdition> = tracks
             .iter()
@@ -1183,6 +1193,14 @@ impl QobuzDownloader {
                 }
                 return None;
             }
+        };
+        let ranked = match proof {
+            CatalogProof::Text => {
+                crate::download::edition_gate::prefer_catalog_isrc(ranked, catalog_isrc, |i| {
+                    tracks[i].isrc.as_deref()
+                })
+            }
+            CatalogProof::Isrc => ranked,
         };
         for index in ranked {
             let track = &tracks[index];
@@ -4023,6 +4041,63 @@ mod tests {
             "isrc": isrc,
         }))
         .expect("synthetic QobuzTrack must deserialize")
+    }
+
+    fn text_hit(id: i64, album: &str, track_number: i32, isrc: &str) -> QobuzTrack {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": "Sexy Drug",
+            "duration": 200,
+            "isrc": isrc,
+            "performer": { "name": "Falling In Reverse" },
+            "album": { "title": album },
+            "track_number": track_number,
+        }))
+        .expect("synthetic QobuzTrack must deserialize")
+    }
+
+    /// #939 (punto 2): por texto, con el ISRC del catálogo conocido, se prueba
+    /// antes la copia con ese ISRC que la que coincide por álbum y posición.
+    /// Sin token no hay `track/get`: el orden es el del ranking.
+    #[tokio::test]
+    async fn text_discovery_prefers_the_catalog_isrc_over_album_and_position() {
+        let expected = IdentityCandidate::new("Sexy Drug", "Falling In Reverse", 200_000)
+            .with_release(Some("Just Like You (Deluxe)".to_string()), Some(4));
+        let hits = || {
+            vec![
+                text_hit(1, "Just Like You (Deluxe)", 4, "USEP41429017"),
+                text_hit(2, "Just Like You", 4, "USEP41429003"),
+            ]
+        };
+        let downloader = QobuzDownloader::new();
+        let by_album = downloader
+            .pick_edition(
+                &expected,
+                CatalogProof::Text,
+                hits(),
+                DiscoveryCoverage::Complete,
+                None,
+                None,
+            )
+            .await
+            .expect("a copy without the isrc hint");
+        assert_eq!(by_album.id, 1, "without an ISRC the album decides");
+
+        let by_isrc = downloader
+            .pick_edition(
+                &expected,
+                CatalogProof::Text,
+                hits(),
+                DiscoveryCoverage::Complete,
+                None,
+                Some("USEP41429003"),
+            )
+            .await
+            .expect("a copy with the isrc hint");
+        assert_eq!(
+            by_isrc.id, 2,
+            "the catalog ISRC outranks album and position"
+        );
     }
 
     #[test]
