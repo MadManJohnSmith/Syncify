@@ -1224,11 +1224,11 @@
                          vivas; los nombres y cuentas viven en el panel. -->
                     <span
                       v-if="track.playlistCount > 0"
-                      class="inline-flex items-center gap-0.5 px-2 py-0.5 text-[9px] leading-none font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0"
+                      class="track-meta-badge inline-flex items-center gap-1 px-1 text-[9px] font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
-                    >{{ track.playlistCount }}<span class="material-symbols-outlined text-[11px] leading-none">queue_music</span></span>
+                    ><span aria-hidden="true" class="material-symbols-outlined track-meta-badge__icon">queue_music</span>{{ track.playlistCount }}</span>
                   </div>
                 </div>
               </div>
@@ -4876,6 +4876,22 @@ onUnmounted(() => {
 .tinta-library {
   --lp-margin: var(--density-margin);
   --lp-gap: var(--density-gutter);
+}
+
+/* #47: el badge «en N playlists» mide lo mismo que la línea de texto (16px)
+   y centra su icono; antes el icono de 11px con su propio alto de línea lo
+   empujaba fuera de la fila, sobre todo en Compact. */
+.track-meta-badge {
+  height: 16px;
+  line-height: 14px;
+}
+.track-meta-badge__icon {
+  display: block;
+  font-size: 11px;
+  line-height: 1;
+  width: 11px;
+  height: 11px;
+  overflow: hidden;
 }
 
 /* La barra nunca se desplaza en horizontal: si no cabe, se parte en filas. */
