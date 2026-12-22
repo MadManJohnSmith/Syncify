@@ -235,51 +235,120 @@ pub async fn update_track_metadata(
                     .get(0),
             };
 
-            // Update link
-            sqlx::query("DELETE FROM track_artists WHERE track_id = ?")
+            // PL-01 (#58): solo cambia el artista PRINCIPAL. Antes se borraban
+            // todas las filas (también los invitados) y se insertaba el rol
+            // 'main', que el resto de la app no lee ('primary'): la pista
+            // pasaba a «Unknown Artist» y el siguiente guardado fallaba. Si el
+            // principal ya es ese artista, no se toca nada.
+            let current_primary: Option<i64> = sqlx::query_scalar(
+                "SELECT artist_id FROM track_artists \
+                 WHERE track_id = ? AND role IN ('primary', 'main') \
+                 ORDER BY role = 'primary' DESC, rowid LIMIT 1",
+            )
+            .bind(track_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if current_primary != Some(artist_id) {
+                sqlx::query(
+                    "DELETE FROM track_artists WHERE track_id = ? AND role IN ('primary', 'main')",
+                )
                 .bind(track_id)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| e.to_string())?;
 
-            sqlx::query(
-                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'main')",
-            )
-            .bind(track_id)
-            .bind(artist_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                )
+                .bind(track_id)
+                .bind(artist_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
 
     // 3. Handle Album Change
-    if let Some(album_name) = metadata.album_name {
-        let album_id: i64 = match sqlx::query_scalar("SELECT id FROM albums WHERE title = ?")
-            .bind(&album_name)
+    // PL-02 (#58): un título vacío o igual al del álbum actual no mueve la
+    // pista. Un título distinto se busca entre los álbumes del artista
+    // principal de la pista (no en toda la biblioteca, donde el mismo título
+    // puede ser de otro artista). Si no existe, se crea con ese artista y con
+    // el año editado, o sin fecha: nunca con un año inventado.
+    if let Some(raw_album_name) = metadata.album_name {
+        let album_name = raw_album_name.trim().to_string();
+        let current_title: Option<String> = sqlx::query_scalar(
+            "SELECT al.title FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = ?",
+        )
+        .bind(track_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        let unchanged = current_title
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(&album_name));
+
+        if !album_name.is_empty() && !unchanged {
+            let primary_artist: Option<i64> = sqlx::query_scalar(
+                "SELECT artist_id FROM track_artists WHERE track_id = ? AND role = 'primary' \
+                 ORDER BY rowid LIMIT 1",
+            )
+            .bind(track_id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?
-        {
-            Some(id) => id,
-            None => {
-                let release_year = metadata.year.or(Some(2024));
-                sqlx::query("INSERT INTO albums (title, release_date) VALUES (?, ?) RETURNING id")
+            .map_err(|e| e.to_string())?;
+
+            let existing: Option<i64> = match primary_artist {
+                Some(artist_id) => sqlx::query_scalar(
+                    "SELECT al.id FROM albums al \
+                     JOIN album_artists aa ON aa.album_id = al.id \
+                     WHERE al.title = ? COLLATE NOCASE AND aa.artist_id = ? \
+                     ORDER BY al.id LIMIT 1",
+                )
+                .bind(&album_name)
+                .bind(artist_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?,
+                None => None,
+            };
+
+            let album_id: i64 = match existing {
+                Some(id) => id,
+                None => {
+                    let release_date = metadata.year.map(|y| format!("{}-01-01", y));
+                    let id: i64 = sqlx::query(
+                        "INSERT INTO albums (title, release_date) VALUES (?, ?) RETURNING id",
+                    )
                     .bind(&album_name)
-                    .bind(format!("{}-01-01", release_year.unwrap_or(2024)))
+                    .bind(release_date)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?
-                    .get(0)
-            }
-        };
+                    .get(0);
+                    if let Some(artist_id) = primary_artist {
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)",
+                        )
+                        .bind(id)
+                        .bind(artist_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
+                    id
+                }
+            };
 
-        sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
-            .bind(album_id)
-            .bind(track_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+            sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
+                .bind(album_id)
+                .bind(track_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
 
     // 4. Persist an explicitly selected album cover for the track's current album.

@@ -2678,6 +2678,7 @@ const editForm = reactive({
   upc: '',
   copyright: '',
 })
+const editFormState = { ...editForm }
 
 // Track Sources & Availability
 const trackSources = ref<TrackSourceAvailability[]>([])
@@ -2847,10 +2848,18 @@ async function saveTrackMetadata() {
 
   isSaving.value = true
   try {
-    const updatedTrack = await metadataApi.updateTrackMetadata(currentTrack.value.id, {
+    // PL-01/PL-02 (#58): artista y álbum solo viajan si cambiaron. Enviarlos
+    // siempre volvía a enlazar la pista aunque solo se editara el género.
+    const before = currentTrack.value
+    const changed = (next: string | null | undefined, prev: string | null | undefined) =>
+      (next ?? '').trim() !== (prev ?? '').trim()
+    const formSnapshot = { ...editForm }
+    const trackId = before.id
+    const wasDownloaded = !!before.filePath
+    await metadataApi.updateTrackMetadata(trackId, {
       title: editForm.title,
-      artistName: editForm.artist,
-      albumName: editForm.album,
+      artistName: changed(editForm.artist, before.artist) && editForm.artist.trim() ? editForm.artist : undefined,
+      albumName: changed(editForm.album, before.album) && editForm.album.trim() ? editForm.album : undefined,
       trackNumber: editForm.trackNumber ? parseInt(editForm.trackNumber) : undefined,
       discNumber: editForm.discNumber ? parseInt(editForm.discNumber) : undefined,
       isrc: editForm.isrc || undefined,
@@ -2863,17 +2872,18 @@ async function saveTrackMetadata() {
       label: editForm.label || undefined,
     })
 
-    // Refresh the track in our local state using the returned data
-    const wasDownloaded = !!currentTrack.value?.filePath
-    const trackId = currentTrack.value.id
-    onTrackSaved(updatedTrack)
+    // PL-10: la respuesta del guardado no trae archivo, descarga ni origen;
+    // se relee la fila canónica de la biblioteca para no mostrar la pista
+    // como «Not Downloaded» tras guardar.
+    const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
+    if (fresh) onTrackSaved(fresh as unknown as LibraryTrack)
 
     // #58: con la pista descargada, lo editado también se escribe en el
     // archivo. Se parte de las etiquetas que ya tiene el archivo para no
     // borrar las que este formulario no edita (compositor, comentario…).
     if (wasDownloaded) {
       try {
-        await syncLibraryEditToFile(trackId)
+        await syncLibraryEditToFile(trackId, formSnapshot)
         showToast('Saved to the library and the audio file', 'success')
       } catch (fileError) {
         showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
@@ -2890,7 +2900,7 @@ async function saveTrackMetadata() {
 }
 
 /** #58: escribe en el archivo los campos del formulario de biblioteca. */
-async function syncLibraryEditToFile(trackId: number) {
+async function syncLibraryEditToFile(trackId: number, editForm: typeof editFormState) {
   const snap = await metadataApi.readTrackTags(trackId)
   const first = (key: string) => snap.all_tags[key]?.[0] ?? undefined
   const text = (edited: string | null | undefined, key: string) => {
