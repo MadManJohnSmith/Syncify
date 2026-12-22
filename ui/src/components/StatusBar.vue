@@ -184,14 +184,18 @@ Open Accounts to Sync
                 <p class="text-ink-2 mb-2">Services</p>
                 <div class="space-y-2">
                   <div v-for="service in services" :key="service.name" class="flex items-center justify-between">
-                    <span class="text-ink-2">{{ service.name }}</span>
-                    <span v-if="service.online" class="text-ok flex items-center gap-1">
+                    <span class="text-ink-2">{{ formatServiceName(service.name) }}</span>
+                    <span v-if="service.state === 'connected'" class="text-ok flex items-center gap-1">
                       <span class="material-symbols-outlined text-sm">check</span>
-                      Connected
+                      {{ SERVICE_CONNECTION_LABELS.connected }}
+                    </span>
+                    <span v-else-if="service.state === 'reconnect'" class="text-warn flex items-center gap-1">
+                      <span class="material-symbols-outlined text-sm">key</span>
+                      {{ SERVICE_CONNECTION_LABELS.reconnect }}
                     </span>
                     <span v-else class="text-error flex items-center gap-1">
                       <span class="material-symbols-outlined text-sm">close</span>
-                      Offline
+                      {{ SERVICE_CONNECTION_LABELS.disconnected }}
                     </span>
                   </div>
                 </div>
@@ -478,6 +482,8 @@ Open Accounts to Sync
 
 
 <script setup lang="ts">
+import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
@@ -780,7 +786,7 @@ const isOnline = ref(true)
 // made-up number.
 const downloadSpeedKBps = ref<number | null>(null)
 const downloadSpeed = computed(() => formatDownloadSpeed(downloadSpeedKBps.value))
-const services = ref<Array<{ name: string; online: boolean; lastSynced: string | null }>>([])
+const services = ref<Array<{ name: string; online: boolean; state: ServiceConnectionState; lastSynced: string | null }>>([])
 
 // Píldora de proveedores (Stitch): cuántos servicios conectados responden.
 // Sin cuentas se queda en Online/Offline, como antes.
@@ -888,7 +894,9 @@ async function fetchServices() {
     const statuses = await getServiceStatuses()
     services.value = statuses.map(s => ({
       name: s.name,
-      online: s.connected,
+      // C-28: credenciales vencidas no cuentan como en línea.
+      online: serviceConnectionState(s) === 'connected',
+      state: serviceConnectionState(s),
       lastSynced: s.last_synced ?? null,
     }))
 

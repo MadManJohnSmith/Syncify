@@ -238,6 +238,7 @@
 </template>
 
 <script setup lang="ts">
+import { serviceConnectionLabel } from '@/utils/serviceConnection'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { confirm as askConfirm, useToast } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
@@ -449,12 +450,10 @@ function isServiceConnected(serviceName: string): boolean {
 function getServiceStatusText(serviceName: string): string {
   const norm = resolveServiceName(serviceName)
   const status = getServiceStatus(norm)
-  if (status?.credentials_invalid) return 'Token Expired / Re-auth Required'
-  if (status?.connected) return 'Connected'
+  // C-28: el vocabulario común (Connected / Reconnect required / Not connected).
+  if (status) return serviceConnectionLabel(status)
   const acct = getCurrentAccount(norm)
-  if (acct?.credentials_invalid) return 'Token Expired / Re-auth Required'
-  if (acct?.is_active) return 'Connected'
-  return 'Not Connected'
+  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid } : null)
 }
 
 function getServiceStatusType(serviceName: string): 'success' | 'warning' | 'error' {
