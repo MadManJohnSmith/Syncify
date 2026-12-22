@@ -656,6 +656,8 @@ import { dashboardApi, type ListeningOverview, type ListeningTrack } from '@/api
 import { getPendingTrackIdentityReviews } from '@/api/trackIdentityReviews'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
+import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
+import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
@@ -1224,22 +1226,36 @@ async function loadDiscovery() {
 
 async function handleAutoResolveDuplicates() {
   if (isAutoResolving.value) return
-
-  const confirmed = await confirm(
-    'Auto-resolve will keep the highest quality version of each duplicate group. Downloaded files are always preserved. This cannot be undone.',
-    { title: 'Auto-resolve Duplicates', variant: 'warning' }
-  )
-
-  if (confirmed !== true) return
-
   isAutoResolving.value = true
   try {
-    const result = await dashboardApi.autoResolveDuplicates()
-    toast.success(`Resolved ${result.groups_resolved} groups, removed ${result.tracks_removed} duplicates`)
+    // L-01/S-62: Auto-resolve ya no usa el motor viejo, que borraba filas sin
+    // deshacer y se llevaba playlists, reproducciones y descargas. Ahora aplica
+    // solo las fusiones seguras por identidad (#779), por el mismo motor que
+    // Duplicates: mueve pertenencias, guarda el registro y se puede deshacer.
+    // Los casos dudosos («misma canción» con otro ISRC) quedan para revisar.
+    const proposals = (await getTrackMergeProposals()).filter(p => p.rule === 'identity')
+    const rows = proposals.reduce((n, p) => n + p.merge.length, 0)
+    if (proposals.length === 0) {
+      toast.info('Nothing to auto-resolve', 'The remaining duplicates need a review. Open Duplicates to compare them.')
+      return
+    }
+    const confirmed = await confirm(
+      `Merge ${rows} duplicate ${rows === 1 ? 'row' : 'rows'} into ${proposals.length} ${proposals.length === 1 ? 'track' : 'tracks'}? `
+        + 'Playlists, favorites, plays and downloads move to the track that stays, audio files are not touched, and you can undo each merge in Duplicates. '
+        + 'Duplicates that may be different versions are left for review.',
+      { title: 'Auto-resolve Duplicates', variant: 'warning' }
+    )
+    if (confirmed !== true) return
+    const folded = await applyTrackMergeProposals(proposals.map(p => ({
+      keepTrackId: p.keep.id,
+      mergeTrackIds: p.merge.map(t => t.id),
+    })))
+    invalidateDuplicatesSnapshot()
+    toast.success(`Merged ${folded} duplicate ${folded === 1 ? 'row' : 'rows'}`, 'You can undo each merge in Duplicates.')
     await fetchData()
   } catch (e) {
     console.error('Failed to auto-resolve duplicates:', e)
-    toast.error('Failed to resolve duplicates', String(e))
+    toast.error('Failed to resolve duplicates', e instanceof Error ? e.message : String(e))
   } finally {
     isAutoResolving.value = false
   }

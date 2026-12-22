@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DashboardView from '@/views/DashboardView.vue'
 import { mockInvoke, resetMocks } from '../setup'
+import { useDialog } from '@/composables/useToast'
 
 const mockPush = vi.fn()
 
@@ -246,6 +247,35 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(testText(wrapper, 'kpi-providers-value')).toBe('1 / 2')
     expect(wrapper.find('[data-testid="review-conflicts"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="auto-resolve"]').exists()).toBe(true)
+  })
+
+  it('L-01: Auto-resolve merges only identity proposals through the undoable engine', async () => {
+    const calls: { cmd: string, args: unknown }[] = []
+    const track = (id: number) => ({ id, title: `T${id}`, artist: 'A', album: 'B', sources: [], accounts: [] })
+    const base = populated({
+      get_track_merge_proposals: [
+        { rule: 'identity', keep: track(1), merge: [track(2)] },
+        { rule: 'same_song', keep: track(3), merge: [track(4)] },
+      ],
+      apply_track_merge_proposals: 1,
+    })
+    mockInvoke((cmd: string, args?: unknown) => {
+      calls.push({ cmd, args })
+      return base(cmd, args as never)
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="auto-resolve"]').trigger('click')
+    await flushPromises()
+    const { dialogQueue, resolveDialog } = useDialog()
+    expect(dialogQueue.value.length).toBe(1)
+    resolveDialog('confirm')
+    await flushPromises()
+
+    expect(calls.some(c => c.cmd === 'auto_resolve_duplicates')).toBe(false)
+    const apply = calls.find(c => c.cmd === 'apply_track_merge_proposals')
+    expect(apply?.args).toEqual({ groups: [{ keepTrackId: 1, mergeTrackIds: [2] }] })
   })
 
   it('sends each card to the screen that resolves it', async () => {
