@@ -472,15 +472,39 @@
                 <h2 class="text-title-md text-ink truncate">Playback Queue</h2>
                 <AppBadge tone="neutral">{{ queue.length }} pending</AppBadge>
               </div>
-              <button
-                type="button"
-                class="btn btn--ghost btn--icon target-min"
-                title="Close panel"
-                aria-label="Close queue panel"
-                @click="activeTab = 'lyrics'"
-              >
-                <AppIcon :name="ICONS.nav.close" size="md" />
-              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  v-if="queue.length > 0"
+                  type="button"
+                  class="btn btn--ghost btn--compact target-min text-xs"
+                  data-testid="queue-clear"
+                  title="Remove every pending track (the current one keeps playing)"
+                  @click="clearQueueAll"
+                >
+                  Clear queue
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--icon target-min"
+                  title="Close panel"
+                  aria-label="Close queue panel"
+                  @click="activeTab = 'lyrics'"
+                >
+                  <AppIcon :name="ICONS.nav.close" size="md" />
+                </button>
+              </div>
+            </div>
+
+            <!-- #57: barra de selección de la cola -->
+            <div
+              v-if="selectedQueueIds.size > 0"
+              class="px-4 py-2 border-b border-line flex items-center gap-2 text-xs shrink-0"
+              data-testid="queue-selection-bar"
+            >
+              <span class="font-semibold text-ink">{{ selectedQueueIds.size }} selected</span>
+              <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="queue-selection-next" @click="moveSelectedToTop">Play next</button>
+              <button type="button" class="btn btn--ghost btn--compact target-min text-xs" data-testid="queue-selection-remove" @click="removeSelected">Remove</button>
+              <button type="button" class="btn btn--ghost btn--compact target-min text-xs ml-auto" @click="selectedQueueIds = new Set()">Clear selection</button>
             </div>
 
             <div
@@ -501,7 +525,21 @@
                       :key="row.entry.entryId"
                       data-testid="queue-row"
                       :data-absolute-index="row.absoluteIndex"
-                      class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated rounded-md transition-colors"
+                      :aria-selected="selectedQueueIds.has(row.entry.entryId)"
+                      :title="'Click to play now · Ctrl/Cmd+click or Shift+click to select · drag to reorder · right-click for more'"
+                      draggable="true"
+                      :class="[
+                        'queue-row py-2.5 px-3 flex items-center justify-between gap-3 rounded-md transition-colors cursor-pointer select-none',
+                        selectedQueueIds.has(row.entry.entryId) ? 'bg-accent-soft' : 'hover:bg-elevated',
+                        dragOverIndex === row.absoluteIndex ? 'queue-row--drop' : '',
+                      ]"
+                      @click="onQueueRowClick($event, row.entry.entryId, row.absoluteIndex)"
+                      @contextmenu.prevent="openQueueMenu($event, row.entry)"
+                      @dragstart="onQueueDragStart($event, row.entry.entryId)"
+                      @dragover.prevent="dragOverIndex = row.absoluteIndex"
+                      @dragleave="dragOverIndex === row.absoluteIndex && (dragOverIndex = null)"
+                      @drop.prevent="onQueueDrop(row.absoluteIndex)"
+                      @dragend="dragOverIndex = null"
                       :style="{
                         height: `${QUEUE_ROW_HEIGHT}px`,
                         boxShadow: row.absoluteIndex > 0
@@ -528,7 +566,7 @@
                         class="btn btn--ghost btn--icon target-min shrink-0"
                         title="Remove from queue"
                         aria-label="Remove from queue"
-                        @click="removeEntry(row.entry.entryId)"
+                        @click.stop="removeEntry(row.entry.entryId)"
                       >
                         <AppIcon :name="ICONS.nav.close" size="sm" />
                       </button>
@@ -542,6 +580,26 @@
                 :icon="ICONS.nav.playlists"
                 title="No more tracks in the queue"
               />
+            </div>
+
+            <!-- #57: menú contextual de una fila de la cola -->
+            <div
+              v-if="queueMenu"
+              ref="queueMenuRef"
+              class="fixed z-[80] w-52 rounded-[12px] bg-surface border border-line shadow-xl p-2 flex flex-col"
+              :style="{ left: `${queueMenu.x}px`, top: `${queueMenu.y}px` }"
+              role="menu"
+              data-testid="queue-context-menu"
+              @keydown.esc="queueMenu = null"
+            >
+              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('play')">Play now</button>
+              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('top')">Play next</button>
+              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('bottom')">Move to end</button>
+              <div class="my-1 h-px bg-line" aria-hidden="true"></div>
+              <button type="button" role="menuitem" class="queue-menu__item" :disabled="queueMenu.entry.trackId <= 0" @click="queueMenuAction('album')">Go to album</button>
+              <button type="button" role="menuitem" class="queue-menu__item" :disabled="queueMenu.entry.trackId <= 0" @click="queueMenuAction('artist')">Go to artist</button>
+              <div class="my-1 h-px bg-line" aria-hidden="true"></div>
+              <button type="button" role="menuitem" class="queue-menu__item text-error" @click="queueMenuAction('remove')">Remove from queue</button>
             </div>
           </div>
 
@@ -915,6 +973,112 @@ const setMuted = player.setMuted ?? (() => {})
 const toggleShuffle = player.toggleShuffle ?? (() => {})
 const cycleRepeat = player.cycleRepeat ?? (() => {})
 const removeEntry = player.removeEntry ?? (() => {})
+const moveEntry = player.moveEntry ?? (() => {})
+const clearQueue = player.clearQueue ?? (() => {})
+
+// #57: cola interactiva. Cada cambio pasa por usePlayer (removeEntry,
+// moveEntry, clearQueue), que también lo escribe en la copia del motor.
+const selectedQueueIds = ref<Set<string>>(new Set())
+let lastQueueClickIndex: number | null = null
+const dragOverIndex = ref<number | null>(null)
+let draggedEntryId: string | null = null
+
+function playEntryNow(entryId: string) {
+  moveEntry(entryId, 0)
+  next()
+}
+
+function onQueueRowClick(event: MouseEvent, entryId: string, index: number) {
+  if (event.shiftKey && lastQueueClickIndex !== null) {
+    const [from, to] = [Math.min(lastQueueClickIndex, index), Math.max(lastQueueClickIndex, index)]
+    const ids = new Set(selectedQueueIds.value)
+    queue.value.slice(from, to + 1).forEach(e => ids.add(e.entryId))
+    selectedQueueIds.value = ids
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const ids = new Set(selectedQueueIds.value)
+    if (ids.has(entryId)) ids.delete(entryId)
+    else ids.add(entryId)
+    selectedQueueIds.value = ids
+    lastQueueClickIndex = index
+    return
+  }
+  lastQueueClickIndex = index
+  selectedQueueIds.value = new Set()
+  playEntryNow(entryId)
+}
+
+function onQueueDragStart(event: DragEvent, entryId: string) {
+  draggedEntryId = entryId
+  event.dataTransfer?.setData('text/plain', entryId)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function onQueueDrop(index: number) {
+  dragOverIndex.value = null
+  if (draggedEntryId) moveEntry(draggedEntryId, index)
+  draggedEntryId = null
+}
+
+function moveSelectedToTop() {
+  // De abajo arriba para conservar su orden relativo al subirlas.
+  const ordered = queue.value.filter(e => selectedQueueIds.value.has(e.entryId))
+  ordered.reverse().forEach(e => moveEntry(e.entryId, 0))
+  selectedQueueIds.value = new Set()
+}
+
+function removeSelected() {
+  for (const id of selectedQueueIds.value) removeEntry(id)
+  selectedQueueIds.value = new Set()
+}
+
+function clearQueueAll() {
+  clearQueue()
+  selectedQueueIds.value = new Set()
+}
+
+watch(queue, (entries) => {
+  // Lo que salió de la cola deja de estar seleccionado.
+  const alive = new Set(entries.map(e => e.entryId))
+  const kept = [...selectedQueueIds.value].filter(id => alive.has(id))
+  if (kept.length !== selectedQueueIds.value.size) selectedQueueIds.value = new Set(kept)
+})
+
+type QueueEntryLike = { entryId: string; trackId: number }
+const queueMenu = ref<{ x: number; y: number; entry: QueueEntryLike } | null>(null)
+const queueMenuRef = ref<HTMLElement | null>(null)
+
+function openQueueMenu(event: MouseEvent, entry: QueueEntryLike) {
+  const width = 208
+  const height = 260
+  const x = Math.min(event.clientX, window.innerWidth - width - 8)
+  const y = Math.min(event.clientY, window.innerHeight - height - 8)
+  queueMenu.value = { x: Math.max(8, x), y: Math.max(8, y), entry }
+  nextTick(() => queueMenuRef.value?.querySelector<HTMLElement>('button')?.focus())
+}
+
+function closeQueueMenuOnOutside(event: MouseEvent) {
+  if (queueMenu.value && !queueMenuRef.value?.contains(event.target as Node)) queueMenu.value = null
+}
+onMounted(() => document.addEventListener('mousedown', closeQueueMenuOnOutside))
+onUnmounted(() => document.removeEventListener('mousedown', closeQueueMenuOnOutside))
+
+async function queueMenuAction(action: 'play' | 'top' | 'bottom' | 'album' | 'artist' | 'remove') {
+  const menu = queueMenu.value
+  queueMenu.value = null
+  if (!menu) return
+  const { entry } = menu
+  if (action === 'play') return playEntryNow(entry.entryId)
+  if (action === 'top') return moveEntry(entry.entryId, 0)
+  if (action === 'bottom') return moveEntry(entry.entryId, queue.value.length - 1)
+  if (action === 'remove') return removeEntry(entry.entryId)
+  const meta = await getTrackMetadata(entry.trackId).catch(() => null)
+  const id = action === 'album' ? meta?.album_id : meta?.artist_id
+  if (!id) return
+  closeFullscreen()
+  void router.push({ name: action === 'album' ? 'AlbumDetail' : 'ArtistDetail', params: { id: String(id) } })
+}
 const isFullscreenOpen = player.isFullscreenOpen ?? ref(false)
 useFocusTrap(overlayRef, isFullscreenOpen)
 const closeFullscreen = player.closeFullscreen ?? (() => {
@@ -1440,6 +1604,28 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* #57: cola interactiva */
+.queue-row--drop {
+  box-shadow: inset 0 2px 0 0 var(--accent) !important;
+}
+.queue-menu__item {
+  width: 100%;
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  color: var(--text-1);
+  cursor: pointer;
+}
+.queue-menu__item:hover:not(:disabled),
+.queue-menu__item:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+.queue-menu__item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 /* Immersive blurred album backdrop */
 .fullscreen-backdrop {
   position: fixed;
