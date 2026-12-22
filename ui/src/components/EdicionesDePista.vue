@@ -7,7 +7,7 @@
       data-testid="ediciones-toggle"
       @click="abierto = !abierto"
     >
-      <span class="text-sm font-semibold text-ink">Ediciones</span>
+      <span class="text-sm font-semibold text-ink">Editions</span>
       <span class="flex items-center gap-2">
         <span class="text-xs text-ink-2" data-testid="ediciones-resumen">
           {{ resumen }}
@@ -23,13 +23,13 @@
 
     <div v-if="abierto" class="space-y-2" data-testid="ediciones-lista">
       <p class="text-xs text-ink-2">
-        Tu biblioteca conserva una sola versión de esta grabación: su álbum no cambia.
-        <strong>Confirmar</strong> la marca como comprobada para que deje de contar como
-        pendiente; <strong>Descartar</strong> la olvida, y si el servicio la vuelve a traer,
-        aparecerá de nuevo.
+        Your library keeps one version of this recording; its album doesn't change.
+        <strong>Confirm</strong> marks an edition as checked so it stops counting as
+        pending; <strong>Dismiss</strong> forgets it, and it shows up again if the
+        service brings it back.
       </p>
 
-      <p v-if="loading" class="text-sm text-ink-2">Cargando…</p>
+      <p v-if="loading" class="text-sm text-ink-2">Loading…</p>
       <p
         v-else-if="error"
         class="select-text text-sm text-error"
@@ -42,7 +42,7 @@
         class="text-sm text-ink-2"
         data-testid="ediciones-vacio"
       >
-        Sin otras apariciones registradas.
+        No other appearances recorded.
       </p>
       <ul v-else class="divide-y divide-line">
         <li
@@ -55,12 +55,12 @@
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <p class="truncate text-sm text-ink" data-testid="edicion-album">
-                {{ edicion.album ?? 'Sin datos de álbum (aparición antigua)' }}
+                {{ edicion.album ?? 'No album data (older appearance)' }}
               </p>
               <p class="text-xs text-ink-2">
                 {{ nombreDelServicio(edicion.service) }} ·
                 <span :data-testid="`edicion-estado-${edicion.validation_status}`">
-                  {{ edicion.validation_status === 'verified' ? 'Comprobada' : 'Por revisar' }}
+                  {{ edicion.validation_status === 'verified' ? 'Checked' : 'To review' }}
                 </span>
               </p>
             </div>
@@ -73,7 +73,7 @@
                 data-testid="edicion-confirmar"
                 @click="resolver(edicion, true)"
               >
-                Confirmar
+                Confirm
               </button>
               <button
                 type="button"
@@ -82,7 +82,7 @@
                 data-testid="edicion-descartar"
                 @click="resolver(edicion, false)"
               >
-                Descartar
+                Dismiss
               </button>
             </div>
           </div>
@@ -132,11 +132,12 @@ const pendientes = computed(
 )
 
 const resumen = computed(() => {
-  if (loading.value) return 'Cargando…'
-  if (ediciones.value.length === 0) return 'Sin otras apariciones'
-  const cuenta = albumes.value === 1 ? '1 álbum' : `${albumes.value} álbumes`
-  const porRevisar = pendientes.value === 1 ? '1 por revisar' : `${pendientes.value} por revisar`
-  return `También aparece en ${cuenta} · ${porRevisar}`
+  // C-35: texto de pantalla en inglés.
+  if (loading.value) return 'Loading…'
+  if (ediciones.value.length === 0) return 'No other appearances'
+  const cuenta = albumes.value === 1 ? '1 album' : `${albumes.value} albums`
+  const porRevisar = pendientes.value === 1 ? '1 to review' : `${pendientes.value} to review`
+  return `Also on ${cuenta} · ${porRevisar}`
 })
 
 async function cargar(trackId: number | null) {

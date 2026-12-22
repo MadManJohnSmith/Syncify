@@ -889,6 +889,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
@@ -1220,18 +1221,19 @@ const qualityBadgeTitle = computed(() => {
   if (!stream) return 'Best available source quality for this track'
   const identity =
     stream.matchMethod === 'metadata'
-      ? ' · misma grabación emparejada por título/artista/duración (edición con otro ISRC)'
+      ? ' · same recording, matched by title, artist and length (edition with another ISRC)'
       : stream.matchMethod === 'isrc'
-        ? ' · misma grabación emparejada por ISRC entre proveedores'
+        ? ' · same recording, matched by ISRC across providers'
         : ''
-  return `Streaming desde ${stream.serviceName.toUpperCase()} · calidad obtenida (stream verificado)${identity}`
+  // C-35/PL-30: texto en inglés y nombre de servicio legible (no «APPLE_MUSIC»).
+  return `Streaming from ${formatServiceName(stream.serviceName)} · quality received (verified stream)${identity}`
 })
 
 /** Chip honesto cuando la fuente no venía en la pista sino de la cascada. */
 const qualityMatchNote = computed<string | null>(() => {
   const method = streamQuality.value?.matchMethod
   if (method === 'isrc') return 'ISRC'
-  if (method === 'metadata') return 'por metadatos'
+  if (method === 'metadata') return 'by metadata'
   return null
 })
 
@@ -1240,10 +1242,10 @@ const qualitySource = computed<{ service: string; label: string } | null>(() => 
   if (stream) {
     const tier = stream.qualityTier
     const tierLabel = tier === 'hires' ? 'Hi-Res' : tier === 'lossless' ? 'Lossless' : 'Lossy'
-    return { service: stream.serviceName, label: `${stream.serviceName.toUpperCase()} · ${tierLabel}` }
+    return { service: stream.serviceName, label: `${formatServiceName(stream.serviceName)} · ${tierLabel}` }
   }
   const service = metadata.value?.sources?.[0]?.serviceName || metadata.value?.downloaded_from
-  return service ? { service, label: service.toUpperCase() } : null
+  return service ? { service, label: formatServiceName(service) } : null
 })
 
 const coverKindLabel = computed<string>(() => {

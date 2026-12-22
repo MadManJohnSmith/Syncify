@@ -394,7 +394,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       const source = docQuery('[data-testid="audio-quality-source"]')!
       expect(source.querySelector('[data-service-logo="qobuz"]')).not.toBe(null)
       expect(source.textContent!.trim()).toBe('')
-      expect(source.getAttribute('aria-label')).toBe('QOBUZ · Hi-Res')
+      expect(source.getAttribute('aria-label')).toBe('Qobuz · Hi-Res')
 
       player.streamQuality.value = null
       wrapper.unmount()
@@ -472,8 +472,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(badge.textContent).toContain('FLAC 16 bits / 44.1 kHz')
       const note = docQuery('[data-testid="audio-quality-match"]')
       expect(note).not.toBe(null)
-      expect(note!.textContent).toContain('por metadatos')
-      expect(badge.getAttribute('title')).toContain('misma grabación')
+      expect(note!.textContent).toContain('by metadata')
+      expect(badge.getAttribute('title')).toContain('same recording')
 
       // Sin cascada (fuente directa) no se añade ruido al badge.
       player.streamQuality.value = {

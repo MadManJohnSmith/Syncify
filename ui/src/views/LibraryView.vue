@@ -3151,7 +3151,8 @@ function surfacePlayFailure(track: Track, error: unknown) {
   // La cascada de fuentes (ISRC + metadatos) es la misma para reproducir y
   // para descargar: si no encontró fuente, descargar falla igual. Decir sólo
   // "no está descargada" mandaba al usuario a un botón que repite el fallo.
-  const noReproducibleSource = message.includes('No se pudo resolver ninguna fuente reproducible');
+  // C-35: se decide por el código estable; la frase antigua sigue valiendo.
+  const noReproducibleSource = message.includes('NoPlayableSource') || message.includes('No se pudo resolver ninguna fuente reproducible');
   const hint = hasLocalFile
     ? ''
     : noReproducibleSource

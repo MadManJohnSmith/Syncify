@@ -782,7 +782,7 @@ async fn deleted_local_file_is_not_taken_as_local_and_falls_to_resolver() {
     // Sin candidatas la cascada ISRC sigue evaluándose y su fallo entra en el
     // agregado (mensaje real congelado).
     assert!(
-        err.starts_with("No se pudo resolver ninguna fuente reproducible"),
+        err.starts_with("NoPlayableSource:"),
         "agregado del resolver sin candidatas: {err}"
     );
     assert!(err.contains("cascada:"), "motivo de la cascada: {err}");
@@ -807,7 +807,7 @@ async fn resolver_error_is_aggregated_without_network_when_a_qobuz_source_has_no
     // Error agregado: la candidata qobuz falló (sin cuentas) y la cascada ISRC
     // no puede adivinar sin ISRC ni Spotify.
     assert!(
-        err.starts_with("No se pudo resolver ninguna fuente reproducible"),
+        err.starts_with("NoPlayableSource:"),
         "agregado del resolver: {err}"
     );
     assert!(err.contains("qobuz:"), "motivo por candidata: {err}");
