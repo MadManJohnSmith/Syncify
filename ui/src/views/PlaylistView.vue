@@ -682,6 +682,7 @@
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
                   @drop="onTrackDrop($event, virtualStartIndex + index)"
+                  @contextmenu.prevent="trackMenuAt = { x: $event.clientX, y: $event.clientY, track }"
                 >
                   <!-- Index / Play -->
                   <div class="w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
@@ -970,6 +971,15 @@
       @close="showConflictReviewsDialog = false"
     />
   </div>
+    <!-- #49: menú contextual central en las pistas de la playlist -->
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="playlistTrackMenu"
+      testid-prefix="playlist-track-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
@@ -978,6 +988,9 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import type { JobQuality } from '@/utils/downloadQuality'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -2127,6 +2140,29 @@ async function importPlaylist() {
     isImporting.value = false
   }
 }
+
+const entityActions = useEntityActions()
+const trackMenuAt = ref<{ x: number; y: number; track: any } | null>(null)
+const playlistTrackMenu = computed<MenuItem[]>(() => {
+  const row = trackMenuAt.value?.track
+  if (!row) return []
+  const subject = {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    coverUrl: row.albumArt || null,
+    services: row.services ?? [],
+    downloadStatus: row.download_status ?? row.downloadStatus ?? null,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    playNow: () => playTrack(row),
+    trailing: [
+      { id: 'remove-from-playlist', label: 'Remove from this Playlist', icon: 'playlist_remove', danger: true, separatorBefore: true, disabled: !canMutateSelectedPlaylist.value, run: () => removeTrack(row) },
+    ],
+  })
+})
 
 async function playTrackNow(track: any) {
   try {
