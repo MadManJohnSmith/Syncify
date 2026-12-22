@@ -582,25 +582,16 @@
               />
             </div>
 
-            <!-- #57: menú contextual de una fila de la cola -->
-            <div
-              v-if="queueMenu"
-              ref="queueMenuRef"
-              class="fixed z-[80] w-52 rounded-[12px] bg-surface border border-line shadow-xl p-2 flex flex-col"
-              :style="{ left: `${queueMenu.x}px`, top: `${queueMenu.y}px` }"
-              role="menu"
-              data-testid="queue-context-menu"
-              @keydown.esc="queueMenu = null"
-            >
-              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('play')">Play now</button>
-              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('top')">Play next</button>
-              <button type="button" role="menuitem" class="queue-menu__item" @click="queueMenuAction('bottom')">Move to end</button>
-              <div class="my-1 h-px bg-line" aria-hidden="true"></div>
-              <button type="button" role="menuitem" class="queue-menu__item" :disabled="queueMenu.entry.trackId <= 0" @click="queueMenuAction('album')">Go to album</button>
-              <button type="button" role="menuitem" class="queue-menu__item" :disabled="queueMenu.entry.trackId <= 0" @click="queueMenuAction('artist')">Go to artist</button>
-              <div class="my-1 h-px bg-line" aria-hidden="true"></div>
-              <button type="button" role="menuitem" class="queue-menu__item text-error" @click="queueMenuAction('remove')">Remove from queue</button>
-            </div>
+            <!-- #57 + #49: menú contextual central en cada fila de la cola, con
+                 las acciones propias de la cola al principio y al final. -->
+            <ContextMenu
+              :open="!!queueMenu"
+              :x="queueMenu?.x ?? 0"
+              :y="queueMenu?.y ?? 0"
+              :items="queueMenuItems"
+              testid-prefix="queue-context"
+              @close="queueMenu = null"
+            />
           </div>
 
           <!-- Full-width Digital Booklet viewer (PL-05) -->
@@ -911,6 +902,9 @@ import { invokeCommand } from '../../api/tauri'
 import { buildLyricsDocument } from '../../utils/lyricsPresentation'
 import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
 import LyricsPane from './LyricsPane.vue'
+import ContextMenu from '../ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '../../actions/contextMenu'
+import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
@@ -1045,40 +1039,32 @@ watch(queue, (entries) => {
   if (kept.length !== selectedQueueIds.value.size) selectedQueueIds.value = new Set(kept)
 })
 
-type QueueEntryLike = { entryId: string; trackId: number }
+type QueueEntryLike = { entryId: string; trackId: number; track?: PlayerTrack | null }
 const queueMenu = ref<{ x: number; y: number; entry: QueueEntryLike } | null>(null)
-const queueMenuRef = ref<HTMLElement | null>(null)
+const entityActions = useEntityActions()
 
 function openQueueMenu(event: MouseEvent, entry: QueueEntryLike) {
-  const width = 208
-  const height = 260
-  const x = Math.min(event.clientX, window.innerWidth - width - 8)
-  const y = Math.min(event.clientY, window.innerHeight - height - 8)
-  queueMenu.value = { x: Math.max(8, x), y: Math.max(8, y), entry }
-  nextTick(() => queueMenuRef.value?.querySelector<HTMLElement>('button')?.focus())
+  queueMenu.value = { x: event.clientX, y: event.clientY, entry }
 }
 
-function closeQueueMenuOnOutside(event: MouseEvent) {
-  if (queueMenu.value && !queueMenuRef.value?.contains(event.target as Node)) queueMenu.value = null
-}
-onMounted(() => document.addEventListener('mousedown', closeQueueMenuOnOutside))
-onUnmounted(() => document.removeEventListener('mousedown', closeQueueMenuOnOutside))
-
-async function queueMenuAction(action: 'play' | 'top' | 'bottom' | 'album' | 'artist' | 'remove') {
-  const menu = queueMenu.value
-  queueMenu.value = null
-  if (!menu) return
-  const { entry } = menu
-  if (action === 'play') return playEntryNow(entry.entryId)
-  if (action === 'top') return moveEntry(entry.entryId, 0)
-  if (action === 'bottom') return moveEntry(entry.entryId, queue.value.length - 1)
-  if (action === 'remove') return removeEntry(entry.entryId)
-  const meta = await getTrackMetadata(entry.trackId).catch(() => null)
-  const id = action === 'album' ? meta?.album_id : meta?.artist_id
-  if (!id) return
-  closeFullscreen()
-  void router.push({ name: action === 'album' ? 'AlbumDetail' : 'ArtistDetail', params: { id: String(id) } })
-}
+const queueMenuItems = computed<MenuItem[]>(() => {
+  const entry = queueMenu.value?.entry
+  if (!entry) return []
+  const track = entry.track ?? { id: entry.trackId, title: `Track #${entry.trackId}`, artist: '' }
+  const fromLibrary = entry.trackId > 0
+  const base = fromLibrary ? entityActions.trackHandlers(track, { before: () => closeFullscreen() }) : {}
+  return trackMenu(track, {
+    ...base,
+    // En la cola «Play Now» salta a esa entrada sin duplicarla.
+    playNow: () => playEntryNow(entry.entryId),
+    playNext: () => moveEntry(entry.entryId, 0),
+    addToQueue: undefined,
+    trailing: [
+      { id: 'move-to-end', label: 'Move to end', icon: 'vertical_align_bottom', separatorBefore: true, run: () => moveEntry(entry.entryId, queue.value.length - 1) },
+      { id: 'remove-from-queue', label: 'Remove from queue', icon: 'close', danger: true, run: () => removeEntry(entry.entryId) },
+    ],
+  })
+})
 const isFullscreenOpen = player.isFullscreenOpen ?? ref(false)
 useFocusTrap(overlayRef, isFullscreenOpen)
 const closeFullscreen = player.closeFullscreen ?? (() => {
@@ -1607,24 +1593,6 @@ onUnmounted(() => {
 /* #57: cola interactiva */
 .queue-row--drop {
   box-shadow: inset 0 2px 0 0 var(--accent) !important;
-}
-.queue-menu__item {
-  width: 100%;
-  text-align: left;
-  padding: 0.45rem 0.6rem;
-  border-radius: 8px;
-  font-size: 0.8125rem;
-  color: var(--text-1);
-  cursor: pointer;
-}
-.queue-menu__item:hover:not(:disabled),
-.queue-menu__item:focus-visible {
-  background: var(--surface-2);
-  outline: none;
-}
-.queue-menu__item:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 /* Immersive blurred album backdrop */
 .fullscreen-backdrop {

@@ -800,183 +800,15 @@
       </template>
     </BaseModal>
 
-    <!-- Context Menu (Viewport Clamped) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div 
-          v-if="contextMenu.visible" 
-          ref="contextMenuRef"
-          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
-          :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
-          @click.stop
-        >
-          <!-- Play actions -->
-          <button @click="handlePlayNow(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">play_arrow</span>
-            <span class="flex-1 text-left">Play Now</span>
-            <span class="text-[10px] text-ink-3">Space</span>
-          </button>
-          <!-- #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta. -->
-          <button
-            v-if="groupBy === 'none'"
-            data-testid="context-play-from-here"
-            @click="handlePlayFromHere(contextMenu.track!)"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-          >
-            <span class="material-symbols-outlined text-[16px]">playlist_play</span>
-            <span class="flex-1 text-left">Play From Here</span>
-          </button>
-          <button @click="handlePlayNext(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">queue_play_next</span>
-            <span class="flex-1 text-left">Play Next</span>
-            <span class="text-[10px] text-ink-3">N</span>
-          </button>
-          <button @click="handleAddToPlayQueue(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">playlist_add</span>
-            <span class="flex-1 text-left">Add to Play Queue</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Download submenu -->
-          <div class="menu-item-submenu relative group">
-            <!-- #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón. -->
-            <button data-testid="context-download" @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-              <span class="material-symbols-outlined text-[16px]">download</span>
-              <span class="flex-1 text-left">Download</span>
-              <span class="text-[10px] text-ink-3 mr-1">D</span>
-              <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-            </button>
-            <div
-              :class="[
-                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-              ]"
-            >
-              <button @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Best Quality</button>
-              <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleDownloadFromService(contextMenu.track!, 'qobuz')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Qobuz (Hi-Res)</button>
-              <div v-if="contextMenu.track?.services.includes('Tidal')" class="menu-item-submenu relative group">
-                <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-                  <span class="flex-1 text-left">From Tidal</span>
-                  <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-                </button>
-                <div
-                  :class="[
-                    'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                    contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                    contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-                  ]"
-                >
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HI_RES_LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Hi-Res FLAC (24-bit)</button>
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">FLAC (16/44.1)</button>
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HIGH')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">AAC 320 (m4a)</button>
-                </div>
-              </div>
-              <button v-if="contextMenu.track?.services.includes('Deezer')" @click="handleDownloadFromService(contextMenu.track!, 'deezer')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Deezer (FLAC)</button>
-            </div>
-          </div>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Playlist actions -->
-          <div class="menu-item-submenu relative group">
-            <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-              <span class="material-symbols-outlined text-[16px]">playlist_add</span>
-              <span class="flex-1 text-left">Add to Playlist</span>
-              <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-            </button>
-            <div
-              :class="[
-                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-              ]"
-            >
-              <button class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors flex items-center gap-2 target-min" data-testid="context-new-playlist" @click="createPlaylistWithTrack(contextMenu.track!)">
-                <span class="material-symbols-outlined text-[14px]">add</span> New Playlist...
-              </button>
-              <div class="h-px bg-line my-1"></div>
-              <div class="max-h-64 overflow-y-auto custom-scrollbar">
-              <button 
-                v-for="playlist in playlists" 
-                :key="playlist.id" 
-                class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-                @click="addTrackToPlaylist(playlist.id, contextMenu.track?.id ?? 0)"
-              ><span class="material-symbols-outlined text-[14px] align-middle mr-1" aria-hidden="true">queue_music</span>{{ playlist.name }}</button>
-              <p v-if="!playlists || playlists.length === 0" class="px-4 py-2 text-xs text-ink-3 italic">No playlists yet</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Favorite -->
-          <button @click="handleToggleFavorite(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span :class="['material-symbols-outlined text-[16px]', contextMenu.track?.isFavorite ? 'text-heart material-symbols-filled' : '']">{{ contextMenu.track?.isFavorite ? 'favorite' : 'favorite_border' }}</span>
-            <span class="flex-1 text-left">{{ contextMenu.track?.isFavorite ? 'Remove from Local Favorites' : 'Add to Local Favorites' }}</span>
-            <span class="text-[10px] text-ink-3">F</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- External links -->
-          <button v-if="contextMenu.track?.services.includes('Spotify')" @click="handleViewOnSpotify(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="w-4 h-4 rounded-full bg-surface border border-line text-ok flex items-center justify-center text-[9px] font-bold">S</span>
-            <span class="flex-1 text-left">View on Spotify</span>
-            <span class="material-symbols-outlined text-[14px] text-ink-3">open_in_new</span>
-          </button>
-          <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleViewOnQobuz(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="w-4 h-4 rounded-full bg-surface border border-line text-info flex items-center justify-center text-[9px] font-bold">Q</span>
-            <span class="flex-1 text-left">View on Qobuz</span>
-            <span class="material-symbols-outlined text-[14px] text-ink-3">open_in_new</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Metadata actions -->
-          <!-- L04 (#101): panel lateral de detalle (solo lectura); la edición vive en /metadata. -->
-          <button @click="openTrackDetail(contextMenu.track!.id)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min" data-testid="context-track-detail">
-            <span class="material-symbols-outlined text-[16px]">right_panel_open</span>
-            <span class="flex-1 text-left">Track Detail</span>
-          </button>
-          <button @click="handleShowMetadata(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">info</span>
-            <span class="flex-1 text-left">Show Metadata</span>
-          </button>
-          <button v-if="contextMenu.track?.downloadStatus === 'downloaded'" @click="handleShowInFolder(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">folder</span>
-            <span class="flex-1 text-left">Show in Folder</span>
-          </button>
-          <!-- L14 (#109): re-descarga por la cola existente. -->
-          <button
-            v-if="contextMenu.track?.downloadStatus === 'downloaded'"
-            @click="contextMenu.track && handleReDownload(contextMenu.track)"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-            data-testid="context-re-download"
-          >
-            <span class="material-symbols-outlined text-[16px]">refresh</span>
-            <span class="flex-1 text-left">Re-download</span>
-          </button>
-          <!-- L14 (#109): borrar audio (no la pista) con confirmación. -->
-          <button
-            v-if="contextMenu.track?.downloadStatus === 'downloaded' || contextMenu.track?.downloadStatus === 'failed'"
-            @click="deleteAudioFromContextMenu"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-warn hover:bg-warn/10 transition-colors target-min"
-            data-testid="context-delete-audio"
-          >
-            <span class="material-symbols-outlined text-[16px]">audiotrack</span>
-            <span class="flex-1 text-left">Delete audio</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Remove -->
-          <button @click="handleRemoveFromLibrary(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-error hover:bg-error/20 transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">delete</span>
-            <span class="flex-1 text-left">Remove from Library</span>
-          </button>
-        </div>
-      </Transition>
-    </Teleport>
+    <!-- #49: menú contextual central. Qué acciones hay y en qué orden se
+         decide en actions/contextMenu.ts; Library aporta sus manejadores. -->
+    <ContextMenu
+      :open="contextMenu.visible && !!contextMenu.track"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :items="libraryTrackMenu"
+      @close="closeContextMenu"
+    />
 
     <!-- Keyboard Shortcuts Modal -->
     <BaseModal
@@ -1837,6 +1669,9 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1892,6 +1727,7 @@ import { formatServiceName } from '@/composables/useGlobalTasks';
 import { getServiceStyle, getServiceIcon, getQualityStyle } from '@/utils/serviceBadges';
 
 const router = useRouter()
+const entityActions = useEntityActions()
 const route = useRoute()
 const toast = useToast()
 
@@ -3721,43 +3557,52 @@ function clearSelection() {
 
 // Context menu with measured viewport bounds protection
 function openContextMenu(event: MouseEvent, track: Track) {
-  const initial = clampContextMenuPosition({
-    anchorX: event.clientX,
-    anchorY: event.clientY,
-    menuWidth: 224,
-    menuHeight: 360,
-    viewportWidth: (window.innerWidth || 1200),
-    viewportHeight: (window.innerHeight || 800),
-    padding: 8,
-  })
-
+  // ContextMenu coloca el menú dentro de la ventana y decide hacia dónde se
+  // abren los submenús; aquí solo se guarda el punto del clic.
   contextMenu.value = {
     visible: true,
-    ...initial,
+    x: event.clientX,
+    y: event.clientY,
+    openSubmenuLeft: false,
+    openSubmenuUp: false,
     track,
   }
-
-  void nextTick(() => {
-    if (!contextMenu.value.visible || contextMenu.value.track !== track) return
-    const clamped = measureAndClampContextMenu(
-      contextMenuRef.value,
-      event.clientX,
-      event.clientY,
-      224,
-      360,
-      8,
-    )
-    contextMenu.value = {
-      ...contextMenu.value,
-      ...clamped,
-    }
-  })
 }
 
 function closeContextMenu() {
   contextMenu.value.visible = false;
   contextMenu.value.track = null;
 }
+
+const libraryTrackMenu = computed<MenuItem[]>(() => {
+  const track = contextMenu.value.track
+  if (!track) return []
+  const base = entityActions.trackHandlers(track)
+  return trackMenu(track, {
+    playNow: () => handlePlayNow(track),
+    // #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta.
+    playFromHere: groupBy.value === 'none' ? () => handlePlayFromHere(track) : undefined,
+    playNext: () => handlePlayNext(track),
+    addToQueue: () => handleAddToPlayQueue(track),
+    // #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón.
+    download: () => handleDownloadBestQuality(track),
+    downloadFrom: (service, quality) => handleDownloadFromService(track, service, quality),
+    playlists: (playlists.value ?? []).map(p => ({ id: p.id, name: p.name })),
+    addToPlaylist: (playlistId) => addTrackToPlaylist(playlistId, track.id),
+    newPlaylist: () => createPlaylistWithTrack(track),
+    toggleFavorite: () => handleToggleFavorite(track),
+    goToAlbum: base.goToAlbum,
+    goToArtist: base.goToArtist,
+    viewOnSpotify: () => handleViewOnSpotify(track),
+    viewOnQobuz: () => handleViewOnQobuz(track),
+    trackDetail: () => openTrackDetail(track.id),
+    showMetadata: () => handleShowMetadata(track),
+    showInFolder: () => handleShowInFolder(track),
+    reDownload: () => handleReDownload(track),
+    deleteAudio: () => deleteAudioFromContextMenu(track),
+    removeFromLibrary: () => handleRemoveFromLibrary(track),
+  })
+})
 
 // Action Handlers
 async function handleDownloadBestQuality(track: Track) {
@@ -4718,8 +4563,8 @@ async function panelDeleteAudio() {
  * el Download, sus entradas de cola y el fichero; el Track, sus TrackSource,
  * su pertenencia y la evidencia de edición se conservan (lo garantiza el
  * backend de L04, reutilizado aquí). */
-async function deleteAudioFromContextMenu() {
-  const track = contextMenu.value.track
+async function deleteAudioFromContextMenu(fromMenu?: Track) {
+  const track = fromMenu ?? contextMenu.value.track
   closeContextMenu()
   if (!track) return
   const deleted = await confirmDeleteAudio(track)
