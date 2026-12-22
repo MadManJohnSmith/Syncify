@@ -796,8 +796,8 @@
               <div v-if="activeSettingsTab === 'general'" class="space-y-6">
                 <div>
                   <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
-                  <div class="p-4 bg-elevated/60 rounded-lg space-y-3">
-                    <div class="flex items-center justify-between">
+                  <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
+                    <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <span class="text-sm text-ink-2">Connected as:</span>
                       <span class="text-sm font-medium text-ink"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
                     </div>
@@ -808,7 +808,7 @@
                       <div
                         v-for="acct in orderedAccounts(selectedService.accounts)"
                         :key="acct.id"
-                        class="flex flex-wrap items-center justify-between p-2 rounded bg-surface border text-xs"
+                        class="flex flex-col gap-2 min-w-0 p-3 rounded-lg bg-surface border text-xs"
                         :class="acct.is_active ? 'border-accent/40' : 'border-line'"
                         :data-testid="`settings-account-row-${acct.id}`"
                         :data-active="acct.is_active ? 'true' : 'false'"
@@ -841,7 +841,10 @@
                           </button>
                         </div>
                         <template v-else>
-                          <div class="flex flex-col truncate mr-2">
+                          <!-- #41 (pruebas v0.6.6): identidad arriba, acciones
+                               debajo a todo el ancho y partiéndose en filas;
+                               nada sale del modal ni obliga a desplazarse. -->
+                          <div class="flex flex-col min-w-0 w-full">
                             <span class="font-medium text-ink truncate">
                               <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
                               <span v-if="acct.is_active" class="ml-1 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
@@ -858,7 +861,7 @@
                             </span>
                             <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
                           </div>
-                          <div class="flex flex-wrap items-center gap-2 shrink-0" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
+                          <div class="flex flex-wrap items-center gap-1.5 w-full min-w-0 pt-2 border-t border-line" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
 <span v-if="isAccountBusy(acct.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
                             <button
                               v-if="!acct.is_active"
@@ -930,7 +933,7 @@
                             </button>
                             <button
                               @click="disconnectService(selectedService?.id, acct.id)"
-                              class="min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
+                              class="ml-auto min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
                             >
                               Disconnect
                             </button>
@@ -1093,14 +1096,14 @@
                       </button>
                     </div>
 
-                    <div class="flex gap-2 pt-2">
-                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="flex-1 min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated rounded-lg text-sm font-medium text-ink-2 transition-colors">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line">
+                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact btn--secondary">
                         Re-authenticate
                       </button>
+                      <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact border border-error/50 text-error hover:bg-error/10">
+                        Disconnect Service
+                      </button>
                     </div>
-                    <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="w-full min-h-8 px-3 py-2 border border-error/50 text-error hover:bg-error/10 rounded-lg text-sm font-medium transition-colors">
-                      Disconnect Service
-                    </button>
                   </div>
                 </div>
               </div>
