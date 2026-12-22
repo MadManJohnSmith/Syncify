@@ -1322,16 +1322,53 @@ async function openBookletExternal() {
   }
 }
 
-function toggleNativeFullscreen() {
-  if (typeof document === 'undefined') return
-  if (!document.fullscreenElement) {
-    document.documentElement.requestFullscreen?.().then(() => {
-      isNativeFullscreen.value = true
-    }).catch(() => {})
-  } else {
-    document.exitFullscreen?.().then(() => {
-      isNativeFullscreen.value = false
-    }).catch(() => {})
+// #32/#33 (pruebas v0.6.6): el botón usaba la API de pantalla completa de HTML
+// (`requestFullscreen`), que en WebKitGTK a veces no responde y en la prueba
+// tumbó la app. Ahora pide la pantalla completa a la ventana de Tauri, lee el
+// estado real después de cada cambio y no acepta un segundo clic mientras el
+// primero está en curso. Fuera de Tauri (tests, navegador) cae a la API HTML.
+let nativeFullscreenBusy = false
+
+async function tauriWindow() {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return null
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    return getCurrentWindow()
+  } catch {
+    return null
+  }
+}
+
+async function syncNativeFullscreen() {
+  const win = await tauriWindow()
+  if (win) {
+    try {
+      isNativeFullscreen.value = await win.isFullscreen()
+      return
+    } catch {
+      /* sin permiso de lectura: se queda el último estado conocido */
+    }
+  }
+  if (typeof document !== 'undefined') isNativeFullscreen.value = !!document.fullscreenElement
+}
+
+async function toggleNativeFullscreen() {
+  if (nativeFullscreenBusy) return
+  nativeFullscreenBusy = true
+  try {
+    const win = await tauriWindow()
+    if (win) {
+      const current = await win.isFullscreen().catch(() => isNativeFullscreen.value)
+      await win.setFullscreen(!current)
+    } else if (typeof document !== 'undefined') {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.()
+      else await document.exitFullscreen?.()
+    }
+  } catch (error) {
+    console.warn('[FullscreenPlayer] window fullscreen toggle failed:', error)
+  } finally {
+    await syncNativeFullscreen()
+    nativeFullscreenBusy = false
   }
 }
 
@@ -1352,6 +1389,7 @@ watch(current, () => {
 watch(isFullscreenOpen, (isOpen) => {
   if (isOpen) {
     void loadCurrentTrackDetails()
+    void syncNativeFullscreen()
     nextTick(() => {
       window.addEventListener('keydown', handleKeydown)
     })
