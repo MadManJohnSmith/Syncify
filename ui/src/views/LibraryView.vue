@@ -119,7 +119,7 @@
           <div class="flex flex-col gap-2">
             <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Status</span>
             <div
-              class="library-chips filter-tray"
+              class="library-chips flex flex-wrap items-center gap-1"
               data-testid="library-chips"
               :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
             >
@@ -163,7 +163,7 @@
           </div>
           <div class="flex flex-col gap-2">
             <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Download state</span>
-            <div class="filter-tray self-start" role="group" aria-label="Download state filters">
+            <div class="filter-tray library-state-tray self-start" role="group" aria-label="Download state filters">
               <button
                 v-for="filter in stateFilterPills"
                 :key="filter.id"
@@ -4884,8 +4884,11 @@ onUnmounted(() => {
   justify-content: flex-start;
 }
 
-.filter-pills {
-  flex-wrap: wrap;
+/* Una bandeja redonda nunca se parte en dos líneas: con esquinas de píldora
+   la segunda fila queda con bordes duros (#8). Si no cabe, baja entera. */
+.filter-pills,
+.library-state-tray {
+  flex-wrap: nowrap;
 }
 
 .library-filters-panel {
