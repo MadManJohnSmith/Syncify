@@ -12,8 +12,10 @@
     @pointerleave="onLeave"
     @keydown.esc="closePeek"
   >
+    <!-- #55: con el reproductor completo abierto la tarjeta no se monta: si no,
+         había dos LyricsPane sincronizados a la vez, uno detrás del otro. -->
     <SidebarLyricsPeek
-      v-if="track && !collapsed"
+      v-if="track && !collapsed && !fullscreenOpen"
       :track="track"
       :open="peekOpen"
       :prefetch="pointerHere"
@@ -115,6 +117,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'open'): void }>()
 
 const player = usePlayer()
+const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = () => player.toggle?.()
