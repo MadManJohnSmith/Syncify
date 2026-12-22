@@ -323,3 +323,43 @@ describe('useVirtualWindow — L13 (#110): alturas reactivas y filas heterogéne
         expect(w.totalHeight.value).toBe(164);
     });
 });
+
+describe('useVirtualWindow — #11 (pruebas v0.6.6): la lista encoge sin evento scroll', () => {
+    it('si la recarga deja menos filas y el navegador recorta el scroll en silencio, la ventana vuelve a tener filas', async () => {
+        const items = ref(rows(1000));
+        const onScrollMeasured = vi.fn();
+        const scope = effectScope();
+        const w = scope.run(() => useVirtualWindow(items, { rowHeight: 50, overscan: 2, onScrollMeasured }))!;
+        const el = bindScroller(w, { clientHeight: 500, scrollTop: 40_000 });
+        el.dispatchEvent(new Event('scroll'));
+        expect(w.visibleItems.value[0].id).toBeGreaterThan(700);
+
+        // Recarga silenciosa a la primera página: el contenedor recorta a su máximo
+        // (100 filas × 50 − 500 de viewport) y WebKitGTK no emite `scroll`.
+        el.scrollTop = 4_500;
+        items.value = rows(100);
+        await nextTick();
+        await nextTick();
+
+        expect(w.scrollTop.value).toBe(4_500);
+        expect(w.visibleItems.value.length).toBeGreaterThan(0);
+        expect(w.visibleItems.value.at(-1)!.id).toBe(100);
+        expect(onScrollMeasured).toHaveBeenCalled();
+        scope.stop();
+    });
+
+    it('oculto (clientHeight 0, KeepAlive desactivado) no toca la posición guardada', async () => {
+        const items = ref(rows(1000));
+        const scope = effectScope();
+        const w = scope.run(() => useVirtualWindow(items, { rowHeight: 50, overscan: 2 }))!;
+        const el = bindScroller(w, { clientHeight: 500, scrollTop: 10_000 });
+        el.dispatchEvent(new Event('scroll'));
+        Object.defineProperty(el, 'clientHeight', { value: 0, configurable: true });
+        el.scrollTop = 0;
+        items.value = rows(999);
+        await nextTick();
+        await nextTick();
+        expect(w.scrollTop.value).toBe(10_000);
+        scope.stop();
+    });
+});
