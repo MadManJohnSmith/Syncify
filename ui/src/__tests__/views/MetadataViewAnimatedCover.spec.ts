@@ -6,6 +6,7 @@ import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 
 vi.mock('vue-router', () => ({
     useRoute: () => ({ query: {}, params: {} }),
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
 const sweepResult = {

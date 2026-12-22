@@ -171,6 +171,7 @@
               v-for="track in visibleTracks"
               :key="track.id"
               @click="handleRowClick(track, $event)"
+              @contextmenu.prevent="openActionMenu(track, $event)"
               :style="{ height: rowHeight + 'px' }"
               :class="[
                 'track-row flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
@@ -1388,31 +1389,15 @@
         </article>
       </div>
     </BaseModal>
-    <!-- Context Menu -->
-    <Teleport to="body">
-      <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
-        <div
-          ref="contextMenuRef"
-          class="absolute bg-surface rounded-lg shadow-xl border border-line py-1 min-w-[180px]"
-          :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
-        >
-          <div class="px-3 py-2 border-b border-line mb-1">
-            <p class="text-xs font-semibold text-ink truncate max-w-[160px]">{{ contextMenu.track?.title }}</p>
-            <p class="text-label-sm text-ink-2 truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
-          </div>
-
-          <button @click="fetchFromMusicBrainz" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px] text-accent">search</span>
-            Fetch from MusicBrainz
-          </button>
-
-          <button @click="showEditModal = true; contextMenu.visible = false" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px]">edit</span>
-            Edit in Modal
-          </button>
-        </div>
-      </div>
-    </Teleport>
+    <!-- #49/#58: menú contextual central, con las acciones de Metadata delante -->
+    <ContextMenu
+      :open="contextMenu.visible && !!contextMenu.track"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :items="metadataTrackMenu"
+      testid-prefix="metadata-context"
+      @close="closeContextMenu"
+    />
     </div>
   </div>
 </template>
@@ -1427,6 +1412,9 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -2876,14 +2864,71 @@ async function saveTrackMetadata() {
     })
 
     // Refresh the track in our local state using the returned data
+    const wasDownloaded = !!currentTrack.value?.filePath
+    const trackId = currentTrack.value.id
     onTrackSaved(updatedTrack)
 
-    showToast('Saved metadata successfully', 'success')
+    // #58: con la pista descargada, lo editado también se escribe en el
+    // archivo. Se parte de las etiquetas que ya tiene el archivo para no
+    // borrar las que este formulario no edita (compositor, comentario…).
+    if (wasDownloaded) {
+      try {
+        await syncLibraryEditToFile(trackId)
+        showToast('Saved to the library and the audio file', 'success')
+      } catch (fileError) {
+        showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
+      }
+    } else {
+      showToast('Saved to the library. The track is not downloaded, so there is no file to update yet.', 'success')
+    }
   } catch (error) {
     console.error('Failed to save metadata:', error)
     showToast('Failed to save metadata', 'error')
   } finally {
     isSaving.value = false
+  }
+}
+
+/** #58: escribe en el archivo los campos del formulario de biblioteca. */
+async function syncLibraryEditToFile(trackId: number) {
+  const snap = await metadataApi.readTrackTags(trackId)
+  const first = (key: string) => snap.all_tags[key]?.[0] ?? undefined
+  const text = (edited: string | null | undefined, key: string) => {
+    const t = (edited ?? '').trim()
+    return t.length > 0 ? t : first(key)
+  }
+  const int = (edited: string | number | null | undefined, key: string) => {
+    const n = parseInt(String(edited ?? ''), 10)
+    if (Number.isFinite(n) && n > 0) return n
+    const fromFile = parseInt(first(key) ?? '', 10)
+    return Number.isFinite(fromFile) && fromFile > 0 ? fromFile : undefined
+  }
+  const verification = await metadataApi.writeTrackTags(trackId, {
+    title: text(editForm.title, 'TITLE') ?? '',
+    artist: text(editForm.artist, 'ARTIST') ?? '',
+    album: text(editForm.album, 'ALBUM') ?? '',
+    album_artist: text(editForm.albumArtist, 'ALBUMARTIST'),
+    composer: first('COMPOSER'),
+    genre: text(editForm.genre, 'GENRE'),
+    style: first('STYLE'),
+    mood: first('MOOD'),
+    grouping: first('GROUPING'),
+    language: first('LANGUAGE'),
+    copyright: text(editForm.copyright, 'COPYRIGHT'),
+    label: text(editForm.label, 'LABEL'),
+    catalog_number: first('CATALOGNUMBER'),
+    isrc: text(editForm.isrc, 'ISRC'),
+    release_year: text(editForm.year ? String(editForm.year) : '', 'YEAR'),
+    comment: first('COMMENT'),
+    track_number: int(editForm.trackNumber, 'TRACKNUMBER'),
+    track_total: int(undefined, 'TRACKTOTAL'),
+    disc_number: int(editForm.discNumber, 'DISCNUMBER'),
+    disc_total: int(undefined, 'DISCTOTAL'),
+    bpm: int(editForm.bpm, 'BPM'),
+    initial_key: text(editForm.musicalKey, 'INITIALKEY'),
+  })
+  if (verification && (verification as { tags_match?: boolean }).tags_match === false) {
+    throw new Error('the file was written but some tags did not read back as expected')
   }
 }
 
@@ -2997,6 +3042,36 @@ function fetchFromMusicBrainz() {
   showMatchModal.value = true
   contextMenu.visible = false
 }
+
+const entityActions = useEntityActions()
+const metadataTrackMenu = computed<MenuItem[]>(() => {
+  const track = contextMenu.track
+  if (!track) return []
+  const subject = {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    downloadStatus: track.downloadStatus,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    // Ya estamos en Metadata: en lugar de «Show Metadata» se edita aquí.
+    showMetadata: undefined,
+    leading: [
+      { id: 'edit', label: 'Edit Metadata', icon: 'edit', run: () => { selectTrack(track); showEditModal.value = true } },
+      { id: 'fetch-musicbrainz', label: 'Fetch from MusicBrainz', icon: 'search', run: () => { selectTrack(track); showMatchModal.value = true } },
+      {
+        id: 'identify-acoustid',
+        label: 'Identify with AcoustID',
+        icon: 'graphic_eq',
+        disabled: !track.filePath,
+        title: track.filePath ? undefined : 'Needs a downloaded file',
+        run: () => { selectTrack(track); void identifyWithAcoustID() },
+      },
+    ],
+  })
+})
 
 function openActionMenu(track: MetadataTrack, event: MouseEvent) {
   event.preventDefault()
