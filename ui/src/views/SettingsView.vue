@@ -8,15 +8,29 @@
         subtitle="Preferences save automatically across all services and local storage"
       >
         <template #badges>
-          <AppBadge tone="accent">{{ settingsCategories.length }} Categories</AppBadge>
           <!-- #782: todo se guarda solo; este es el único indicador. -->
-          <div class="min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
+          <span role="status" aria-live="polite" data-testid="settings-save-status">
             <span v-if="saveStatus === 'saving'" class="text-xs text-ink-2">Saving…</span>
             <span v-else-if="saveStatus === 'saved'" class="text-xs text-ink-2">Changes saved</span>
             <span v-else-if="saveStatus === 'error'" class="select-text text-xs text-error">Could not save: {{ saveError }}</span>
-          </div>
+          </span>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
+            <button
+              v-for="grp in categoryGroups"
+              :key="grp.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeGroup === grp.id"
+              :tabindex="activeGroup === grp.id ? 0 : -1"
+              :data-testid="`settings-group-${grp.id}`"
+              class="view-tab"
+              @click="selectGroup(grp.id)"
+            >
+              {{ grp.label }}
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary"
@@ -29,24 +43,6 @@
         </template>
       </PageHeader>
 
-      <!-- Stitch 12 Category Group Filter Bar -->
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
-          <button
-            v-for="grp in categoryGroups"
-            :key="grp.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeGroup === grp.id"
-            :tabindex="activeGroup === grp.id ? 0 : -1"
-            :data-testid="`settings-group-${grp.id}`"
-            class="view-tab"
-            @click="selectGroup(grp.id)"
-          >
-            {{ grp.label }}
-          </button>
-        </div>
-      </div>
     </div>
 
   <div class="page-body flex-1 min-h-0 flex fluid-gap">

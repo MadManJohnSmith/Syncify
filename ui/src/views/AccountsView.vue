@@ -15,6 +15,23 @@
           </AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Accounts sections" class="view-tabs">
+            <button
+              v-for="tab in accountTabs"
+              :id="`accounts-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeSection === tab.id"
+              :aria-controls="`accounts-${tab.id}`"
+              :data-testid="`accounts-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="activeSection = tab.id"
+            >
+              {{ tab.label }}
+              <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary"
@@ -43,27 +60,6 @@
         </template>
       </PageHeader>
 
-      <!-- Pestañas (Stitch 08): una sección cada vez; todas siguen montadas (v-show)
-           para no perder estado de formularios ni listeners al cambiar de pestaña. -->
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Accounts sections" class="view-tabs">
-          <button
-            v-for="tab in accountTabs"
-            :id="`accounts-tab-${tab.id}`"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeSection === tab.id"
-            :aria-controls="`accounts-${tab.id}`"
-            :data-testid="`accounts-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="activeSection = tab.id"
-          >
-            {{ tab.label }}
-            <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
     </div>
 
     <!-- Scrollable Content -->

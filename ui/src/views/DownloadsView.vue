@@ -9,12 +9,12 @@
       >
         <template #badges>
           <AppBadge tone="accent" data-testid="queue-total">{{ statsTotalCount.toLocaleString() }} Tracks</AppBadge>
-          <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
+          <span class="inline-flex items-center gap-2" data-testid="queue-counts" role="group" aria-label="Queue summary">
             <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
             <StatusPill icon="schedule" icon-class="text-warn" label="Queued" :value="queuedTotal" title="Queued tracks" />
             <StatusPill icon="check_circle" icon-class="text-ok" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
             <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
-          </div>
+          </span>
         </template>
         <template #actions>
           <div class="downloads-toolbar flex flex-wrap items-center justify-end gap-2">

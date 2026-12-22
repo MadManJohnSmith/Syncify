@@ -804,11 +804,6 @@
             <span class="material-symbols-outlined text-[16px]">playlist_add</span>
             <span class="flex-1 text-left">Add to Play Queue</span>
           </button>
-          <button @click="handleAddToQueue(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">download</span>
-            <span class="flex-1 text-left">Add to Downloads</span>
-            <span class="text-[10px] text-ink-3">Q</span>
-          </button>
           
           <div class="menu-separator h-px bg-line my-1"></div>
           
@@ -975,12 +970,8 @@
         <div class="space-y-3">
           <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</h4>
             <div class="flex items-center justify-between text-sm">
-              <span class="text-ink-2">Add to Downloads</span>
-              <kbd class="keyboard-key">Q</kbd>
-            </div>
-            <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Download Track</span>
-              <kbd class="keyboard-key">D</kbd>
+              <span class="flex gap-1"><kbd class="keyboard-key">D</kbd><kbd class="keyboard-key">Q</kbd></span>
             </div>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Toggle Favorite</span>
@@ -3204,9 +3195,9 @@ function surfacePlayFailure(track: Track, error: unknown) {
   toast.error(`Could not play "${track.title}"`, message + hint);
 }
 
-// "Add to Downloads" enqueues the track into the download queue (QueueView /
-// DownloadsView), same as the D shortcut. Label renamed in phase 1 to
-// disambiguate it from the play queue.
+// La tecla Q encola la descarga igual que D. El menú contextual tenía además
+// «Add to Downloads», que hacía exactamente lo mismo que «Download»; en las
+// pruebas de v0.6.6 se quitó el duplicado y queda solo «Download ›».
 async function handleAddToQueue(track: Track) {
   closeContextMenu();
   await handleDownload(track);

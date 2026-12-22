@@ -7,8 +7,15 @@
  * The eyebrow is the sidebar group the page lives in (breadcrumbs = sidebar
  * groups), so pass it from `navigation.ts` rather than inventing one.
  */
+import { provide } from 'vue'
 import AppIcon from './AppIcon.vue'
 import type { IconName } from '@/design/icons'
+import { PLAIN_COUNTS_KEY } from './plainCounts'
+
+// #19 (pruebas v0.6.6): ninguna cabecera lleva píldoras de conteo. Lo que una
+// vista pasa en `#badges` se pinta como texto en la línea del subtítulo, y
+// AppBadge/StatusPill dentro de la cabecera se ven sin fondo ni borde.
+provide(PLAIN_COUNTS_KEY, true)
 
 withDefaults(
   defineProps<{
@@ -35,9 +42,10 @@ withDefaults(
         <span v-if="eyebrow" class="page-header__eyebrow">{{ eyebrow }}</span>
         <div class="page-header__titleline">
           <component :is="level === 1 ? 'h1' : 'h2'" :id="titleId" class="page-header__title">{{ title }}</component>
-          <slot name="badges" />
         </div>
-        <div v-if="subtitle || $slots.subtitle" class="page-header__subtitle">
+        <div v-if="subtitle || $slots.subtitle || $slots.badges" class="page-header__subtitle">
+          <span v-if="$slots.badges" class="page-header__counts"><slot name="badges" /></span>
+          <span v-if="$slots.badges && (subtitle || $slots.subtitle)" class="page-header__sep" aria-hidden="true">·</span>
           <slot name="subtitle">{{ subtitle }}</slot>
         </div>
       </div>
@@ -123,6 +131,14 @@ withDefaults(
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.page-header__counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.page-header__sep { margin: 0 6px; color: var(--text-3); }
 .page-header__actions {
   display: flex;
   flex-wrap: nowrap;

@@ -318,6 +318,20 @@ onMounted(load)
           <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ totalPending }} pending</AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Review types" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="kind === tab.id"
+              :data-testid="`reviews-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="kind = tab.id"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             data-testid="identity-reviews-refresh"
@@ -330,23 +344,6 @@ onMounted(load)
           </button>
         </template>
       </PageHeader>
-
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Review types" class="view-tabs">
-          <button
-            v-for="tab in tabs"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="kind === tab.id"
-            :data-testid="`reviews-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="kind = tab.id"
-          >
-            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
     </div>
 
     <div class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar">
