@@ -62,14 +62,15 @@
       </div>
 
       <!-- Error -->
-      <div v-else-if="error" class="py-16 flex flex-col items-center justify-center text-center" role="alert" data-testid="dashboard-error">
-        <span class="material-symbols-outlined text-[28px] text-error mb-3" aria-hidden="true">error</span>
-        <h2 class="text-base font-semibold text-ink mb-1">Failed to load dashboard</h2>
-        <p class="select-text text-xs text-ink-2 max-w-md mb-4">{{ error }}</p>
-        <button type="button" class="tp-btn-secondary" @click="fetchData">
-          <span class="material-symbols-outlined text-[16px]">refresh</span>
-          Try Again
-        </button>
+      <!-- L-07: el error usa ErrorMessage (texto seleccionable y Copy). -->
+      <div v-else-if="error" class="py-16 flex justify-center" data-testid="dashboard-error">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Failed to load dashboard"
+          :message="error"
+          retry-label="Try Again"
+          @retry="fetchData"
+        />
       </div>
 
       <template v-else>
@@ -307,11 +308,13 @@
                     </div>
                   </button>
                 </template>
-                <div v-else-if="listeningError" class="tp-empty" role="alert">
-                  <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                  <p class="text-xs text-ink-2">{{ listeningError }}</p>
-                  <button type="button" class="tp-btn-secondary mt-1" @click="loadListening">Retry</button>
-                </div>
+                <ErrorMessage
+                  v-else-if="listeningError"
+                  variant="inline"
+                  :title="listeningError"
+                  retry-label="Retry"
+                  @retry="loadListening"
+                />
                 <div v-else class="tp-empty">
                   <span class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">equalizer</span>
                   <p class="text-sm font-medium text-ink">No plays counted yet</p>
@@ -348,11 +351,13 @@
                     </div>
                   </button>
                 </template>
-                <div v-else-if="listeningError" class="tp-empty" role="alert">
-                  <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                  <p class="text-xs text-ink-2">{{ listeningError }}</p>
-                  <button type="button" class="tp-btn-secondary mt-1" @click="loadListening">Retry</button>
-                </div>
+                <ErrorMessage
+                  v-else-if="listeningError"
+                  variant="inline"
+                  :title="listeningError"
+                  retry-label="Retry"
+                  @retry="loadListening"
+                />
                 <div v-else class="tp-empty">
                   <span class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
                   <p class="text-sm font-medium text-ink">No artists played yet</p>
@@ -483,11 +488,13 @@
                 </div>
                 <button type="button" class="text-xs text-accent hover:underline" @click="goToAccounts">Manage</button>
               </div>
-              <div v-if="providersError" class="tp-empty" role="alert">
-                <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                <p class="text-xs text-ink-2">{{ providersError }}</p>
-                <button type="button" class="tp-btn-secondary mt-1" @click="loadProviders">Retry</button>
-              </div>
+              <ErrorMessage
+                v-if="providersError"
+                variant="inline"
+                :title="providersError"
+                retry-label="Retry"
+                @retry="loadProviders"
+              />
               <ul v-else-if="providerGroups.length > 0" class="flex flex-col divide-y divide-line">
                 <li v-for="group in providerGroups" :key="group.key" data-testid="provider-group">
                   <button
@@ -657,6 +664,7 @@ import { getPendingTrackIdentityReviews } from '@/api/trackIdentityReviews'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
 import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'

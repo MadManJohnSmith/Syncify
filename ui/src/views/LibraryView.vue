@@ -848,21 +848,15 @@
     <div class="page-body flex-1 min-h-0 overflow-hidden flex flex-col">
       
       <!-- ERROR STATE: a load failure is not an empty library -->
-      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" data-testid="library-load-error" role="alert">
-        <div class="w-11 h-11 rounded-[12px] bg-error/10 border border-error/30 flex items-center justify-center text-error mb-4" aria-hidden="true">
-          <span class="material-symbols-outlined text-[28px]">error</span>
-        </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Could not load your library</h3>
-        <p class="text-sm text-ink-2 mb-1 max-w-md">Your tracks are still there — the app could not read them just now.</p>
-        <p class="select-text text-xs text-ink-3 mb-6 max-w-md break-words">{{ loadError }}</p>
-        <button
-          type="button"
-          @click="loadLibrary()"
-          class="h-9 px-4 bg-accent hover:bg-accent-hover text-on-accent rounded-[8px] text-sm font-semibold transition-colors cursor-pointer flex items-center gap-2"
-        >
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
-          Try Again
-        </button>
+      <!-- L-36: ErrorMessage (texto seleccionable y Copy full message). -->
+      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex items-center justify-center py-16" data-testid="library-load-error">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Could not load your library"
+          :message="`Your tracks are still there; the app could not read them just now. ${loadError}`"
+          retry-label="Try Again"
+          @retry="loadLibrary()"
+        />
       </div>
 
       <!-- EMPTY STATE: Syncing in Progress -->
@@ -1669,6 +1663,7 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
@@ -3614,7 +3609,8 @@ async function handleDownloadFromService(track: Track, service: string, tidalQua
   closeContextMenu()
   await queueTrack(track, {
     serviceName: service.toLowerCase(),
-    qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
+    // L-36: niveles canónicos (hires/lossless), no etiquetas como «24-96».
+    qualityPreference: service.toLowerCase() === 'qobuz' ? 'hires' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : 'lossless',
     allowFallback: false,
   })
 }

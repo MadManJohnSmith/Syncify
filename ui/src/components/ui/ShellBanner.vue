@@ -3,7 +3,8 @@
  * Shared inline banner for screen-level notices (offline state, migration
  * status, warnings, errors, or helpful context) built strictly on theme tokens.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useCopy } from '@/composables/useCopy'
 import AppIcon from './AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
 
@@ -35,6 +36,15 @@ const resolvedIcon = computed<IconName>(() => {
 })
 
 const role = computed(() => (props.tone === 'error' ? 'alert' : 'status'))
+
+// C-53/X-30: un banner de error deja seleccionar el texto y copiarlo entero
+// (regla de errores), como los avisos.
+const bodyRef = ref<HTMLElement | null>(null)
+const { copied, copy } = useCopy()
+function copyFullMessage() {
+  const body = bodyRef.value?.innerText?.trim() ?? ''
+  void copy([props.title, body].filter(Boolean).join('\n'))
+}
 </script>
 
 <template>
@@ -44,12 +54,22 @@ const role = computed(() => (props.tone === 'error' ? 'alert' : 'status'))
     </span>
     <div class="shell-banner__content">
       <p v-if="title" class="shell-banner__title">{{ title }}</p>
-      <div class="shell-banner__body">
+      <div ref="bodyRef" class="shell-banner__body" :class="{ 'select-text': tone === 'error' }">
         <slot />
       </div>
     </div>
-    <div v-if="$slots.actions || dismissible" class="shell-banner__actions">
+    <div v-if="$slots.actions || dismissible || tone === 'error'" class="shell-banner__actions">
       <slot name="actions" />
+      <button
+        v-if="tone === 'error'"
+        type="button"
+        class="shell-banner__copy target-min"
+        data-testid="shell-banner-copy"
+        @click="copyFullMessage"
+      >
+        <AppIcon :name="copied ? ICONS.status.success : ICONS.action.copy" size="xs" />
+        {{ copied ? 'Copied' : 'Copy full message' }}
+      </button>
       <button
         v-if="dismissible"
         type="button"
@@ -115,6 +135,21 @@ const role = computed(() => (props.tone === 'error' ? 'alert' : 'status'))
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-2);
+}
+
+.shell-banner__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs, 12px);
+  color: var(--text-2);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-2);
+}
+
+.shell-banner__copy:hover {
+  color: var(--text-1);
+  background: color-mix(in srgb, var(--banner-tone) 16%, transparent);
 }
 
 .shell-banner__actions {
