@@ -17,6 +17,7 @@
  * only ever sees and renders the masked address.
  */
 
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { ref, computed } from 'vue'
 import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
@@ -394,8 +395,8 @@ export function credentialStateIcon(account: AccountIdentityInput | null | undef
  */
 export function formatSubscriptionInstant(value: string | null | undefined): string | null {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
+  const date = parseSqliteUtc(value)
+  if (!date) return null
   const iso = date.toISOString()
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
 }
@@ -579,7 +580,8 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
   }
 
   function formatTimeAgo(dateStr: string): string {
-    const date = new Date(dateStr)
+    // C-29/S-27: SQLite guarda UTC sin zona; new Date() lo leía como hora local.
+    const date = parseSqliteUtc(dateStr) ?? new Date(NaN)
     const now = new Date()
     const diff = now.getTime() - date.getTime()
     const hours = Math.floor(diff / (1000 * 60 * 60))

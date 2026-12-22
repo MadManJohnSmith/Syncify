@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
  * FavoritesView.vue — P16 (#147, spec #130): vista de Favoritos.
  *
@@ -287,8 +288,8 @@ async function queueTrack(track: FavoriteTrackItem): Promise<void> {
 
 function formatFavoritedAt(value?: string | null): string {
   if (!value) return '—'
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString()
+  const d = parseSqliteUtc(value)
+  return d ? d.toLocaleDateString() : '—'
 }
 
 // Cabecera (Stitch «Favorites»): sincronizar y descargar favoritos.

@@ -1520,6 +1520,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -2317,8 +2318,8 @@ function accountPauseNotice(accountId: number): {
 /** Instante de reintento legible; vacío si el backend no lo dio. */
 function formatPauseRetry(value: string | null): string {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
+  const date = parseSqliteUtc(value)
+  if (!date) return ''
   return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }
 

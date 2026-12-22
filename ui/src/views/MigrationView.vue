@@ -1030,7 +1030,7 @@
             <div class="flex items-start justify-between mb-3">
               <div>
                 <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
-                <p class="text-xs text-ink-2 mt-0.5">Updated: {{ new Date(template.updated_at).toLocaleDateString() }}</p>
+                <p class="text-xs text-ink-2 mt-0.5">Updated: {{ parseSqliteUtc(template.updated_at)?.toLocaleDateString() ?? '—' }}</p>
               </div>
               <div class="flex gap-1">
                 <button @click="editTemplate(template)" class="p-1 text-ink-3 hover:text-ink transition-colors">
@@ -1306,6 +1306,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
