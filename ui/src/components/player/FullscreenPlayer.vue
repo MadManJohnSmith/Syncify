@@ -40,6 +40,25 @@
             <span>Back to Library</span>
           </button>
 
+          <!-- #35 (pruebas v0.6.6): la siguiente pista de la cola junto a
+               «Back to Library»; al pulsarla se abre la pestaña de la cola.
+               Sin siguiente, un estado discreto en el mismo sitio (no salta). -->
+          <button
+            v-if="upNext"
+            type="button"
+            data-testid="fullscreen-up-next"
+            class="now-playing-upnext mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
+            :title="`Up next: ${upNext.title}${upNext.artist ? ` · ${upNext.artist}` : ''}`"
+            @click="activeTab = 'queue'"
+          >
+            <TrackCover :src="upNext.coverUrl" :item-id="upNext.id" :alt="upNext.title" size-class="w-8 h-8" rounded="rounded-md" />
+            <span class="min-w-0">
+              <span class="block text-label-sm uppercase tracking-wide text-ink-3">Up next</span>
+              <span class="block text-xs text-ink truncate">{{ upNext.title }}<span v-if="upNext.artist" class="text-ink-2"> · {{ upNext.artist }}</span></span>
+            </span>
+          </button>
+          <span v-else data-testid="fullscreen-up-next-empty" class="mr-auto text-xs text-ink-3 px-2">End of queue</span>
+
           <!-- Center view selector (Stitch 14 pill tablist) -->
           <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
             <button
@@ -867,6 +886,10 @@ const repeat = player.repeat ?? ref('off')
 const volume = player.volume ?? ref(1)
 const muted = player.muted ?? ref(false)
 const queue = player.queue ?? ref([])
+const upNext = computed<PlayerTrack | null>(() => {
+  const head = (queue.value as Array<{ track?: PlayerTrack }>)[0]
+  return head?.track ?? null
+})
 
 // #614: la cola se virtualiza con el kernel compartido (ADR-0025). La altura
 // de fila es fija desde siempre (36 px de portada + 20 de padding); el modo
