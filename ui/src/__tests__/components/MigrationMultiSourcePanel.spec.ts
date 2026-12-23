@@ -147,6 +147,32 @@ describe('MigrationMultiSourcePanel (Stitch 07)', () => {
     expect(wrapper.emitted('completed')?.[0][0]).toEqual(['job-1', 'job-2'])
   })
 
+  it('M-13: Playlists sin Favorites también lleva las pistas y un fallo dice el motivo', async () => {
+    const calls: Call[] = []
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+      if (cmd === 'preflight_migration') return readyReport()
+      if (cmd === 'preview_migration') return { total_tracks: 10, matched_tracks: 8, unmatched_tracks: 2, playlists: [] }
+      if (cmd === 'start_migration') throw new Error('Destination qobuz account 3 is unavailable')
+      return []
+    })
+    const { wrapper } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await wrapper.find('[data-testid="multi-content-1-favorites"]').trigger('change')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="multi-content-1-favorites"]').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+    await set(wrapper, 'multi-confirm')
+    await wrapper.find('[data-testid="multi-run"]').trigger('click')
+    await flushPromises()
+
+    const start = calls.find(c => c.cmd === 'start_migration')!.args
+    expect(start.collections).toEqual(['tracks', 'playlists'])
+    expect(wrapper.text()).toMatch(/Destination qobuz account 3 is unavailable/)
+  })
+
   it('cambiar la selección invalida los dry runs y la confirmación', async () => {
     install([])
     const { wrapper } = mountPanel()

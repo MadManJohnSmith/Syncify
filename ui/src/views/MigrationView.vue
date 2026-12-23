@@ -602,7 +602,9 @@
               <!-- STEP 3: Select Destination Services -->
               <div v-else-if="currentStep === 2" key="step3" class="wizard-step">
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
-                <p class="text-ink-2 mb-8">Select one or more destination services (a separate migration runs for each)</p>
+                <p class="text-ink-2 mb-2">Select one or more destination services. Each destination needs its own preview and confirmation.</p>
+                <!-- M-12: hoy solo arranca un destino por transferencia; se dice aquí y no en el último paso. -->
+                <p class="text-sm text-warn mb-8" data-testid="one-destination-note">One transfer writes to one destination at a time: with several selected, preview each one and start them one by one.</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
@@ -850,7 +852,8 @@
 
               <!-- STEP 5: Transfer in Progress (shared panel, real progress events) -->
               <div v-else-if="currentStep === 4" key="step5" class="wizard-step">
-                <div class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
+                <!-- M-05: «no changes made yet» solo antes de empezar a escribir. -->
+                <div v-if="!transferStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
                   <p class="mt-2">Source: {{ getServiceName(sourceService) }} · account {{ sourceAccount ?? 'service-wide' }}</p>
                   <p v-for="dest in destinationServices" :key="dest" class="mt-1">
@@ -2600,7 +2603,9 @@ async function startServiceMigration(): Promise<void> {
   if (!jobId) {
     // Surface the failure and return to the ready screen instead of hanging.
     svcStarted.value = false
-    svcError.value = 'Could not start the migration. Make sure the destination service is connected and try again.'
+    svcError.value = migration.startError.value
+      ? `Could not start the migration: ${migration.startError.value}`
+      : 'Could not start the migration. Make sure the destination service is connected and try again.'
     return
   }
 

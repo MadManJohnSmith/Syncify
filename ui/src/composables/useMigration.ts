@@ -46,6 +46,8 @@ export function useMigration() {
 
     // Migration history
     const history = ref<MigrationJob[]>([]);
+    /** Motivo del último start_migration que falló (M-13). */
+    const startError = ref<string | null>(null);
     const selectedJob = ref<MigrationJob | null>(null);
     const selectedJobItems = ref<MigrationItem[]>([]);
 
@@ -254,6 +256,7 @@ export function useMigration() {
         collections?: string[]
     ): Promise<string | null> {
         isStartingMigration.value = true;
+        startError.value = null;
         resetProgress();
         try {
             const jobId = await startMigration(
@@ -276,6 +279,8 @@ export function useMigration() {
             return jobId;
         } catch (e) {
             console.error('Failed to start migration:', e);
+            // M-13: el motivo del backend llega a la interfaz.
+            startError.value = String((e as { message?: string })?.message ?? e);
             return null;
         } finally {
             isStartingMigration.value = false;
@@ -523,6 +528,7 @@ export function useMigration() {
         start,
         cancel,
         retryFailed,
+        startError,
         deleteJob,
         saveTemplate,
         deleteTemplate,
