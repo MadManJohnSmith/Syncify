@@ -7,7 +7,9 @@ use tracing::info;
 
 use super::super::client::LyricsClient;
 use crate::types::LyricsResponse;
-use syncify_lyrics_domain::{parse_lrc_line, parse_ttml_to_elrc, simplify_track_name};
+use syncify_lyrics_domain::{
+    parse_lrc_line, parse_ttml_to_elrc, simplify_track_name, MatchedTrack,
+};
 
 impl LyricsClient {
     /// Fetch Apple Music TTML Syllable-Synced Karaoke lyrics
@@ -93,21 +95,29 @@ impl LyricsClient {
                                                         if let Some(parsed) = parse_lrc_line(line) {
                                                             lines.push(parsed.into());
                                                         }
-                                                        if !lines.is_empty() {
-                                                            info!("[AppleMusicTTML] Acquired syllable-synced lyrics for {} - {} ({} lines)", artist, track, lines.len());
-                                                            return Ok(LyricsResponse {
-                                                                lines,
-                                                                sync_type: "KARAOKE_WORD_SYNCED"
-                                                                    .to_string(),
-                                                                instrumental: false,
-                                                                plain_lyrics: None,
-                                                                provider: "Apple Music TTML"
-                                                                    .to_string(),
-                                                                source: "music.apple.com"
-                                                                    .to_string(),
-                                                                elrc_content: Some(elrc),
-                                                            });
-                                                        }
+                                                    }
+                                                    if !lines.is_empty() {
+                                                        info!("[AppleMusicTTML] Acquired syllable-synced lyrics for {} - {} ({} lines)", artist, track, lines.len());
+                                                        return Ok(LyricsResponse {
+                                                            lines,
+                                                            sync_type: "KARAOKE_WORD_SYNCED"
+                                                                .to_string(),
+                                                            instrumental: false,
+                                                            plain_lyrics: None,
+                                                            provider: "Apple Music TTML"
+                                                                .to_string(),
+                                                            source: "music.apple.com".to_string(),
+                                                            elrc_content: Some(elrc),
+                                                            matched: Some(MatchedTrack {
+                                                                title: attrs["name"]
+                                                                    .as_str()
+                                                                    .map(str::to_string),
+                                                                artist: attrs["artistName"]
+                                                                    .as_str()
+                                                                    .map(str::to_string),
+                                                                duration_sec: Some(s_dur),
+                                                            }),
+                                                        });
                                                     }
                                                 }
                                             }

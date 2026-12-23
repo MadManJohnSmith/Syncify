@@ -6,10 +6,38 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 use crate::quality::tokens_split_words;
+use crate::refine::{best_match, ProbeTarget};
 use crate::types::{LyricsLine, LyricsResponse};
 use syncify_lyrics_domain::{
-    ms_to_lrc_timestamp, parse_lrc_line, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+    ms_to_lrc_timestamp, parse_lrc_line, simplify_track_name, MatchedTrack,
+    KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
+
+/// Duración en segundos: `/api/search/get` la llama `duration`; otras versiones
+/// de la búsqueda, `dt`. Las dos en ms.
+fn netease_duration_sec(song: &serde_json::Value) -> Option<f64> {
+    song["dt"]
+        .as_f64()
+        .or_else(|| song["duration"].as_f64())
+        .filter(|ms| *ms > 0.0)
+        .map(|ms| ms / 1000.0)
+}
+
+/// Pista que describe un resultado de la búsqueda de NetEase.
+pub(crate) fn netease_matched(song: &serde_json::Value) -> MatchedTrack {
+    let artists = song["artists"].as_array().or_else(|| song["ar"].as_array());
+    let artist = artists.map(|list| {
+        list.iter()
+            .filter_map(|artist| artist["name"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    MatchedTrack {
+        title: song["name"].as_str().map(str::to_string),
+        artist,
+        duration_sec: netease_duration_sec(song),
+    }
+}
 
 fn word_stamp(ms: i64) -> String {
     let line_stamp = ms_to_lrc_timestamp(ms);
@@ -53,6 +81,7 @@ pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
         let mut elrc_line = ms_to_lrc_timestamp(line_start_ms);
         let mut line_text = String::new();
         let mut token_texts: Vec<&str> = Vec::with_capacity(matches.len());
+        let mut word_end_ms: Option<i64> = None;
 
         for (idx, cap) in matches.iter().enumerate() {
             let full = cap.get(0).expect("full match");
@@ -65,6 +94,10 @@ pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
             let Ok(word_ms) = cap[1].parse::<i64>() else {
                 continue;
             };
+            let word_dur = cap[2].parse::<i64>().unwrap_or(0);
+            if !piece.trim().is_empty() && word_dur > 0 {
+                word_end_ms = word_ms.checked_add(word_dur);
+            }
             elrc_line.push_str(&word_stamp(word_ms));
             elrc_line.push_str(piece);
             line_text.push_str(piece);
@@ -80,7 +113,9 @@ pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
                 LyricsLine {
                     start_time_ms: line_start_ms,
                     words: clean_text.to_string(),
-                    end_time_ms: line_dur_ms.map(|d| line_start_ms + d),
+                    // El fin de la última palabra; el de la línea suele llegar
+                    // hasta la siguiente, silencio incluido.
+                    end_time_ms: word_end_ms.or(line_dur_ms.map(|d| line_start_ms + d)),
                 },
                 elrc_line,
             ));
@@ -175,8 +210,7 @@ impl LyricsClient {
             .collect();
 
         // Find song candidate matching expected duration (tolerance ±3.0s) AND title keyword match
-        let mut matched_song: Option<&serde_json::Value> = None;
-        for s in songs {
+        let fits = songs.iter().filter(|s| {
             let s_name = s["name"].as_str().unwrap_or("").to_lowercase();
 
             // Title match check: candidate name MUST match or share significant words with searched track
@@ -187,20 +221,22 @@ impl LyricsClient {
 
             if !title_matches {
                 debug!("[NetEase] Skipping generic song candidate '{}' - title mismatch for expected track '{}'", s_name, track);
-                continue;
+                return false;
             }
 
-            let dt_ms = s["dt"].as_f64().unwrap_or(0.0);
-            let dt_sec = dt_ms / 1000.0;
+            let dt_sec = netease_duration_sec(s).unwrap_or(0.0);
             if duration_sec > 0.0 && dt_sec > 0.0 && (dt_sec - duration_sec).abs() > 3.0 {
                 debug!("[NetEase] Skipping song candidate '{}' - duration mismatch ({:.1}s vs expected {:.1}s)", s_name, dt_sec, duration_sec);
-                continue;
+                return false;
             }
-            matched_song = Some(s);
-            break;
-        }
-
-        let song = matched_song.ok_or_else(|| {
+            true
+        });
+        let target = ProbeTarget {
+            artist,
+            title: track,
+            duration_sec,
+        };
+        let song = best_match(fits, netease_matched, &target).ok_or_else(|| {
             anyhow!(
                 "NetEase: no title/duration matching songs for {} - {}",
                 artist,
@@ -261,6 +297,7 @@ impl LyricsClient {
                     provider: "NetEase Cloud Music".to_string(),
                     source: "music.163.com".to_string(),
                     elrc_content: Some(elrc_buf),
+                    matched: Some(netease_matched(song)),
                 });
             }
         }
@@ -326,6 +363,7 @@ impl LyricsClient {
             provider: "NetEase Cloud Music".to_string(),
             source: "music.163.com".to_string(),
             elrc_content: if is_karaoke { Some(sorted_buf) } else { None },
+            matched: Some(netease_matched(song)),
         })
     }
 }

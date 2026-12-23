@@ -9,7 +9,16 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::{ms_to_lrc_timestamp, simplify_track_name};
+use syncify_lyrics_domain::{ms_to_lrc_timestamp, simplify_track_name, MatchedTrack};
+
+/// Pista que describe un resultado de `track.search`.
+fn musixmatch_matched(track: &serde_json::Value) -> MatchedTrack {
+    MatchedTrack {
+        title: track["track_name"].as_str().map(str::to_string),
+        artist: track["artist_name"].as_str().map(str::to_string),
+        duration_sec: track["track_length"].as_f64(),
+    }
+}
 
 /// Musixmatch cached token
 pub(crate) struct MxmToken {
@@ -341,6 +350,7 @@ impl LyricsClient {
             provider: "Musixmatch Richsync".to_string(),
             source: "musixmatch.com".to_string(),
             elrc_content: Some(elrc_buf),
+            matched: Some(musixmatch_matched(matched)),
         })
     }
 
@@ -389,7 +399,7 @@ impl LyricsClient {
             ));
         }
 
-        let mut matched_id: Option<i64> = None;
+        let mut matched: Option<&serde_json::Value> = None;
         let artist_lower = artist.to_lowercase();
         let track_lower = track.to_lowercase();
 
@@ -408,20 +418,22 @@ impl LyricsClient {
                 t_artist.contains(&artist_lower) || artist_lower.contains(&t_artist);
 
             if title_matches && artist_matches {
-                matched_id = t["commontrack_id"].as_i64();
+                matched = Some(t);
                 break;
-            } else if title_matches && matched_id.is_none() {
-                matched_id = t["commontrack_id"].as_i64();
+            } else if title_matches && matched.is_none() {
+                matched = Some(t);
             }
         }
 
-        let commontrack_id = matched_id.ok_or_else(|| {
+        let no_match = || {
             anyhow!(
                 "No matching commontrack_id in Musixmatch for {} - {}",
                 artist,
                 track
             )
-        })?;
+        };
+        let matched = matched.ok_or_else(no_match)?;
+        let commontrack_id = matched["commontrack_id"].as_i64().ok_or_else(no_match)?;
 
         tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -461,33 +473,23 @@ impl LyricsClient {
             ));
         }
 
-        let mut lines = Vec::new();
-        for (idx, line_str) in clean_body.lines().enumerate() {
-            let trimmed = line_str.trim();
-            if !trimmed.is_empty() {
-                lines.push(LyricsLine {
-                    start_time_ms: idx as i64 * 3000,
-                    words: trimmed.to_string(),
-                    end_time_ms: None,
-                });
-            }
-        }
-
         info!(
             "[Musixmatch] Found official plain lyrics for {} - {} ({} lines)",
             artist,
             track,
-            lines.len()
+            clean_body.lines().count()
         );
 
         Ok(LyricsResponse {
-            lines,
+            // Sin tiempos: inventarlos la haría pasar por sincronizada.
+            lines: Vec::new(),
             sync_type: "UNSYNCED".to_string(),
             instrumental: false,
             plain_lyrics: Some(clean_body.to_string()),
             provider: "Musixmatch Plain".to_string(),
             source: "musixmatch.com".to_string(),
             elrc_content: None,
+            matched: Some(musixmatch_matched(matched)),
         })
     }
 }

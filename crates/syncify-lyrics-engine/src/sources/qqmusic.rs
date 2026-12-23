@@ -7,8 +7,23 @@ use anyhow::{anyhow, Result};
 use tracing::info;
 
 use super::super::client::LyricsClient;
+use crate::refine::{best_match, ProbeTarget};
 use crate::types::LyricsResponse;
-use syncify_lyrics_domain::{parse_lrc_line, simplify_track_name};
+use syncify_lyrics_domain::{parse_lrc_line, simplify_track_name, MatchedTrack};
+
+/// Pista que describe un resultado de la búsqueda de QQ Music.
+fn qqmusic_matched(song: &serde_json::Value) -> MatchedTrack {
+    MatchedTrack {
+        title: song["songname"].as_str().map(str::to_string),
+        artist: song["singer"].as_array().map(|list| {
+            list.iter()
+                .filter_map(|singer| singer["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+        duration_sec: song["interval"].as_f64(),
+    }
+}
 
 fn title_overlaps(candidate_title: &str, expected_track: &str) -> bool {
     let expected = simplify_track_name(expected_track).to_lowercase();
@@ -25,17 +40,24 @@ fn title_overlaps(candidate_title: &str, expected_track: &str) -> bool {
 
 pub(crate) fn select_qqmusic_song<'a>(
     songs: &'a [serde_json::Value],
+    artist: &str,
     track: &str,
     duration_sec: f64,
 ) -> Option<&'a serde_json::Value> {
-    songs.iter().find(|song| {
+    let fits = songs.iter().filter(|song| {
         let interval = song["interval"].as_f64().unwrap_or(0.0);
         if duration_sec > 0.0 && interval > 0.0 && (interval - duration_sec).abs() > 8.0 {
             return false;
         }
         let song_name = song["songname"].as_str().unwrap_or("");
         song_name.trim().is_empty() || title_overlaps(song_name, track)
-    })
+    });
+    let target = ProbeTarget {
+        artist,
+        title: track,
+        duration_sec,
+    };
+    best_match(fits, qqmusic_matched, &target)
 }
 
 impl LyricsClient {
@@ -101,7 +123,7 @@ impl LyricsClient {
             return Err(anyhow!("QQMusic: 0 matches for {} - {}", artist, track));
         }
 
-        let song = select_qqmusic_song(songs, track, duration_sec).ok_or_else(|| {
+        let song = select_qqmusic_song(songs, artist, track, duration_sec).ok_or_else(|| {
             anyhow!(
                 "QQMusic: no title/duration matching songs for {} - {}",
                 artist,
@@ -176,6 +198,7 @@ impl LyricsClient {
             provider: "QQ Music".to_string(),
             source: "y.qq.com".to_string(),
             elrc_content: if is_karaoke { Some(raw_text) } else { None },
+            matched: Some(qqmusic_matched(song)),
         })
     }
 }

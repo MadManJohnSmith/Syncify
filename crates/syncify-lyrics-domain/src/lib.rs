@@ -350,14 +350,17 @@ pub fn detect_sync_type(
     LyricsSyncType::None
 }
 
-/// Clean timestamps from LRC string for UNSYNCEDLYRICS without altering text
+/// Clean timestamps from LRC string for UNSYNCEDLYRICS without altering text.
+/// A timed `…` line marks an instrumental pause: without its time it says nothing.
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
     let re = regex::Regex::new(r"\[\d{2}:\d{2}\.\d{2,3}\]|<\d{2}:\d{2}\.\d{2,3}>").unwrap();
-    let stripped = re.replace_all(lrc, "");
-    stripped
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
+    lrc.lines()
+        .filter_map(|line| {
+            let text = re.replace_all(line, "");
+            let clean = text.trim();
+            let pause = clean == pauses::INSTRUMENTAL_PAUSE_TEXT && text.len() < line.len();
+            (!clean.is_empty() && !pause).then(|| clean.to_string())
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1199,11 +1202,29 @@ pub use header::{
 //
 // Declared at the END of the file for the same reason as `header`: adding it at
 // the top would shift every line number cited by `docs/auditoria/` and tests.
+/// Lectura de palabras tapadas y su restauración desde otra Fuente.
+pub mod censorship;
+/// Porcentaje de coincidencia entre la pista y el resultado de una Fuente.
+pub mod matching;
+/// Fin de línea y pausas instrumentales del LRC mejorado.
+pub mod pauses;
+/// Karaoke e instrumentales: qué letra le corresponde a cada grabación.
+pub mod recording;
 pub mod selection;
+/// Cabeceras de la letra sincronizada, conociendo la pista.
+pub mod song_header;
+mod text;
 
+pub use censorship::{censored_word_count, restore_censored_words, wording, Wording};
+pub use matching::{
+    match_percent, MatchedTrack, EXACT_MATCH_PERCENT, MIN_MATCH_PERCENT, TRUSTED_MATCH_PERCENT,
+};
+pub use pauses::{close_lines_and_mark_pauses, INSTRUMENTAL_PAUSE_MS, INSTRUMENTAL_PAUSE_TEXT};
+pub use recording::{karaoke_timings_apply, lyrics_query, LyricsQuery, RecordingKind};
 pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
+pub use song_header::{is_no_lyrics_notice, song_header_lines, strip_song_header};
 
 /// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
 /// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.

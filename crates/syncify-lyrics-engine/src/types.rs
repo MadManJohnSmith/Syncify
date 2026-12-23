@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use syncify_lyrics_domain::{LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus};
+use syncify_lyrics_domain::{
+    LyricsLineDomain, LyricsResolution, LyricsSyncType, MatchedTrack, ResolutionStatus,
+};
 
 /// A single line of lyrics with timestamps
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,10 @@ pub struct LyricsResponse {
     /// When present, this should be used for .lrc file output instead of line-level formatting.
     #[serde(rename = "elrcContent")]
     pub elrc_content: Option<String>,
+    /// La pista que la Fuente dice haber encontrado, para saber cuánto coincide
+    /// con la pedida. `None` si la Fuente no lo dice.
+    #[serde(skip)]
+    pub matched: Option<MatchedTrack>,
 }
 
 impl LyricsResponse {
@@ -53,7 +59,7 @@ impl LyricsResponse {
         {
             LyricsSyncType::KaraokeWordSynced
         } else if self.sync_type == "LINE_SYNCED"
-            || (!self.lines.is_empty() && self.lines.iter().any(|l| l.start_time_ms > 0))
+            || (self.sync_type != "UNSYNCED" && self.lines.iter().any(|l| l.start_time_ms > 0))
         {
             LyricsSyncType::LineSynced
         } else if self
