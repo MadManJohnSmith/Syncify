@@ -109,6 +109,7 @@ describe('ArtistDetailView', () => {
                 trackIds: [101, 102, 103, 104, 105, 106, 107],
                 allowFallback: true,
                 jobKind: 'artist',
+                jobLabel: 'The Beatles',
                 qualityPreference: 'hires',
             },
         });

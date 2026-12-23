@@ -32,6 +32,8 @@ export interface TracksDownloadRequest {
     jobKind?: 'single' | 'selection' | 'album' | 'artist' | 'playlist'
     /** Playlist of origin: closing the job writes its .m3u8 into the library. */
     playlistId?: number
+    /** C-47: the job's name in Downloads (the album or artist). */
+    jobLabel?: string
 }
 
 export interface RedownloadRequest {

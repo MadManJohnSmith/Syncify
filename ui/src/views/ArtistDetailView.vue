@@ -452,6 +452,8 @@ async function downloadArtistTracks(quality?: JobQuality) {
       trackIds,
       allowFallback: true,
       jobKind: 'artist',
+      // C-47: el job lleva el nombre del artista en Downloads.
+      jobLabel: artist.value?.name,
       // P-09/D-30: «Default» pide tu límite de Settings.
       qualityPreference: quality ?? await defaultDownloadQuality(),
     })

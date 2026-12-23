@@ -234,6 +234,8 @@ async function downloadAlbum(quality?: JobQuality) {
       trackIds,
       allowFallback: true,
       jobKind: 'album',
+      // C-47: el job lleva el nombre del álbum en Downloads.
+      jobLabel: album.value.title,
       // P-09/D-30: «Default» pide tu límite de Settings.
       qualityPreference: quality ?? await defaultDownloadQuality(),
     })
