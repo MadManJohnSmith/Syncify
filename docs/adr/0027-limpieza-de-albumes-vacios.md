@@ -4,7 +4,7 @@
 **Origen:** cierre de la beta, reportes 42 y 43. Decisiones del propietario el
 22 de diciembre («Sí, hazla así»; «Si» a la limpieza con copia previa) y el
 23 de diciembre («En cada arranque»).
-**Código:** `src-tauri/src/services/orphan_albums.rs`;
+**Código:** `src-tauri/src/services/orphan_albums.rs` y los importadores de cada servicio;
 pruebas en `src-tauri/tests/orphan_albums_import_test.rs`.
 
 ## Contexto
@@ -28,6 +28,14 @@ los álbumes vacíos. Los únicos stubs hechos a propósito son los de favoritos
 
 ## Decisión
 
+0. **Corregir la causa**: antes de crear la fila del álbum, cada importador
+   pregunta si la pista ya existe con las mismas claves y en el mismo orden que
+   su `get_or_create_track` (`existing_track_album`): Spotify (fuente, `spotify_id`,
+   ISRC validado), Qobuz (`qobuz_id`, ISRC), Apple Music, Deezer y Tidal (ISRC).
+   Si existe y ya tiene álbum, se usa ese álbum y no se crea otro: el sencillo y
+   la recopilación se quedan con el disco original (reglas #44). Si la pista es
+   nueva o no tiene álbum, se crea como antes. La importación de álbumes
+   guardados no cambia: esa fila es la colección que el usuario guardó.
 1. **Criterio único** (`ORPHAN_ALBUM_SQL`): sin pistas (`tracks` ni
    `track_album_links`), sin pertenencia de colección `album`, sin UPC, sin
    `musicbrainz_id`, `musicbrainz_release_group_id`, `spotify_id`, `tidal_id`
@@ -51,5 +59,5 @@ los álbumes vacíos. Los únicos stubs hechos a propósito son los de favoritos
   incluidas las rutas que no abren `sync_runs`.
 - La copia de la limpieza única queda junto a la base
   (`syncify_before_empty_album_cleanup_<fecha>.db.bak`).
-- Pendiente: que las importaciones dejen de crear el álbum antes de resolver
-  la pista, para no depender del barrido.
+- Las limpiezas quedan como red de seguridad, como eligió el propietario, para
+  rutas que no reconozcan la pista con las mismas claves.

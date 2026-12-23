@@ -655,11 +655,24 @@ impl AppleMusicClient {
                 // Get or create artist
                 let artist_id = self.get_or_create_artist(db, &attrs.artist_name).await?;
 
-                // Get or create album (if present)
-                let album_id = if let Some(ref album_name) = attrs.album_name {
-                    Some(self.get_or_create_album(db, album_name, artist_id).await?)
-                } else {
-                    None
+                // Get or create album (if present). Beta #42/#43: una pista que ya
+                // existe (por ISRC, como get_or_create_track) con álbum se queda en él.
+                let existing_album = match attrs.isrc.as_deref() {
+                    Some(isrc) => {
+                        crate::services::orphan_albums::existing_track_album(
+                            db,
+                            &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                        )
+                        .await?
+                    }
+                    None => None,
+                };
+                let album_id = match (existing_album, attrs.album_name.as_ref()) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(album_name)) => {
+                        Some(self.get_or_create_album(db, album_name, artist_id).await?)
+                    }
+                    (None, None) => None,
                 };
 
                 // Get or create track using ISRC-first matching
@@ -1095,10 +1108,23 @@ impl AppleMusicClient {
                     let artist_id = self
                         .get_or_create_artist(db, &track_attrs.artist_name)
                         .await?;
-                    let album_id = if let Some(ref alb) = track_attrs.album_name {
-                        Some(self.get_or_create_album(db, alb, artist_id).await?)
-                    } else {
-                        None
+                    // Beta #42/#43: pista existente (por ISRC) con álbum, sin fila vacía.
+                    let existing_album = match track_attrs.isrc.as_deref() {
+                        Some(isrc) => {
+                            crate::services::orphan_albums::existing_track_album(
+                                db,
+                                &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
+                    let album_id = match (existing_album, track_attrs.album_name.as_ref()) {
+                        (Some(id), _) => Some(id),
+                        (None, Some(alb)) => {
+                            Some(self.get_or_create_album(db, alb, artist_id).await?)
+                        }
+                        (None, None) => None,
                     };
 
                     let track_id = self.get_or_create_track(db, track_attrs, album_id).await?;

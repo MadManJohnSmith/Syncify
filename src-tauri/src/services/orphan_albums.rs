@@ -307,3 +307,99 @@ pub async fn run_startup_cleanup(
         backup,
     })
 }
+
+/// Una clave con la que el importador reconoce una pista que ya existe, en el
+/// mismo orden en que la prueba su `get_or_create_track`.
+#[derive(Debug, Clone, Copy)]
+pub enum ExistingTrackKey<'a> {
+    /// `track_sources (service, service_track_id)`.
+    Source {
+        service: &'a str,
+        service_track_id: &'a str,
+    },
+    /// `tracks.spotify_id`.
+    SpotifyId(&'a str),
+    /// `tracks.qobuz_id`.
+    QobuzId(&'a str),
+    /// `tracks.isrc`, comparado tal cual, como los importadores.
+    Isrc(&'a str),
+}
+
+/// Beta #42/#43, corrección de la causa: antes de crear la fila del álbum, el
+/// importador pregunta si la pista ya existe con las mismas claves y en el
+/// mismo orden que su `get_or_create_track`. Si existe y ya tiene álbum,
+/// devuelve ese álbum: la pista se queda en él (reglas #44: el sencillo y la
+/// recopilación se quedan con el disco original) y no se crea una fila vacía.
+/// `None` si la pista es nueva o aún no tiene álbum: entonces sí se crea.
+pub async fn existing_track_album(
+    db: &SqlitePool,
+    keys: &[ExistingTrackKey<'_>],
+) -> Result<Option<i64>, String> {
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("existing track lookup error: {e}"))?;
+    existing_track_album_conn(&mut conn, keys).await
+}
+
+/// Lo mismo dentro de una transacción abierta (importadores de Tidal).
+pub async fn existing_track_album_conn(
+    conn: &mut sqlx::SqliteConnection,
+    keys: &[ExistingTrackKey<'_>],
+) -> Result<Option<i64>, String> {
+    for key in keys {
+        let row: Option<(i64, Option<i64>)> = match *key {
+            ExistingTrackKey::Source {
+                service,
+                service_track_id,
+            } => {
+                if service_track_id.is_empty() {
+                    continue;
+                }
+                sqlx::query_as(
+                    "SELECT t.id, t.album_id FROM track_sources ts \
+                     JOIN services s ON s.id = ts.service_id \
+                     JOIN tracks t ON t.id = ts.track_id \
+                     WHERE s.name = ? AND ts.service_track_id = ? LIMIT 1",
+                )
+                .bind(service)
+                .bind(service_track_id)
+                .fetch_optional(&mut *conn)
+                .await
+            }
+            ExistingTrackKey::SpotifyId(id) => {
+                if id.is_empty() {
+                    continue;
+                }
+                sqlx::query_as("SELECT id, album_id FROM tracks WHERE spotify_id = ? LIMIT 1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await
+            }
+            ExistingTrackKey::QobuzId(id) => {
+                if id.is_empty() {
+                    continue;
+                }
+                sqlx::query_as("SELECT id, album_id FROM tracks WHERE qobuz_id = ? LIMIT 1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await
+            }
+            ExistingTrackKey::Isrc(isrc) => {
+                if isrc.trim().is_empty() {
+                    continue;
+                }
+                sqlx::query_as("SELECT id, album_id FROM tracks WHERE isrc = ? LIMIT 1")
+                    .bind(isrc)
+                    .fetch_optional(&mut *conn)
+                    .await
+            }
+        }
+        .map_err(|e| format!("existing track lookup error: {e}"))?;
+        // La primera clave que encuentra pista decide, igual que en el importador.
+        if let Some((_, album_id)) = row {
+            return Ok(album_id);
+        }
+    }
+    Ok(None)
+}

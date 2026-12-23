@@ -1415,7 +1415,21 @@ impl TidalClient {
                 };
 
                 // 2. Album
-                let album_id = if let Some(ref album) = track.album {
+                // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
+                // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
+                let existing_album = match track.isrc.as_deref() {
+                    Some(isrc) if !isrc.trim().is_empty() => {
+                        crate::services::orphan_albums::existing_track_album_conn(
+                            &mut *tx,
+                            &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                        )
+                        .await?
+                    }
+                    _ => None,
+                };
+                let album_id = if existing_album.is_some() {
+                    existing_album
+                } else if let Some(ref album) = track.album {
                     let is_comp = album.is_compilation();
                     let effective_album_artist_id = if is_comp {
                         crate::import_cache::get_or_create_canonical_various_artists_conn(&mut tx)
@@ -2087,7 +2101,21 @@ impl TidalClient {
                         };
 
                         // 2. Album
-                        let album_id = if let Some(ref album) = track.album {
+                        // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
+                        // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
+                        let existing_album = match track.isrc.as_deref() {
+                            Some(isrc) if !isrc.trim().is_empty() => {
+                                crate::services::orphan_albums::existing_track_album_conn(
+                                    &mut *tx,
+                                    &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                                )
+                                .await?
+                            }
+                            _ => None,
+                        };
+                        let album_id = if existing_album.is_some() {
+                            existing_album
+                        } else if let Some(ref album) = track.album {
                             let clean_album_title =
                                 syncify_core_domain::metadata::sanitize_album_title(&album.title);
                             let aid: (i64,) = sqlx::query_as::<sqlx::Sqlite, (i64,)>(
@@ -2386,7 +2414,21 @@ impl TidalClient {
             };
 
             // 2. Album
-            let album_id = if let Some(ref album) = track.album {
+            // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
+            // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
+            let existing_album = match track.isrc.as_deref() {
+                Some(isrc) if !isrc.trim().is_empty() => {
+                    crate::services::orphan_albums::existing_track_album_conn(
+                        &mut *tx,
+                        &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                    )
+                    .await?
+                }
+                _ => None,
+            };
+            let album_id = if existing_album.is_some() {
+                existing_album
+            } else if let Some(ref album) = track.album {
                 let is_comp = album.is_compilation();
                 let effective_album_artist_id = if is_comp {
                     crate::import_cache::get_or_create_canonical_various_artists_conn(&mut tx)

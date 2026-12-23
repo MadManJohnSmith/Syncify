@@ -1178,11 +1178,20 @@ impl QobuzClient {
                 };
                 let artist_id = self.get_or_create_artist(db, &artist_name).await?;
 
-                // Get or create album (if present)
-                let album_id = if let Some(ref album) = track.album {
-                    Some(self.get_or_create_album(db, album, artist_id).await?)
-                } else {
-                    None
+                // Get or create album (if present). Beta #42/#43: si la pista ya
+                // existe con álbum, se queda en él y no se crea una fila vacía.
+                let qobuz_track_id = track.id.to_string();
+                let existing_album = crate::services::orphan_albums::existing_track_album(
+                    db,
+                    &qobuz_track_keys(&qobuz_track_id, track.isrc.as_deref()),
+                )
+                .await?;
+                let album_id = match (existing_album, track.album.as_ref()) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(album)) => {
+                        Some(self.get_or_create_album(db, album, artist_id).await?)
+                    }
+                    (None, None) => None,
                 };
 
                 // Get or create track
@@ -2052,10 +2061,20 @@ impl QobuzClient {
                                     )
                                 };
                                 let artist_id = self.get_or_create_artist(db, &artist_name).await?;
-                                let album_id = if let Some(ref album) = track.album {
-                                    Some(self.get_or_create_album(db, album, artist_id).await?)
-                                } else {
-                                    None
+                                // Beta #42/#43: pista existente con álbum, sin fila vacía.
+                                let qobuz_track_id = track.id.to_string();
+                                let existing_album =
+                                    crate::services::orphan_albums::existing_track_album(
+                                        db,
+                                        &qobuz_track_keys(&qobuz_track_id, track.isrc.as_deref()),
+                                    )
+                                    .await?;
+                                let album_id = match (existing_album, track.album.as_ref()) {
+                                    (Some(id), _) => Some(id),
+                                    (None, Some(album)) => {
+                                        Some(self.get_or_create_album(db, album, artist_id).await?)
+                                    }
+                                    (None, None) => None,
                                 };
                                 let track_id =
                                     self.get_or_create_track(db, track, album_id).await?;
@@ -2218,4 +2237,18 @@ mod login_entitlement_contract_tests {
             Ok(("fixture-token".into(), None))
         );
     }
+}
+
+/// Claves con las que `QobuzClient::get_or_create_track` reconoce una pista
+/// existente, en su orden (beta #42/#43).
+pub fn qobuz_track_keys<'a>(
+    qobuz_track_id: &'a str,
+    isrc: Option<&'a str>,
+) -> Vec<crate::services::orphan_albums::ExistingTrackKey<'a>> {
+    use crate::services::orphan_albums::ExistingTrackKey;
+    let mut keys = vec![ExistingTrackKey::QobuzId(qobuz_track_id)];
+    if let Some(isrc) = isrc {
+        keys.push(ExistingTrackKey::Isrc(isrc));
+    }
+    keys
 }

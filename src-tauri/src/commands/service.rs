@@ -857,17 +857,33 @@ pub async fn import_spotify_library(
                 // Get or create album (cached with compilation awareness)
                 let album_key = format!("{}:{}", effective_primary_artist_id, album.name);
                 let image_url = album.images.first().map(|i| i.url.as_str());
-                let album_id = cache
-                    .get_or_create_album_with_compilation(
-                        &state.db,
-                        &album_key,
-                        &album.name,
-                        effective_primary_artist_id,
-                        album.release_date.as_deref(),
-                        image_url,
-                        is_compilation,
-                    )
-                    .await?;
+                // Beta #42/#43: una pista que ya existe con álbum se queda en él;
+                // no se crea una fila vacía. Mismas claves que get_or_create_track.
+                let lookup_isrc = crate::services::spotify::spotify_lookup_isrc(isrc.as_deref());
+                let existing_album = crate::services::orphan_albums::existing_track_album(
+                    &state.db,
+                    &crate::services::spotify::spotify_track_keys(
+                        &track.id,
+                        lookup_isrc.as_deref(),
+                    ),
+                )
+                .await?;
+                let album_id = match existing_album {
+                    Some(id) => id,
+                    None => {
+                        cache
+                            .get_or_create_album_with_compilation(
+                                &state.db,
+                                &album_key,
+                                &album.name,
+                                effective_primary_artist_id,
+                                album.release_date.as_deref(),
+                                image_url,
+                                is_compilation,
+                            )
+                            .await?
+                    }
+                };
 
                 // Get or create track
                 let track_id = client
@@ -1148,17 +1164,34 @@ pub async fn import_spotify_playlists(
 
                         let album_key = format!("{}:{}", effective_artist_id, album.name);
                         let image_url = album.images.first().map(|i| i.url.as_str());
-                        let album_id = cache
-                            .get_or_create_album_with_compilation(
-                                &state.db,
-                                &album_key,
-                                &album.name,
-                                effective_artist_id,
-                                album.release_date.as_deref(),
-                                image_url,
-                                is_compilation,
-                            )
-                            .await?;
+                        // Beta #42/#43: una pista que ya existe con álbum se queda en él; no
+                        // se crea una fila vacía. Mismas claves que get_or_create_track.
+                        let lookup_isrc =
+                            crate::services::spotify::spotify_lookup_isrc(isrc.as_deref());
+                        let existing_album = crate::services::orphan_albums::existing_track_album(
+                            &state.db,
+                            &crate::services::spotify::spotify_track_keys(
+                                &track.id,
+                                lookup_isrc.as_deref(),
+                            ),
+                        )
+                        .await?;
+                        let album_id = match existing_album {
+                            Some(id) => id,
+                            None => {
+                                cache
+                                    .get_or_create_album_with_compilation(
+                                        &state.db,
+                                        &album_key,
+                                        &album.name,
+                                        effective_artist_id,
+                                        album.release_date.as_deref(),
+                                        image_url,
+                                        is_compilation,
+                                    )
+                                    .await?
+                            }
+                        };
                         let track_id = client
                             .get_or_create_track(&state.db, track, isrc.as_deref(), Some(album_id))
                             .await?;
@@ -1805,7 +1838,20 @@ pub async fn import_deezer_library(
 
             // Get or create album (using title since public track obj has album title)
             let album_title = track.album_title.clone().unwrap_or_default();
-            let album_id = if !album_title.is_empty() {
+            // Beta #42/#43: pista existente por ISRC con álbum, sin fila vacía.
+            let existing_album = match track.isrc.as_deref() {
+                Some(isrc) => {
+                    crate::services::orphan_albums::existing_track_album(
+                        &state.db,
+                        &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let album_id = if existing_album.is_some() {
+                existing_album
+            } else if !album_title.is_empty() {
                 Some(
                     client
                         .get_or_create_album_by_title(&state.db, &album_title, artist_id)
@@ -2803,11 +2849,23 @@ async fn run_apple_music_library_import_for_account(
 
                     // Get or create album so the song keeps its album identity even
                     // before the album expansion pass runs.
+                    // Beta #42/#43: si la pista ya existe por ISRC con álbum, no se
+                    // crea otro álbum que quedaría vacío.
+                    let existing_album = match attrs.isrc.as_deref() {
+                        Some(isrc) => {
+                            crate::services::orphan_albums::existing_track_album(
+                                db,
+                                &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
                     if let Some(album_name) = attrs
                         .album_name
                         .as_deref()
                         .map(str::trim)
-                        .filter(|n| !n.is_empty())
+                        .filter(|n| !n.is_empty() && existing_album.is_none())
                     {
                         let _ = client
                             .get_or_create_album(db, album_name, artist_id)

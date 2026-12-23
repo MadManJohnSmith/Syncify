@@ -369,3 +369,90 @@ async fn el_barrido_se_detiene_ante_un_numero_anormal() {
         .unwrap();
     assert_eq!(left, SWEEP_MAX + 1);
 }
+
+// ==========================================================================
+// Corrección de la causa: la importación no crea el álbum de una pista que
+// ya existe con álbum (reglas #44: se queda en el disco original)
+// ==========================================================================
+
+use syncify_tauri_lib::services::spotify::SpotifySavedTrack;
+
+async fn album_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn importar_una_pista_repetida_no_crea_un_album_vacio() {
+    let pool = fresh_pool().await;
+    sqlx::query("INSERT INTO accounts (id, service_id, email, is_active) VALUES (1, 1, 'a@x', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // La pista ya está en el disco original por ISRC.
+    let original: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Life For Rent') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (title, album_id, isrc) VALUES ('White Flag', ?, 'GBARL0300512')",
+    )
+    .bind(original)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let albums_before = album_count(&pool).await;
+
+    // Se importa la misma grabación desde el sencillo, y una pista nueva.
+    let items: Vec<SpotifySavedTrack> = serde_json::from_value(serde_json::json!([
+        {
+            "added_at": "2026-12-11T02:56:38Z",
+            "track": {
+                "id": "sp-white-flag-single",
+                "name": "White Flag",
+                "duration_ms": 241000,
+                "external_ids": { "isrc": "GBARL0300512" },
+                "artists": [{ "id": "dido", "name": "Dido" }],
+                "album": { "id": "sp-single", "name": "White Flag", "album_type": "single", "release_date": "2003-08-28" }
+            }
+        },
+        {
+            "added_at": "2026-12-11T02:56:39Z",
+            "track": {
+                "id": "sp-new",
+                "name": "Thank You",
+                "duration_ms": 218000,
+                "external_ids": { "isrc": "GBARL9800123" },
+                "artists": [{ "id": "dido", "name": "Dido" }],
+                "album": { "id": "sp-no-angel", "name": "No Angel", "album_type": "album", "release_date": "1999-06-01" }
+            }
+        }
+    ]))
+    .unwrap();
+    let client = SpotifyClient::new("token".into(), None, 0);
+    client
+        .process_spotify_import_batch(&pool, 1, &items)
+        .await
+        .unwrap();
+
+    // Solo se creó el álbum de la pista nueva; el sencillo no dejó fila vacía.
+    assert_eq!(album_count(&pool).await, albums_before + 1);
+    let single_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM albums WHERE title = 'White Flag'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(single_rows, 0);
+    assert_eq!(tracks_in(&pool, original).await, 1);
+    assert_eq!(count_orphan_albums(&pool).await.unwrap(), 0);
+    let new_album_tracks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id WHERE a.title = 'No Angel'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(new_album_tracks, 1);
+}

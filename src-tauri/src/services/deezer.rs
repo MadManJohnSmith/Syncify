@@ -790,8 +790,21 @@ impl DeezerClient {
                 let artist_name = track.artist_name.clone().unwrap_or_default();
                 let artist_id = self.get_or_create_artist(db, &artist_name).await?;
 
-                // Get or create album (if present)
-                let album_id = if let Some(ref album_title) = track.album_title {
+                // Get or create album (if present). Beta #42/#43: si la pista ya
+                // existe por ISRC (como get_or_create_track) con álbum, se queda en él.
+                let existing_album = match track.isrc.as_deref() {
+                    Some(isrc) => {
+                        crate::services::orphan_albums::existing_track_album(
+                            db,
+                            &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
+                        )
+                        .await?
+                    }
+                    None => None,
+                };
+                let album_id = if existing_album.is_some() {
+                    existing_album
+                } else if let Some(ref album_title) = track.album_title {
                     Some(
                         self.get_or_create_album_by_title(db, album_title, artist_id)
                             .await?,
