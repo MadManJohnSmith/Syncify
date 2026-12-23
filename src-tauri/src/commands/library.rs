@@ -11,10 +11,16 @@ use sqlx::Row;
 /// tipo del Nivel de sincronía de la Versión activa, leída de la unión de
 /// `lyrics_versions` y `lyrics`. Sin JOIN por formato: el tipo ya no depende de
 /// qué fila histórica acompañe a la pista.
-fn with_active_lyrics_type(sql: &str) -> String {
+/// Rellena las columnas calculadas que comparten las proyecciones de pista: el
+/// tipo de letra activo y la puntuación de metadatos con los pesos guardados.
+async fn with_computed_columns(db: &sqlx::SqlitePool, sql: &str) -> String {
     sql.replace(
         "{lyrics_type}",
         &crate::services::lyrics_versions::active_lyrics_type_sql("t.id"),
+    )
+    .replace(
+        "{metadata_score}",
+        &crate::services::metadata_score::joined_score_sql(db).await,
     )
 }
 
@@ -524,7 +530,8 @@ async fn get_library_inner(
     .await
     .map_err(|e| format!("Count error: {}", e))?;
 
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -573,16 +580,7 @@ async fn get_library_inner(
                 ELSE 'not_downloaded'
             END as download_status,
             -- Metadata score: 100 points total
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             -- Lyrics type based on sync level
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
@@ -615,7 +613,8 @@ async fn get_library_inner(
         GROUP BY t.id
         ORDER BY t.title ASC
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(limit)
         .bind(offset)
@@ -1508,7 +1507,8 @@ pub async fn fetch_local_playlist_tracks_page(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<LibraryTrack>, String> {
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -1547,16 +1547,7 @@ pub async fn fetch_local_playlist_tracks_page(
                 WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
                 ELSE 'not_downloaded'
             END as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
@@ -1586,7 +1577,8 @@ pub async fn fetch_local_playlist_tracks_page(
         ORDER BY pt.position ASC
         LIMIT ? OFFSET ?
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(playlist_id)
         .bind(limit)
@@ -2134,7 +2126,8 @@ async fn search_tracks_inner(
     .await
     .unwrap_or((0,));
 
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -2183,16 +2176,7 @@ async fn search_tracks_inner(
                 ELSE 'not_downloaded'
             END as download_status,
             -- Metadata score: 100 points total
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             -- Lyrics type based on sync level
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
@@ -2226,7 +2210,8 @@ async fn search_tracks_inner(
         ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
         LIMIT ? OFFSET ?
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(&fts_query)
         .bind(&fts_query)
@@ -2655,6 +2640,7 @@ pub(crate) async fn query_favorite_tracks(
     .map_err(|e| format!("Count error: {}", e))?;
 
     let lyrics_type = crate::services::lyrics_versions::active_lyrics_type_sql("t.id");
+    let metadata_score = crate::services::metadata_score::joined_score_sql(db).await;
     let favorites_query = format!(
         r#"{FAVORITE_ROWS_CTE}
         SELECT
@@ -2703,16 +2689,7 @@ pub(crate) async fn query_favorite_tracks(
                 WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
                 ELSE 'not_downloaded'
             END as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
