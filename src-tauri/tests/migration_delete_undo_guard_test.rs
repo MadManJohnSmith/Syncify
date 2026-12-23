@@ -75,3 +75,22 @@ async fn un_job_en_marcha_no_se_deshace() {
         .unwrap_err();
     assert!(err.contains("before undoing"), "{err}");
 }
+
+#[tokio::test]
+async fn cancelar_un_job_que_no_corre_no_es_un_exito() {
+    use syncify_tauri_lib::commands::migration::perform_cancel_migration;
+    let db = setup_test_db().await;
+    insert_job(&db, "job-done", "completed").await;
+    let err = perform_cancel_migration(&db, "job-done").await.unwrap_err();
+    assert!(err.contains("not running"), "{err}");
+    insert_job(&db, "job-running", "running").await;
+    perform_cancel_migration(&db, "job-running")
+        .await
+        .expect("cancel");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = 'job-running'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(status, "cancelled");
+}

@@ -5448,6 +5448,31 @@ async fn resume_migration_job_locked<
     let result = resume_migration_job_inner(db, app, job_id, gateway).await;
     if let Err(error) = &result {
         fail_migration_job(db, job_id, error).await;
+        // M-08: sin un evento terminal la interfaz se quedaba en «Transferring…».
+        let counts: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT total_items, completed_items, failed_items, skipped_items FROM migration_jobs WHERE id = ?",
+        )
+        .bind(job_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        let (total, completed, failed, skipped) = counts.unwrap_or((0, 0, 0, 0));
+        let _ = app.emit(
+            "migration-progress",
+            build_migration_progress(
+                0.0,
+                job_id,
+                completed + failed + skipped,
+                total,
+                error.clone(),
+                format!("Failed: {error}"),
+                "failed",
+                completed,
+                failed,
+                skipped,
+            ),
+        );
     }
     result
 }
@@ -5636,11 +5661,34 @@ pub async fn cancel_migration(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<String, String> {
-    sqlx::query("UPDATE migration_jobs SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'")
-        .bind(&job_id)
-        .execute(&state.db)
+    perform_cancel_migration(&state.db, &job_id).await
+}
+
+/// M-08: cancelar un job que ya no está en marcha no es un éxito; se dice por qué.
+pub async fn perform_cancel_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<String, String> {
+    let result = sqlx::query("UPDATE migration_jobs SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'")
+        .bind(job_id)
+        .execute(db)
         .await
         .map_err(|e| format!("Failed to cancel migration: {}", e))?;
+    if result.rows_affected() == 0 {
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+        return Err(match status {
+            Some(status) => format!(
+                "Migration job {} is not running (it is {}); nothing was cancelled",
+                job_id, status
+            ),
+            None => format!("Migration job {} not found; nothing was cancelled", job_id),
+        });
+    }
     Ok("Migration cancelled".to_string())
 }
 

@@ -429,7 +429,8 @@ export function useMigration() {
             progress.current_kind = p.current_kind;
 
             // Refresh history when the job reaches a terminal state
-            if (p.status === 'completed' || p.status === 'cancelled') {
+            // M-08: un reanudado que falla también cierra el trabajo.
+            if (p.status === 'completed' || p.status === 'cancelled' || p.status === 'failed') {
                 loadHistory();
             }
         });
