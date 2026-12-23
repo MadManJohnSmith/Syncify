@@ -333,6 +333,42 @@ fn edition_candidate(edition: &CatalogEdition) -> EditionCandidate {
     }
 }
 
+/// #939 (punto 2): ISRC antes que álbum o posición. Reordena un ranking por
+/// texto cuando el catálogo trae el ISRC de la pista: primero las copias con
+/// ese mismo ISRC, después las que no declaran ninguno y al final las que
+/// declaran otro. Dentro de cada grupo se conserva el orden de `ranked`.
+///
+/// Solo reordena, nunca descarta: una copia con otro ISRC puede seguir siendo
+/// la misma grabación (#831, #881) y el gate de entrega lo decide. Pero si el
+/// catálogo tiene una copia con el ISRC pedido, no la adelanta otra que solo
+/// coincide por título de álbum o número de pista (caso 2 de #939: otro
+/// recopilatorio con otra grabación). Sin ISRC en el catálogo, `ranked` queda
+/// igual.
+pub fn prefer_catalog_isrc<'a>(
+    ranked: Vec<usize>,
+    catalog_isrc: Option<&str>,
+    hit_isrc: impl Fn(usize) -> Option<&'a str>,
+) -> Vec<usize> {
+    let Some(catalog) = catalog_isrc
+        .map(crate::services::track_identity::normalize_isrc)
+        .filter(|isrc| !isrc.is_empty())
+    else {
+        return ranked;
+    };
+    let group = |index: usize| match hit_isrc(index)
+        .map(crate::services::track_identity::normalize_isrc)
+        .filter(|isrc| !isrc.is_empty())
+    {
+        Some(found) if found == catalog => 0u8,
+        None => 1,
+        Some(_) => 2,
+    };
+    let mut ordered = ranked;
+    // `sort_by_key` es estable: el orden del ranking sobrevive en cada grupo.
+    ordered.sort_by_key(|&index| group(index));
+    ordered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +628,36 @@ mod tests {
         );
         assert_eq!(simplified_search_title("Lavish"), None);
         assert_eq!(simplified_search_title("(Intro) - Live"), None);
+    }
+
+    /// #939 (punto 2): con ISRC en el catálogo, la copia con ese ISRC va antes
+    /// que la que solo coincide por álbum o posición; sin ISRC no cambia nada.
+    #[test]
+    fn catalog_isrc_outranks_album_and_position_matches() {
+        // 0: otro recopilatorio que coincide por álbum (otra grabación).
+        // 1: la copia sin ISRC declarado. 2: la copia con el ISRC del catálogo.
+        let isrcs = [Some("USA560790989"), None, Some("es-64e-24-03644")];
+        let ranked = vec![0, 1, 2];
+        assert_eq!(
+            prefer_catalog_isrc(ranked.clone(), Some("ES64E2403644"), |i| isrcs[i]),
+            vec![2, 1, 0]
+        );
+        assert_eq!(
+            prefer_catalog_isrc(ranked.clone(), None, |i| isrcs[i]),
+            ranked
+        );
+        assert_eq!(
+            prefer_catalog_isrc(ranked.clone(), Some("  "), |i| isrcs[i]),
+            ranked
+        );
+    }
+
+    /// Dentro de cada grupo manda el ranking previo, y no se descarta ninguna
+    /// copia: el gate de entrega decide si otro ISRC es la misma grabación.
+    #[test]
+    fn isrc_preference_is_stable_and_never_drops_a_copy() {
+        let isrcs = [Some("B1"), Some("A1"), None, Some("A1"), Some("C1"), None];
+        let ordered = prefer_catalog_isrc(vec![0, 1, 2, 3, 4, 5], Some("a1"), |i| isrcs[i]);
+        assert_eq!(ordered, vec![1, 3, 2, 5, 0, 4]);
     }
 }
