@@ -50,7 +50,17 @@
           <div class="select-text flex-1 flex flex-col justify-center min-w-0">
             <span class="text-xs font-semibold text-accent-ink uppercase tracking-wide mb-1">Album</span>
             <h2 class="select-text text-3xl font-bold text-ink mb-2">{{ album.title }}</h2>
-            <p class="text-lg text-ink-2 mb-4">{{ album.artist_name }}</p>
+            <!-- L-46: el artista lleva a su página. -->
+            <p class="text-lg text-ink-2 mb-4">
+              <button
+                v-if="album.tracks?.length"
+                type="button"
+                class="hover:text-ink hover:underline cursor-pointer text-left"
+                data-testid="album-artist-link"
+                @click="goToArtistOf(album.tracks[0].id)"
+              >{{ album.artist_name }}</button>
+              <span v-else>{{ album.artist_name }}</span>
+            </p>
 
             <div class="flex flex-wrap items-center gap-4 text-sm text-ink-2">
               <span v-if="album.release_year" class="flex items-center gap-1">
@@ -164,7 +174,12 @@
               />
               <div class="flex-1 min-w-0">
                 <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                <p class="text-sm text-ink-2 truncate">{{ track.artist_name }}</p>
+                <button
+                  v-if="track.artist_name"
+                  type="button"
+                  class="block max-w-full text-sm text-ink-2 truncate hover:text-ink hover:underline cursor-pointer text-left"
+                  @click="goToArtistOf(track.id)"
+                >{{ track.artist_name }}</button>
               </div>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
               <button
@@ -200,7 +215,7 @@ import { defaultDownloadQuality } from '@/api/settings'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getAlbum, toggleAlbumFavorite } from '@/api/library'
+import { getAlbum, getTrackMetadata, toggleAlbumFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -250,6 +265,16 @@ async function downloadAlbum(quality?: JobQuality) {
       toast.error('Failed to queue download', errStr)
     }
   }
+}
+
+/** L-46: la página del artista de una pista (el detalle no trae su id). */
+async function goToArtistOf(trackId: number) {
+  const meta = await getTrackMetadata(trackId).catch(() => null)
+  if (!meta?.artist_id) {
+    toast.warning('No artist for this track')
+    return
+  }
+  void router.push({ name: 'ArtistDetail', params: { id: String(meta.artist_id) } })
 }
 
 /** L-43: disco de una pista (1 si no consta). */
