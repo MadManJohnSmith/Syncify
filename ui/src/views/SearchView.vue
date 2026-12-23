@@ -266,6 +266,7 @@ import {
 import { getAccounts } from '@/api/accounts'
 import { downloadQualityLabelForCaps, getGlobalMaxQuality, getQualityPreferences } from '@/api/settings'
 import { useToast } from '@/composables/useToast'
+import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
@@ -902,7 +903,9 @@ async function playTrack(track: LibraryTrack) {
       coverUrl: track.cover_art_url || null,
     })
   } catch (err) {
-    console.error('Failed to play track:', err)
+    // C-44: el fallo se ve, con la causa, como en Library.
+    const { title, detail } = playFailureToast(track.title, err)
+    toast.error(title, detail)
   }
 }
 
