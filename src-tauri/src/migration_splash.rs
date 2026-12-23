@@ -80,22 +80,24 @@ pub fn existing_db_path() -> Option<PathBuf> {
 }
 
 /// Aplica lo pendiente con la ventana de aviso. Debe correr en el hilo
-/// principal, antes de construir Tauri.
-pub fn run(rt: &tokio::runtime::Runtime, another_instance_running: bool) -> PremigrationReport {
+/// principal, antes de construir Tauri. `holds_instance_lock` dice si este
+/// proceso sostiene `<db>.instance.lock`.
+pub fn run(rt: &tokio::runtime::Runtime, holds_instance_lock: bool) -> PremigrationReport {
     let Some(db_path) = existing_db_path() else {
         return PremigrationReport::NothingPending;
     };
-    run_unless_another_instance(rt, &db_path, another_instance_running)
+    run_with_instance_lock(rt, &db_path, holds_instance_lock)
 }
 
-fn run_unless_another_instance(
+fn run_with_instance_lock(
     rt: &tokio::runtime::Runtime,
     db_path: &Path,
-    another_instance_running: bool,
+    holds_instance_lock: bool,
 ) -> PremigrationReport {
     // #651: el migrador de SQLite no tiene lock; solo migra quien sostiene
-    // el lock de instancia.
-    if another_instance_running {
+    // el de instancia. Sin él (otra instancia lo tiene, o el sistema de
+    // ficheros no lo admite) no se sabe si otro proceso está migrando.
+    if !holds_instance_lock {
         return PremigrationReport::NothingPending;
     }
     run_for(rt, db_path)
@@ -242,10 +244,10 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// #651: la segunda instancia sale sin tocar la BD; la que sostiene el
-    /// lock de instancia es la única que migra.
+    /// #651: quien no sostiene el lock de instancia (la segunda instancia, o una
+    /// que no pudo tomarlo) no migra antes de la ventana.
     #[test]
-    fn a_second_instance_does_not_migrate_the_shared_database() {
+    fn a_process_without_the_instance_lock_does_not_migrate_the_shared_database() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("syncify.db");
@@ -269,13 +271,13 @@ mod tests {
         assert!(rt.block_on(db::pending_migration_count(&path)).unwrap_or(0) > 0);
 
         assert!(matches!(
-            run_unless_another_instance(&rt, &path, true),
+            run_with_instance_lock(&rt, &path, false),
             PremigrationReport::NothingPending
         ));
         assert_eq!(
             migrations_table(&path),
             0,
-            "la segunda instancia no escribe en _sqlx_migrations"
+            "sin el lock de instancia no se escribe en _sqlx_migrations"
         );
     }
 

@@ -1917,6 +1917,103 @@ pub fn show_recovery_error_dialog(path: &Path, reason: &str) {
         .show();
 }
 
+/// Causa, para el usuario, de que la BD no se pudiera abrir o actualizar al
+/// arrancar (#651). Lo que no es un caso conocido lleva el error tal cual.
+#[must_use]
+pub fn startup_db_error_reason(error: &sqlx::Error) -> String {
+    if let sqlx::Error::Migrate(migrate_error) = error {
+        match migrate_error.as_ref() {
+            MigrateError::VersionMissing(version) => {
+                return format!(
+                    "This library was last opened by a newer version of Syncify \
+                     (database update {version}). Install the latest version and open it again."
+                )
+            }
+            MigrateError::VersionMismatch(version) => {
+                return format!(
+                    "Database update {version} was applied by a different build of Syncify and \
+                     does not match this one. Install the latest version and open it again."
+                )
+            }
+            _ => {}
+        }
+    }
+    let detail = error.to_string();
+    if is_sqlite_locked_error(&detail) {
+        return format!(
+            "Another program is using the database. Close it and open Syncify again. ({detail})"
+        );
+    }
+    detail
+}
+
+/// Texto del diálogo de arranque cuando la BD no se pudo abrir o actualizar.
+#[must_use]
+pub fn startup_db_error_description(path: &Path, reason: &str) -> String {
+    format!(
+        "Syncify could not open or update its database and has to close:\n\n{}\n\n\
+         {}\n\n\
+         Your library and your music files have not been deleted.",
+        path.display(),
+        reason
+    )
+}
+
+/// Aviso nativo cuando `init_db` falla al arrancar por algo que no es disco
+/// lleno ni BD dañada; típicamente una migración tras actualizar (#651). Sin
+/// él, el `Err` del setup acababa en un panic sin explicación.
+#[cfg(target_os = "linux")]
+pub fn show_startup_db_error_dialog(path: &Path, reason: &str) {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return;
+    }
+    let description = startup_db_error_description(path, reason);
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::None,
+        &description,
+    );
+    dialog.set_title(STARTUP_DB_ERROR_TITLE);
+    if let Ok(area) = dialog.message_area().downcast::<gtk::Container>() {
+        for child in area.children() {
+            if let Ok(label) = child.downcast::<gtk::Label>() {
+                label.set_selectable(true);
+            }
+        }
+    }
+    let copy = gtk::ResponseType::Other(1);
+    dialog.add_button("Copy details", copy);
+    dialog.add_button("Quit", gtk::ResponseType::Close);
+    dialog.set_default_response(gtk::ResponseType::Close);
+    while dialog.run() == copy {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        clipboard.set_text(&description);
+        clipboard.store();
+    }
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+}
+
+/// En Windows el diálogo del sistema ya copia su texto con Ctrl+C.
+#[cfg(not(target_os = "linux"))]
+pub fn show_startup_db_error_dialog(path: &Path, reason: &str) {
+    let description = startup_db_error_description(path, reason);
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(STARTUP_DB_ERROR_TITLE)
+        .set_description(&description)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+const STARTUP_DB_ERROR_TITLE: &str = "Syncify: database could not be opened";
+
 /// Lock exclusivo entre lanzamientos junto a la BD para serializar la
 /// comprobación y el renombrado de recuperación (#559).
 fn acquire_recovery_lock(path: &Path) -> std::io::Result<std::fs::File> {
@@ -2724,6 +2821,41 @@ mod startup_corruption_tests {
             ),
             "la instancia activa debe mantener `<db>.instance.lock` retenido"
         );
+    }
+
+    /// #651: una migración aplicada cuyo checksum no es el embebido, y una BD
+    /// de una versión más nueva, llegan al usuario con su causa y la ruta.
+    #[tokio::test]
+    async fn a_failed_startup_migration_is_explained_to_the_user() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        populate_migrated_file_db(&path).await.expect("BD migrada");
+        let url = format!("sqlite:{}?mode=rw", path.display());
+
+        let run = |sql: &'static str| {
+            let url = url.clone();
+            async move {
+                let pool = connect_pool(&url).await.expect("abrir BD");
+                sqlx::query(sql).execute(&pool).await.expect("alterar BD");
+                pool.close().await;
+            }
+        };
+        run("UPDATE _sqlx_migrations SET checksum = X'00' WHERE version = 100").await;
+        let mismatch = premigrate(&path).await.expect_err("checksum alterado");
+        let reason = startup_db_error_reason(&mismatch);
+        assert!(reason.contains("Database update 100"), "{reason}");
+
+        run("UPDATE _sqlx_migrations SET version = 999999 WHERE version = 100").await;
+        let newer = premigrate(&path)
+            .await
+            .expect_err("BD de una versión más nueva");
+        let reason = startup_db_error_reason(&newer);
+        assert!(reason.contains("newer version of Syncify"), "{reason}");
+        assert!(reason.contains("999999"), "{reason}");
+
+        let description = startup_db_error_description(&path, &reason);
+        assert!(description.contains(&path.display().to_string()));
+        assert!(description.contains(&reason));
     }
 
     /// #595: el proceso murió tras apartar `syncify.db` y antes de mover sus
