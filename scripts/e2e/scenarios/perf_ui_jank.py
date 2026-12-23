@@ -20,7 +20,7 @@ import sqlite3
 from e2e import fixtures, perf
 
 TAGS = {"perf"}
-PLATFORMS = {"linux"}
+PLATFORMS = {"linux"}  # ruta de pintado por CPU de WebKitGTK
 PERF = True
 
 TRACKS = 30_000

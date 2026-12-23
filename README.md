@@ -158,6 +158,7 @@ npm run build   # production bundle for your OS
 - **Local stars and migration scope:** Starring a track in Syncify is a local marker. Connected accounts are only written to by the migration tool, not by the library view. Cross-service migration transfers matched tracks as favorites on the destination account and does not rebuild your playlists there yet.
 - **Downloads need Qobuz or Tidal:** Tracks from Spotify, Deezer, SoundCloud, or Apple Music only download when matched on Qobuz, Tidal, or SongLink fallback (see [Supported services](#supported-services)).
 - **Desktop platforms:** Windows (x64) and Linux (x86_64) only. No macOS build.
+- **No media keys on Windows:** Keyboard media keys and the Windows media controls (SMTC) do not control Syncify. That integration exists only on Linux, through MPRIS. On Windows, control playback from the app window.
 
 ### Verification and limitations
 
