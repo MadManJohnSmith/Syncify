@@ -11,7 +11,7 @@ from pathlib import Path
 from e2e import client, perf
 
 TAGS = {"local-data", "perf"}
-PLATFORMS = {"linux"}
+PLATFORMS = {"linux"}  # copia local de una BD real; nunca corre en CI
 PERF = True
 ROW = ".track-row"
 # La copia redactada no tiene credenciales: la reproducción que restaura al
