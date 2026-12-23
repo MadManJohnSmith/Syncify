@@ -13,16 +13,15 @@ use crate::download::progress::{DownloadRequest, DownloadResult};
 
 /// Reconciles the downloaded file's physical audio metrics from disk (sample_rate, bit_depth, channels, bitrate)
 /// and performs canonical quality policy evaluation against the physical reality.
-pub fn reconcile_physical_audio_quality(res: &mut DownloadResult, request: &DownloadRequest) {
-    let path = std::path::Path::new(&res.file_path);
+pub async fn reconcile_physical_audio_quality(res: &mut DownloadResult, request: &DownloadRequest) {
     // DLX-03: una entrega solo se inspecciona una vez. Las capas posteriores
     // (gateway, orquestador y worker) consumen esta instantánea; si el fichero
     // cambia después, el responsable de la mutación debe invalidarla.
-    let phys_info = res
-        .physical_audio
-        .clone()
-        .or_else(|| crate::download::audio_inspector::inspect_physical_audio_file(path));
-    res.physical_audio = phys_info.clone();
+    if res.physical_audio.is_none() {
+        res.physical_audio =
+            crate::download::file_io::inspect_audio(std::path::Path::new(&res.file_path)).await;
+    }
+    let phys_info = res.physical_audio.clone();
 
     // D05/#338: el piso lossy es por proveedor (el servicio que ENTREGA decide),
     // no el 320 global en duro; una sola matriz, sin literales por adaptador.

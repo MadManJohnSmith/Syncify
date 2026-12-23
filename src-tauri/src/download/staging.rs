@@ -100,14 +100,20 @@ impl Drop for StagingDir {
 }
 
 fn remove(canonical: &Path) {
-    match std::fs::remove_dir_all(canonical) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => tracing::warn!(
-            path = %canonical.display(),
-            %error,
-            "Cannot remove a download staging directory; the next startup purge retries it"
-        ),
+    // Una escritura en el pool de blocking (#586) no se interrumpe al cancelar:
+    // puede estar terminando de crear un fichero mientras se borra la carpeta.
+    const ATTEMPTS: u32 = 5;
+    for attempt in 1..=ATTEMPTS {
+        match std::fs::remove_dir_all(canonical) {
+            Ok(()) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) if attempt < ATTEMPTS => std::thread::sleep(Duration::from_millis(200)),
+            Err(error) => tracing::warn!(
+                path = %canonical.display(),
+                %error,
+                "Cannot remove a download staging directory; the next startup purge retries it"
+            ),
+        }
     }
     live_dirs()
         .lock()

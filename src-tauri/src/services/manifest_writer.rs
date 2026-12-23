@@ -29,37 +29,20 @@ struct ManifestRow {
     completed_at: Option<String>,
 }
 
+/// Las filas de la cola tal como quedaron en disco, con sus recuentos por estado.
+struct RowReport {
+    entries: Vec<TrackManifestEntry>,
+    succeeded: usize,
+    failed: usize,
+    skipped: usize,
+}
+
 pub struct ManifestWriter;
 
 impl ManifestWriter {
-    /// Reconciles download records from SQLite and generates an auditable `manifest.json` in `output_dir`
-    pub async fn generate_and_save_manifest(
-        db: &SqlitePool,
-        output_dir: &Path,
-    ) -> Result<BatchDownloadManifest> {
-        let _guard = MANIFEST_LOCK.lock().await;
-
-        let rows: Vec<ManifestRow> = sqlx::query_as(
-            r#"
-            SELECT
-                dq.id, dq.track_id, dq.service_name, dq.service_track_id,
-                COALESCE(dq.target_title, t.title) as title,
-                COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)) as artist,
-                COALESCE(dq.target_album, alb.title) as album,
-                COALESCE(dq.target_isrc, t.isrc) as isrc,
-                dq.status, dq.error_message, dq.quality_preference,
-                d.file_path, d.file_size_bytes, d.bit_depth, d.sample_rate,
-                dq.created_at, dq.completed_at
-            FROM download_queue dq
-            LEFT JOIN tracks t ON t.id = dq.track_id
-            LEFT JOIN albums alb ON alb.id = t.album_id
-            LEFT JOIN downloads d ON d.track_id = dq.track_id
-            ORDER BY dq.id ASC
-            "#
-        )
-        .fetch_all(db)
-        .await?;
-
+    /// Contrasta cada fila con lo que hay en disco. IO síncrona: se llama desde
+    /// el pool de blocking.
+    fn describe_rows(rows: Vec<ManifestRow>) -> RowReport {
         let mut manifest_entries = Vec::new();
         let mut succeeded = 0;
         let mut failed = 0;
@@ -322,6 +305,50 @@ impl ManifestWriter {
 
             manifest_entries.push(entry);
         }
+
+        RowReport {
+            entries: manifest_entries,
+            succeeded,
+            failed,
+            skipped,
+        }
+    }
+
+    /// Reconciles download records from SQLite and generates an auditable `manifest.json` in `output_dir`
+    pub async fn generate_and_save_manifest(
+        db: &SqlitePool,
+        output_dir: &Path,
+    ) -> Result<BatchDownloadManifest> {
+        let _guard = MANIFEST_LOCK.lock().await;
+
+        let rows: Vec<ManifestRow> = sqlx::query_as(
+            r#"
+            SELECT
+                dq.id, dq.track_id, dq.service_name, dq.service_track_id,
+                COALESCE(dq.target_title, t.title) as title,
+                COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)) as artist,
+                COALESCE(dq.target_album, alb.title) as album,
+                COALESCE(dq.target_isrc, t.isrc) as isrc,
+                dq.status, dq.error_message, dq.quality_preference,
+                d.file_path, d.file_size_bytes, d.bit_depth, d.sample_rate,
+                dq.created_at, dq.completed_at
+            FROM download_queue dq
+            LEFT JOIN tracks t ON t.id = dq.track_id
+            LEFT JOIN albums alb ON alb.id = t.album_id
+            LEFT JOIN downloads d ON d.track_id = dq.track_id
+            ORDER BY dq.id ASC
+            "#
+        )
+        .fetch_all(db)
+        .await?;
+
+        // #586: por cada fila entregada mira la carpeta e inspecciona el audio.
+        let RowReport {
+            entries: manifest_entries,
+            succeeded,
+            failed,
+            skipped,
+        } = tokio::task::spawn_blocking(move || Self::describe_rows(rows)).await?;
 
         let total_requested = manifest_entries.len();
         // The domain summary is the single place that knows how a batch folds into

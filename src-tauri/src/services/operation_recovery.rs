@@ -2261,9 +2261,12 @@ pub async fn reconcile_canonical_download_records(
         }
 
         let curr_p = PathBuf::from(&current_path_str);
-        if !curr_p.exists() {
+        if !tokio::fs::try_exists(&curr_p).await.unwrap_or(false) {
             // If the file already exists at the canonical path, just update DB
-            if canonical_path.exists() {
+            if tokio::fs::try_exists(&canonical_path)
+                .await
+                .unwrap_or(false)
+            {
                 if !dry_run {
                     let _ = crate::db::write_or_log(
                         "reconcile_canonical_download_records",
@@ -2281,7 +2284,7 @@ pub async fn reconcile_canonical_download_records(
 
         if !dry_run {
             if let Some(parent) = canonical_path.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Err(e) = tokio::fs::create_dir_all(parent).await {
                     report.errors.push(format!(
                         "Failed to create parent dir for {}: {}",
                         canonical_path_str, e
@@ -2290,7 +2293,7 @@ pub async fn reconcile_canonical_download_records(
                 }
             }
 
-            if let Err(e) = std::fs::rename(&curr_p, &canonical_path) {
+            if let Err(e) = tokio::fs::rename(&curr_p, &canonical_path).await {
                 report.errors.push(format!(
                     "Failed to move file from {} to {}: {}",
                     current_path_str, canonical_path_str, e

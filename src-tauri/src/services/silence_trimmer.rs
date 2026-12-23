@@ -29,8 +29,6 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{debug, info, warn};
 
-use crate::download::audio_inspector::inspect_physical_audio_file;
-
 /// Tolerance (seconds) for anchoring an edge window to the start/end of the file.
 const EDGE_ANCHOR_TOLERANCE_SEC: f64 = 0.1;
 
@@ -255,7 +253,7 @@ impl SilenceTrimmer {
     /// Resolves the container duration: physical inspection first (STREAMINFO / MP4
     /// metadata, no subprocess), ffprobe fallback.
     pub async fn probe_duration_seconds(file_path: &Path) -> Result<f64, String> {
-        if let Some(phys) = inspect_physical_audio_file(file_path) {
+        if let Some(phys) = crate::download::file_io::inspect_audio(file_path).await {
             if let Some(dur) = phys.duration_secs {
                 if dur > 0.0 {
                     return Ok(dur);

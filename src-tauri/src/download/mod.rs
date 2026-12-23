@@ -15,6 +15,8 @@ pub mod edition_gate;
 pub mod entitlements;
 // #459: un fichero por `track_id`; destino y retirada del fichero anterior.
 pub mod file_identity;
+// #586: lecturas y escrituras de la entrega en el pool de blocking.
+pub mod file_io;
 pub mod http_client;
 pub mod identity;
 // D16 (#128): escritor ID3v2 compartido para entregas MP3.
