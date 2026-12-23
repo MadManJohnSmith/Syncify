@@ -14,6 +14,7 @@ use crate::download::progress::{
 };
 use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
+use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
@@ -2611,6 +2612,7 @@ impl QobuzDownloader {
                 crate::download::staging::StagingDir::create(&out_dir, "qobuz").await?;
             let staging_dir = sidecar_staging.path().to_path_buf();
             let mut staged_lrc_path: Option<PathBuf> = None;
+            let mut unsaved = UnsavedSidecars::default();
             // #760: lo que la verificación de etiquetas confirmó incrustado en
             // el audio; decide si los sidecars aparte sobran.
             let mut lyrics_embedded_in_tags = false;
@@ -2965,10 +2967,15 @@ impl QobuzDownloader {
                                 if let Some(ref lrc_content) = sidecar_opt {
                                     let lrc_staging = staging_dir
                                         .join(format!("{}.lrc", sanitize_filename(item_id)));
-                                    if let Ok(_) = tokio::fs::write(&lrc_staging, lrc_content).await
-                                    {
-                                        staged_lrc_path = Some(lrc_staging);
-                                        info!("[Qobuz] Synced lyrics acquired from {}: embedded and staged as .lrc", res.provider);
+                                    match tokio::fs::write(&lrc_staging, lrc_content).await {
+                                        Ok(()) => {
+                                            staged_lrc_path = Some(lrc_staging);
+                                            info!("[Qobuz] Synced lyrics acquired from {}: embedded and staged as .lrc", res.provider);
+                                        }
+                                        Err(error) => {
+                                            warn!(path = %lrc_staging.display(), %error, "[Qobuz] Synced lyrics could not be staged");
+                                            unsaved.record_lyrics(error);
+                                        }
                                     }
                                 } else {
                                     info!(
@@ -3295,7 +3302,10 @@ impl QobuzDownloader {
 
                         if let Some(ref res) = resolved_lyrics_res {
                             if lyrics_embed_allowed && res.sync_type == LyricsSyncType::Plain {
-                                let _ = embed_flac_lyrics(staging_path, res).await;
+                                if let Err(error) = embed_flac_lyrics(staging_path, res).await {
+                                    warn!(%error, "[Qobuz] Plain lyrics could not be embedded");
+                                    unsaved.record_lyrics(error);
+                                }
                             }
                         }
                     }
@@ -3439,11 +3449,15 @@ impl QobuzDownloader {
                     // el contenido se lee del sidecar promovido o, si no se
                     // promueve, del staging.
                     let lrc_source: &std::path::Path = if artifact_policy.lyrics_lrc {
-                        if let Err(_) = tokio::fs::rename(lrc_staged, &final_lrc).await {
-                            let _ = tokio::fs::copy(lrc_staged, &final_lrc).await;
-                            let _ = tokio::fs::remove_file(lrc_staged).await;
+                        // La letra de esta entrega manda sobre un .lrc anterior.
+                        match promote_file(lrc_staged, &final_lrc).await {
+                            Ok(()) => &final_lrc,
+                            Err(error) => {
+                                warn!(to = %final_lrc.display(), error = %format!("{error:#}"), "[Qobuz] The .lrc could not be saved in the library");
+                                unsaved.record(&final_lrc, error.root_cause());
+                                lrc_staged
+                            }
                         }
-                        &final_lrc
                     } else {
                         debug!(
                             "[Qobuz] Synced lyrics already embedded: separate .lrc skipped (#760)"
@@ -3525,43 +3539,32 @@ impl QobuzDownloader {
                 }
             }
 
-            let is_valid_file = |p: &std::path::Path| {
-                p.exists() && p.metadata().map(|m| m.len() > 0).unwrap_or(false)
-            };
-
             if artifact_policy.cover_art {
                 if let Some(ref cov_staged) = staged_cover_jpg_path {
-                    let final_cover = target_dir.join("cover.jpg");
-                    if !is_valid_file(&final_cover) {
-                        let _ = tokio::fs::copy(cov_staged, &final_cover).await;
-                    }
-                    if let Some(parent) = target_dir.parent() {
-                        let dir_name = target_dir
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("");
-                        if dir_name.starts_with("Disc") || dir_name.starts_with("CD") {
-                            let parent_cover = parent.join("cover.jpg");
-                            if !is_valid_file(&parent_cover) {
-                                let _ = tokio::fs::copy(cov_staged, &parent_cover).await;
-                            }
-                        }
+                    for folder in std::iter::once(target_dir).chain(album_root_of_disc(target_dir))
+                    {
+                        unsaved
+                            .copy(cov_staged, &folder.join("cover.jpg"), is_non_empty_file)
+                            .await;
                     }
                 }
             }
 
             if request.artifact_policy.animated_cover {
                 if let Some(ref webp_staged) = staged_cover_webp_path {
-                    let _ = promote_webp_sidecars(webp_staged, target_dir).await;
+                    promote_webp_sidecars(webp_staged, target_dir, &mut unsaved).await;
                 }
             }
 
             if request.artifact_policy.booklet {
                 if let Some(ref booklet_staged) = staged_booklet_path {
-                    let final_booklet = target_dir.join("booklet.pdf");
-                    if !is_valid_file(&final_booklet) {
-                        let _ = tokio::fs::copy(booklet_staged, &final_booklet).await;
-                    }
+                    unsaved
+                        .copy(
+                            booklet_staged,
+                            &target_dir.join("booklet.pdf"),
+                            is_non_empty_file,
+                        )
+                        .await;
                 }
             }
             sidecar_staging.close().await;
@@ -3604,9 +3607,13 @@ impl QobuzDownloader {
                     }
                 }
                 if artifact_policy.cover_art {
-                    if let Ok(repaired) = restore_flac_sidecars(&final_path, target_dir).await {
-                        if !repaired.is_empty() {
+                    match restore_flac_sidecars(&final_path, target_dir).await {
+                        Ok(repaired) if repaired.is_empty() => {}
+                        Ok(repaired) => {
                             info!(count = repaired.len(), "[Qobuz] ✓ Regenerated {} truncated/missing sidecar(s) from FLAC PICTURE block", repaired.len());
+                        }
+                        Err(error) => {
+                            warn!(dir = %target_dir.display(), %error, "[Qobuz] Cover files could not be checked against the embedded cover");
                         }
                     }
                 }
@@ -3692,6 +3699,7 @@ impl QobuzDownloader {
                 item_release_kind,
                 service: "qobuz".to_string(),
                 phase_timings: Some(phase_timings),
+                unsaved_files: unsaved.into_messages(),
                 ..Default::default()
             })
         })
@@ -3714,44 +3722,24 @@ pub fn is_valid_webp_sidecar(p: &std::path::Path) -> bool {
 pub async fn promote_webp_sidecars(
     staging_webp_path: &std::path::Path,
     target_dir: &std::path::Path,
-) -> Result<bool, std::io::Error> {
+    unsaved: &mut UnsavedSidecars,
+) -> bool {
     if !is_valid_webp_sidecar(staging_webp_path) {
         warn!("[Qobuz] Staged WebP cover is smaller than 30 bytes or corrupt, skipping sidecar promotion: {:?}", staging_webp_path);
         let _ = tokio::fs::remove_file(staging_webp_path).await;
-        return Ok(false);
+        return false;
     }
 
-    let final_webp = target_dir.join("cover.webp");
-    let final_folder_webp = target_dir.join("folder.webp");
-    let final_anim_webp = target_dir.join("animated.webp");
-
-    if !is_valid_webp_sidecar(&final_webp) {
-        let _ = tokio::fs::copy(staging_webp_path, &final_webp).await;
-    }
-    if !is_valid_webp_sidecar(&final_folder_webp) {
-        let _ = tokio::fs::copy(staging_webp_path, &final_folder_webp).await;
-    }
-    if !is_valid_webp_sidecar(&final_anim_webp) {
-        let _ = tokio::fs::copy(staging_webp_path, &final_anim_webp).await;
-    }
-
-    if let Some(parent) = target_dir.parent() {
-        let dir_name = target_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if dir_name.starts_with("Disc") || dir_name.starts_with("CD") {
-            for sidecar_name in &["cover.webp", "folder.webp", "animated.webp"] {
-                let p = parent.join(sidecar_name);
-                if !is_valid_webp_sidecar(&p) {
-                    let _ = tokio::fs::copy(staging_webp_path, &p).await;
-                }
-            }
+    for folder in std::iter::once(target_dir).chain(album_root_of_disc(target_dir)) {
+        for name in ["cover.webp", "folder.webp", "animated.webp"] {
+            unsaved
+                .copy(staging_webp_path, &folder.join(name), is_valid_webp_sidecar)
+                .await;
         }
     }
 
     let _ = tokio::fs::remove_file(staging_webp_path).await;
-    Ok(true)
+    true
 }
 
 /// Check if two titles match (fuzzy)

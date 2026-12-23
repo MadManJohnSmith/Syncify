@@ -371,6 +371,25 @@ La fila declara su `.part` en `download_queue.staging_path` al empezar;
 `cancel_download` y la recuperación lo borran solo si es de verdad un fichero de
 staging (`operation_recovery::is_staging_file`).
 
+### Lo que falta y lo que falla se dice (#660)
+
+- **Junto al audio.** La letra, las portadas y el booklet no invalidan la entrega,
+  pero cada copia que falla (`download::sidecars::UnsavedSidecars`, Qobuz y Tidal)
+  viaja en `DownloadResult::unsaved_files`: queda en `decision_reason` de la fila,
+  visible en el detalle de la descarga, y convierte el aviso de completada en uno
+  de ficheros que faltan. Si la portada incrustada regenera después el sidecar, no
+  se avisa. El mensaje lleva nombre y causa; la carpeta queda en el log, porque el
+  texto se pega en informes.
+- **La firma del audio.** Si al etiquetar un FLAC no se puede dejar el MD5 original
+  de STREAMINFO, el etiquetado falla y la entrega no se promociona.
+- **La fila.** Que una lectura falle no significa que la fila no exista:
+  `mark_failed` la cierra igual (o la reencola si la base de datos está bloqueada)
+  y el completado deja decidir a su UPDATE condicionado. Si la base de datos no
+  acepta el completado, la fila queda `failed` con esa causa.
+- **Los pánicos.** `run_dispatch_loop` atrapa el pánico de una descarga, cierra la
+  fila y su entrada del journal con la causa y sigue con la siguiente. No se
+  reintenta sola: el mismo pánico volvería a salir.
+
 ### Tagging MP3/ID3 compartido (D16 — issue #128)
 
 MP3 no tenía escritor: Qobuz/Tidal etiquetan FLAC con `syncify-flac-writer` y

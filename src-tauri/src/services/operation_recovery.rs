@@ -502,6 +502,31 @@ pub async fn commit_operation(
     Ok(())
 }
 
+/// Cierra lo que una descarga dejó abierto en el journal al morir sin poder
+/// hacerlo ella misma (#660).
+pub async fn close_open_download_operations(
+    db: &SqlitePool,
+    queue_id: i64,
+    track_id: i64,
+    reason: &str,
+) {
+    let _ = crate::db::write_or_log(
+        "close_open_download_operations",
+        sqlx::query(
+            "UPDATE operation_journal SET status = ?, result_summary = ?, \
+             checkpoint_at = CURRENT_TIMESTAMP \
+             WHERE entity_id = ? AND track_id = ? \
+             AND status IN ('started', 'checkpointed', 'persisting', 'recovering')",
+        )
+        .bind(OperationStatus::FailedTerminal.as_str())
+        .bind(reason)
+        .bind(queue_id.to_string())
+        .bind(track_id)
+        .execute(db),
+    )
+    .await;
+}
+
 /// Mark an operation as failed or interrupted.
 pub async fn fail_operation(
     db: &SqlitePool,

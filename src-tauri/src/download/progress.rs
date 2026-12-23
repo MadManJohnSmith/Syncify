@@ -359,6 +359,10 @@ pub struct DownloadResult {
     /// persiste para auditar el enrutado; `None` en rutas sin cuenta.
     #[serde(default)]
     pub account_id: Option<i64>,
+    /// Ficheros que debían acompañar al audio y no se pudieron guardar, un
+    /// mensaje por fichero (#660). La entrega vale igual.
+    #[serde(default)]
+    pub unsaved_files: Vec<String>,
     /// Instantánea física de esta entrega. Es memoria interna, no parte del
     /// contrato serializado: calidad, gateway y worker reutilizan la misma
     /// inspección en vez de releer el fichero por resultado (DLX-03).
@@ -1000,6 +1004,7 @@ impl Default for DownloadResult {
             channels: None,
             bitrate: None,
             account_id: None,
+            unsaved_files: Vec::new(),
             physical_audio: None,
         }
     }

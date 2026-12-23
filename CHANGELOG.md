@@ -16,6 +16,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A Tidal download that fails while it is being copied to another drive no longer truncates the file that was already in the library, and large files are no longer loaded whole into memory (#891).
 - Rejected downloads no longer leave covers, lyrics or empty album folders behind when the audio itself was already gone or the folder is on another drive (#891, #675).
 - Finishing a download no longer freezes the player or the interface on a slow disk: tagging, checking the file and writing the manifest now run in the background (#586).
+- Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
+- A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
+- Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
 - A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
 - Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
 

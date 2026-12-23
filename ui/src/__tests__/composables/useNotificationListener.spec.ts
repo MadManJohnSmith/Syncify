@@ -114,6 +114,16 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         expect(quality.actions.map(a => a.route)).toEqual(['/downloads?filter=failed', '/settings']);
     });
 
+    it('sends a delivery with missing files to the downloads list, not to the failed ones (#660)', () => {
+        const plan = planDownloadNotification('warning', {
+            queue_id: 1,
+            unsaved_files: ['cover.jpg could not be saved next to the track: Permission denied (os error 13)'],
+        });
+        expect(plan.critical).toBe(true);
+        expect(plan.actions.map(a => a.route)).toEqual(['/downloads']);
+        expect(planDownloadNotification('success', { queue_id: 1, unsaved_files: [] }).critical).toBe(false);
+    });
+
     it('classifies auth, expansion and network service notifications distinctly', () => {
         // A per-track download failure over the service channel maps to the same
         // batch as the AppNotification it rides with (no duplicate popup).

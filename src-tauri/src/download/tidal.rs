@@ -328,6 +328,7 @@ impl TidalOrchestratorExt for TidalDownloader {
                 item_release_kind: res.item_release_kind,
                 service: "tidal".to_string(),
                 phase_timings: res.phase_timings,
+                unsaved_files: res.unsaved_files,
                 ..Default::default()
             });
         }
