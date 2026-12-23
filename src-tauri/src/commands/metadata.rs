@@ -397,10 +397,17 @@ pub async fn update_track_metadata(
 #[tauri::command]
 pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataStats, String> {
     tracing::info!("Fetching metadata stats");
+    metadata_stats(&state.db).await
+}
 
-    let stats = sqlx::query(
+/// Cuerpo de `get_metadata_stats` sobre un pool, sin Tauri.
+pub async fn metadata_stats(db: &sqlx::SqlitePool) -> Result<MetadataStats, String> {
+    // La media sale de la misma expresión por pista que muestra la biblioteca (#886).
+    let score = crate::services::metadata_score::joined_score_sql(db).await;
+    let stats = sqlx::query(&format!(
         r#"
         SELECT
+            AVG({score}) as avg_score,
             COUNT(*) as total,
             COUNT(CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 1 END) as with_isrc,
             COUNT(CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 1 END) as with_mbid,
@@ -410,9 +417,9 @@ pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataSt
             COUNT(CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 1 END) as with_art
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
-        "#,
-    )
-    .fetch_one(&state.db)
+        "#
+    ))
+    .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to fetch stats: {}", e))?;
 
@@ -424,26 +431,8 @@ pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataSt
     let with_genre: i64 = stats.get("with_genre");
     let with_art: i64 = stats.get("with_art");
 
-    let total = stats_total as f64;
-    let avg = if total > 0.0 {
-        // Título y artista se dan por presentes en todas las pistas: 10 + 10.
-        // Los otros 80 siguen los pesos de Settings, como en la biblioteca.
-        let points = crate::services::metadata_score::load_points(&state.db).await;
-        match points.total() {
-            0 => 100.0,
-            all => {
-                let earned = with_album * points.album
-                    + with_isrc * points.isrc
-                    + with_mbid * points.musicbrainz
-                    + with_art * points.cover
-                    + with_year * points.year
-                    + with_genre * points.genre;
-                20.0 + 80.0 * earned as f64 / (total * all as f64)
-            }
-        }
-    } else {
-        0.0
-    };
+    // Sin pistas, `AVG` da NULL.
+    let avg: f64 = stats.get::<Option<f64>, _>("avg_score").unwrap_or(0.0);
 
     Ok(MetadataStats {
         total_tracks: stats_total,

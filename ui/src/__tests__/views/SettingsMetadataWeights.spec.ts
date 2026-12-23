@@ -7,6 +7,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import SettingsMetadata from '@/views/settings/SettingsMetadata.vue';
 import { useMetadataSettings } from '@/composables/useMetadataSettings';
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
+import * as settingsApi from '@/api/settings';
 import { mockInvoke, resetMocks } from '../setup';
 
 const FACTORY = {
@@ -46,6 +47,16 @@ describe('Settings → Metadata: pesos de la puntuación (#886)', () => {
         const onInvalidated = vi.fn();
         const off = onLibraryPagesInvalidated(onInvalidated);
         await useMetadataSettings().saveSettings();
+        expect(onInvalidated).toHaveBeenCalledWith('metadata');
+        off();
+    });
+
+    it('restablecer todo también las invalida: devuelve los pesos de fábrica', async () => {
+        const onInvalidated = vi.fn();
+        const off = onLibraryPagesInvalidated(onInvalidated);
+        await settingsApi.resetToDefaults('advanced');
+        expect(onInvalidated).not.toHaveBeenCalled();
+        await settingsApi.resetToDefaults('all');
         expect(onInvalidated).toHaveBeenCalledWith('metadata');
         off();
     });
