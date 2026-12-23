@@ -80,3 +80,11 @@ el motor. Las colas batch no son cancelables: cerrar el diálogo no detiene el b
 - **Credenciales solo por entorno o en keyring.** El usuario de la app no puede
   configurarlas, o se añade superficie por plataforma desalineada con los demás
   secretos locales.
+
+## Enmienda 2026-12-22 — Elección, limpieza y vista de letras
+
+Las reglas del dueño sobre cómo elegir la letra (calidad y coincidencia antes
+que la explícita), quitar cabeceras también de las sincronizadas, descensurar
+sin adivinar, insertar «…» en pausas de 5 s o más, instrumentales y karaoke, y
+los tres estados de línea están en
+`docs/adr/0027-decisiones-del-dueno-cierre-beta.md`, secciones 3 y 4.

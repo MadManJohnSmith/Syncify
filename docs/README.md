@@ -123,6 +123,9 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   - `0026-capa-de-decisiones-tipadas.md`: motores de decisión opcionales
     (ninguno, local, red propia, API key); la señal nunca decide; todo lo que
     necesita modelo es post-beta (propuesto).
+  - `0027-decisiones-del-dueno-cierre-beta.md`: decisiones del dueño en la
+    prueba de cierre de beta (2026-12-22): importación y ediciones, letras,
+    duplicados, álbumes vacíos, respuestas a la auditoría y reglas de trabajo.
 - **`APP_FLOW.en.md`**: recorrido de extremo a extremo del flujo actual (en
   inglés): de conectar una cuenta a una descarga verificada en disco.
 - **`design-system.md`**: los 11 temas (5 estándar + 6 de servicio), tokens
