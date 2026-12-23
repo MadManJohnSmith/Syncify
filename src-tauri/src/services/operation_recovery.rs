@@ -255,7 +255,7 @@ fn remove_staging_file_blocking(path: &Path, staging_root: Option<&Path>) -> boo
 /// Igual que [`remove_staging_file_blocking`], pero el `canonicalize` + stat +
 /// borrado corren en el pool de blocking: un disco que responde tarde no debe
 /// quedarse con un hilo del runtime.
-async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+pub(crate) async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
     let path = path.to_path_buf();
     let staging_root = staging_root.map(Path::to_path_buf);
     tokio::task::spawn_blocking(move || {
@@ -352,7 +352,9 @@ fn purge_abandoned_staging(
 
             // Defensa contra path traversal: el fichero debe quedar estrictamente dentro del staging canónico
             if let Ok(canonical_file) = std::fs::canonicalize(p) {
-                if is_active_claim_file(&canonical_file, protected_ids, protected_paths) {
+                if is_active_claim_file(&canonical_file, protected_ids, protected_paths)
+                    || crate::download::staging::is_live(&canonical_file)
+                {
                     continue;
                 }
                 if canonical_file != canonical_staging
@@ -373,7 +375,7 @@ fn purge_abandoned_staging(
         .filter_map(|e| e.ok())
     {
         let p = entry.path();
-        if p.is_dir() && p != canonical_staging {
+        if p.is_dir() && p != canonical_staging && !crate::download::staging::is_live(p) {
             let _ = std::fs::remove_dir(p);
         }
     }
@@ -2326,7 +2328,8 @@ pub async fn reconcile_canonical_download_records(
 
 #[cfg(test)]
 mod staging_guard_tests {
-    use super::{is_staging_file, remove_staging_file};
+    use super::{is_staging_file, purge_abandoned_staging, remove_staging_file};
+    use std::collections::HashSet;
 
     #[test]
     fn only_files_under_a_staging_dir_or_root_count_as_staging() {
@@ -2350,6 +2353,28 @@ mod staging_guard_tests {
         ));
         assert!(is_staging_file(&configured, Some(temp.as_path())));
         assert!(!is_staging_file(&temp, Some(temp.as_path())));
+    }
+
+    /// #891: el staging de Tidal que dejó un proceso muerto se purga al
+    /// arrancar; el de una descarga viva de este proceso, no.
+    #[tokio::test]
+    async fn the_purge_takes_an_abandoned_tidal_staging_and_leaves_the_live_one() {
+        let library = tempfile::tempdir().unwrap();
+        let live = crate::download::staging::StagingDir::create(library.path(), "tidal")
+            .await
+            .unwrap();
+        let abandoned = library.path().join(".staging/tidal-crashed");
+        std::fs::create_dir(&abandoned).unwrap();
+        for dir in [live.path(), &abandoned] {
+            std::fs::write(dir.join("42.flac"), b"fLaC partial").unwrap();
+        }
+        let root = std::fs::canonicalize(library.path().join(".staging")).unwrap();
+
+        let purged = purge_abandoned_staging(&root, &HashSet::new(), &HashSet::new());
+
+        assert_eq!(purged.len(), 1);
+        assert!(!abandoned.exists());
+        assert!(live.path().join("42.flac").exists());
     }
 
     #[tokio::test]

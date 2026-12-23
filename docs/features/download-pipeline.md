@@ -262,6 +262,27 @@ se prueba por comportamiento con `verify_then_complete`, la misma costura que
 usa el worker, no buscando cadenas en el fuente; en producción `mark_complete`
 no tiene otra llamada, así que no hay ruta de promoción que esquive el gate.
 
+**Restos y retención de lo rechazado (#891, #675).** Apartar un rechazo es un
+solo paso (`rejection_cleanup::quarantine_rejected_delivery`): mueve el audio
+(rename o, si la cuarentena está en otro volumen, copia verificada) y después
+recoge siempre su `.lrc`, los sidecars de las carpetas sin audio y las carpetas
+vacías, también cuando el audio ya no estaba. Un segundo rechazo de la misma fila
+no pisa al primero: si los bytes son idénticos se queda una copia, y si no, entra
+con otro nombre. Lo que no se puede mover se deja; solo el audio se borra como
+último recurso.
+
+La cuarentena se conserva entera mientras el usuario no elija otra cosa: es la
+única copia de esos ficheros. Los límites viven en Ajustes → Folder Structure → «Rejected
+downloads» (`dl_rejected_max_age_days`, `dl_rejected_max_size_gb`; `0` o ausente
+es sin límite). `rejection_retention::enforce` los aplica al guardarlos, al
+arrancar y cada hora: primero lo que supera la edad, luego lo más antiguo hasta
+caber en el tamaño. La UI pide antes la vista previa
+(`get_rejected_downloads_status` con los límites nuevos) y confirma con el número
+de ficheros y los bytes que se borrarían. Solo cuentan los ficheros con la marca
+`rejected-q<id>` dentro de un `.syncify-quarantine` de la biblioteca (el de la raíz
+y los que versiones anteriores dejaban en cada álbum); cualquier otro es ajeno y
+no se toca.
+
 **Siguiente candidato antes de fallar (#939, puntos 1 y 2).** Un rechazo del
 gate ya no termina la fila al primer veredicto. Si el motivo dice que *ese
 fichero* no es la pista (duración fuera de tolerancia, ISRC o tags que no
@@ -327,6 +348,28 @@ plan; cuando el adaptador aterrice debe pasar la capa de la cuenta en vez del
 `ProviderDelivery.account_id` y el ledger escribe `downloads.account_id` con
 la cuenta que entregó (fallback: `resolved_account_id` de la fila), como
 evidencia de enrutado para el panel de jobs.
+
+### Staging y promoción (#891)
+
+Qobuz descarga el audio en `<biblioteca>/.staging/<queue_id>.part` y sus
+sidecars en `.staging/qobuz-<uuid>/`; Tidal lo baja todo a
+`.staging/tidal-<uuid>/`. El directorio por descarga evita que dos álbumes
+compartan `cover.webp`, que tiene nombre fijo. Es un
+`download::staging::StagingDir`: se borra al soltarlo, así que ni un error ni una
+cancelación (que descarta el futuro) dejan restos; si la app muere, lo quita la
+purga de arranque de `.staging`, que respeta los directorios vivos de este
+proceso. Hasta la 0.6.6 Tidal usaba `<temp del sistema>/syncify_staging_<uuid>`,
+fuera de esa purga; `staging::sweep_legacy_staging` retira al arrancar los que
+quedaron, con más de un día. El escáner de biblioteca no entra en `.staging`.
+
+`download::promotion::promote_file` lleva el fichero a la biblioteca: `rename` en
+el mismo volumen y, entre volúmenes, copia por bloques a `<destino>.promote.tmp`,
+verificada por SHA-256 y renombrada encima. Lo que ya ocupaba el destino queda
+intacto si algo falla o se cancela, y ningún fichero se carga entero en memoria.
+
+La fila declara su `.part` en `download_queue.staging_path` al empezar;
+`cancel_download` y la recuperación lo borran solo si es de verdad un fichero de
+staging (`operation_recovery::is_staging_file`).
 
 ### Tagging MP3/ID3 compartido (D16 — issue #128)
 

@@ -25,6 +25,8 @@ pub mod jobs;
 pub mod lyrics;
 pub mod orchestrator;
 pub mod progress;
+// #891: promoción staging → biblioteca (rename o copia verificada en streaming).
+pub mod promotion;
 pub mod providers;
 pub mod quality_reconcile;
 // Provider gateway (D01/D02): el orquestador despacha por este registro toda
@@ -32,6 +34,8 @@ pub mod quality_reconcile;
 pub mod provider_gateway;
 pub mod qobuz;
 pub mod rejection_cleanup;
+// #891/#675: límites de edad y tamaño de la cuarentena, apagados de fábrica.
+pub mod rejection_retention;
 // `edition_gate` usa ED-03 (`select_edition`); el resto de la API de
 // descubrimiento sigue sin cablear en el binario, que compila estos módulos
 // aparte de lib.rs.
@@ -41,6 +45,8 @@ pub mod songlink;
 // #829/#830: corrección de la fuente del plan (prioridad de proveedor y
 // lanzamiento original frente a compilación).
 pub mod source_refinement;
+// #891: staging por descarga dentro de `.staging`, con borrado al soltarlo.
+pub mod staging;
 pub mod tidal;
 // DLX-01 (#42): cronología por pista como artefacto de medición.
 pub mod timeline;

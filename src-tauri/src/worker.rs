@@ -10,7 +10,7 @@ use syncify_core_domain::errors::ErrorTaxonomy;
 use crate::services::operation_recovery::classify_operation_error;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
@@ -1465,87 +1465,25 @@ impl DownloadWorker {
     }
 
     /// #338: aparta el fichero de una entrega rechazada sin destruir audio
-    /// válido. Dentro de la biblioteca la cuarentena es una sola carpeta oculta
-    /// en la raíz que replica la ruta relativa; fuera, la hermana del fichero
-    /// (`download::rejection_cleanup::quarantine_dir_for`; nombre en
-    /// `syncify_core_domain::layout::REJECTION_QUARANTINE_DIR_NAME`), siempre
-    /// excluida del escáner de biblioteca (#370); el nombre lleva el `queue_id`
-    /// para rastrear el rechazo. Después recoge la letra y las portadas que la
-    /// entrega dejó y las carpetas que quedaron vacías. Si el movimiento falla se borra el fichero
-    /// como último recurso: la invariante es que la biblioteca no lo indexe.
+    /// válido y recoge lo que dejó alrededor
+    /// (`download::rejection_cleanup::quarantine_rejected_delivery`). La
+    /// cuarentena está siempre excluida del escáner de biblioteca (#370).
     async fn quarantine_rejected_file(&self, queue_id: i64, file_path: &str) -> Option<PathBuf> {
-        let source = Path::new(file_path);
+        let source = PathBuf::from(file_path);
         let library_root = PathBuf::from(self.resolve_download_output_dir().await);
-        let quarantine_dir =
-            crate::download::rejection_cleanup::quarantine_dir_for(source, Some(&library_root));
-        let stem = source
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "track".to_string());
-        let file_name = match source.extension() {
-            Some(ext) => format!("{stem}.rejected-q{queue_id}.{}", ext.to_string_lossy()),
-            None => format!("{stem}.rejected-q{queue_id}"),
-        };
-        let target = quarantine_dir.join(file_name);
-
-        if let Err(e) = tokio::fs::create_dir_all(&quarantine_dir).await {
-            tracing::warn!(
+        // #586: mover, comparar y podar carpetas es IO síncrona.
+        tokio::task::spawn_blocking(move || {
+            crate::download::rejection_cleanup::quarantine_rejected_delivery(
+                &source,
                 queue_id,
-                dir = %quarantine_dir.display(),
-                error = %e,
-                "[Worker] Cannot create the rejection quarantine; removing the rejected file instead"
-            );
-        } else {
-            match tokio::fs::rename(source, &target).await {
-                Ok(()) => {
-                    tracing::warn!(
-                        queue_id,
-                        from = file_path,
-                        to = %target.display(),
-                        "[Worker] Rejected delivery quarantined"
-                    );
-                    let tidy = crate::download::rejection_cleanup::tidy_rejected_delivery(
-                        source,
-                        &quarantine_dir,
-                        queue_id,
-                        Some(&library_root),
-                    );
-                    if tidy != Default::default() {
-                        tracing::info!(
-                            queue_id,
-                            sidecars = tidy.moved.len(),
-                            folders_removed = tidy.removed_dirs.len(),
-                            "[Worker] Rejected delivery's sidecars and empty folders cleared"
-                        );
-                    }
-                    return Some(target);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-                Err(e) => tracing::warn!(
-                    queue_id,
-                    from = file_path,
-                    to = %target.display(),
-                    error = %e,
-                    "[Worker] Cannot quarantine the rejected delivery; removing it instead"
-                ),
-            }
-        }
-
-        match tokio::fs::remove_file(source).await {
-            Ok(()) => tracing::warn!(
-                queue_id,
-                file_path,
-                "[Worker] Rejected delivery removed: quarantine was not possible"
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                queue_id,
-                file_path,
-                error = %e,
-                "[Worker] Failed to remove a rejected promoted file"
-            ),
-        }
-        None
+                Some(&library_root),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(queue_id, file_path, %error, "[Worker] The rejection cleanup did not finish");
+            None
+        })
     }
 
     /// La calidad pedida original de la fila (la misma fuente que usa
@@ -2664,6 +2602,22 @@ impl DownloadWorker {
         clamped
     }
 
+    /// #891: la fila declara el `.part` que esta descarga va a escribir. Nadie
+    /// rellenaba la columna, así que cancelar y la recuperación nunca sabían
+    /// qué fichero limpiar.
+    async fn record_staging_path(&self, queue_id: i64, output_dir: &str) {
+        let staging_path =
+            crate::services::operation_recovery::download_staging_path(output_dir, queue_id);
+        let _ = crate::db::write_or_log(
+            "worker_record_staging_path",
+            sqlx::query("UPDATE download_queue SET staging_path = ? WHERE id = ?")
+                .bind(staging_path)
+                .bind(queue_id)
+                .execute(&self.db),
+        )
+        .await;
+    }
+
     /// Dynamically resolve output directory from folder_settings / settings or fallback
     async fn resolve_download_output_dir(&self) -> String {
         // 1. Check folder_settings.base_folder
@@ -3425,6 +3379,7 @@ impl DownloadWorker {
 
         let output_dir = self.resolve_download_output_dir().await;
         let operation_id = format!("op-{}", uuid::Uuid::new_v4());
+        self.record_staging_path(queue_id, &output_dir).await;
 
         // BD-9: open the persistent recovery journal for this download BEFORE any
         // bytes move. If the process dies mid-transfer, startup reconciliation

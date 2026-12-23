@@ -135,6 +135,10 @@ pub use playlist_push::*;
 pub mod queue;
 pub use queue::*;
 
+// #891/#675: cuarentena de descargas rechazadas y sus límites.
+pub mod rejected_downloads;
+pub use rejected_downloads::*;
+
 pub mod search;
 pub use search::*;
 
