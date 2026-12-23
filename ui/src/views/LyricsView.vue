@@ -3008,8 +3008,10 @@ async function testProvider(provider: LyricsProviderSetting) {
   testingProviderId.value = provider.provider_id
   try {
     testResults.value[provider.provider_id] = await settingsApi.testLyricsProvider(provider.provider_id)
-  } catch {
+  } catch (err) {
     testResults.value[provider.provider_id] = false
+    // La sonda dice qué falta (credencial, red): sin esto solo se vería una cruz.
+    notify(`${provider.provider_name}: ${err instanceof Error ? err.message : String(err)}`, 'error')
   } finally {
     testingProviderId.value = null
   }
