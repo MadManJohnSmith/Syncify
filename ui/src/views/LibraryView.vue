@@ -2774,7 +2774,8 @@ const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
 async function loadLibrary(options: { keepSelection?: boolean } = {}) {
   const keepSelection = options.keepSelection === true;
   const previousRowCount = tracks.value.length;
-  const previousScrollTop = libraryScrollTop.value;
+  // Solo en un refresco: la primera carga corre antes de declarar el scroll.
+  const previousScrollTop = keepSelection ? libraryScrollTop.value : 0;
   await browser.load();
   // L-21: un refresco (favorito, descarga terminada, sync) no devuelve la
   // lista a 100 filas ni salta arriba: se vuelven a cargar las páginas que ya
@@ -3608,9 +3609,48 @@ function closeContextMenu() {
   contextMenu.value.track = null;
 }
 
+/**
+ * X-15: con varias pistas elegidas y el clic derecho sobre una de ellas, el
+ * menú actúa sobre toda la selección (las mismas acciones por lotes de la
+ * barra de selección, con su vista previa). Sobre una fila no elegida, solo
+ * sobre esa fila.
+ */
+function selectionMenu(count: number): MenuItem[] {
+  const label = `${count.toLocaleString()} tracks`
+  const run = (fn: () => unknown) => () => { closeContextMenu(); return fn() }
+  const items: MenuItem[] = [
+    { id: 'selection-download', label: `Download ${label}`, icon: 'download', run: run(() => openBulkDownload()) },
+  ]
+  const lists = playlists.value ?? []
+  if (lists.length > 0) {
+    items.push({
+      id: 'selection-add-to-playlist',
+      label: `Add ${label} to playlist`,
+      icon: 'playlist_add',
+      children: lists.map(p => ({
+        id: `selection-playlist-${p.id}`,
+        label: p.name,
+        run: run(() => { bulkPlaylistId.value = p.id; return openBulkAddToPlaylist() }),
+      })),
+    })
+  }
+  items.push(
+    { id: 'selection-favorite', label: `Add ${label} to local favorites`, icon: 'favorite', run: run(() => openBulkFavorite(true)) },
+    { id: 'selection-unfavorite', label: `Remove ${label} from local favorites`, icon: 'heart_minus', run: run(() => openBulkFavorite(false)) },
+    { id: 'selection-edit-metadata', label: `Edit metadata of ${label}…`, icon: 'edit', run: run(() => openBulkMetadataEdit()) },
+  )
+  if (!selectAllMatching.value) {
+    items.push({ id: 'selection-remove', label: `Remove ${label} from library`, icon: 'delete', danger: true, separatorBefore: true, run: run(() => handleBulkRemove()) })
+  }
+  return items
+}
+
 const libraryTrackMenu = computed<MenuItem[]>(() => {
   const track = contextMenu.value.track
   if (!track) return []
+  if (selectedCount.value > 1 && (selectAllMatching.value || isTrackSelected(track.id))) {
+    return selectionMenu(selectedCount.value)
+  }
   const base = entityActions.trackHandlers(track)
   return trackMenu(track, {
     playNow: () => handlePlayNow(track),
