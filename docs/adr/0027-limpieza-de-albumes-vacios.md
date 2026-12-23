@@ -28,14 +28,19 @@ los álbumes vacíos. Los únicos stubs hechos a propósito son los de favoritos
 
 ## Decisión
 
-0. **Corregir la causa**: antes de crear la fila del álbum, cada importador
-   pregunta si la pista ya existe con las mismas claves y en el mismo orden que
-   su `get_or_create_track` (`existing_track_album`): Spotify (fuente, `spotify_id`,
-   ISRC validado), Qobuz (`qobuz_id`, ISRC), Apple Music, Deezer y Tidal (ISRC).
-   Si existe y ya tiene álbum, se usa ese álbum y no se crea otro: el sencillo y
-   la recopilación se quedan con el disco original (reglas #44). Si la pista es
-   nueva o no tiene álbum, se crea como antes. La importación de álbumes
-   guardados no cambia: esa fila es la colección que el usuario guardó.
+0. **Corregir la causa** (`settle_imported_track_album`): justo después de
+   resolver la pista con el álbum que trae el servicio, cada importador
+   (Spotify, Qobuz, Apple Music, Deezer y Tidal) decide su lugar:
+   - Si la pista ya está en ese álbum, nada cambia.
+   - Reglas #44, caso inverso: si llega el disco original (tipo `album`, no
+     recopilación) y la pista está en su sencillo (álbum con solo esa pista y
+     su mismo título) o en una recopilación, la pista pasa al original y el
+     anterior se le liga en `track_album_links`.
+   - Si no, la pista se queda donde estaba (el sencillo y la recopilación no le
+     quitan el disco original) y la edición que llegó se le liga. Así ningún
+     álbum creado por la importación queda vacío y se conserva la relación con
+     lo que el usuario guardó; si guardó el sencillo y el disco, quedan los dos.
+   - Una pista sin álbum (Apple Music la crea así) se queda en el que llegó.
 1. **Criterio único** (`ORPHAN_ALBUM_SQL`): sin pistas (`tracks` ni
    `track_album_links`), sin pertenencia de colección `album`, sin UPC, sin
    `musicbrainz_id`, `musicbrainz_release_group_id`, `spotify_id`, `tidal_id`
