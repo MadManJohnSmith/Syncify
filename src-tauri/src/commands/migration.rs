@@ -2234,15 +2234,25 @@ impl UndoGateway for DestinationUndoGateway {
 /// its real client. Guards run before any destination write: an unknown,
 /// unfinished or account-less job never builds a gateway.
 async fn run_migration_undo(db: &sqlx::SqlitePool, job_id: &str) -> Result<UndoReport, String> {
-    let job: Option<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT destination_service, destination_account_id FROM migration_jobs WHERE id = ?",
+    // M-11: Undo solo sobre un job terminado y con el cerrojo del ejecutor, para
+    // no competir con un escritor que sigue añadiendo filas al diario.
+    let lock = migration_runner_lock(job_id);
+    let _guard = lock.lock().await;
+    let job: Option<(String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT destination_service, destination_account_id, status FROM migration_jobs WHERE id = ?",
     )
     .bind(job_id)
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
-    let (destination_service, account_id) =
+    let (destination_service, account_id, status) =
         job.ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    if !is_terminal_migration_status(&status) {
+        return Err(format!(
+            "Migration job {} is still {}; wait for it to finish or cancel it before undoing",
+            job_id, status
+        ));
+    }
     let account_id = account_id.ok_or_else(|| {
         format!(
             "Migration job {} has no destination account; its journal cannot be undone",
@@ -5763,19 +5773,57 @@ pub async fn undo_migration(
     run_migration_undo(&state.db, &job_id).await
 }
 
+/// Estados en los que un job ya no tiene ejecutor: se puede borrar o deshacer.
+fn is_terminal_migration_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
 /// Delete a migration job
 #[tauri::command]
 pub async fn delete_migration(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<String, String> {
-    // Items are deleted via CASCADE
+    perform_delete_migration(&state.db, &job_id).await
+}
+
+/// M-10: un job pendiente o en marcha no se borra (su ejecutor seguiría
+/// escribiendo sin diario). Al borrar uno terminado, CASCADE se lleva sus
+/// filas, su diario (y con él Undo) y sus emparejamientos manuales; la
+/// confirmación de la interfaz lo dice antes.
+pub async fn perform_delete_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<String, String> {
+    let lock = migration_runner_lock(job_id);
+    let _guard = lock.lock().await;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+    let status = status.ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    if !is_terminal_migration_status(&status) {
+        return Err(format!(
+            "Migration job {} is still {}; cancel it before deleting it",
+            job_id, status
+        ));
+    }
     sqlx::query("DELETE FROM migration_jobs WHERE id = ?")
-        .bind(&job_id)
-        .execute(&state.db)
+        .bind(job_id)
+        .execute(db)
         .await
         .map_err(|e| format!("Failed to delete migration: {}", e))?;
     Ok("Migration deleted".to_string())
+}
+
+/// Prueba: undo de un job por id (mismo camino que el comando).
+pub async fn perform_undo_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<UndoReport, String> {
+    run_migration_undo(db, job_id).await
 }
 
 /// Get all migration templates

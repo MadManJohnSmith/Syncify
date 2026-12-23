@@ -301,26 +301,19 @@ export function useMigration() {
         }
     }
 
+    /** M-09: devuelve cuántas filas vuelven a intentarse; el error sube con su motivo. */
     async function retryFailed(jobId: string): Promise<number> {
         try {
-            const count = await retryFailedItems(jobId);
+            return await retryFailedItems(jobId);
+        } finally {
             await loadHistory();
-            return count;
-        } catch (e) {
-            console.error('Failed to retry items:', e);
-            return 0;
         }
     }
 
-    async function deleteJob(jobId: string): Promise<boolean> {
-        try {
-            await deleteMigration(jobId);
-            await loadHistory();
-            return true;
-        } catch (e) {
-            console.error('Failed to delete migration:', e);
-            return false;
-        }
+    /** M-10: el error del backend (p. ej. un job en marcha) sube con su motivo. */
+    async function deleteJob(jobId: string): Promise<void> {
+        await deleteMigration(jobId);
+        await loadHistory();
     }
 
     // ========================

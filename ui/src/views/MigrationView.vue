@@ -982,13 +982,10 @@
                 </td>
                 <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
                 <td class="px-4 py-3">
-                  <span :title="mig.errorMessage || undefined" :class="[
-                    'px-2 py-1 rounded-full text-xs font-medium',
-                    mig.status === 'completed' ? 'bg-ok/10 text-ok' :
-                    mig.status === 'partial' ? 'bg-warn/10 text-warn' :
-                    'bg-error/10 text-error'
+                  <span :title="mig.errorMessage || undefined" data-testid="migration-status" :class="[
+                    'px-2 py-1 rounded-full text-xs font-medium', historyStatus(mig).tone
                   ]">
-                    {{ mig.status === 'completed' ? 'Completed' : mig.status === 'partial' ? 'Partial' : 'Failed' }}
+                    {{ historyStatus(mig).label }}
                   </span>
                 </td>
                 <td class="px-4 py-3 text-sm text-ink-2">
@@ -998,8 +995,21 @@
                 <td class="px-4 py-3">
                   <div class="flex items-center justify-end gap-1">
                     <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
-                    <button @click="handleRetryMigration(String(mig.id))" class="btn btn--ghost btn--compact">Re-run</button>
-                    <button @click="handleDeleteMigration(String(mig.id))" class="btn btn--ghost btn--icon hover:text-error" aria-label="Delete migration">
+                    <button
+                      data-testid="migration-retry"
+                      :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
+                      :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
+                      class="btn btn--ghost btn--compact"
+                      @click="handleRetryMigration(mig)"
+                    >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
+                    <button
+                      data-testid="migration-delete"
+                      :disabled="!isTerminalMigration(mig.status)"
+                      :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
+                      class="btn btn--ghost btn--icon hover:text-error"
+                      aria-label="Delete migration"
+                      @click="handleDeleteMigration(String(mig.id))"
+                    >
                       <span class="material-symbols-outlined">delete</span>
                     </button>
                   </div>
@@ -1173,7 +1183,8 @@
             </div>
             <button
               data-testid="undo-migration-btn"
-              :disabled="undoBusy || undoableJournal.length === 0"
+              :disabled="undoBusy || undoableJournal.length === 0 || !isTerminalMigration(selectedMigration?.status)"
+              :title="isTerminalMigration(selectedMigration?.status) ? undefined : 'Available when the migration finishes'"
               @click="handleUndoMigration"
               class="btn btn--danger btn--compact shrink-0"
             >
@@ -1589,6 +1600,30 @@ interface MigrationDetailsCard {
   failedCount: number
   skippedCount: number
   errorMessage?: string | null
+  status?: string
+}
+
+/** M-10/M-11: sin ejecutor; se puede reintentar, borrar o deshacer. */
+function isTerminalMigration(status: string | null | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled'
+}
+
+/**
+ * M-06: los cinco estados reales; «Partial» sale de los conteos. Un trabajo
+ * «completed» en que fallaron todas las filas se muestra como fallido.
+ */
+function historyStatus(mig: { status: string; failedCount: number; successCount: number; totalCount: number }): { label: string; tone: string } {
+  switch (mig.status) {
+    case 'pending': return { label: 'Pending', tone: 'bg-elevated text-ink-2' }
+    case 'running': return { label: 'Running', tone: 'bg-accent-soft text-accent-ink' }
+    case 'cancelled': return { label: 'Cancelled', tone: 'bg-elevated text-ink-2' }
+    case 'failed': return { label: 'Failed', tone: 'bg-error/10 text-error' }
+    case 'completed':
+      if (mig.totalCount > 0 && mig.successCount === 0 && mig.failedCount > 0) return { label: 'Failed', tone: 'bg-error/10 text-error' }
+      if (mig.failedCount > 0) return { label: 'Partial', tone: 'bg-warn/10 text-warn' }
+      return { label: 'Completed', tone: 'bg-ok/10 text-ok' }
+    default: return { label: mig.status, tone: 'bg-elevated text-ink-2' }
+  }
 }
 
 const showDetailsModal = ref(false)
@@ -1729,6 +1764,8 @@ function openCurrentJobDetails(expandFailed: boolean): void {
     successCount: realProgress.value.transferred,
     failedCount: realProgress.value.failed,
     skippedCount: realProgress.value.skipped,
+    // M-11: Undo solo con el trabajo terminado; el historial manda si ya lo trae.
+    status: (migration.history.value.find(h => String(h.id) === String(jobId))?.status) ?? migration.progress.status,
   }
   selectedMigration.value = card
   showDetailsModal.value = true
@@ -1749,25 +1786,40 @@ const skippedTracks = computed<MigrationItem[]>(() =>
 
 // Handler: Delete migration job
 async function handleDeleteMigration(jobId: string) {
-  // R13: unified in-app confirmation (previously the native window.confirm).
-  const confirmed = await confirm('Are you sure you want to delete this migration?', {
-    title: 'Delete Migration',
-    variant: 'danger',
-    confirmLabel: 'Delete'
-  })
+  // M-10: la confirmación dice qué se pierde; el backend rechaza un trabajo en marcha.
+  const confirmed = await confirm(
+    'Delete this migration from the history? Its item list, its record of what it created on the destination (so Undo will no longer be possible) and your manual matches for it are deleted too. Nothing on the destination service changes.',
+    { title: 'Delete Migration', variant: 'danger', confirmLabel: 'Delete' }
+  )
   if (!confirmed) return
-  const ok = await migration.deleteJob(jobId)
-  if (ok) {
+  try {
+    await migration.deleteJob(jobId)
     toast.success('Migration deleted')
-  } else {
-    toast.error('Could not delete the migration')
+  } catch (err) {
+    toast.error('Could not delete the migration', String((err as { message?: string })?.message ?? err))
   }
 }
 
-// Handler: Retry failed items
-async function handleRetryMigration(jobId: string) {
-  const count = await migration.retryFailed(jobId)
-  toast.info(`Marked ${count} failed items for retry in job ${jobId}`)
+// Handler: Retry failed items (M-09)
+const retryingJobId = ref<string | null>(null)
+async function handleRetryMigration(mig: { id: string | number; dest: string; destination_account_id: number | null; failedCount: number; skippedCount: number }) {
+  if (retryingJobId.value) return
+  const destination = `${getServiceName(mig.dest)} account ${mig.destination_account_id ?? 'default'}`
+  const confirmed = await confirm(
+    `Retry the items of this migration that did not finish on ${destination}? This writes to that account again. Items skipped because no match was found are not searched again.`,
+    { title: 'Retry failed items', confirmLabel: 'Retry' }
+  )
+  if (!confirmed) return
+  retryingJobId.value = String(mig.id)
+  try {
+    const count = await migration.retryFailed(String(mig.id))
+    if (count > 0) toast.success(`Retrying ${count} item${count === 1 ? '' : 's'} on ${destination}`)
+    else toast.info('Nothing to retry', 'Every item of this migration already finished.')
+  } catch (err) {
+    toast.error('Could not retry the migration', String((err as { message?: string })?.message ?? err))
+  } finally {
+    retryingJobId.value = null
+  }
 }
 
 // Wizard state
