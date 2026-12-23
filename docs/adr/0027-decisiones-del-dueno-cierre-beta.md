@@ -239,7 +239,10 @@ sistema elige y el backend luego rechaza.
   (congruencia de datos, diseño, que la función exista y funcione, casos
   límite), repartida en partes y con una pasada final que cruza vistas. El
   resultado está en `docs/auditoria/qa-cierre-beta-2026-12-22/README.md`.
-- **Merge a `main` solo con el sí explícito del dueño.**
+- **Merge a `main` con los checks en verde, sin volver a preguntar**
+  (2026-12-23, llamada: «Quiero que siempre vayas fusionando todo en main para
+  irlo probando»). Sustituye al sí explícito por cada merge que regía hasta
+  entonces.
 - **Decisiones y contexto al repo de inmediato** (regla del dueño del
   2026-12-22 para todos sus proyectos): nada se queda solo en el chat de
   trabajo.

@@ -7,6 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+- Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
+
+### Fixed
+- The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
+- Spotify counted every saved album twice, and one incomplete collection marked the others as partial (#889).
+- When accounts could not be read, Accounts said "No services connected yet". It now shows the error, with Retry and copy (#894).
+
 ## [0.6.6] - 2026-12-21
 
 The redesigned interface plus the fixes from the first desktop test of it. Brings migrations `0152`–`0153`.
