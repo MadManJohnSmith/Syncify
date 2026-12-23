@@ -1,7 +1,8 @@
 /**
  * PageSkeletonLibrary.spec.ts — esqueleto común (styles/page.css) en las vistas
- * de biblioteca y colección: cabecera primera en `.page-top`, pestañas en
- * `.page-tabs` y filas que siguen a Cozy/Compact.
+ * de biblioteca y colección: cabecera primera en `.page-top`, pestañas dentro
+ * de la cabecera (a la derecha, como en el diseño 02/04) y filas que siguen a
+ * Cozy/Compact.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -71,13 +72,13 @@ describe('esqueleto de página — biblioteca y colección', () => {
         ['Duplicates', LibraryDuplicatesView, true],
         ['Favorites', FavoritesView, true],
         ['Playlists', PlaylistView, false],
-    ])('%s: la cabecera abre .page-top y las pestañas van en .page-tabs', async (_name, component, hasTabs) => {
+    ])('%s: la cabecera abre .page-top y las pestañas van dentro de la cabecera', async (_name, component, hasTabs) => {
         const wrapper = await mountView(component)
         const top = wrapper.get('.page-top').element
         const header = wrapper.get('[data-testid="page-header"]').element
         expect(top.firstElementChild).toBe(header)
-        expect(header.querySelector('.view-tabs')).toBeNull()
-        expect(wrapper.find('.page-top > .page-tabs > .view-tabs').exists()).toBe(hasTabs)
+        expect(header.querySelector('.page-header__actions .view-tabs') !== null).toBe(hasTabs)
+        expect(wrapper.find('.page-top > .page-tabs').exists()).toBe(false)
     })
 
     it('Playlist: la fila mide 56 en Cozy y 44 en Compact', async () => {
@@ -96,7 +97,8 @@ describe('esqueleto de página — biblioteca y colección', () => {
         const wrapper = await mountView(ArtistDetailView, '/artist/42')
         await wrapper.findAll('[role="tab"]')[1].trigger('click')
         await flushPromises()
-        expect(wrapper.find('.page-tabs [role="tablist"]').exists()).toBe(true)
+        // Regla del usuario (22 dic): las pestañas viven dentro de la tarjeta de título.
+        expect(wrapper.find('.page-top header [role="tablist"]').exists()).toBe(true)
         const rowHeight = () => wrapper.get<HTMLElement>('[data-testid="artist-track-row"]').element.style.height
         expect(rowHeight()).toBe('64px')
         useDensity().setDensity('compact')

@@ -42,8 +42,13 @@ let unlistenFns: Array<() => void> = []
 /**
  * Format a service ID into a friendly display name
  */
+/**
+ * C-24: el único formateador de nombres de servicio. Acepta el nombre crudo de
+ * la base («apple_music», «qobuz», «Apple Music») y devuelve el nombre de marca.
+ */
 export function formatServiceName(serviceStr: string): string {
-    const s = (serviceStr || '').trim().toLowerCase()
+    const s = (serviceStr || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+    if (!s) return ''
     if (s === 'spotify') return 'Spotify'
     if (s === 'qobuz') return 'Qobuz'
     if (s === 'tidal') return 'Tidal'
@@ -51,8 +56,11 @@ export function formatServiceName(serviceStr: string): string {
     if (s === 'soundcloud') return 'SoundCloud'
     if (s === 'apple' || s === 'apple_music' || s === 'applemusic') return 'Apple Music'
     if (s === 'musicbrainz') return 'MusicBrainz'
-    if (s === 'lastfm') return 'Last.fm'
-    return s.charAt(0).toUpperCase() + s.slice(1)
+    if (s === 'lastfm' || s === 'last_fm' || s === 'last.fm') return 'Last.fm'
+    if (s === 'youtube' || s === 'youtube_music') return s === 'youtube' ? 'YouTube' : 'YouTube Music'
+    if (s === 'amazon' || s === 'amazon_music') return 'Amazon Music'
+    if (s === 'local') return 'Local'
+    return s.split('_').filter(Boolean).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')
 }
 
 /**

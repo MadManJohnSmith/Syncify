@@ -375,17 +375,17 @@ pub async fn enqueue_push(
     let eligibility = push_eligibility(db, playlist_id, account_id)
         .await?
         .ok_or_else(|| {
-            format!("no hay fuente de push para la playlist {playlist_id} y la cuenta {account_id}")
+            format!("no push source for playlist {playlist_id} and account {account_id}")
         })?;
 
     if !eligibility.playlist_mode.is_push() {
-        return Err("la playlist no tiene el push activado".to_string());
+        return Err("pushing changes is off for this playlist".to_string());
     }
     if !eligibility.source_mode.is_push() {
-        return Err("la fuente no tiene el push activado".to_string());
+        return Err("pushing changes is off for this playlist source".to_string());
     }
     if !eligibility.allows_push() {
-        return Err("el modo de conflicto no permite escribir en el proveedor".to_string());
+        return Err("the conflict mode doesn't allow writing to the provider".to_string());
     }
 
     let state = get_push_state(db, playlist_id, account_id).await?;
@@ -394,8 +394,8 @@ pub async fn enqueue_push(
         .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
     {
         return Err(
-            "la playlist está huérfana: el proveedor ya no la tiene; reponer el push con \
-             confirmación explícita antes de volver a encolar"
+            "the provider no longer has this playlist; turn pushing back on and confirm \
+             before queueing it again"
                 .to_string(),
         );
     }
@@ -446,17 +446,17 @@ pub async fn retry_push(db: &SqlitePool, playlist_id: i64, account_id: i64) -> R
     let eligibility = push_eligibility(db, playlist_id, account_id)
         .await?
         .ok_or_else(|| {
-            format!("no hay fuente de push para la playlist {playlist_id} y la cuenta {account_id}")
+            format!("no push source for playlist {playlist_id} and account {account_id}")
         })?;
 
     if !eligibility.playlist_mode.is_push() {
-        return Err("la playlist no tiene el push activado".to_string());
+        return Err("pushing changes is off for this playlist".to_string());
     }
     if !eligibility.source_mode.is_push() {
-        return Err("la fuente no tiene el push activado".to_string());
+        return Err("pushing changes is off for this playlist source".to_string());
     }
     if !eligibility.allows_push() {
-        return Err("el modo de conflicto no permite escribir en el proveedor".to_string());
+        return Err("the conflict mode doesn't allow writing to the provider".to_string());
     }
 
     let state = get_push_state(db, playlist_id, account_id).await?;

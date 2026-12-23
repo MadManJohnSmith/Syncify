@@ -470,7 +470,7 @@ impl QobuzDownloader {
             Ok(acc) => acc,
             Err(_) => {
                 return Err(QobuzAuthStatus::RequiresAuth(
-                    "Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas).".to_string(),
+                    "Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts).".to_string(),
                 ));
             }
         };
@@ -804,7 +804,7 @@ impl QobuzDownloader {
             }
         } else if !allow_fallback {
             return Err(anyhow!(
-                "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas)."
+                "RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts)."
             ));
         }
 
@@ -816,7 +816,7 @@ impl QobuzDownloader {
                     || user_auth_token.map(|t| t.trim().is_empty()).unwrap_or(true)
                 {
                     Err(anyhow!(
-                        "RequiresAuth: Tu cuenta de Qobuz está desconectada. Falló el proxy de respaldo: {}",
+                        "RequiresAuth: Your Qobuz account is disconnected. The backup proxy also failed: {}",
                         e
                     ))
                 } else {
@@ -2434,7 +2434,7 @@ impl QobuzDownloader {
                 (None, token, track, stream_res, downloaded_bytes)
             } else {
                 let err = last_error.unwrap_or_else(|| {
-                anyhow!("RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas).")
+                anyhow!("RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts).")
             });
                 let err_msg = err.to_string();
                 PROGRESS_TRACKER.update(DownloadProgress::failed(item_id, &err_msg));

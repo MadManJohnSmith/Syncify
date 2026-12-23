@@ -199,7 +199,9 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
             err
@@ -233,7 +235,9 @@ async fn test_lyrics_import_oversized_file_rejected() {
     let err = res.unwrap_err();
     assert!(
         err.contains("1 MB")
-            && (err.contains("sandbox violation") || err.contains("Acceso denegado")),
+            && (err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied")),
         "Error must mention 1 MB size limit and sandbox violation, got: {}",
         err
     );
@@ -317,7 +321,9 @@ fn test_m3u_write_unauthorized_destinations_rejected() {
         "/etc/malicious.m3u".to_string(),
         "/etc/cron.d/test.m3u8".to_string(),
         "/var/log/test.m3u".to_string(),
-        "/tmp/outside_user_dirs.m3u".to_string(),
+        // P-15 (22 dic): una carpeta elegida en el diálogo ya vale, así que
+        // /tmp deja de ser un rechazo; se prueba en
+        // test_m3u_write_user_picked_folder_allowed.
     ];
 
     for path in cases {
@@ -329,7 +335,9 @@ fn test_m3u_write_unauthorized_destinations_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             path,
             err
@@ -362,7 +370,9 @@ fn test_m3u_write_invalid_extensions_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
             err
@@ -437,7 +447,9 @@ async fn test_backup_export_unauthorized_destinations_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             path,
             err
@@ -472,7 +484,9 @@ async fn test_backup_export_invalid_extensions_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
             err
@@ -545,3 +559,25 @@ async fn test_backup_export_legitimate_destinations_succeed() {
 // =========================================================================
 // 4. VERIFY ALLOWED DIRECTORIES DISCOVERY CONTRACT
 // =========================================================================
+
+/// P-15 (decisión del usuario, 22 dic): el M3U se exporta a la carpeta que se
+/// elige en el diálogo, aunque esté fuera de Música/Descargas/Documentos.
+#[test]
+fn test_m3u_write_user_picked_folder_allowed() {
+    let dir = tempfile::tempdir().expect("tmp dir");
+    let target = dir.path().join("picked.m3u");
+    let res = write_m3u_to_disk(target.to_str().unwrap(), "#EXTM3U\n");
+    assert!(
+        res.is_ok(),
+        "a user-picked folder must be allowed: {:?}",
+        res
+    );
+    assert!(target.exists());
+
+    // Las demás defensas siguen: oculto, extensión y carpeta de sistema.
+    let hidden = dir.path().join(".hidden.m3u");
+    assert!(write_m3u_to_disk(hidden.to_str().unwrap(), "#EXTM3U\n").is_err());
+    let script = dir.path().join("x.sh");
+    assert!(write_m3u_to_disk(script.to_str().unwrap(), "#EXTM3U\n").is_err());
+    assert!(write_m3u_to_disk("/etc/picked.m3u", "#EXTM3U\n").is_err());
+}

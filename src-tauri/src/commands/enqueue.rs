@@ -31,6 +31,9 @@ pub enum EnqueueDownloadsRequest {
         job_kind: Option<String>,
         /// #874: playlist de origen; al cerrar el job se escribe su .m3u8.
         playlist_id: Option<i64>,
+        /// C-47: nombre del job en Downloads (el álbum o el artista).
+        #[serde(default)]
+        job_label: Option<String>,
     },
     /// Downloaded tracks again; the previous file stays until the new one lands.
     Redownload {
@@ -73,6 +76,7 @@ pub async fn enqueue_downloads(
             smart_studio_origin,
             job_kind,
             playlist_id,
+            job_label,
         } => {
             let result = perform_enqueue_library_tracks(
                 &state.db,
@@ -86,6 +90,18 @@ pub async fn enqueue_downloads(
                 playlist_id,
             )
             .await?;
+            if let Some(label) = job_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+            {
+                sqlx::query("UPDATE download_jobs SET label = ? WHERE id = ? AND label IS NULL")
+                    .bind(label)
+                    .bind(result.job_id)
+                    .execute(&state.db)
+                    .await
+                    .map_err(|e| format!("Failed to name download job {}: {e}", result.job_id))?;
+            }
             // Sin watcher, un job con filas no pasaba nunca a terminal (#660 F15).
             job_events::spawn_job_watch(app, state.db.clone(), result.job_id);
             if result.enqueued > 0 {

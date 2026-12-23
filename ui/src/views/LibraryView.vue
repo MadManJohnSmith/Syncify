@@ -8,16 +8,16 @@
     <PageHeader
       class="library-header"
       :icon="ICONS.nav.library"
-      eyebrow="Library"
-      title="Tracks"
+      eyebrow="Collection"
+      title="Library"
       title-id="library-title"
     >
       <template #badges>
-        <AppBadge tone="accent" data-testid="library-total">{{ totalTracks.toLocaleString() }} Tracks</AppBadge>
+        <AppBadge tone="accent" data-testid="library-total">{{ isLoading && tracks.length === 0 ? '—' : totalTracks.toLocaleString() }} Tracks</AppBadge>
       </template>
       <template #subtitle>
-        <div class="flex items-center gap-2 flex-wrap">
-          <span>Your unified music collection from all services</span>
+        <span class="inline-flex items-center gap-2">
+          <span>Your unified music collection</span>
           <!-- L07/L08: Álbumes y Artistas cuentan con el servidor y navegan a
                su pestaña conservando texto y orden. -->
           <button
@@ -28,9 +28,9 @@
             :title="chip.reason"
             :data-testid="`library-chip-${chip.id}`"
             @click="toggleHeaderChip(chip)"
-            class="h-8 inline-flex items-center gap-1 px-2 rounded-full border border-line bg-elevated text-ink-2 hover:text-ink hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            class="inline-flex items-center gap-1 text-ink-2 hover:text-ink hover:underline transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
           >
-            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ chip.icon }}</span>
+            <span aria-hidden="true">·</span>
             <strong
               class="font-semibold tabular-nums transition-colors"
               :class="libraryCountsLoading && chip.count !== null ? 'text-ink-3' : 'text-ink'"
@@ -38,25 +38,25 @@
             >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
             <span>{{ chip.label }}</span>
           </button>
-        </div>
+        </span>
+      </template>
+      <!-- L03 (#100): pestañas de la biblioteca dentro de la cabecera, a la
+           derecha, como en el diseño (02 · Library). -->
+      <template #actions>
+        <LibraryTabs current="tracks" />
       </template>
     </PageHeader>
 
-    <!-- L03 (#100): armazón de pestañas de la biblioteca (spec #96). El
-         cambio conserva los filtros compatibles (`libraryTabQuery`) y
-         descarta solo los que no aplican. -->
-    <div class="page-tabs">
-      <LibraryTabs current="tracks" />
-    </div>
 
-    <!-- Tinta: una sola línea de búsqueda y filtros. Se desplaza en
-         horizontal en pantallas estrechas en lugar de partirse en filas. -->
+    <!-- Una sola línea de búsqueda y filtros, sin scroll horizontal: los
+         filtros secundarios (estado, cuarentena, descarga, agrupar) viven en
+         el popover «Filters»; en anchos estrechos la barra se parte en filas. -->
     <section
-      class="library-toolbar filter-card overflow-x-auto custom-scrollbar"
+      class="library-toolbar filter-card relative"
       aria-label="Search and filters"
     >
       <!-- Búsqueda -->
-      <div class="filter-search flex-1 min-w-[200px] max-w-sm">
+      <div class="filter-search flex-1 min-w-[160px] max-w-sm">
         <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
           v-model="searchQuery"
@@ -90,68 +90,110 @@
         >{{ filter.label }}</button>
       </div>
 
-      <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
-
-      <!-- L03 (#100) / L09 (#457/#466): chips de estado con contador del
-           servidor (#619: llamada aparte; «—» mientras no llega). -->
-      <div
-        class="library-chips filter-tray shrink-0"
-        data-testid="library-chips"
-        :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
-      >
-        <template v-for="chip in toolbarChips" :key="chip.id">
-          <button
-            type="button"
-            :disabled="chip.disabled"
-            :title="chip.reason"
-            :aria-pressed="chip.disabled ? undefined : chip.active"
-            :data-testid="`library-chip-${chip.id}`"
-            @click="toggleHeaderChip(chip)"
-            class="library-chip filter-chip"
-          >
-            <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
-            <span>{{ chip.label }}</span>
-            <strong
-              class="filter-pill__count transition-colors"
-              :class="{ 'text-ink-3': libraryCountsLoading && chip.count !== null }"
-              data-testid="library-chip-count"
-            >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-          </button>
-
-          <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
-               modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
-          <label
-            v-if="chip.id === 'quarantine'"
-            class="flex items-center shrink-0"
-            title="How quarantine affects the library list and counters"
-          >
-            <span class="sr-only">Quarantine mode</span>
-            <select
-              v-model="quarantineMode"
-              class="filter-field"
-              data-testid="library-quarantine-mode"
+      <!-- Filtros secundarios en un popover para que la barra quepa en una
+           fila (#7). El botón cuenta los filtros activos de dentro. -->
+      <div ref="filtersMenuRef" class="relative shrink-0" @keydown.esc="showFiltersMenu = false">
+        <button
+          type="button"
+          @click="showFiltersMenu = !showFiltersMenu"
+          :aria-expanded="showFiltersMenu"
+          aria-controls="library-filters-panel"
+          data-testid="library-filters-toggle"
+          :class="[
+            'h-8 flex items-center gap-2 px-2.5 rounded-[8px] border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+            showFiltersMenu || secondaryFilterCount > 0 ? 'bg-accent-soft border-accent/40 text-accent' : 'bg-elevated border-line text-ink-2 hover:text-ink'
+          ]"
+          title="Status, quarantine, download state and grouping"
+        >
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+          <span>Filters</span>
+          <span v-if="secondaryFilterCount > 0" class="tabular-nums" data-testid="library-filters-count">{{ secondaryFilterCount }}</span>
+        </button>
+        <div
+          v-show="showFiltersMenu"
+          id="library-filters-panel"
+          class="library-filters-panel absolute left-0 top-full mt-1 z-30 rounded-[12px] bg-surface border border-line shadow-xl p-3 flex flex-col gap-3"
+          role="group"
+          aria-label="More filters"
+        >
+          <div class="flex flex-col gap-2">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Status</span>
+            <div
+              class="library-chips flex flex-wrap items-center gap-1"
+              data-testid="library-chips"
+              :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
             >
-              <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
-            </select>
-          </label>
-        </template>
+              <template v-for="chip in toolbarChips" :key="chip.id">
+                <button
+                  type="button"
+                  :disabled="chip.disabled"
+                  :title="chip.reason"
+                  :aria-pressed="chip.disabled ? undefined : chip.active"
+                  :data-testid="`library-chip-${chip.id}`"
+                  @click="toggleHeaderChip(chip)"
+                  class="library-chip filter-chip"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">{{ chip.icon }}</span>
+                  <span>{{ chip.label }}</span>
+                  <strong
+                    class="filter-pill__count transition-colors"
+                    :class="{ 'text-ink-3': libraryCountsLoading && chip.count !== null }"
+                    data-testid="library-chip-count"
+                  >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+                </button>
+
+                <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
+                     modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
+                <label
+                  v-if="chip.id === 'quarantine'"
+                  class="flex items-center shrink-0"
+                  title="How quarantine affects the library list and counters"
+                >
+                  <span class="sr-only">Quarantine mode</span>
+                  <select
+                    v-model="quarantineMode"
+                    class="filter-field"
+                    data-testid="library-quarantine-mode"
+                  >
+                    <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+                  </select>
+                </label>
+              </template>
+            </div>
+          </div>
+          <div class="flex flex-col gap-2">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Download state</span>
+            <div class="filter-tray library-state-tray self-start" role="group" aria-label="Download state filters">
+              <button
+                v-for="filter in stateFilterPills"
+                :key="filter.id"
+                type="button"
+                :aria-pressed="activeFilters.includes(filter.id)"
+                @click="toggleFilter(filter.id)"
+                class="filter-pill"
+              >{{ filter.label }}</button>
+            </div>
+          </div>
+          <div class="flex flex-col gap-2">
+            <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2">Group by</span>
+            <label class="flex items-center">
+              <span class="sr-only">Group tracks</span>
+              <select
+                v-model="groupBy"
+                data-testid="library-group-by"
+                class="filter-field"
+              >
+                <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="h-5 w-px bg-line shrink-0" aria-hidden="true"></div>
 
-      <!-- Agrupar, vista, orden -->
+      <!-- Vista y orden -->
       <div class="flex items-center gap-2 shrink-0">
-        <label class="flex items-center">
-          <span class="sr-only">Group tracks</span>
-          <select
-            v-model="groupBy"
-            data-testid="library-group-by"
-            class="filter-field"
-          >
-            <option v-for="option in groupOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
-
         <div class="view-toggle inline-flex items-center gap-0.5 p-0.5 rounded-[8px] bg-elevated border border-line" role="group" aria-label="Layout">
           <button
             type="button"
@@ -370,18 +412,6 @@
       </div>
     </div>
 
-    <!-- Filtros por estado de descarga (L14 #109): fila compacta debajo. -->
-    <div class="filter-tray self-start max-w-full overflow-x-auto custom-scrollbar -mt-1" role="group" aria-label="Download state filters">
-      <span class="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 shrink-0 px-2">Download state</span>
-      <button
-        v-for="filter in stateFilterPills"
-        :key="filter.id"
-        type="button"
-        :aria-pressed="activeFilters.includes(filter.id)"
-        @click="toggleFilter(filter.id)"
-        class="filter-pill"
-      >{{ filter.label }}</button>
-    </div>
 
     <!-- Collapsible Queue Details Panel (estado, hilos y conciliación) -->
     <div
@@ -770,188 +800,15 @@
       </template>
     </BaseModal>
 
-    <!-- Context Menu (Viewport Clamped) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div 
-          v-if="contextMenu.visible" 
-          ref="contextMenuRef"
-          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
-          :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
-          @click.stop
-        >
-          <!-- Play actions -->
-          <button @click="handlePlayNow(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">play_arrow</span>
-            <span class="flex-1 text-left">Play Now</span>
-            <span class="text-[10px] text-ink-3">Space</span>
-          </button>
-          <!-- #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta. -->
-          <button
-            v-if="groupBy === 'none'"
-            data-testid="context-play-from-here"
-            @click="handlePlayFromHere(contextMenu.track!)"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-          >
-            <span class="material-symbols-outlined text-[16px]">playlist_play</span>
-            <span class="flex-1 text-left">Play From Here</span>
-          </button>
-          <button @click="handlePlayNext(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">queue_play_next</span>
-            <span class="flex-1 text-left">Play Next</span>
-            <span class="text-[10px] text-ink-3">N</span>
-          </button>
-          <button @click="handleAddToPlayQueue(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">playlist_add</span>
-            <span class="flex-1 text-left">Add to Play Queue</span>
-          </button>
-          <button @click="handleAddToQueue(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">download</span>
-            <span class="flex-1 text-left">Add to Downloads</span>
-            <span class="text-[10px] text-ink-3">Q</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Download submenu -->
-          <div class="menu-item-submenu relative group">
-            <!-- #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón. -->
-            <button data-testid="context-download" @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-              <span class="material-symbols-outlined text-[16px]">download</span>
-              <span class="flex-1 text-left">Download</span>
-              <span class="text-[10px] text-ink-3 mr-1">D</span>
-              <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-            </button>
-            <div
-              :class="[
-                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-              ]"
-            >
-              <button @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Best Quality</button>
-              <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleDownloadFromService(contextMenu.track!, 'qobuz')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Qobuz (24/96)</button>
-              <div v-if="contextMenu.track?.services.includes('Tidal')" class="menu-item-submenu relative group">
-                <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-                  <span class="flex-1 text-left">From Tidal</span>
-                  <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-                </button>
-                <div
-                  :class="[
-                    'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                    contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                    contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-                  ]"
-                >
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HI_RES_LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">Hi-Res FLAC (24-bit)</button>
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'LOSSLESS')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">FLAC (16/44.1)</button>
-                  <button @click="handleDownloadFromService(contextMenu.track!, 'tidal', 'HIGH')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">AAC 320 (m4a)</button>
-                </div>
-              </div>
-              <button v-if="contextMenu.track?.services.includes('Deezer')" @click="handleDownloadFromService(contextMenu.track!, 'deezer')" class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min">From Deezer (FLAC)</button>
-            </div>
-          </div>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Playlist actions -->
-          <div class="menu-item-submenu relative group">
-            <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-              <span class="material-symbols-outlined text-[16px]">playlist_add</span>
-              <span class="flex-1 text-left">Add to Playlist</span>
-              <span class="material-symbols-outlined text-[14px] text-ink-3">chevron_right</span>
-            </button>
-            <div
-              :class="[
-                'absolute w-48 bg-elevated border border-line rounded-xl shadow-2xl py-1 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50',
-                contextMenu.openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1',
-                contextMenu.openSubmenuUp ? 'bottom-0' : 'top-0',
-              ]"
-            >
-              <button class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors flex items-center gap-2 target-min" @click="libraryApi.createPlaylist(1, 'New Playlist'); loadPlaylists()">
-                <span class="material-symbols-outlined text-[14px]">add</span> New Playlist...
-              </button>
-              <div class="h-px bg-line my-1"></div>
-              <div class="max-h-64 overflow-y-auto custom-scrollbar">
-              <button 
-                v-for="playlist in playlists" 
-                :key="playlist.id" 
-                class="w-full px-4 py-2 text-left text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-                @click="addTrackToPlaylist(playlist.id, contextMenu.track?.id ?? 0)"
-              ><span class="material-symbols-outlined text-[14px] align-middle mr-1" aria-hidden="true">queue_music</span>{{ playlist.name }}</button>
-              <p v-if="!playlists || playlists.length === 0" class="px-4 py-2 text-xs text-ink-3 italic">No playlists yet</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Favorite -->
-          <button @click="handleToggleFavorite(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span :class="['material-symbols-outlined text-[16px]', contextMenu.track?.isFavorite ? 'text-heart material-symbols-filled' : '']">{{ contextMenu.track?.isFavorite ? 'favorite' : 'favorite_border' }}</span>
-            <span class="flex-1 text-left">{{ contextMenu.track?.isFavorite ? 'Remove from Local Favorites' : 'Add to Local Favorites' }}</span>
-            <span class="text-[10px] text-ink-3">F</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- External links -->
-          <button v-if="contextMenu.track?.services.includes('Spotify')" @click="handleViewOnSpotify(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="w-4 h-4 rounded-full bg-surface border border-line text-ok flex items-center justify-center text-[9px] font-bold">S</span>
-            <span class="flex-1 text-left">View on Spotify</span>
-            <span class="material-symbols-outlined text-[14px] text-ink-3">open_in_new</span>
-          </button>
-          <button v-if="contextMenu.track?.services.includes('Qobuz')" @click="handleViewOnQobuz(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="w-4 h-4 rounded-full bg-surface border border-line text-info flex items-center justify-center text-[9px] font-bold">Q</span>
-            <span class="flex-1 text-left">View on Qobuz</span>
-            <span class="material-symbols-outlined text-[14px] text-ink-3">open_in_new</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Metadata actions -->
-          <!-- L04 (#101): panel lateral de detalle (solo lectura); la edición vive en /metadata. -->
-          <button @click="openTrackDetail(contextMenu.track!.id)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min" data-testid="context-track-detail">
-            <span class="material-symbols-outlined text-[16px]">right_panel_open</span>
-            <span class="flex-1 text-left">Track Detail</span>
-          </button>
-          <button @click="handleShowMetadata(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">info</span>
-            <span class="flex-1 text-left">Show Metadata</span>
-          </button>
-          <button v-if="contextMenu.track?.downloadStatus === 'downloaded'" @click="handleShowInFolder(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">folder</span>
-            <span class="flex-1 text-left">Show in Folder</span>
-          </button>
-          <!-- L14 (#109): re-descarga por la cola existente. -->
-          <button
-            v-if="contextMenu.track?.downloadStatus === 'downloaded'"
-            @click="contextMenu.track && handleReDownload(contextMenu.track)"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-ink hover:bg-accent-soft transition-colors target-min"
-            data-testid="context-re-download"
-          >
-            <span class="material-symbols-outlined text-[16px]">refresh</span>
-            <span class="flex-1 text-left">Re-download</span>
-          </button>
-          <!-- L14 (#109): borrar audio (no la pista) con confirmación. -->
-          <button
-            v-if="contextMenu.track?.downloadStatus === 'downloaded' || contextMenu.track?.downloadStatus === 'failed'"
-            @click="deleteAudioFromContextMenu"
-            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-warn hover:bg-warn/10 transition-colors target-min"
-            data-testid="context-delete-audio"
-          >
-            <span class="material-symbols-outlined text-[16px]">audiotrack</span>
-            <span class="flex-1 text-left">Delete audio</span>
-          </button>
-          
-          <div class="menu-separator h-px bg-line my-1"></div>
-          
-          <!-- Remove -->
-          <button @click="handleRemoveFromLibrary(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-error hover:bg-error/20 transition-colors target-min">
-            <span class="material-symbols-outlined text-[16px]">delete</span>
-            <span class="flex-1 text-left">Remove from Library</span>
-          </button>
-        </div>
-      </Transition>
-    </Teleport>
+    <!-- #49: menú contextual central. Qué acciones hay y en qué orden se
+         decide en actions/contextMenu.ts; Library aporta sus manejadores. -->
+    <ContextMenu
+      :open="contextMenu.visible && !!contextMenu.track"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :items="libraryTrackMenu"
+      @close="closeContextMenu"
+    />
 
     <!-- Keyboard Shortcuts Modal -->
     <BaseModal
@@ -976,12 +833,8 @@
         <div class="space-y-3">
           <h4 class="text-xs font-bold uppercase tracking-wider text-ink-3">Library</h4>
             <div class="flex items-center justify-between text-sm">
-              <span class="text-ink-2">Add to Downloads</span>
-              <kbd class="keyboard-key">Q</kbd>
-            </div>
-            <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Download Track</span>
-              <kbd class="keyboard-key">D</kbd>
+              <span class="flex gap-1"><kbd class="keyboard-key">D</kbd><kbd class="keyboard-key">Q</kbd></span>
             </div>
             <div class="flex items-center justify-between text-sm">
               <span class="text-ink-2">Toggle Favorite</span>
@@ -995,21 +848,15 @@
     <div class="page-body flex-1 min-h-0 overflow-hidden flex flex-col">
       
       <!-- ERROR STATE: a load failure is not an empty library -->
-      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex flex-col items-center justify-center text-center py-16 rounded-[12px] border border-line bg-surface" data-testid="library-load-error" role="alert">
-        <div class="w-11 h-11 rounded-[12px] bg-error/10 border border-error/30 flex items-center justify-center text-error mb-4" aria-hidden="true">
-          <span class="material-symbols-outlined text-[28px]">error</span>
-        </div>
-        <h3 class="text-lg font-semibold text-ink mb-1">Could not load your library</h3>
-        <p class="text-sm text-ink-2 mb-1 max-w-md">Your tracks are still there — the app could not read them just now.</p>
-        <p class="select-text text-xs text-ink-3 mb-6 max-w-md break-words">{{ loadError }}</p>
-        <button
-          type="button"
-          @click="loadLibrary()"
-          class="h-9 px-4 bg-accent hover:bg-accent-hover text-on-accent rounded-[8px] text-sm font-semibold transition-colors cursor-pointer flex items-center gap-2"
-        >
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
-          Try Again
-        </button>
+      <!-- L-36: ErrorMessage (texto seleccionable y Copy full message). -->
+      <div v-if="loadError && !isLoading" class="library-empty flex-1 flex items-center justify-center py-16" data-testid="library-load-error">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Could not load your library"
+          :message="`Your tracks are still there; the app could not read them just now. ${loadError}`"
+          retry-label="Try Again"
+          @retry="loadLibrary()"
+        />
       </div>
 
       <!-- EMPTY STATE: Syncing in Progress -->
@@ -1065,6 +912,11 @@
         <button type="button" @click="clearAllFilters" class="h-9 px-4 bg-elevated border border-line hover:border-line-strong text-ink rounded-[8px] text-sm font-medium transition-colors cursor-pointer">
           Clear All Filters
         </button>
+      </div>
+
+      <!-- L-27: primera carga sin filas: esqueleto, no una tabla vacía. -->
+      <div v-else-if="tracks.length === 0 && isLoading" class="flex-1" data-testid="library-loading">
+        <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- LIST VIEW (Customizable Columns with Drag & Drop) -->
@@ -1149,12 +1001,12 @@
                 :class="[
                   'track-row flex items-center gap-2 px-3 border-b border-line/60 last:border-0 transition-colors group cursor-pointer box-border',
                   density === 'compact' ? 'py-1' : 'py-2',
-                  track.isPlaying ? 'border-l-4 border-l-accent' : '',
+                  isCurrentTrack(track.id) ? 'border-l-4 border-l-accent' : '',
                   isTrackSelected(track.id) ? '' : 'hover:bg-elevated',
                   trackRowBackground({
                     selected: isTrackSelected(track.id),
                     odd: (virtualStartIndex + index) % 2 === 1,
-                    playing: !!track.isPlaying,
+                    playing: isCurrentTrack(track.id),
                     highlighted: highlightedTrackId === track.id,
                   })
                 ]"
@@ -1172,7 +1024,7 @@
                        S194): no native audio crate, asset protocol disabled,
                        no provider stream commands exist yet. -->
                   <div v-if="col.id === 'index'" :class="['track-cell w-10 text-center shrink-0 text-xs text-ink-3 tabular-nums', col.hideBreakpoint || '']">
-                    <span v-if="track.isPlaying" class="material-symbols-outlined material-symbols-filled text-[18px] text-accent animate-pulse" aria-hidden="true">equalizer</span>
+                    <span v-if="isCurrentTrack(track.id)" class="material-symbols-outlined material-symbols-filled text-[18px] text-accent animate-pulse" aria-hidden="true">equalizer</span>
                     <span v-else>{{ virtualStartIndex + index + 1 }}</span>
                   </div>
 
@@ -1201,13 +1053,17 @@
                     >Quarantined</span>
                     <!-- #108: badge «en playlist» con el número de playlists
                          vivas; los nombres y cuentas viven en el panel. -->
-                    <span
+                    <button
                       v-if="track.playlistCount > 0"
-                      class="inline-flex items-center gap-0.5 px-2 py-0.5 text-[9px] leading-none font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0"
+                      type="button"
+                      class="track-meta-badge inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
-                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
-                    >{{ track.playlistCount }}<span class="material-symbols-outlined text-[11px] leading-none">queue_music</span></span>
+                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} · click to see which`"
+                      :aria-label="`Show the ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} with this track`"
+                      @click.stop="openTrackPlaylists($event, track)"
+                      @dblclick.stop
+                    ><span aria-hidden="true" class="material-symbols-outlined track-meta-badge__icon">queue_music</span>{{ track.playlistCount }}</button>
                   </div>
                 </div>
               </div>
@@ -1293,7 +1149,7 @@
               <div v-else-if="col.id === 'quality'" :class="['track-cell w-20 text-center shrink-0 flex items-center justify-center', col.hideBreakpoint || '']">
                 <span 
                   v-if="track.downloadStatus === 'downloaded' && effectiveQuality(track) !== '—'"
-                  :class="['text-[11px] font-medium tracking-wide px-2 py-0.5 rounded-full border', getQualityStyle(effectiveQuality(track))]"
+                  :class="['quality-badge-compact text-[10px] leading-4 px-2 rounded-full border', getQualityStyle(effectiveQuality(track))]"
                   data-testid="track-quality-badge"
                   :data-quality="effectiveQuality(track)"
                   :title="`Effective quality: ${effectiveQuality(track)}`"
@@ -1564,6 +1420,35 @@
         </div>
       </BaseModal>
 
+      <!-- #47: playlists en las que está la pista (desde el badge) -->
+      <div
+        v-if="trackPlaylists"
+        ref="trackPlaylistsRef"
+        class="fixed z-50 w-64 max-h-72 overflow-y-auto rounded-[12px] bg-surface border border-line shadow-xl p-2"
+        :style="{ left: `${trackPlaylists.x}px`, top: `${trackPlaylists.y}px` }"
+        role="dialog"
+        :aria-label="`Playlists with ${trackPlaylists.title}`"
+        data-testid="track-playlists-popover"
+        @keydown.esc="trackPlaylists = null"
+      >
+        <p class="px-2 pt-1 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 truncate">In playlists · {{ trackPlaylists.title }}</p>
+        <p v-if="trackPlaylists.loading" class="px-2 py-2 text-xs text-ink-2">Loading…</p>
+        <p v-else-if="trackPlaylists.error" class="px-2 py-2 text-xs text-error select-text">{{ trackPlaylists.error }}</p>
+        <p v-else-if="trackPlaylists.items.length === 0" class="px-2 py-2 text-xs text-ink-2">No live playlist found for this track.</p>
+        <button
+          v-for="item in trackPlaylists.items"
+          :key="item.id"
+          type="button"
+          class="w-full flex items-center gap-2 px-2 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
+          data-testid="track-playlists-item"
+          @click="openPlaylistFromBadge(item.id)"
+        >
+          <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">queue_music</span>
+          <span class="truncate flex-1">{{ item.name }}</span>
+          <span class="text-[10px] text-ink-3 shrink-0">{{ item.service }}</span>
+        </button>
+      </div>
+
       <!-- Download Favorites Modal -->
       <DownloadFavoritesModal
         v-model="showDownloadFavoritesModal"
@@ -1777,12 +1662,18 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
 import type {
@@ -1809,7 +1700,7 @@ import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
 import type { LibraryTrack, Playlist, LyricsType, QueueStats, WorkerStatus, EffectiveDownloadPreferences } from '@/api/types'
-import { useToast, confirm as askConfirm } from '@/composables/useToast'
+import { useToast, confirm as askConfirm, prompt } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
@@ -1837,6 +1728,7 @@ import { formatServiceName } from '@/composables/useGlobalTasks';
 import { getServiceStyle, getServiceIcon, getQualityStyle } from '@/utils/serviceBadges';
 
 const router = useRouter()
+const entityActions = useEntityActions()
 const route = useRoute()
 const toast = useToast()
 
@@ -1969,6 +1861,46 @@ const moreMenuPanelRef = ref<HTMLElement | null>(null)
 const sortMenuRef = ref<HTMLElement | null>(null)
 const sortPanelRef = ref<HTMLElement | null>(null)
 const menuAnchorRef = ref<HTMLElement | null>(null)
+const showFiltersMenu = ref(false)
+// #47: lista de playlists de una pista, abierta desde su badge.
+const trackPlaylists = ref<{
+  x: number
+  y: number
+  title: string
+  loading: boolean
+  error: string | null
+  items: Array<{ id: number; name: string; service: string }>
+} | null>(null)
+const trackPlaylistsRef = ref<HTMLElement | null>(null)
+
+async function openTrackPlaylists(event: MouseEvent, track: { id: number; title: string }) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const width = 256
+  const x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+  const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 300))
+  const state = { x, y, title: track.title, loading: true, error: null as string | null, items: [] as Array<{ id: number; name: string; service: string }> }
+  trackPlaylists.value = state
+  try {
+    const detail = await libraryApi.getTrackDetail(track.id)
+    const seen = new Set<number>()
+    const items: Array<{ id: number; name: string; service: string }> = []
+    for (const m of detail.memberships) {
+      if (m.collection !== 'playlist' || m.quarantined || m.collectionId === null || seen.has(m.collectionId)) continue
+      seen.add(m.collectionId)
+      items.push({ id: m.collectionId, name: m.collectionName || `Playlist ${m.collectionId}`, service: m.serviceName })
+    }
+    if (trackPlaylists.value?.title === track.title) trackPlaylists.value = { ...state, loading: false, items }
+  } catch (err) {
+    const message = (err as { message?: string })?.message ?? String((err as { kind?: string })?.kind ?? err)
+    if (trackPlaylists.value?.title === track.title) trackPlaylists.value = { ...state, loading: false, error: `Could not load the playlists: ${message}` }
+  }
+}
+
+function openPlaylistFromBadge(id: number) {
+  trackPlaylists.value = null
+  void router.push({ path: '/playlists', query: { id: String(id) } })
+}
+const filtersMenuRef = ref<HTMLElement | null>(null)
 const sortPanelLeft = ref(0)
 
 // El menú de orden se dibuja fuera de la barra (que se desplaza en
@@ -1992,6 +1924,12 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
     && !moreMenuRef.value?.contains(target)
     && !moreMenuPanelRef.value?.contains(target)) {
     showMoreMenu.value = false
+  }
+  if (showFiltersMenu.value && !filtersMenuRef.value?.contains(target)) {
+    showFiltersMenu.value = false
+  }
+  if (trackPlaylists.value && !trackPlaylistsRef.value?.contains(target)) {
+    trackPlaylists.value = null
   }
   if (showSortDropdown.value
     && !sortMenuRef.value?.contains(target)
@@ -2041,7 +1979,10 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   // #108: pertenencia viva a una playlist (aparición de #77, fila legacy o
   // pertenencia L00). La píldora escribe `inPlaylists=true` en el contrato.
   { id: 'inPlaylist', label: 'In Playlist' },
-  { id: 'flac', label: 'Hi-Res' },
+  // C-09/L-25 (decisión del usuario, 22 dic): «Hi-Res» solo trae 24-bit y
+  // «Lossless» la calidad CD; antes «Hi-Res» traía las dos.
+  { id: 'hires', label: 'Hi-Res' },
+  { id: 'flac', label: 'Lossless' },
   { id: 'mp3', label: 'Lossy' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
   // 107b (#447): las pistas que comparten ISRC canónico o huella con otra.
@@ -2052,7 +1993,7 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
 // Tinta: la línea de filtros muestra los rápidos; los estados de descarga van
 // en una fila compacta debajo. «Downloaded» y «Duplicates» ya son chips con
 // contador y «Multi-Source» no tiene dimensión en el contrato: no se repiten.
-const PRIMARY_FILTER_IDS = ['all', 'favorites', 'flac', 'mp3', 'inPlaylist']
+const PRIMARY_FILTER_IDS = ['all', 'favorites', 'hires', 'flac', 'mp3', 'inPlaylist']
 const STATE_FILTER_IDS = ['queued', 'downloading', 'failed', 'notDownloaded']
 const primaryFilterPills = PRIMARY_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
 const stateFilterPills = STATE_FILTER_IDS.map(id => filterPills.find(f => f.id === id)!)
@@ -2469,7 +2410,8 @@ function currentLibraryState(): LibraryUrlState {
   // etiquetas que el deep-link FE-10 del dashboard). Orden canónico del
   // contrato para que el round-trip URL → vista → URL sea estable.
   let qualityBuckets: QualityBucketFilter[] = [];
-  if (filters.includes('flac')) qualityBuckets.push('hi_res', 'cd_quality');
+  if (filters.includes('hires')) qualityBuckets.push('hi_res');
+  if (filters.includes('flac')) qualityBuckets.push('cd_quality');
   if (filters.includes('mp3')) qualityBuckets.push('lossy');
   if (filters.includes('quality') && qualityFilter.value) {
     for (const label of qualityFilter.value.split(', ')) {
@@ -2621,9 +2563,13 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
     filters.push('quality');
     return filters;
   }
-  if (buckets.includes('hi_res') && buckets.includes('cd_quality')) {
+  if (buckets.includes('hi_res')) {
+    filters.push('hires');
+    buckets = buckets.filter((b) => b !== 'hi_res');
+  }
+  if (buckets.includes('cd_quality')) {
     filters.push('flac');
-    buckets = buckets.filter((b) => b !== 'hi_res' && b !== 'cd_quality');
+    buckets = buckets.filter((b) => b !== 'cd_quality');
   }
   if (buckets.includes('lossy')) {
     filters.push('mp3');
@@ -2727,6 +2673,12 @@ const headerChips = computed<HeaderChip[]>(() => [
 // filtros y viven en la línea de filtros.
 const summaryChips = computed(() => headerChips.value.filter(c => c.id === 'albums' || c.id === 'artists'))
 const toolbarChips = computed(() => headerChips.value.filter(c => c.id !== 'albums' && c.id !== 'artists'))
+// Filtros activos dentro del popover «Filters», para que se vean con él cerrado.
+const secondaryFilterCount = computed(() =>
+  toolbarChips.value.filter(c => !c.disabled && c.active).length
+  + STATE_FILTER_IDS.filter(id => activeFilters.value.includes(id)).length
+  + (quarantineMode.value !== 'exclude' ? 1 : 0)
+  + (groupBy.value !== 'none' ? 1 : 0))
 
 function toggleHeaderChip(chip: HeaderChip) {
   if (chip.disabled) return;
@@ -2822,7 +2774,26 @@ const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
 async function loadLibrary(options: { keepSelection?: boolean } = {}) {
   const keepSelection = options.keepSelection === true;
   const previousRowCount = tracks.value.length;
+  // Solo en un refresco: la primera carga corre antes de declarar el scroll.
+  const previousScrollTop = keepSelection ? libraryScrollTop.value : 0;
   await browser.load();
+  // L-21: un refresco (favorito, descarga terminada, sync) no devuelve la
+  // lista a 100 filas ni salta arriba: se vuelven a cargar las páginas que ya
+  // estaban y se restaura la posición.
+  if (keepSelection && browser.loadError.value === null) {
+    let pages = 0
+    while (tracks.value.length < previousRowCount && hasMore.value && pages < TRACK_DEEP_LINK_MAX_PAGES) {
+      const before = tracks.value.length
+      await loadMore()
+      pages++
+      if (tracks.value.length === before) break
+    }
+    await nextTick()
+    if (listContainerRef.value && previousScrollTop > 0) {
+      listContainerRef.value.scrollTop = previousScrollTop
+      libraryScrollTop.value = listContainerRef.value.scrollTop
+    }
+  }
   // Los flags de selección morían con las filas al recargar: por ids, la
   // recarga parte de selección vacía (solo con carga exitosa; el contador
   // derivado no puede quedar huérfano como antes quedaba el incremental).
@@ -2842,7 +2813,11 @@ async function loadLibrary(options: { keepSelection?: boolean } = {}) {
       listContainerRef.value &&
       libraryScrollTop.value + listContainerRef.value.clientHeight >= totalVirtualHeight.value
     ) {
-      resetVirtualScroll()
+      // L-21: en un refresco se conserva la posición; pegado al fondo, se pide
+      // la página siguiente en vez de volver arriba (Q-14 sigue cubierto: la
+      // lista no queda encerrada).
+      if (keepSelection) await loadMore()
+      else resetVirtualScroll()
     }
   }
 }
@@ -3022,6 +2997,27 @@ async function loadPlaylists() {
 
 loadPlaylists();
 
+/**
+ * #49: «New Playlist…» del menú contextual. Antes creaba una playlist con la
+ * cuenta 1 fija, sin esperar y sin añadir la pista. Ahora crea una playlist
+ * local con el mismo comando que la vista Playlists y le añade la pista.
+ */
+async function createPlaylistWithTrack(track: Track) {
+  closeContextMenu()
+  // C-07/L-24: pide el nombre antes de crear; cancelar no crea nada.
+  const raw = await prompt('Name the new playlist', { title: 'New Playlist', defaultValue: 'New Playlist', confirmLabel: 'Create' })
+  const name = raw?.trim()
+  if (!name) return
+  try {
+    const playlist = await playlistsApi.createPlaylist({ name })
+    await loadPlaylists()
+    await addTrackToPlaylist(playlist.id, track.id)
+    toast.success('Playlist created', `"${track.title}" is in "${name}".`)
+  } catch (error) {
+    toast.error('Could not create the playlist', String(error))
+  }
+}
+
 async function addTrackToPlaylist(playlistId: number, trackId: number) {
   try {
     const track = tracks.value.find(t => t.id === trackId);
@@ -3074,6 +3070,8 @@ function handleCheckboxClick(id: number, event: MouseEvent) {
 }
 
 const { play, playFrom, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
+/** C-08: la fila de la pista que suena se marca (antes `isPlaying` era siempre false). */
+const isCurrentTrack = (trackId: number): boolean => playerCurrent?.value?.id === trackId;
 
 async function handleTrackPlay(track: Track) {
   try {
@@ -3196,7 +3194,8 @@ function surfacePlayFailure(track: Track, error: unknown) {
   // La cascada de fuentes (ISRC + metadatos) es la misma para reproducir y
   // para descargar: si no encontró fuente, descargar falla igual. Decir sólo
   // "no está descargada" mandaba al usuario a un botón que repite el fallo.
-  const noReproducibleSource = message.includes('No se pudo resolver ninguna fuente reproducible');
+  // C-35: se decide por el código estable; la frase antigua sigue valiendo.
+  const noReproducibleSource = message.includes('NoPlayableSource') || message.includes('No se pudo resolver ninguna fuente reproducible');
   const hint = hasLocalFile
     ? ''
     : noReproducibleSource
@@ -3205,9 +3204,9 @@ function surfacePlayFailure(track: Track, error: unknown) {
   toast.error(`Could not play "${track.title}"`, message + hint);
 }
 
-// "Add to Downloads" enqueues the track into the download queue (QueueView /
-// DownloadsView), same as the D shortcut. Label renamed in phase 1 to
-// disambiguate it from the play queue.
+// La tecla Q encola la descarga igual que D. El menú contextual tenía además
+// «Add to Downloads», que hacía exactamente lo mismo que «Download»; en las
+// pruebas de v0.6.6 se quitó el duplicado y queda solo «Download ›».
 async function handleAddToQueue(track: Track) {
   closeContextMenu();
   await handleDownload(track);
@@ -3597,43 +3596,91 @@ function clearSelection() {
 
 // Context menu with measured viewport bounds protection
 function openContextMenu(event: MouseEvent, track: Track) {
-  const initial = clampContextMenuPosition({
-    anchorX: event.clientX,
-    anchorY: event.clientY,
-    menuWidth: 224,
-    menuHeight: 360,
-    viewportWidth: (window.innerWidth || 1200),
-    viewportHeight: (window.innerHeight || 800),
-    padding: 8,
-  })
-
+  // ContextMenu coloca el menú dentro de la ventana y decide hacia dónde se
+  // abren los submenús; aquí solo se guarda el punto del clic.
   contextMenu.value = {
     visible: true,
-    ...initial,
+    x: event.clientX,
+    y: event.clientY,
+    openSubmenuLeft: false,
+    openSubmenuUp: false,
     track,
   }
-
-  void nextTick(() => {
-    if (!contextMenu.value.visible || contextMenu.value.track !== track) return
-    const clamped = measureAndClampContextMenu(
-      contextMenuRef.value,
-      event.clientX,
-      event.clientY,
-      224,
-      360,
-      8,
-    )
-    contextMenu.value = {
-      ...contextMenu.value,
-      ...clamped,
-    }
-  })
 }
 
 function closeContextMenu() {
   contextMenu.value.visible = false;
   contextMenu.value.track = null;
 }
+
+/**
+ * X-15: con varias pistas elegidas y el clic derecho sobre una de ellas, el
+ * menú actúa sobre toda la selección (las mismas acciones por lotes de la
+ * barra de selección, con su vista previa). Sobre una fila no elegida, solo
+ * sobre esa fila.
+ */
+function selectionMenu(count: number): MenuItem[] {
+  const label = `${count.toLocaleString()} tracks`
+  const run = (fn: () => unknown) => () => { closeContextMenu(); return fn() }
+  const items: MenuItem[] = [
+    { id: 'selection-download', label: `Download ${label}`, icon: 'download', run: run(() => openBulkDownload()) },
+  ]
+  const lists = playlists.value ?? []
+  if (lists.length > 0) {
+    items.push({
+      id: 'selection-add-to-playlist',
+      label: `Add ${label} to playlist`,
+      icon: 'playlist_add',
+      children: lists.map(p => ({
+        id: `selection-playlist-${p.id}`,
+        label: p.name,
+        run: run(() => { bulkPlaylistId.value = p.id; return openBulkAddToPlaylist() }),
+      })),
+    })
+  }
+  items.push(
+    { id: 'selection-favorite', label: `Add ${label} to local favorites`, icon: 'favorite', run: run(() => openBulkFavorite(true)) },
+    { id: 'selection-unfavorite', label: `Remove ${label} from local favorites`, icon: 'heart_minus', run: run(() => openBulkFavorite(false)) },
+    { id: 'selection-edit-metadata', label: `Edit metadata of ${label}…`, icon: 'edit', run: run(() => openBulkMetadataEdit()) },
+  )
+  if (!selectAllMatching.value) {
+    items.push({ id: 'selection-remove', label: `Remove ${label} from library`, icon: 'delete', danger: true, separatorBefore: true, run: run(() => handleBulkRemove()) })
+  }
+  return items
+}
+
+const libraryTrackMenu = computed<MenuItem[]>(() => {
+  const track = contextMenu.value.track
+  if (!track) return []
+  if (selectedCount.value > 1 && (selectAllMatching.value || isTrackSelected(track.id))) {
+    return selectionMenu(selectedCount.value)
+  }
+  const base = entityActions.trackHandlers(track)
+  return trackMenu(track, {
+    playNow: () => handlePlayNow(track),
+    // #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta.
+    playFromHere: groupBy.value === 'none' ? () => handlePlayFromHere(track) : undefined,
+    playNext: () => handlePlayNext(track),
+    addToPlayQueue: () => handleAddToPlayQueue(track),
+    // #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón.
+    download: () => handleDownloadBestQuality(track),
+    downloadFrom: (service, quality) => handleDownloadFromService(track, service, quality),
+    playlists: (playlists.value ?? []).map(p => ({ id: p.id, name: p.name })),
+    addToPlaylist: (playlistId) => addTrackToPlaylist(playlistId, track.id),
+    newPlaylist: () => createPlaylistWithTrack(track),
+    toggleFavorite: () => handleToggleFavorite(track),
+    goToAlbum: base.goToAlbum,
+    goToArtist: base.goToArtist,
+    viewOnSpotify: () => handleViewOnSpotify(track),
+    viewOnQobuz: () => handleViewOnQobuz(track),
+    trackDetail: () => openTrackDetail(track.id),
+    showMetadata: () => handleShowMetadata(track),
+    showInFolder: () => handleShowInFolder(track),
+    reDownload: () => handleReDownload(track),
+    deleteAudio: () => deleteAudioFromContextMenu(track),
+    removeFromLibrary: () => handleRemoveFromLibrary(track),
+  })
+})
 
 // Action Handlers
 async function handleDownloadBestQuality(track: Track) {
@@ -3645,7 +3692,8 @@ async function handleDownloadFromService(track: Track, service: string, tidalQua
   closeContextMenu()
   await queueTrack(track, {
     serviceName: service.toLowerCase(),
-    qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
+    // L-36: niveles canónicos (hires/lossless), no etiquetas como «24-96».
+    qualityPreference: service.toLowerCase() === 'qobuz' ? 'hires' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : 'lossless',
     allowFallback: false,
   })
 }
@@ -3676,17 +3724,17 @@ function isNonEmptySpotifyId(value: string | null | undefined): value is string 
 function handleViewOnSpotify(track: Track) {
   const spotifyId = track.spotifyTrackId;
   if (isNonEmptySpotifyId(spotifyId)) {
-    window.open(`https://open.spotify.com/track/${encodeURIComponent(spotifyId.trim())}`, '_blank', 'noopener,noreferrer');
+    void openExternal(`https://open.spotify.com/track/${encodeURIComponent(spotifyId.trim())}`).catch(e => toast.error('Could not open Spotify', String(e)));
   } else {
     const query = `${track.title || ''} ${track.artist || ''}`.trim();
-    window.open(`https://open.spotify.com/search/${encodeURIComponent(query)}`, '_blank', 'noopener,noreferrer');
+    void openExternal(`https://open.spotify.com/search/${encodeURIComponent(query)}`).catch(e => toast.error('Could not open Spotify', String(e)));
   }
   closeContextMenu();
 }
 
 function handleViewOnQobuz(track: Track) {
   const query = `${track.title || ''} ${track.artist || ''}`.trim();
-  window.open(`https://www.qobuz.com/search?q=${encodeURIComponent(query)}`, '_blank', 'noopener,noreferrer');
+  void openExternal(`https://www.qobuz.com/search?q=${encodeURIComponent(query)}`).catch(e => toast.error('Could not open Qobuz', String(e)));
   closeContextMenu();
 }
 
@@ -3768,7 +3816,8 @@ async function handleBulkRemove() {
     tracks.value = tracks.value.filter(t => !selection.isSelected(t.id));
     clearSelection();
     await reconcilePlaylistCounts();
-    toast.success('Tracks removed', `${removed} tracks removed from library`);
+    if (removed === 0) toast.warning('No tracks removed', 'The selected tracks were already gone or could not be removed.');
+    else toast.success('Tracks removed', `${removed} tracks removed from library`);
   } catch (error) {
     toast.error('Failed to remove tracks', String(error));
   }
@@ -3833,16 +3882,8 @@ function effectiveQuality(track: Track): string {
 
 function getEffectiveDownloadTooltip(service: string | null | undefined): string {
   if (!service) return 'Downloaded'
-  const normalized = service.toLowerCase()
-  const names: Record<string, string> = {
-    'qobuz': 'Qobuz',
-    'tidal': 'Tidal',
-    'spotify': 'Spotify',
-    'deezer': 'Deezer',
-    'apple': 'Apple Music',
-  }
-  const formattedName = names[normalized] || (service.charAt(0).toUpperCase() + service.slice(1))
-  return `Downloaded from ${formattedName}`
+  // C-24: el formateador común (antes un mapa propio sin «apple_music»).
+  return `Downloaded from ${formatServiceName(service)}`
 }
 
 function getMetadataScoreStyle(score: number): string {
@@ -4300,10 +4341,16 @@ watch(quarantineMode, () => {
 })
 
 function handleKeydown(event: KeyboardEvent) {
+  // X-01/L-20: la vista queda viva en el KeepAlive; sus atajos solo valen
+  // mientras se ve. Ctrl+F, Alt+D o un atajo ya atendido no son suyos.
+  if (!viewActive) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.defaultPrevented) return
   const target = event.target as HTMLElement
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
     return
   }
+  if (target?.closest?.('[role="dialog"], [role="menu"]')) return
 
   if (event.key === 'd' || event.key === 'D') {
     if (selectedCount.value > 0) {
@@ -4337,7 +4384,7 @@ function handleKeydown(event: KeyboardEvent) {
     if (contextMenu.value.visible && contextMenu.value.track && !playerCurrent.value) {
       event.preventDefault()
       void handleTrackPlay(contextMenu.value.track)
-    } else if (!event.defaultPrevented) {
+    } else {
       event.preventDefault()
       togglePlayback()
     }
@@ -4377,9 +4424,21 @@ let highlightClearTimer: ReturnType<typeof setTimeout> | null = null
 /** Cap on pages loaded while looking for the linked track (50 × PAGE_SIZE). */
 const TRACK_DEEP_LINK_MAX_PAGES = 50
 
+let focusingTrack = false
 async function focusTrackFromQuery() {
   const raw = route?.query?.track
   if (raw === undefined || raw === null || raw === '') return
+  // El montaje y onActivated llegan juntos: un solo salto por enlace.
+  if (focusingTrack) return
+  focusingTrack = true
+  try {
+    await focusTrackFromQueryOnce(raw)
+  } finally {
+    focusingTrack = false
+  }
+}
+
+async function focusTrackFromQueryOnce(raw: LocationQueryValue | LocationQueryValue[]) {
 
   // The parameter is ALWAYS consumed, whether or not the track exists: that way
   // a reload or going back does not repeat the scroll.
@@ -4594,8 +4653,8 @@ async function panelDeleteAudio() {
  * el Download, sus entradas de cola y el fichero; el Track, sus TrackSource,
  * su pertenencia y la evidencia de edición se conservan (lo garantiza el
  * backend de L04, reutilizado aquí). */
-async function deleteAudioFromContextMenu() {
-  const track = contextMenu.value.track
+async function deleteAudioFromContextMenu(fromMenu?: Track) {
+  const track = fromMenu ?? contextMenu.value.track
   closeContextMenu()
   if (!track) return
   const deleted = await confirmDeleteAudio(track)
@@ -4740,6 +4799,11 @@ watch(
   () => {
     if (!route || route.path !== '/library') return
     const serialized = JSON.stringify(route.query)
+    // L-28: con la vista ya cacheada, «ir a la pista» llega como cambio de query.
+    if (route.query.track !== undefined) {
+      void focusTrackFromQuery()
+      return
+    }
     if (serialized === lastWrittenUrl) return
     if (applyUrlState()) {
       void loadLibrary()
@@ -4785,6 +4849,8 @@ onActivated(() => {
   // decidir volver arriba si estaba al fondo, ver Q-14).
   restoreVirtualScroll()
   startQueueStatsInterval()
+  // L-28: «ir a la pista» desde la paleta también al volver a la vista cacheada.
+  if (route?.query?.track !== undefined) void focusTrackFromQuery()
   if (searchPendingOnReturn) {
     searchPendingOnReturn = false
     void loadLibrary()
@@ -4846,10 +4912,38 @@ onUnmounted(() => {
   --lp-gap: var(--density-gutter);
 }
 
-.library-toolbar,
+/* #47: el badge «en N playlists» mide lo mismo que la línea de texto (16px)
+   y centra su icono; antes el icono de 11px con su propio alto de línea lo
+   empujaba fuera de la fila, sobre todo en Compact. */
+.track-meta-badge {
+  height: 16px;
+  line-height: 14px;
+}
+.track-meta-badge__icon {
+  display: block;
+  font-size: 11px;
+  line-height: 1;
+  width: 11px;
+  height: 11px;
+  overflow: hidden;
+}
+
+/* La barra nunca se desplaza en horizontal: si no cabe, se parte en filas. */
+.library-toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+/* Una bandeja redonda nunca se parte en dos líneas: con esquinas de píldora
+   la segunda fila queda con bordes duros (#8). Si no cabe, baja entera. */
 .filter-pills,
-.library-chips {
+.library-state-tray {
   flex-wrap: nowrap;
+}
+
+.library-filters-panel {
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 2rem));
 }
 
 .custom-scrollbar::-webkit-scrollbar {

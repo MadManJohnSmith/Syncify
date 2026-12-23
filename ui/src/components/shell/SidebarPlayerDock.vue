@@ -2,19 +2,20 @@
   <!-- Dock del reproductor al pie de la barra lateral (Stitch «Estructura
        Base»): la tarjeta abre el reproductor completo y, con algo sonando y la
        barra expandida, lleva la barra de avance de la pista, el tiempo y
-       anterior / reproducir / siguiente. Al pasar el cursor (o con el foco
-       dentro) emergen encima las letras sincronizadas. -->
+       anterior / reproducir / siguiente. El botón de letras abre encima una
+       tarjeta con las letras sincronizadas que se queda hasta volver a
+       pulsarlo o Esc (pruebas v0.6.6: antes se abría al pasar el cursor). -->
   <div
     class="shrink-0 mt-2 flex flex-col min-h-0"
     data-testid="sidebar-player-dock"
     @pointerenter="onEnter"
     @pointerleave="onLeave"
-    @focusin="onFocusIn"
-    @focusout="onFocusOut"
     @keydown.esc="closePeek"
   >
+    <!-- #55: con el reproductor completo abierto la tarjeta no se monta: si no,
+         había dos LyricsPane sincronizados a la vez, uno detrás del otro. -->
     <SidebarLyricsPeek
-      v-if="track && !collapsed"
+      v-if="track && !collapsed && !fullscreenOpen"
       :track="track"
       :open="peekOpen"
       :prefetch="pointerHere"
@@ -23,6 +24,7 @@
       class="rounded-xl border border-line bg-surface"
       :class="[track && !collapsed ? 'p-2' : 'p-1', collapsed ? 'self-center' : '']"
       data-testid="sidebar-player-card"
+      @contextmenu.prevent="openTrackMenu"
     >
       <NowPlayingNavButton :track="track" :collapsed="collapsed" @open="emit('open')" />
       <SeekBar
@@ -43,6 +45,18 @@
           {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
         </span>
         <div class="flex items-center gap-0.5">
+          <button
+            type="button"
+            class="w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+            :class="peekOpen ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:bg-elevated hover:text-ink'"
+            :title="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+            :aria-label="peekOpen ? 'Hide lyrics' : 'Show lyrics'"
+            :aria-pressed="peekOpen"
+            data-testid="sidebar-player-lyrics"
+            @click="togglePeek"
+          >
+            <span class="material-symbols-outlined text-[16px]">lyrics</span>
+          </button>
           <button
             type="button"
             class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-elevated hover:text-ink transition-colors"
@@ -86,14 +100,26 @@
         </div>
       </div>
     </div>
+    <!-- #49: el menú contextual central también en el mini reproductor -->
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="miniTrackMenu"
+      testid-prefix="mini-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import NowPlayingNavButton from '../player/NowPlayingNavButton.vue'
 import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
+import ContextMenu from '../ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '../../actions/contextMenu'
+import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 
@@ -104,6 +130,24 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'open'): void }>()
 
 const player = usePlayer()
+const entityActions = useEntityActions()
+const trackMenuAt = ref<{ x: number; y: number } | null>(null)
+function openTrackMenu(event: MouseEvent) {
+  if (props.track) trackMenuAt.value = { x: event.clientX, y: event.clientY }
+}
+const miniTrackMenu = computed<MenuItem[]>(() => {
+  const track = props.track
+  if (!track || !trackMenuAt.value) return []
+  // Lo que ya suena no se vuelve a poner: «Play Now» abre el reproductor completo.
+  return trackMenu(track, {
+    ...entityActions.trackHandlers(track),
+    playNow: undefined,
+    playNext: undefined,
+    addToPlayQueue: undefined,
+    leading: [{ id: 'open-player', label: 'Open Full Player', icon: 'open_in_full', run: () => emit('open') }],
+  })
+})
+const fullscreenOpen = computed(() => player.isFullscreenOpen?.value === true)
 const positionSec = player.positionSec ?? ref(0)
 const durationSec = player.durationSec ?? ref(0)
 const toggle = () => player.toggle?.()
@@ -116,66 +160,32 @@ const statusView = computed(() =>
   describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null),
 )
 
-// Intención de mirar las letras: abrir tras una pausa corta (pasar el cursor
-// de camino a otro sitio no las despliega) y cerrar con algo de margen (salir
-// un instante del borde no las pliega).
-const OPEN_DELAY_MS = 140
-const CLOSE_DELAY_MS = 260
+// Letras: las abre y las cierra el botón (o Esc); se quedan abiertas aunque
+// el cursor salga. Pasar el cursor por el reproductor solo pide ya la letra,
+// para que esté lista al pulsar.
 const peekOpen = ref(false)
 const pointerHere = ref(false)
-let pointerInside = false
-let focusInside = false
-let timer: ReturnType<typeof setTimeout> | null = null
-
-function clearTimer() {
-  if (timer !== null) clearTimeout(timer)
-  timer = null
-}
-
-function schedule(open: boolean, delay: number) {
-  clearTimer()
-  if (peekOpen.value === open) return
-  timer = setTimeout(() => {
-    timer = null
-    peekOpen.value = open
-  }, delay)
-}
 
 function onEnter(event: PointerEvent) {
   if (event.pointerType === 'touch') return
-  pointerInside = true
   pointerHere.value = true
-  schedule(true, OPEN_DELAY_MS)
 }
 
 function onLeave() {
-  pointerInside = false
   pointerHere.value = false
-  if (!focusInside) schedule(false, CLOSE_DELAY_MS)
 }
 
-function onFocusIn() {
-  focusInside = true
-  clearTimer()
-  peekOpen.value = true
-}
-
-function onFocusOut(event: FocusEvent) {
-  const nextTarget = event.relatedTarget as Node | null
-  if (nextTarget && (event.currentTarget as HTMLElement).contains(nextTarget)) return
-  focusInside = false
-  if (!pointerInside) schedule(false, CLOSE_DELAY_MS)
+function togglePeek() {
+  peekOpen.value = !peekOpen.value
 }
 
 function closePeek() {
-  clearTimer()
   peekOpen.value = false
 }
 
 watch(() => props.collapsed || !props.track, (hidden) => {
   if (hidden) closePeek()
 })
-onBeforeUnmount(clearTimer)
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'

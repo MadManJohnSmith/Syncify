@@ -369,7 +369,8 @@ export async function createPlaylist(params: {
     accountId?: number;
 }): Promise<Playlist> {
     const raw = await invokeCommand<unknown>('create_playlist', {
-        accountId: params.accountId ?? 1,
+        // P-01: las smart playlists son locales; no se manda cuenta.
+        accountId: params.accountId ?? null,
         name: params.name,
         description: params.description ?? null,
     });

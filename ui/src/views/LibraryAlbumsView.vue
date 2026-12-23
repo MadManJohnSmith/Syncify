@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 /**
  * LibraryAlbumsView.vue — L07 (#104, spec #96): pestaña de álbumes.
  *
@@ -13,6 +14,9 @@
  * cobertura sigue siendo `downloadedCount / trackCount` y `null` con total
  * cero: cola, descarga en curso y fallo no se inventan como cobertura.
  */
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { albumMenu as buildAlbumMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import AccountsSummary from '@/components/AccountsSummary.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -260,6 +264,12 @@ watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
+const entityActions = useEntityActions()
+const albumMenu = ref<{ x: number; y: number; row: { albumId: number } } | null>(null)
+const albumMenuItems = computed<MenuItem[]>(() =>
+  albumMenu.value ? buildAlbumMenu(entityActions.albumHandlers({ id: albumMenu.value.row.albumId })) : [],
+)
+
 function openAlbum(albumId: number, event?: Event): void {
   rememberCoverOrigin(sharedCoverName.album(albumId), event)
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
@@ -358,14 +368,14 @@ onDeactivated(() => {
 <template>
   <div class="library-albums-page h-full flex flex-col bg-base overflow-hidden">
     <div class="page-top">
-      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Albums" subtitle="One row per album with at least one live track in the library">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Collection" title="Library" subtitle="One row per album with at least one live track in the library">
         <template #badges>
           <AppBadge tone="accent" data-testid="library-albums-total">{{ total.toLocaleString() }} Albums</AppBadge>
         </template>
+        <template #actions>
+          <LibraryTabs current="albums" />
+        </template>
       </PageHeader>
-      <div class="page-tabs">
-        <LibraryTabs current="albums" />
-      </div>
       <div class="library-album-filters filter-card justify-start" data-testid="albums-filters">
         <div class="filter-search" style="width: 16rem">
           <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
@@ -467,6 +477,7 @@ onDeactivated(() => {
             :style="{ height: rowHeight + 'px' }"
             :class="['album-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
+            @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
           >
             <TrackCover
               :src="album.coverArtUrl"
@@ -484,7 +495,7 @@ onDeactivated(() => {
               </p>
             </div>
             <div class="w-40 text-xs text-ink-2 shrink-0 space-y-1">
-              <p>{{ album.trackCount }} track{{ album.trackCount === 1 ? '' : 's' }}</p>
+              <p>{{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}</p>
               <p data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
               <!-- L14 (#109): los mismos cinco estados que el badge de la
                    pista; los contadores salen de la consulta de la página,
@@ -537,5 +548,14 @@ onDeactivated(() => {
       </div>
       <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more albums…</div>
     </div>
+    <!-- #49: menú contextual central -->
+    <ContextMenu
+      :open="!!albumMenu"
+      :x="albumMenu?.x ?? 0"
+      :y="albumMenu?.y ?? 0"
+      :items="albumMenuItems"
+      testid-prefix="album-context"
+      @close="albumMenu = null"
+    />
   </div>
 </template>

@@ -984,6 +984,10 @@ pub struct LibraryArtistDetail {
     pub tracks_total: i64,
     #[serde(default)]
     pub appearances: Vec<ArtistAppearanceTrack>,
+    /// C-01: el corazón del detalle arrancaba vacío y al pulsarlo quitaba un
+    /// favorito existente.
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1004,6 +1008,12 @@ pub struct ArtistAlbum {
     pub cover_url: Option<String>,
     pub release_year: Option<i64>,
     pub track_count: i64,
+    /// C-16 (decisión 3): pistas que declara el servicio, para «8 of 12».
+    #[serde(default)]
+    pub declared_tracks: Option<i64>,
+    /// C-18: álbum sin lista de pistas expandida (stub). No se oculta.
+    #[serde(default)]
+    pub is_stub: bool,
 }
 
 /// Retrieve artist details, albums, and top tracks
@@ -1054,7 +1064,9 @@ pub async fn fetch_artist(
               WHERE t.album_id = al.id
                 AND NOT EXISTS (SELECT 1 FROM track_merges tm
                                 WHERE tm.source_track_id = t.id AND tm.status = 'applied'))
-            + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count
+            + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count,
+            NULLIF(al.declared_total_tracks, 0) as declared_tracks,
+            COALESCE(al.is_stub, 0) != 0 as is_stub
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id
         WHERE aa.artist_id = ?
@@ -1081,6 +1093,15 @@ pub async fn fetch_artist(
         .await
         .unwrap_or_default();
 
+    let is_favorite: bool =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(is_favorite, 0) FROM artists WHERE id = ?")
+            .bind(artist_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Database error fetching artist favorite: {}", e))?
+            .unwrap_or(0)
+            != 0;
+
     Ok(LibraryArtistDetail {
         id: artist.0,
         name: artist.1,
@@ -1091,6 +1112,7 @@ pub async fn fetch_artist(
         top_tracks: first_page.tracks,
         tracks_total: first_page.total,
         appearances,
+        is_favorite,
     })
 }
 
@@ -1143,9 +1165,15 @@ pub struct LibraryAlbumDetail {
     pub release_year: Option<i64>,
     pub cover_art_url: Option<String>,
     pub track_count: i64,
+    /// C-16 (decisión 3): pistas que declara el servicio, para «8 of 12».
+    #[serde(default)]
+    pub declared_tracks: Option<i64>,
     pub total_duration_ms: i64,
     pub genre: Option<String>,
     pub tracks: Vec<AlbumTrack>,
+    /// C-01: estado real del favorito para el corazón del detalle.
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1209,6 +1237,25 @@ pub async fn fetch_album(
         .await
         .map_err(|e| format!("Database error fetching album tracks: {}", e))?;
 
+    // C-16: el total que declaró el servicio (0088), no el derivado de las pistas.
+    let declared_tracks: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT NULLIF(COALESCE(declared_total_tracks, 0), 0) FROM albums WHERE id = ?",
+    )
+    .bind(album_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Database error fetching album totals: {}", e))?
+    .flatten();
+
+    let is_favorite: bool =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(is_favorite, 0) FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Database error fetching album favorite: {}", e))?
+            .unwrap_or(0)
+            != 0;
+
     Ok(LibraryAlbumDetail {
         id: album.0,
         title: album.1,
@@ -1216,9 +1263,11 @@ pub async fn fetch_album(
         release_year: album.3,
         cover_art_url: album.4,
         track_count: tracks.len() as i64,
+        declared_tracks,
         total_duration_ms: tracks.iter().filter_map(|t| t.duration_ms).sum(),
         genre,
         tracks,
+        is_favorite,
     })
 }
 
@@ -2158,13 +2207,17 @@ async fn search_tracks_inner(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
+        -- X-03: orden por relevancia (bm25, como Library), no alfabético.
+        LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
+                   FROM library_fts WHERE library_fts MATCH ?) fr ON fr.fts_id = t.id
         WHERE (t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR t.display_title LIKE ? OR t.title LIKE ?)
         GROUP BY t.id
-        ORDER BY t.title ASC
+        ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
         LIMIT ? OFFSET ?
         "#,
     );
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(&fts_query)
         .bind(&fts_query)
         .bind(&pattern)
         .bind(&pattern)

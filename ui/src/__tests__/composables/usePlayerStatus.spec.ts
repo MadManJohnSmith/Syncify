@@ -184,12 +184,8 @@ describe('usePlayer — estado visible del mini reproductor (#799)', () => {
     it('fin de cola (player:queue-ended) → terminado, y reproducir reinicia la pista', async () => {
         const player = usePlayer();
         await player.play(A);
-        await player.playNext(B);
 
         endedCb?.(seq);
-        // Con pendientes, el backend está abriendo la siguiente: cargando.
-        expect(player.playbackStatus.value).toBe('loading');
-
         queueEndedCb?.(seq);
         expect(player.playbackStatus.value).toBe('ended');
 
@@ -198,6 +194,23 @@ describe('usePlayer — estado visible del mini reproductor (#799)', () => {
         await flushPromises();
         expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
         expect(player.playbackStatus.value).toBe('playing');
+    });
+
+    it('#48: fin de cola del backend con pendientes en la UI → sigue con la siguiente', async () => {
+        const player = usePlayer();
+        await player.play(A);
+        await player.playNext(B);
+
+        endedCb?.(seq);
+        // Con pendientes, el backend está abriendo la siguiente: cargando.
+        expect(player.playbackStatus.value).toBe('loading');
+
+        engine.playerLoadTrack.mockClear();
+        queueEndedCb?.(seq);
+        await flushPromises();
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(player.playbackStatus.value).toBe('playing');
+        expect(player.upNext.value).toHaveLength(0);
     });
 
     it('fin de pista con siguiente: cargando hasta player:advanced y luego reproduciendo', async () => {

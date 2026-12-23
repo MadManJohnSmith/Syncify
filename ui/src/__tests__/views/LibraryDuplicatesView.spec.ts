@@ -268,6 +268,30 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         expect(wrapper.find('[data-testid="merge-proposals-confirm"]').exists()).toBe(false);
     });
 
+    it('decisión 2: cada grupo empieza plegado y se despliega por separado', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_duplicate_clusters') {
+                return [
+                    rawCluster([rawTrack(11, { title: 'Song A' }), rawTrack(12, { title: 'Song A' })]),
+                    { ...rawCluster([rawTrack(21, { title: 'Song B' }), rawTrack(22, { title: 'Song B' })]), clusterId: 2 },
+                ];
+            }
+            if (cmd === 'get_track_merges') return [];
+            return null;
+        });
+        const { wrapper } = await mountView();
+        const toggles = wrapper.findAll('[data-testid="duplicate-group-toggle"]');
+        expect(toggles).toHaveLength(2);
+        expect(toggles.map((t) => t.attributes('aria-expanded'))).toEqual(['false', 'false']);
+
+        await toggles[0].trigger('click');
+        const after = wrapper.findAll('[data-testid="duplicate-group-toggle"]');
+        expect(after.map((t) => t.attributes('aria-expanded'))).toEqual(['true', 'false']);
+        const bodies = wrapper.findAll('[data-testid="duplicate-group-body"]');
+        expect(bodies[0].isVisible()).toBe(true);
+        expect(bodies[1].isVisible()).toBe(false);
+    });
+
     it('muestra el diff campo a campo real y marca solo lo que difiere', async () => {
         const diffCalls: Array<Record<string, unknown>> = [];
         mockInvoke((cmd, args) => {

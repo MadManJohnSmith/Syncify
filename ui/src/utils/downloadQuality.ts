@@ -3,11 +3,28 @@
 /** Calidades que se pueden pedir para un trabajo (#767), en el vocabulario de la cola. */
 export type JobQuality = 'hires' | 'lossless' | 'high'
 
-export const JOB_QUALITY_OPTIONS: ReadonlyArray<{ value: JobQuality; label: string; description: string }> = [
-    { value: 'hires', label: 'Hi-Res', description: 'Up to 24-bit / 192 kHz' },
-    { value: 'lossless', label: 'CD', description: '16-bit / 44.1 kHz' },
-    { value: 'high', label: '320', description: '320 kbps, lossy' },
-]
+/**
+ * C-11/D-19: la tabla única de niveles de calidad. Ajustes, onboarding,
+ * Downloads, el panel de trabajos, los filtros y el botón partido leen sus
+ * nombres de aquí. El nivel con pérdida es «320 kbps» (MP3 en Qobuz, AAC en
+ * Tidal), no siempre AAC.
+ */
+export const QUALITY_TIERS: Readonly<Record<JobQuality, { short: string; long: string; spec: string }>> = {
+    hires: { short: 'Hi-Res', long: 'Hi-Res Lossless', spec: '24-bit, up to 192 kHz FLAC' },
+    lossless: { short: 'Lossless', long: 'Lossless (CD)', spec: '16-bit / 44.1 kHz FLAC' },
+    high: { short: '320 kbps', long: '320 kbps (lossy)', spec: '320 kbps MP3 or AAC' },
+}
+
+/** Nombre largo de un nivel, con `Default` para «lo que digan los Ajustes». */
+export function qualityTierLabel(value: string | null | undefined): string {
+    if (!value) return 'Default'
+    if (value === 'any') return 'Any'
+    return QUALITY_TIERS[value as JobQuality]?.long ?? value
+}
+
+export const JOB_QUALITY_OPTIONS: ReadonlyArray<{ value: JobQuality; label: string; description: string }> = (
+    ['hires', 'lossless', 'high'] as const
+).map((value) => ({ value, label: QUALITY_TIERS[value].short, description: QUALITY_TIERS[value].spec }))
 
 const RANK: Record<string, number> = { high: 1, lossless: 2, hires: 3, any: 3 }
 
@@ -28,13 +45,13 @@ export function formatQualityLabel(q: string | null | undefined): string {
     if (!q) return 'Default'
     const upper = q.toUpperCase()
     if (upper.includes('24-192') || upper.includes('24/192') || upper.includes('24-96') || upper.includes('HI_RES') || upper.includes('HIRES')) {
-        return 'Hi-Res Lossless'
+        return QUALITY_TIERS.hires.long
     }
     if (upper.includes('16-44') || upper.includes('16/44') || upper === 'LOSSLESS' || upper === 'FLAC') {
-        return 'Lossless'
+        return QUALITY_TIERS.lossless.long
     }
-    if (upper.includes('320') || upper === 'HIGH' || upper === 'LOSSY' || upper.includes('AAC')) {
-        return 'AAC 320 kbps'
+    if (upper.includes('320') || upper === 'HIGH' || upper === 'LOSSY' || upper.includes('AAC') || upper.includes('MP3')) {
+        return QUALITY_TIERS.high.long
     }
     return q
 }

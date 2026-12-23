@@ -40,7 +40,10 @@
     align-items: center;
     gap: var(--space-1);
     padding: var(--space-1);
-    border-radius: 9999px;
+    /* Radio de media fila en vez de 9999px: con una fila es la misma píldora;
+       si la bandeja se parte en dos, queda un rectángulo redondeado limpio en
+       lugar de un estadio que recorta las píldoras de las esquinas (#8). */
+    border-radius: calc((var(--target-min) + 2 * var(--space-1) + 2px) / 2);
     background: var(--surface-lowest);
     border: 1px solid var(--border);
   }

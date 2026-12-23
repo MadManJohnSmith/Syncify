@@ -162,10 +162,13 @@ puede desplegar por separado para ver sus pistas.
   nuevo cuando la pista ya estaba en otro, y la pista se queda en el anterior.
   Encaja con los números (artista y portada en todos) y #938 añade un test que
   reproduce esa ruta, pero sigue siendo una inferencia sobre la base del dueño.
-  #938 no cambia la ruta que crea el álbum: al cerrar cada importación sin
-  sincronización en curso, descarta los álbumes vacíos que esa importación
-  creó, de modo que no se acumulan. Cambiar la creación en sí queda sin PR
-  asignado.
+  #938 también corrige la creación: si la pista ya existía, la importación la
+  liga a la edición nueva (`track_album_links`) en vez de dejar ese álbum
+  vacío, y si la nueva es el álbum original y la pista estaba en un sencillo o
+  una recopilación, la pasa al original (reglas del informe 44, probado en los
+  dos órdenes). Además, cada importación y cada arranque descartan los álbumes
+  vacíos sin identidad que hayan quedado (el dueño eligió «en cada arranque»,
+  2026-12-23 00:09). El detalle técnico está en ADR-0028.
 - **Aprobado** (dueño, 23:58: «Si», a la pregunta de añadir la limpieza con
   respaldo): la limpieza de los 2,988 va en #938, y en el portátil Syncify hace
   primero una copia completa de la base y luego borra solo los que cumplen el
@@ -185,9 +188,13 @@ Origen: llamada, 22:16–22:22, respondiendo a las seis preguntas de
 2. **Conteo de duplicados:** por grupos, cada grupo desplegable (sección 5).
 3. **Pistas de un álbum:** cuando difieren, se muestran las dos cifras, las del
    usuario y las del lanzamiento, como «8 of 12».
-4. **Pastilla de calidad de Library:** se separa en dos, **Hi-Res** y
-   **Lossless**, con los mismos colores de hoy pero más pequeñas y menos
-   llamativas («es muy intrusiva»).
+4. **Calidad en Library:** el filtro se separa en dos, **Hi-Res** y
+   **Lossless**. La pastilla que «es muy intrusiva» es la insignia de calidad
+   de cada pista, en la columna de calidad de la lista de pistas (la que
+   muestra el formato y los bits, p. ej. «FLAC 16/44.1»), no el filtro (dueño,
+   en llamada, 2026-12-23, por el canal principal). Esa insignia queda más
+   pequeña con los mismos colores (#938, c3999ad: 10 px y alto de línea de
+   16 px, antes 11 px con relleno vertical).
 5. **Exportar M3U:** a cualquier carpeta que el usuario elija, manteniendo las
    comprobaciones de extensión y de carpetas del sistema.
 6. **Título de Library:** «Library», con las pestañas dentro de la tarjeta de

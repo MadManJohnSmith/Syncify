@@ -954,6 +954,30 @@ pub fn get_allowed_write_directories() -> Vec<std::path::PathBuf> {
     bases
 }
 
+/// Carpetas del sistema y de credenciales donde nunca se escribe un export.
+pub fn is_protected_system_path(target_path: &std::path::Path) -> bool {
+    let path_str = target_path.to_string_lossy().replace('\\', "/");
+    let lower = path_str.to_lowercase();
+    [
+        "/etc", "/proc", "/sys", "/dev", "/var", "/usr", "/bin", "/sbin", "/boot", "/lib",
+    ]
+    .iter()
+    .any(|root| path_str == *root || path_str.starts_with(&format!("{root}/")))
+        // /var/home es el home de las distros atómicas (Silverblue, Kinoite).
+        && !path_str.starts_with("/var/home/")
+        || [
+            "/.ssh",
+            "/.gnupg",
+            "/.aws",
+            "/.config/autostart",
+            "/.local/bin",
+            ":/windows/",
+            ":/program files",
+        ]
+        .iter()
+        .any(|part| lower.contains(part))
+}
+
 /// Validates that a target path conforms to sandbox confinement, path traversal
 /// restrictions, and file extension whitelisting.
 pub fn validate_safe_write_path_with_bases(
@@ -962,16 +986,13 @@ pub fn validate_safe_write_path_with_bases(
 ) -> Result<std::path::PathBuf, String> {
     // 1. Must be an absolute path
     if !target_path.is_absolute() {
-        return Err("Acceso denegado: la ruta debe ser absoluta (sandbox violation)".to_string());
+        return Err("Access denied: the path must be absolute".to_string());
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in target_path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err(
-                "Acceso denegado: secuencias de escape ('..') detectadas (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the path contains '..'".to_string());
         }
     }
 
@@ -979,12 +1000,10 @@ pub fn validate_safe_write_path_with_bases(
     let file_name = target_path
         .file_name()
         .and_then(|f| f.to_str())
-        .ok_or_else(|| {
-            "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
-        })?;
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
 
     if file_name.starts_with('.') {
-        return Err("Acceso denegado: no se permite escribir archivos ocultos o de configuración (sandbox violation)".to_string());
+        return Err("Access denied: hidden or configuration files can't be written".to_string());
     }
 
     let ext = target_path
@@ -994,26 +1013,25 @@ pub fn validate_safe_write_path_with_bases(
 
     let ext_str = match &ext {
         Some(e) => e.as_str(),
-        None => {
-            return Err(
-                "Acceso denegado: el archivo debe tener una extensión válida permitida (sandbox violation)".to_string(),
-            )
-        }
+        None => return Err("Access denied: the file needs an allowed extension".to_string()),
     };
 
     if !ALLOWED_WRITE_EXTENSIONS.contains(&ext_str) {
         return Err(format!(
-            "Acceso denegado: extensión '.{}' no permitida. Extensiones permitidas: {} (sandbox violation)",
+            "Access denied: '.{}' files aren't allowed. Allowed: {}",
             ext_str,
             ALLOWED_WRITE_EXTENSIONS.join(", ")
         ));
     }
 
+    // Defensa en profundidad: carpetas de sistema y de credenciales, también
+    // cuando la base es la carpeta que eligió el usuario.
+    if is_protected_system_path(target_path) {
+        return Err("Access denied: that is a protected system folder".to_string());
+    }
+
     if allowed_bases.is_empty() {
-        return Err(
-            "Acceso denegado: no se definieron directorios base permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: no allowed folders are defined".to_string());
     }
 
     // 4. Lexical containment check against allowed bases
@@ -1021,16 +1039,13 @@ pub fn validate_safe_write_path_with_bases(
         .iter()
         .any(|base| target_path.starts_with(base));
     if !matches_lexical {
-        return Err(
-            "Acceso denegado: la ruta está fuera de los directorios permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: the path is outside the allowed folders".to_string());
     }
 
     // 5. Parent directory resolution and creation
-    let parent = target_path.parent().ok_or_else(|| {
-        "Acceso denegado: ruta sin directorio padre válido (sandbox violation)".to_string()
-    })?;
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
 
     if !parent.exists() {
         std::fs::create_dir_all(parent)
@@ -1038,13 +1053,8 @@ pub fn validate_safe_write_path_with_bases(
     }
 
     // 6. Canonicalize parent directory and verify containment
-    let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
-        format!(
-            "Error al canonicalizar directorio {}: {}",
-            parent.display(),
-            e
-        )
-    })?;
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
 
     let mut canonical_allowed_bases = Vec::new();
     for b in allowed_bases {
@@ -1058,7 +1068,10 @@ pub fn validate_safe_write_path_with_bases(
         .iter()
         .any(|base| canonical_parent.starts_with(base))
     {
-        return Err("Acceso denegado: el directorio destino canonicalizado está fuera del sandbox permitido (sandbox violation)".to_string());
+        return Err(
+            "Access denied: the destination folder resolves outside the allowed folders"
+                .to_string(),
+        );
     }
 
     let safe_target = canonical_parent.join(file_name);
@@ -1069,20 +1082,19 @@ pub fn validate_safe_write_path_with_bases(
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false)
     {
-        return Err(
-            "Acceso denegado: no se permite sobreescribir enlaces simbólicos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: symbolic links can't be overwritten".to_string());
     }
 
     if safe_target.exists() {
         let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Error al canonicalizar archivo existente: {}", e))?;
+            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
         if !canonical_allowed_bases
             .iter()
             .any(|base| canonical_target.starts_with(base))
         {
-            return Err("Acceso denegado: el archivo destino existente resuelve fuera del sandbox permitido (sandbox violation)".to_string());
+            return Err(
+                "Access denied: the existing file resolves outside the allowed folders".to_string(),
+            );
         }
     }
 
@@ -1114,19 +1126,28 @@ pub fn validate_safe_write_path(
 pub async fn write_text_file(path: String, contents: String) -> Result<u64, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("La ruta de destino está vacía".to_string());
+        return Err("The destination path is empty".to_string());
     }
     if contents.is_empty() {
-        return Err("Contenido vacío: nada que exportar".to_string());
+        return Err("Nothing to export: the content is empty".to_string());
     }
 
     let target_path = std::path::Path::new(trimmed);
-    let safe_target = validate_safe_write_path(target_path)?;
+    // Clase 4 (22 dic): la ruta sale del diálogo nativo, así que la carpeta
+    // elegida es la base permitida (igual que el M3U, P-15). Siguen las demás
+    // defensas: absoluta, sin `..`, sin ocultos, extensiones permitidas, sin
+    // carpetas de sistema ni enlaces simbólicos.
+    let bases = if target_path.is_absolute() {
+        crate::commands::playlists::user_picked_bases(target_path)
+    } else {
+        Vec::new()
+    };
+    let safe_target = validate_safe_write_path_with_bases(target_path, &bases)?;
 
     let bytes = contents.len() as u64;
     tokio::fs::write(&safe_target, contents)
         .await
-        .map_err(|e| format!("No se pudo escribir {}: {}", safe_target.display(), e))?;
+        .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
 
     tracing::info!(
         "write_text_file: {} bytes written to {}",

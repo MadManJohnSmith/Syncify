@@ -967,7 +967,7 @@
                 </td>
                 <td class="px-4 py-3 text-sm text-ink-2">{{ mig.totalCount }} tracks</td>
                 <td class="px-4 py-3">
-                  <span :class="[
+                  <span :title="mig.errorMessage || undefined" :class="[
                     'px-2 py-1 rounded-full text-xs font-medium',
                     mig.status === 'completed' ? 'bg-ok/10 text-ok' :
                     mig.status === 'partial' ? 'bg-warn/10 text-warn' :
@@ -1018,7 +1018,7 @@
         <!-- Empty State -->
         <div v-if="backendTemplates.length === 0" class="bg-surface border border-line rounded-xl p-10 text-center">
           <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">bookmark_border</span>
-          <p class="text-sm text-ink-2">No migration presets saved yet. Configure a transfer in the wizard and save it here as a preset for quick reuse.</p>
+          <p class="text-sm text-ink-2">No presets yet. Set up a transfer in the wizard, then use Create Preset to keep it for one-click reuse.</p>
         </div>
 
         <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
@@ -1030,7 +1030,7 @@
             <div class="flex items-start justify-between mb-3">
               <div>
                 <h3 class="font-medium text-ink text-sm">{{ template.name }}</h3>
-                <p class="text-xs text-ink-2 mt-0.5">Updated: {{ new Date(template.updated_at).toLocaleDateString() }}</p>
+                <p class="text-xs text-ink-2 mt-0.5">Updated: {{ parseSqliteUtc(template.updated_at)?.toLocaleDateString() ?? '—' }}</p>
               </div>
               <div class="flex gap-1">
                 <button @click="editTemplate(template)" class="p-1 text-ink-3 hover:text-ink transition-colors">
@@ -1074,6 +1074,14 @@
         </span>
       </template>
       <div>
+        <!-- M-07: motivo del fallo del trabajo, seleccionable y con Copy. -->
+        <ErrorMessage
+          v-if="selectedMigration?.errorMessage"
+          class="mb-4"
+          title="This migration stopped with an error"
+          :message="selectedMigration.errorMessage"
+          data-testid="migration-job-error"
+        />
         <!-- Summary Stats -->
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 fluid-gap mb-6">
           <div class="rounded-xl bg-elevated fluid-card-pad text-center">
@@ -1306,6 +1314,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { SERVICE_ICON_SYMBOLS } from '@/composables/useAccountsStatus'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -1564,6 +1573,7 @@ interface MigrationDetailsCard {
   successCount: number
   failedCount: number
   skippedCount: number
+  errorMessage?: string | null
 }
 
 const showDetailsModal = ref(false)
@@ -1655,6 +1665,8 @@ async function handleUndoMigration(): Promise<void> {
     const notRemoved = report.failed + report.unsupported
     if (notRemoved > 0) {
       toast.warning('Undo partially applied', `${report.undone} removed, ${notRemoved} not removed by the provider.`)
+    } else if (report.undone === 0) {
+      toast.info('Nothing to undo', `${report.skipped_preexisting + report.skipped_unknown} item(s) kept because they already existed before the migration.`)
     } else {
       toast.success('Undo completed', `${report.undone} item(s) removed; ${report.skipped_preexisting + report.skipped_unknown} kept because they already existed.`)
     }
@@ -2648,20 +2660,28 @@ function openSaveTemplateModal(): void {
 
 /** Load a real backend template into the wizard. */
 function useTemplate(template: MigrationTemplate): void {
-  sourceService.value = template.source_service.toLowerCase()
-  destinationServices.value = [template.destination_service.toLowerCase()]
-  sourceAccount.value = defaultAccount(sourceService.value)
-  destinationAccounts.value = { [destinationServices.value[0]]: defaultAccount(destinationServices.value[0]) }
-  if (sourceService.value === destinationServices.value[0] && destinationAccounts.value[sourceService.value] === sourceAccount.value) {
-    destinationAccounts.value[sourceService.value] = accountsForService(sourceService.value).find(a => a.id !== sourceAccount.value)?.id ?? null
-  }
-  let options: Partial<MigrationOptions> = {}
+  let options: Partial<MigrationOptions> & { content?: unknown; destinations?: unknown } = {}
   try {
     options = JSON.parse(template.options) || {}
   } catch {
     options = {}
   }
-  selectedContent.value = options.create_playlists ? ['favorites', 'playlists'] : ['favorites']
+  sourceService.value = template.source_service.toLowerCase()
+  const savedDestinations = Array.isArray(options.destinations)
+    ? options.destinations.filter((d): d is string => typeof d === 'string').map(d => d.toLowerCase())
+    : []
+  destinationServices.value = savedDestinations.length > 0 ? savedDestinations : [template.destination_service.toLowerCase()]
+  sourceAccount.value = defaultAccount(sourceService.value)
+  destinationAccounts.value = Object.fromEntries(destinationServices.value.map(d => [d, defaultAccount(d)]))
+  if (destinationServices.value.includes(sourceService.value) && destinationAccounts.value[sourceService.value] === sourceAccount.value) {
+    destinationAccounts.value[sourceService.value] = accountsForService(sourceService.value).find(a => a.id !== sourceAccount.value)?.id ?? null
+  }
+  const savedContent = Array.isArray(options.content)
+    ? options.content.filter((c): c is string => typeof c === 'string')
+    : []
+  selectedContent.value = (savedContent.length > 0
+    ? savedContent
+    : options.create_playlists ? ['favorites', 'playlists'] : ['favorites']) as typeof selectedContent.value
   contentTouched.value = true
   // Templates store a transfer-wizard selection: show that mode.
   assistantMode.value = 'transfer'
@@ -2690,7 +2710,11 @@ async function saveTemplate(): Promise<void> {
     {
       ...migration.defaultOptions,
       create_playlists: selectedContent.value.includes('playlists'),
-    }
+      // Pruebas v0.6.6: el preset guarda la selección entera (qué contenido
+      // y todos los destinos), no solo «con o sin playlists» y el primero.
+      content: [...selectedContent.value],
+      destinations: [...destinationServices.value],
+    } as MigrationOptions
   )
   isSavingTemplate.value = false
   if (ok) {

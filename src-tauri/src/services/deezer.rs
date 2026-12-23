@@ -802,6 +802,17 @@ impl DeezerClient {
 
                 // Get or create track
                 let track_id = self.get_or_create_track(db, track, album_id).await?;
+                // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                // se le liga y no queda vacía (reglas #44 para el disco original).
+                if let Some(album_db_id) = album_id {
+                    crate::services::orphan_albums::settle_imported_track_album(
+                        db,
+                        track_id,
+                        album_db_id,
+                        false,
+                    )
+                    .await?;
+                }
 
                 // Link artist to track
                 let _ = crate::db::write_or_log("import_library", sqlx::query(

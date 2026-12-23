@@ -211,7 +211,7 @@ describe('QualitySplitButton (#767)', () => {
         await flushPromises();
         const hires = wrapper.find('[data-testid="quality-option-hires"]');
         expect(hires.attributes('disabled')).toBeDefined();
-        expect(hires.text()).toContain('Above your Settings limit (CD)');
+        expect(hires.text()).toContain('Above your Settings limit (Lossless)');
 
         await wrapper.find('[data-testid="quality-option-high"]').trigger('click');
         expect(wrapper.emitted('choose')?.[1]).toEqual(['high']);

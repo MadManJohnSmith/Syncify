@@ -282,7 +282,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       })
     }
 
-    it('Stitch 14: etiqueta «Playback Queue (N)» y marca «Now playing · Track NN» con el número real', async () => {
+    it('Stitch 14: etiqueta «Playback Queue (N)» y ninguna píldora encima de la portada (pruebas v0.6.6)', async () => {
       useRichMetadata({ track_number: 3 })
       const wrapper = mount(FullscreenPlayer)
       player.current.value = sampleTrack
@@ -290,17 +290,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       await paint()
 
       expect(docQuery('[data-testid="tab-queue"]')!.textContent).toMatch(/Playback Queue \(\d+\)/)
-      expect(docQuery('[data-testid="fullscreen-now-playing-pill"]')!.textContent).toContain('Track 03')
-      wrapper.unmount()
-    })
-
-    it('Stitch 14: sin número de pista no hay etiqueta «Now playing» inventada', async () => {
-      useRichMetadata({ track_number: null })
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
       expect(docQuery('[data-testid="fullscreen-now-playing-pill"]')).toBe(null)
       wrapper.unmount()
     })
@@ -405,7 +394,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       const source = docQuery('[data-testid="audio-quality-source"]')!
       expect(source.querySelector('[data-service-logo="qobuz"]')).not.toBe(null)
       expect(source.textContent!.trim()).toBe('')
-      expect(source.getAttribute('aria-label')).toBe('QOBUZ · Hi-Res')
+      expect(source.getAttribute('aria-label')).toBe('Qobuz · Hi-Res')
 
       player.streamQuality.value = null
       wrapper.unmount()
@@ -483,8 +472,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(badge.textContent).toContain('FLAC 16 bits / 44.1 kHz')
       const note = docQuery('[data-testid="audio-quality-match"]')
       expect(note).not.toBe(null)
-      expect(note!.textContent).toContain('por metadatos')
-      expect(badge.getAttribute('title')).toContain('misma grabación')
+      expect(note!.textContent).toContain('by metadata')
+      expect(badge.getAttribute('title')).toContain('same recording')
 
       // Sin cascada (fuente directa) no se añade ruido al badge.
       player.streamQuality.value = {
@@ -528,9 +517,9 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      // El badge dice la verdad: hay timings de palabra en la fuente almacenada.
-      const badge = docQuery('[data-testid="lyrics-sync-badge"]')!
-      expect(badge.textContent).toContain('Karaoke (word)')
+      // #37 (pruebas v0.6.6): sin etiqueta de sincronización encima de la letra;
+      // los timings de palabra se ven en la propia letra.
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
 
       // La línea 1 arranca en 4.50: "Same" (4.50) · "as" (4.90) · "before" (5.10).
       const same = docQuery('[data-testid="lyric-word-1-0"]')!
@@ -580,7 +569,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Karaoke (word)')
+      // #37 (pruebas v0.6.6): ya no hay etiqueta de sincronización encima de la letra.
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
       const line = docQuery('[data-testid="lyric-line-0"]')!
       expect(line.textContent).toBe('我爱你')
       // 我 (12.00) cantada · 爱 (12.30) activa · 你 (12.60) pendiente.
@@ -627,7 +617,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       player.openFullscreen()
       await paint()
 
-      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Karaoke (syllable)')
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')).toBe(null)
       expect(docQuery('[data-testid="lyrics-pinned-badge"]')).not.toBe(null)
       expect(docQuery('[data-testid="lyric-line-0"]')!.textContent).toBe('Music')
       const first = docQuery('[data-testid="lyric-word-0-0"]')!

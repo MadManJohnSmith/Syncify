@@ -8,15 +8,29 @@
         subtitle="Preferences save automatically across all services and local storage"
       >
         <template #badges>
-          <AppBadge tone="accent">{{ settingsCategories.length }} Categories</AppBadge>
           <!-- #782: todo se guarda solo; este es el único indicador. -->
-          <div class="min-h-4" role="status" aria-live="polite" data-testid="settings-save-status">
+          <span role="status" aria-live="polite" data-testid="settings-save-status">
             <span v-if="saveStatus === 'saving'" class="text-xs text-ink-2">Saving…</span>
             <span v-else-if="saveStatus === 'saved'" class="text-xs text-ink-2">Changes saved</span>
             <span v-else-if="saveStatus === 'error'" class="select-text text-xs text-error">Could not save: {{ saveError }}</span>
-          </div>
+          </span>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
+            <button
+              v-for="grp in categoryGroups"
+              :key="grp.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeGroup === grp.id"
+              :tabindex="activeGroup === grp.id ? 0 : -1"
+              :data-testid="`settings-group-${grp.id}`"
+              class="view-tab"
+              @click="selectGroup(grp.id)"
+            >
+              {{ grp.label }}
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary"
@@ -29,24 +43,6 @@
         </template>
       </PageHeader>
 
-      <!-- Stitch 12 Category Group Filter Bar -->
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Settings groups" class="view-tabs" @keydown="onGroupKeydown">
-          <button
-            v-for="grp in categoryGroups"
-            :key="grp.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeGroup === grp.id"
-            :tabindex="activeGroup === grp.id ? 0 : -1"
-            :data-testid="`settings-group-${grp.id}`"
-            class="view-tab"
-            @click="selectGroup(grp.id)"
-          >
-            {{ grp.label }}
-          </button>
-        </div>
-      </div>
     </div>
 
   <div class="page-body flex-1 min-h-0 flex fluid-gap">
@@ -74,7 +70,7 @@
 
     <!-- Settings Content Panel -->
     <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
-      <div :class="['mx-auto space-y-8', activeCategory === 'general' ? 'max-w-7xl' : 'max-w-4xl']">
+      <div class="mx-auto space-y-8 max-w-4xl">
         
         <!-- Headers for Active Category -->
         <div>
@@ -87,21 +83,9 @@
 
         <!-- Settings Content (v-else) -->
         <template v-else>
-          <!-- Composición Stitch: General con Appearance a su lado (3 columnas
-               con la lista de categorías). Visual, no cambia contratos. -->
-          <div
-            v-if="activeCategory === 'general'"
-            class="grid grid-cols-1 2xl:grid-cols-2 gap-8 items-start"
-            data-testid="settings-general-appearance"
-          >
-            <section aria-label="General"><SettingsGeneral /></section>
-            <section aria-label="Appearance" class="space-y-8">
-              <h3 class="text-lg font-semibold text-ink">Appearance</h3>
-              <SettingsAppearance />
-              <!-- Composition (WebKit) sigue solo en su pestaña: su comando no
-                   existe en Windows y no debe montarse en la pantalla por defecto. -->
-            </section>
-          </div>
+          <!-- #51: cada sección en un solo sitio. Appearance ya no se repite
+               dentro de General; vive solo en su categoría. -->
+          <SettingsGeneral v-if="activeCategory === 'general'" />
           <SettingsAppearance v-if="activeCategory === 'appearance'" />
           <SettingsComposition v-if="activeCategory === 'appearance'" />
           <SettingsServices v-if="activeCategory === 'services'" />

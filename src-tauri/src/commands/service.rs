@@ -709,6 +709,8 @@ pub async fn import_spotify_library(
         .map_err(|_| "An import is already in progress".to_string())?;
 
     tracing::info!("import_spotify_library called");
+    // Beta #42/#43: los álbumes vacíos que deje esta importación se quitan al final.
+    let import_started = crate::services::orphan_albums::db_now(&state.db).await.ok();
 
     // Use shared helpers for credential loading and token refresh
     let (account_id, creds) = load_service_credentials(&state.db, "spotify").await?;
@@ -871,6 +873,20 @@ pub async fn import_spotify_library(
                 let track_id = client
                     .get_or_create_track(&state.db, track, isrc.as_deref(), Some(album_id))
                     .await?;
+                // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
+                // original; la edición que llegó se liga y no queda vacía.
+                let incoming_is_original = album
+                    .album_type
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("album"))
+                    && !album.is_compilation();
+                crate::services::orphan_albums::settle_imported_track_album(
+                    &state.db,
+                    track_id,
+                    album_id,
+                    incoming_is_original,
+                )
+                .await?;
 
                 // Link ALL artists to track (with retry for busy database)
                 for (artist_id, role) in artist_ids {
@@ -974,6 +990,10 @@ pub async fn import_spotify_library(
         imported, dedupe_already_exists, skipped, skip_no_album, skip_invalid_data, cached_artists, cached_albums
     );
 
+    if let Some(since) = import_started.as_deref() {
+        crate::services::orphan_albums::discard_after_import(&state.db, since).await;
+    }
+
     Ok(ImportResult {
         imported: imported as i32,
         skipped: skipped as i32,
@@ -987,6 +1007,7 @@ pub async fn import_spotify_playlists(
     window: tauri::Window,
 ) -> Result<ImportResult, String> {
     tracing::info!("import_spotify_playlists called");
+    let import_started = crate::services::orphan_albums::db_now(&state.db).await.ok();
 
     // Use shared helpers for credential loading and token refresh
     let (account_id, creds) = load_service_credentials(&state.db, "spotify").await?;
@@ -1155,6 +1176,20 @@ pub async fn import_spotify_playlists(
                         let track_id = client
                             .get_or_create_track(&state.db, track, isrc.as_deref(), Some(album_id))
                             .await?;
+                        // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
+                        // original; la edición que llegó se liga y no queda vacía.
+                        let incoming_is_original = album
+                            .album_type
+                            .as_deref()
+                            .is_some_and(|t| t.eq_ignore_ascii_case("album"))
+                            && !album.is_compilation();
+                        crate::services::orphan_albums::settle_imported_track_album(
+                            &state.db,
+                            track_id,
+                            album_id,
+                            incoming_is_original,
+                        )
+                        .await?;
 
                         // Link all artists to the track (primary + featured)
                         for (i, spotify_artist) in track.artists.iter().enumerate() {
@@ -1258,6 +1293,10 @@ pub async fn import_spotify_playlists(
         cached_artists,
         cached_albums
     );
+
+    if let Some(since) = import_started.as_deref() {
+        crate::services::orphan_albums::discard_after_import(&state.db, since).await;
+    }
 
     Ok(ImportResult {
         imported: playlists_imported,
@@ -1808,6 +1847,17 @@ pub async fn import_deezer_library(
             let track_id = client
                 .get_or_create_track(&state.db, &track, album_id)
                 .await?;
+            // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+            // se le liga y no queda vacía (reglas #44 para el disco original).
+            if let Some(album_db_id) = album_id {
+                crate::services::orphan_albums::settle_imported_track_album(
+                    &state.db,
+                    track_id,
+                    album_db_id,
+                    false,
+                )
+                .await?;
+            }
 
             // Link artist to track
             let _ = crate::db::write_or_log("import_deezer_library", sqlx::query(
@@ -2792,16 +2842,20 @@ async fn run_apple_music_library_import_for_account(
 
                     // Get or create album so the song keeps its album identity even
                     // before the album expansion pass runs.
-                    if let Some(album_name) = attrs
+                    let apple_album_name = attrs
                         .album_name
                         .as_deref()
                         .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                    {
-                        let _ = client
-                            .get_or_create_album(db, album_name, artist_id)
-                            .await?;
-                    }
+                        .filter(|n| !n.is_empty());
+                    let apple_album_id = if let Some(album_name) = apple_album_name {
+                        Some(
+                            client
+                                .get_or_create_album(db, album_name, artist_id)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
 
                     // Create/update track. Reuses the canonical row by ISRC when
                     // another service already owns that recording.
@@ -2835,6 +2889,18 @@ async fn run_apple_music_library_import_for_account(
                             ),
                         });
                         continue;
+                    }
+
+                    // Beta #42/#43: el álbum que trae Apple Music queda con la pista,
+                    // propia o ligada, en vez de quedarse vacío.
+                    if let Some(album_db_id) = apple_album_id {
+                        crate::services::orphan_albums::settle_imported_track_album(
+                            db,
+                            track_id,
+                            album_db_id,
+                            false,
+                        )
+                        .await?;
                     }
 
                     // Do not steal the Apple Music source slot from another edition
@@ -5231,6 +5297,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                             .as_ref()
                             .and_then(|e| e.upc.clone().or_else(|| e.ean.clone()));
 
+                        // L-63: álbumes en los que quedaron las pistas de ESTE álbum;
+                        // solo esos se marcan favoritos (antes, todo álbum con el
+                        // mismo título).
+                        let mut favorited_album_ids: std::collections::BTreeSet<i64> =
+                            std::collections::BTreeSet::new();
                         let t_exp = std::time::Instant::now();
                         let tracks_res = if let Some(ref tracks_pag) = album.tracks {
                             Ok(tracks_pag.clone())
@@ -5296,6 +5367,9 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 )
                                 .await
                                 {
+                                    if let Some(id) = res.album_id {
+                                        favorited_album_ids.insert(id);
+                                    }
                                     arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                     arm.tracks_processed += 1;
                                     if res.is_new_global_track {
@@ -5324,9 +5398,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE title = ? COLLATE NOCASE")
-                            .bind(&album.name)
-                            .execute(db)).await;
+                        for favorited_album_id in &favorited_album_ids {
+                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                .bind(favorited_album_id)
+                                .execute(db)).await;
+                        }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
                     offset += limit;
@@ -7639,6 +7715,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         };
                         let label_val = full_album.label.as_ref().and_then(|l| l.name.clone());
 
+                        // L-63: álbumes en los que quedaron las pistas de ESTE álbum;
+                        // solo esos se marcan favoritos (antes, todo álbum con el
+                        // mismo título).
+                        let mut favorited_album_ids: std::collections::BTreeSet<i64> =
+                            std::collections::BTreeSet::new();
                         if let Some(ref container) = full_album.tracks {
                             for track in &container.items {
                                 arm.album_expansion_metrics.tracks_received += 1;
@@ -7729,6 +7810,9 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                 .await
                                 {
                                     Ok(res) => {
+                                        if let Some(id) = res.album_id {
+                                            favorited_album_ids.insert(id);
+                                        }
                                         arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
                                         if res.is_new_global_track {
                                             arm.tracks_new_global += 1;
@@ -7762,9 +7846,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE title = ? COLLATE NOCASE")
-                            .bind(&full_album.title)
-                            .execute(db)).await;
+                        for favorited_album_id in &favorited_album_ids {
+                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                .bind(favorited_album_id)
+                                .execute(db)).await;
+                        }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
                     offset += limit;

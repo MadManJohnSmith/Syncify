@@ -15,6 +15,23 @@
           </AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Accounts sections" class="view-tabs">
+            <button
+              v-for="tab in accountTabs"
+              :id="`accounts-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeSection === tab.id"
+              :aria-controls="`accounts-${tab.id}`"
+              :data-testid="`accounts-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="activeSection = tab.id"
+            >
+              {{ tab.label }}
+              <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary"
@@ -43,27 +60,6 @@
         </template>
       </PageHeader>
 
-      <!-- Pestañas (Stitch 08): una sección cada vez; todas siguen montadas (v-show)
-           para no perder estado de formularios ni listeners al cambiar de pestaña. -->
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Accounts sections" class="view-tabs">
-          <button
-            v-for="tab in accountTabs"
-            :id="`accounts-tab-${tab.id}`"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeSection === tab.id"
-            :aria-controls="`accounts-${tab.id}`"
-            :data-testid="`accounts-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="activeSection = tab.id"
-          >
-            {{ tab.label }}
-            <span v-if="tab.count !== null" class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
     </div>
 
     <!-- Scrollable Content -->
@@ -495,15 +491,19 @@
             <span class="text-ink-2">Playlists: <strong class="text-ink" data-testid="selected-account-playlists">{{ selectedServiceCard.playlists }}</strong></span>
             <span class="text-ink-2">Favorites: <strong class="text-ink" data-testid="selected-account-favorites">{{ selectedServiceCard.favoriteTracks }}</strong></span>
             <span class="ml-auto flex items-center gap-2">
-              <button
-                type="button"
-                class="btn btn--compact btn--secondary"
-                data-testid="selected-account-sync"
-                :disabled="syncingServices[selectedServiceCard.id]"
-                @click="importFromService(selectedServiceCard.id)"
+              <!-- Pruebas v0.6.6: botón partido como el de descarga; la
+                   flecha ofrece sincronizar todas las cuentas activas. -->
+              <SplitActionButton
+                testid="selected-account-sync"
+                button-class="btn btn--compact btn--secondary"
+                menu-label="More sync options"
+                :disabled="syncingServices[selectedServiceCard.id] || syncingAllServices"
+                :options="[{ id: 'all', label: 'Sync all accounts', description: 'Every connected service, one after another per service' }]"
+                @primary="importFromService(selectedServiceCard.id)"
+                @choose="syncAllServices"
               >
-                Sync now
-              </button>
+                {{ syncingAllServices ? 'Syncing all…' : 'Sync now' }}
+              </SplitActionButton>
               <button
                 type="button"
                 class="btn btn--compact btn--danger"
@@ -800,8 +800,8 @@
               <div v-if="activeSettingsTab === 'general'" class="space-y-6">
                 <div>
                   <h4 class="text-sm font-semibold text-ink mb-3">Account</h4>
-                  <div class="p-4 bg-elevated/60 rounded-lg space-y-3">
-                    <div class="flex items-center justify-between">
+                  <div class="p-4 bg-elevated/60 rounded-lg space-y-3 min-w-0 overflow-x-hidden">
+                    <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <span class="text-sm text-ink-2">Connected as:</span>
                       <span class="text-sm font-medium text-ink"><AccountEmail :text="formatAccountUser(selectedService)" :account="pickPrimaryAccount(selectedService?.accounts)" /></span>
                     </div>
@@ -812,7 +812,7 @@
                       <div
                         v-for="acct in orderedAccounts(selectedService.accounts)"
                         :key="acct.id"
-                        class="flex flex-wrap items-center justify-between p-2 rounded bg-surface border text-xs"
+                        class="flex flex-col gap-2 min-w-0 p-3 rounded-lg bg-surface border text-xs"
                         :class="acct.is_active ? 'border-accent/40' : 'border-line'"
                         :data-testid="`settings-account-row-${acct.id}`"
                         :data-active="acct.is_active ? 'true' : 'false'"
@@ -845,7 +845,10 @@
                           </button>
                         </div>
                         <template v-else>
-                          <div class="flex flex-col truncate mr-2">
+                          <!-- #41 (pruebas v0.6.6): identidad arriba, acciones
+                               debajo a todo el ancho y partiéndose en filas;
+                               nada sale del modal ni obliga a desplazarse. -->
+                          <div class="flex flex-col min-w-0 w-full">
                             <span class="font-medium text-ink truncate">
                               <AccountEmail :text="formatAccountLabel(acct)" :account="acct" />
                               <span v-if="acct.is_active" class="ml-1 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide align-middle">Active</span>
@@ -862,7 +865,7 @@
                             </span>
                             <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
                           </div>
-                          <div class="flex flex-wrap items-center gap-2 shrink-0" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
+                          <div class="flex flex-wrap items-center gap-2 w-full min-w-0 pt-2 border-t border-line" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
 <span v-if="isAccountBusy(acct.id)" class="text-xs text-ink-2 animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
                             <button
                               v-if="!acct.is_active"
@@ -934,7 +937,7 @@
                             </button>
                             <button
                               @click="disconnectService(selectedService?.id, acct.id)"
-                              class="min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
+                              class="ml-auto min-h-8 px-2 py-1 text-ink-2 hover:text-error hover:bg-error/10 rounded"
                             >
                               Disconnect
                             </button>
@@ -1097,14 +1100,14 @@
                       </button>
                     </div>
 
-                    <div class="flex gap-2 pt-2">
-                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="flex-1 min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated rounded-lg text-sm font-medium text-ink-2 transition-colors">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line">
+                      <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact btn--secondary">
                         Re-authenticate
                       </button>
+                      <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact border border-error/50 text-error hover:bg-error/10">
+                        Disconnect Service
+                      </button>
                     </div>
-                    <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="w-full min-h-8 px-3 py-2 border border-error/50 text-error hover:bg-error/10 rounded-lg text-sm font-medium transition-colors">
-                      Disconnect Service
-                    </button>
                   </div>
                 </div>
               </div>
@@ -1517,7 +1520,9 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import AccountEmail from '@/components/AccountEmail.vue'
+import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -1547,7 +1552,7 @@ import type { ImportPlaylistFromFileResult } from '@/api/playlists'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import type { AccountLifecycleState, ImportResult, ServiceSyncResult } from '@/api/types'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { useGlobalTasks } from '@/composables/useGlobalTasks'
+import { useGlobalTasks, formatServiceName } from '@/composables/useGlobalTasks'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, SERVICE_ICON_SYMBOLS, claimIdentityRefreshRun } from '@/composables/useAccountsStatus'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
@@ -2313,8 +2318,8 @@ function accountPauseNotice(accountId: number): {
 /** Instante de reintento legible; vacío si el backend no lo dio. */
 function formatPauseRetry(value: string | null): string {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
+  const date = parseSqliteUtc(value)
+  if (!date) return ''
   return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }
 
@@ -2530,6 +2535,11 @@ async function syncAccountInScope(acct: any, scope: ManualSyncScope): Promise<vo
     }
 }
 
+/** Tapa tokens largos (sesión, cookies) antes de mostrar un error del proveedor. */
+function redactSecrets(message: string): string {
+  return message.replace(/[A-Za-z0-9_\-.~+/=]{32,}/g, '…')
+}
+
 function showToast(message: string, type: 'success' | 'error' | 'info' = 'success') {
   if (type === 'success') {
     toast.success(message)
@@ -2547,8 +2557,8 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'succes
 function safeAuthError(error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown authentication error'
   return message
-    .replace(/https?:\/\/\S+/gi, '[URL omitida]')
-    .replace(/\b(?:Bearer\s+|sp_dc\s*[=:]\s*|sp_key\s*[=:]\s*|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credencial omitida]')
+    .replace(/https?:\/\/\S+/gi, '[URL hidden]')
+    .replace(/\b(?:Bearer\s+|sp_dc\s*[=:]\s*|sp_key\s*[=:]\s*|access_token\s*[=:]\s*|refresh_token\s*[=:]\s*|client_secret\s*[=:]\s*)\S+/gi, '[credential hidden]')
     .slice(0, 300)
 }
 
@@ -2603,7 +2613,7 @@ async function connectServiceFromCard(serviceId: string) {
           'success',
         )
       } else {
-        showToast(`Connected to ${serviceId} successfully!`, 'success')
+        showToast(`Connected to ${formatServiceName(serviceId)}`, 'success')
       }
     } else if (outcome === 'failed') {
       const error = payload.error ?? 'Authentication failed'
@@ -2910,7 +2920,7 @@ async function handleImportUrl() {
     const result = await enqueueDownloads({ target: 'url', url: rawUrl })
 
     // Format service name nicely
-    const serviceName = result.service.charAt(0).toUpperCase() + result.service.slice(1)
+    const serviceName = formatServiceName(result.service)
     const contentType = result.content_type.charAt(0).toUpperCase() + result.content_type.slice(1)
 
     showToast(`Added to download queue: ${serviceName} ${contentType} (${result.id})`, 'success')
@@ -3006,12 +3016,17 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     // are handled in the catch below. A resolved sync result with per-item
     // errors is never an auth failure: classifying those strings by substring
     // turned provider IDs containing "401" into a false reconnect prompt.
-    if (!syncRes.success && syncRes.errors?.length > 0) {
-      // Generic failures are also reduced to a safe message: a provider string
-      // may carry session/cookie material.
+    if (!syncRes.success) {
+      // S-35: el motivo real va en el aviso (con «Copy full message»), con los
+      // tokens largos tapados porque un texto del proveedor puede llevar
+      // material de sesión. Un fallo sin errores listados también es un fallo
+      // (antes salía «Synced 0 items»).
+      const firstError = redactSecrets(String(syncRes.errors?.[0] ?? ''))
       const safeErr = 'Sync failed — check the service connection'
+      // La tarea guarda el texto seguro: clasifica por subcadenas («401») y un
+      // ID de proveedor no puede pasar por error de autenticación.
       globalTasks.completeTask(taskId, false, safeErr)
-      showToast(`${safeErr}`, 'error')
+      toast.error(`${serviceName} sync failed`, firstError || 'The service did not report a reason.')
       activityLog.value.unshift({
         id: Date.now(),
         time: 'Just now',
@@ -3099,7 +3114,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     return syncRes
   } catch (e: any) {
     const errorMsg = e?.message || e?.toString() || String(e) || 'Unknown error'
-    const formattedServiceName = serviceName.charAt(0).toUpperCase() + serviceName.slice(1)
+    const formattedServiceName = formatServiceName(serviceName)
     // Only the backend's structured auth prefix (and unreadable credentials)
     // means the session is unusable. Raw "401" or "expired" substrings can
     // appear in provider item IDs and caused false reauthentication prompts.
@@ -3138,10 +3153,11 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     } else if (errorMsg.includes('SPOTIFY_CLIENT_ID') || errorMsg.includes('SPOTIFY_CLIENT_SECRET')) {
       showToast(`Missing Spotify API credentials — configure them in the popup`, 'error')
       showSpotifyApiModal.value = true
-    } else if (errorMsg.includes('400') || errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient')) {
-      showToast(`Apple Music: enable "Sync Library" in your Apple Music or iTunes app to allow syncing.`, 'error')
+    } else if (serviceKey.replace(/[\s_-]/g, '') === 'applemusic' && (errorMsg.includes('CloudLibrary') || errorMsg.includes('Insufficient') || /\b400\b/.test(errorMsg))) {
+      // S-35: la pista de Apple Music solo para Apple Music.
+      toast.error('Apple Music sync failed', `Enable "Sync Library" in your Apple Music or iTunes app to allow syncing.\n${redactSecrets(errorMsg)}`)
     } else {
-      showToast(`Sync failed: something went wrong with ${formattedServiceName}`, 'error')
+      toast.error(`${formattedServiceName} sync failed`, redactSecrets(errorMsg) || 'The service did not report a reason.')
     }
 
     await fetchData()
@@ -3367,7 +3383,8 @@ async function handleLocalSyncCompleted(report: { imported: number; errors: stri
     toast.error(report.errors[0])
     return
   }
-  toast.success(`Local library updated: ${report.imported} tracks imported`)
+  if (report.imported === 0) toast.info('Local library is up to date', 'No new tracks were found in your folders.')
+  else toast.success(`Local library updated: ${report.imported} tracks imported`)
   await loadLibraryPaths()
 }
 
@@ -3677,7 +3694,7 @@ onMounted(async () => {
         s.status = 'invalid'
         s.lastAuthError = payload?.error || 'Token expired (401)'
       }
-      const sName = payload.service.charAt(0).toUpperCase() + payload.service.slice(1)
+      const sName = formatServiceName(payload.service)
       // S186: surface the real backend reason instead of always claiming the token expired
       const detail = payload?.message || payload?.error || 'Re-authentication required.'
       showToast(`${sName}: ${detail}`, 'error')

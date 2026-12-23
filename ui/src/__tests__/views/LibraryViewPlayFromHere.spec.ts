@@ -83,6 +83,25 @@ describe('LibraryView — Reproducir desde aquí (#798)', () => {
         player.playFrom.mockResolvedValue(undefined);
     });
 
+    it('X-15: con varias pistas elegidas, el menú de una de ellas actúa sobre toda la selección', async () => {
+        const wrapper = await mountLibrary();
+        await wrapper.find('[data-track-id="1"] input[type="checkbox"]').trigger('click');
+        await wrapper.find('[data-track-id="2"] input[type="checkbox"]').trigger('click');
+        await flushPromises();
+
+        await wrapper.find('[data-track-id="2"]').trigger('contextmenu');
+        await flushPromises();
+        expect(document.querySelector('[data-testid="context-selection-download"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="context-play-from-here"]')).toBeNull();
+
+        // Sobre una fila no elegida, el menú es el de esa pista.
+        await wrapper.find('[data-track-id="3"]').trigger('contextmenu');
+        await flushPromises();
+        expect(document.querySelector('[data-testid="context-selection-download"]')).toBeNull();
+        expect(document.querySelector('[data-testid="context-play-from-here"]')).not.toBeNull();
+        wrapper.unmount();
+    });
+
     it('el menú contextual ofrece la opción junto a Play y encola desde la pista pulsada', async () => {
         const wrapper = await mountLibrary();
 

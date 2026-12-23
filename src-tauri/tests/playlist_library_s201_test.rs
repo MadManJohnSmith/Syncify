@@ -469,7 +469,11 @@ async fn export_m3u_refuses_to_write_file_when_nothing_verified() {
     let err = export_playlist_m3u_core(&db, 6, Some(out_path.to_string_lossy().into_owned()))
         .await
         .expect_err("must refuse to write when nothing verified");
-    assert!(err.contains("Ninguna pista"), "unexpected error: {}", err);
+    assert!(
+        err.contains("No track has a downloaded file"),
+        "unexpected error: {}",
+        err
+    );
     assert!(!out_path.exists(), "no file may be created");
 
     // Sin path (dry-run) sí es válido y reporta los conteos.

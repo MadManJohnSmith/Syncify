@@ -171,6 +171,7 @@
               v-for="track in visibleTracks"
               :key="track.id"
               @click="handleRowClick(track, $event)"
+              @contextmenu.prevent="openActionMenu(track, $event)"
               :style="{ height: rowHeight + 'px' }"
               :class="[
                 'track-row flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
@@ -1388,31 +1389,15 @@
         </article>
       </div>
     </BaseModal>
-    <!-- Context Menu -->
-    <Teleport to="body">
-      <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
-        <div
-          ref="contextMenuRef"
-          class="absolute bg-surface rounded-lg shadow-xl border border-line py-1 min-w-[180px]"
-          :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
-        >
-          <div class="px-3 py-2 border-b border-line mb-1">
-            <p class="text-xs font-semibold text-ink truncate max-w-[160px]">{{ contextMenu.track?.title }}</p>
-            <p class="text-label-sm text-ink-2 truncate max-w-[160px]">{{ contextMenu.track?.artist }}</p>
-          </div>
-
-          <button @click="fetchFromMusicBrainz" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px] text-accent">search</span>
-            Fetch from MusicBrainz
-          </button>
-
-          <button @click="showEditModal = true; contextMenu.visible = false" class="w-full px-4 py-2 text-left text-sm text-ink-2 hover:bg-elevated flex items-center gap-2">
-            <span class="material-symbols-outlined text-[18px]">edit</span>
-            Edit in Modal
-          </button>
-        </div>
-      </div>
-    </Teleport>
+    <!-- #49/#58: menú contextual central, con las acciones de Metadata delante -->
+    <ContextMenu
+      :open="contextMenu.visible && !!contextMenu.track"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :items="metadataTrackMenu"
+      testid-prefix="metadata-context"
+      @close="closeContextMenu"
+    />
     </div>
   </div>
 </template>
@@ -1427,6 +1412,9 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
@@ -1436,7 +1424,7 @@ import { useRoute } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
-import type { BrowserFixedPage } from '@/composables/useTrackBrowser'
+import type { BrowserSourcePage } from '@/composables/useTrackBrowser'
 import { libraryApi } from '@/api/library'
 import { lyricsApi, type AnimatedCoverSweepResult } from '@/api/lyrics'
 import { metadataApi } from '@/api/metadata'
@@ -1541,7 +1529,7 @@ const METADATA_PAGE_SIZE = 500
 // de página fija (se elige al cargar según `filterType`), el mapeo y el límite;
 // el composable posee la carga, el mapeo y la selección por ids.
 const browser = useTrackBrowser<LibraryTrack, MetadataTrack>({
-  source: { kind: 'fixed', load: fetchMetadataPage },
+  source: { kind: 'paged', load: fetchMetadataPage },
   mapRow: mapToMetadataTrack,
   pageSize: METADATA_PAGE_SIZE,
   onLoadError: () => {
@@ -1760,15 +1748,51 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
   }
 }
 
-// Fuente de página fija declarada por la vista (sin `has_more`): el endpoint
-// especializado para «missing», la biblioteca general para el resto.
-async function fetchMetadataPage(limit: number): Promise<BrowserFixedPage<LibraryTrack>> {
+// #25 (pruebas v0.6.6): la lista cargaba una sola tanda de 500 pistas y al
+// bajar no traía más. Ahora es paginada como Library > Tracks y la ventana
+// virtual pide la página siguiente al acercarse al final. «Missing» usa su
+// endpoint especializado, que solo acepta un límite: se pide hasta el final
+// de la página y se recorta.
+async function fetchMetadataPage(offset: number, limit: number): Promise<BrowserSourcePage<LibraryTrack>> {
   if (filterType.value === 'missing') {
-    const rawTracks = await metadataApi.getTracksNeedingMetadata(limit)
-    return { tracks: rawTracks, total: rawTracks.length } // Estimate
+    const rawTracks = await metadataApi.getTracksNeedingMetadata(offset + limit)
+    const pageTracks = rawTracks.slice(offset, offset + limit)
+    return {
+      tracks: pageTracks,
+      total: rawTracks.length, // Estimate
+      offset,
+      has_more: rawTracks.length >= offset + limit,
+    }
   }
-  const page = await libraryApi.getLibrary(0, limit)
-  return { tracks: page.tracks, total: page.total }
+  // #24/#26: el buscador consulta toda la biblioteca en el servidor (mismo
+  // `query_library` y mismo texto libre que Library > Tracks), no solo las
+  // filas ya cargadas.
+  const text = searchQuery.value.trim()
+  const page = text
+    ? await libraryApi.queryLibrary({
+      text,
+      serviceIds: [],
+      accountIds: [],
+      collections: [],
+      favoritesOnly: false,
+      downloadStatuses: [],
+      qualityBuckets: [],
+      inPlaylists: null,
+      duplicates: null,
+      quarantine: 'exclude',
+      genre: [],
+      sort: 'title',
+      direction: 'asc',
+      offset,
+      limit,
+    })
+    : await libraryApi.getLibrary(offset, limit)
+  return {
+    tracks: page.tracks,
+    total: page.total,
+    offset,
+    has_more: offset + page.tracks.length < page.total,
+  }
 }
 
 // Load tracks from backend (MET-01: supports silent background refresh)
@@ -2009,12 +2033,23 @@ onMounted(async () => {
     filterType.value = 'needs_work'
   }
 
+  // #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
+  // pista puede no estar en la primera página: se siguen pidiendo páginas
+  // hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
   const trackIdParam = route.query.trackId
   if (trackIdParam) {
     const targetId = Number(trackIdParam)
-    const found = tracks.value.find(t => t.id === targetId)
-    if (found) {
+    let found = tracks.value.find(t => t.id === targetId)
+    for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted; page++) {
+      await browser.loadMore()
+      found = tracks.value.find(t => t.id === targetId)
+    }
+    if (found && isMounted) {
+      if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+        filterType.value = 'all'
+      }
       selectTrack(found)
+      await nextTick()
       scrollToTrack(targetId)
     }
   }
@@ -2124,6 +2159,9 @@ const {
   rowHeight,
   overscan: OVERSCAN,
   emptyViewportHeight: 800,
+  onScrollMeasured: (scrollBottom) => {
+    if (scrollBottom < 600 && !isLoading.value) void browser.loadMore()
+  },
 })
 
 function scrollToTrack(trackId: number) {
@@ -2135,6 +2173,23 @@ function scrollToTrack(trackId: number) {
 
 watch([searchQuery, filterType, sortBy], () => {
   resetVirtualScroll()
+})
+
+// La búsqueda y el filtro «missing» cambian la fuente: se recarga desde la
+// primera página (con la misma espera de 250 ms que Library al teclear).
+let searchReloadTimer: ReturnType<typeof setTimeout> | null = null
+watch(searchQuery, () => {
+  if (searchReloadTimer) clearTimeout(searchReloadTimer)
+  searchReloadTimer = setTimeout(() => {
+    searchReloadTimer = null
+    if (isMounted) void loadTracks()
+  }, 250)
+})
+watch(filterType, (next, previous) => {
+  if (next === 'missing' || previous === 'missing') void loadTracks()
+})
+onUnmounted(() => {
+  if (searchReloadTimer) clearTimeout(searchReloadTimer)
 })
 
 // Current track being edited
@@ -2623,6 +2678,7 @@ const editForm = reactive({
   upc: '',
   copyright: '',
 })
+const editFormState = { ...editForm }
 
 // Track Sources & Availability
 const trackSources = ref<TrackSourceAvailability[]>([])
@@ -2792,10 +2848,18 @@ async function saveTrackMetadata() {
 
   isSaving.value = true
   try {
-    const updatedTrack = await metadataApi.updateTrackMetadata(currentTrack.value.id, {
+    // PL-01/PL-02 (#58): artista y álbum solo viajan si cambiaron. Enviarlos
+    // siempre volvía a enlazar la pista aunque solo se editara el género.
+    const before = currentTrack.value
+    const changed = (next: string | null | undefined, prev: string | null | undefined) =>
+      (next ?? '').trim() !== (prev ?? '').trim()
+    const formSnapshot = { ...editForm }
+    const trackId = before.id
+    const wasDownloaded = !!before.filePath
+    await metadataApi.updateTrackMetadata(trackId, {
       title: editForm.title,
-      artistName: editForm.artist,
-      albumName: editForm.album,
+      artistName: changed(editForm.artist, before.artist) && editForm.artist.trim() ? editForm.artist : undefined,
+      albumName: changed(editForm.album, before.album) && editForm.album.trim() ? editForm.album : undefined,
       trackNumber: editForm.trackNumber ? parseInt(editForm.trackNumber) : undefined,
       discNumber: editForm.discNumber ? parseInt(editForm.discNumber) : undefined,
       isrc: editForm.isrc || undefined,
@@ -2808,15 +2872,73 @@ async function saveTrackMetadata() {
       label: editForm.label || undefined,
     })
 
-    // Refresh the track in our local state using the returned data
-    onTrackSaved(updatedTrack)
+    // PL-10: la respuesta del guardado no trae archivo, descarga ni origen;
+    // se relee la fila canónica de la biblioteca para no mostrar la pista
+    // como «Not Downloaded» tras guardar.
+    const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
+    if (fresh) onTrackSaved(fresh as unknown as LibraryTrack)
 
-    showToast('Saved metadata successfully', 'success')
+    // #58: con la pista descargada, lo editado también se escribe en el
+    // archivo. Se parte de las etiquetas que ya tiene el archivo para no
+    // borrar las que este formulario no edita (compositor, comentario…).
+    if (wasDownloaded) {
+      try {
+        await syncLibraryEditToFile(trackId, formSnapshot)
+        showToast('Saved to the library and the audio file', 'success')
+      } catch (fileError) {
+        showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
+      }
+    } else {
+      showToast('Saved to the library. The track is not downloaded, so there is no file to update yet.', 'success')
+    }
   } catch (error) {
     console.error('Failed to save metadata:', error)
     showToast('Failed to save metadata', 'error')
   } finally {
     isSaving.value = false
+  }
+}
+
+/** #58: escribe en el archivo los campos del formulario de biblioteca. */
+async function syncLibraryEditToFile(trackId: number, editForm: typeof editFormState) {
+  const snap = await metadataApi.readTrackTags(trackId)
+  const first = (key: string) => snap.all_tags[key]?.[0] ?? undefined
+  const text = (edited: string | null | undefined, key: string) => {
+    const t = (edited ?? '').trim()
+    return t.length > 0 ? t : first(key)
+  }
+  const int = (edited: string | number | null | undefined, key: string) => {
+    const n = parseInt(String(edited ?? ''), 10)
+    if (Number.isFinite(n) && n > 0) return n
+    const fromFile = parseInt(first(key) ?? '', 10)
+    return Number.isFinite(fromFile) && fromFile > 0 ? fromFile : undefined
+  }
+  const verification = await metadataApi.writeTrackTags(trackId, {
+    title: text(editForm.title, 'TITLE') ?? '',
+    artist: text(editForm.artist, 'ARTIST') ?? '',
+    album: text(editForm.album, 'ALBUM') ?? '',
+    album_artist: text(editForm.albumArtist, 'ALBUMARTIST'),
+    composer: first('COMPOSER'),
+    genre: text(editForm.genre, 'GENRE'),
+    style: first('STYLE'),
+    mood: first('MOOD'),
+    grouping: first('GROUPING'),
+    language: first('LANGUAGE'),
+    copyright: text(editForm.copyright, 'COPYRIGHT'),
+    label: text(editForm.label, 'LABEL'),
+    catalog_number: first('CATALOGNUMBER'),
+    isrc: text(editForm.isrc, 'ISRC'),
+    release_year: text(editForm.year ? String(editForm.year) : '', 'YEAR'),
+    comment: first('COMMENT'),
+    track_number: int(editForm.trackNumber, 'TRACKNUMBER'),
+    track_total: int(undefined, 'TRACKTOTAL'),
+    disc_number: int(editForm.discNumber, 'DISCNUMBER'),
+    disc_total: int(undefined, 'DISCTOTAL'),
+    bpm: int(editForm.bpm, 'BPM'),
+    initial_key: text(editForm.musicalKey, 'INITIALKEY'),
+  })
+  if (verification && (verification as { tags_match?: boolean }).tags_match === false) {
+    throw new Error('the file was written but some tags did not read back as expected')
   }
 }
 
@@ -2930,6 +3052,36 @@ function fetchFromMusicBrainz() {
   showMatchModal.value = true
   contextMenu.visible = false
 }
+
+const entityActions = useEntityActions()
+const metadataTrackMenu = computed<MenuItem[]>(() => {
+  const track = contextMenu.track
+  if (!track) return []
+  const subject = {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    downloadStatus: track.downloadStatus,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    // Ya estamos en Metadata: en lugar de «Show Metadata» se edita aquí.
+    showMetadata: undefined,
+    leading: [
+      { id: 'edit', label: 'Edit Metadata', icon: 'edit', run: () => { selectTrack(track); showEditModal.value = true } },
+      { id: 'fetch-musicbrainz', label: 'Fetch from MusicBrainz', icon: 'search', run: () => { selectTrack(track); showMatchModal.value = true } },
+      {
+        id: 'identify-acoustid',
+        label: 'Identify with AcoustID',
+        icon: 'graphic_eq',
+        disabled: !track.filePath,
+        title: track.filePath ? undefined : 'Needs a downloaded file',
+        run: () => { selectTrack(track); void identifyWithAcoustID() },
+      },
+    ],
+  })
+})
 
 function openActionMenu(track: MetadataTrack, event: MouseEvent) {
   event.preventDefault()

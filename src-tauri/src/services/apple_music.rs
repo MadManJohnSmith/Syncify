@@ -664,6 +664,17 @@ impl AppleMusicClient {
 
                 // Get or create track using ISRC-first matching
                 let track_id = self.get_or_create_track(db, attrs, album_id).await?;
+                // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                // se le liga y no queda vacía (reglas #44 para el disco original).
+                if let Some(album_db_id) = album_id {
+                    crate::services::orphan_albums::settle_imported_track_album(
+                        db,
+                        track_id,
+                        album_db_id,
+                        false,
+                    )
+                    .await?;
+                }
 
                 // Link artist to track
                 let _ = crate::db::write_or_log("import_library", sqlx::query(
@@ -1102,6 +1113,20 @@ impl AppleMusicClient {
                     };
 
                     let track_id = self.get_or_create_track(db, track_attrs, album_id).await?;
+
+                    // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+
+                    // se le liga y no queda vacía (reglas #44 para el disco original).
+
+                    if let Some(album_db_id) = album_id {
+                        crate::services::orphan_albums::settle_imported_track_album(
+                            db,
+                            track_id,
+                            album_db_id,
+                            false,
+                        )
+                        .await?;
+                    }
                     let _ = crate::db::write_or_log("import_playlists", sqlx::query(
                         "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
                     )
