@@ -654,6 +654,7 @@ defineOptions({ name: 'DashboardView' })
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, type ComponentPublicInstance } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
+import { playFailureToast } from '@/utils/playFailure'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
@@ -1086,11 +1087,23 @@ function playContinue(item: ContinueItem) {
     void player.toggle()
     return
   }
-  void player.play(item.track)
+  playWithFeedback(item.track)
+}
+
+/** C-44: un fallo al reproducir avisa con la causa, como en Library. */
+function playWithFeedback(track: NonNullable<Parameters<typeof player.play>[0]>) {
+  void (async () => {
+    try {
+      await player.play(track)
+    } catch (error) {
+      const { title, detail } = playFailureToast(track.title, error)
+      toast.error(title, detail)
+    }
+  })()
 }
 
 function playListeningTrack(track: ListeningTrack) {
-  void player.play({
+  playWithFeedback({
     id: track.track_id,
     title: track.title,
     artist: track.artist_name ?? 'Unknown Artist',
