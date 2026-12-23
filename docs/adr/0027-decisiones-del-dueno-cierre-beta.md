@@ -160,8 +160,12 @@ puede desplegar por separado para ver sus pistas.
   de MusicBrainz y 47 con pertenencia a una colección.
 - **Causa:** la hipótesis de la sesión es que la importación crea el álbum
   nuevo cuando la pista ya estaba en otro, y la pista se queda en el anterior.
-  Encaja con los números (artista y portada en todos) pero es una inferencia,
-  no una prueba directa. La corrección de esa ruta va en #938.
+  Encaja con los números (artista y portada en todos) y #938 añade un test que
+  reproduce esa ruta, pero sigue siendo una inferencia sobre la base del dueño.
+  #938 no cambia la ruta que crea el álbum: al cerrar cada importación sin
+  sincronización en curso, descarta los álbumes vacíos que esa importación
+  creó, de modo que no se acumulan. Cambiar la creación en sí queda sin PR
+  asignado.
 - **Aprobado** (dueño, 23:58: «Si», a la pregunta de añadir la limpieza con
   respaldo): la limpieza de los 2,988 va en #938, y en el portátil Syncify hace
   primero una copia completa de la base y luego borra solo los que cumplen el
@@ -235,10 +239,11 @@ sistema elige y el backend luego rechaza.
 
 ## Consecuencias
 
-- Las secciones 1 a 3, la parte de elección y limpieza de la sección 4, las
-  acciones de «dejar separadas» y elegir cuál queda de la sección 5, la sección
-  6, el corazón (7.1), el M3U (7.5) y los informes 31, 36, 38 y 51 (ajustes
-  ocultos) necesitan Rust. Van en un PR de Rust aparte, que comprueba el CI.
+- La limpieza de la sección 6 va en #938. Las secciones 1 a 3, la parte de
+  elección y limpieza de la sección 4, las acciones de «dejar separadas» y
+  elegir cuál queda de la sección 5, el enlace o envío a Reviews de los
+  álbumes vacíos con UPC (sección 6), el corazón (7.1) y los informes 31, 36,
+  38 y 51 (ajustes ocultos) necesitan Rust. Van en un PR de Rust aparte, que comprueba el CI.
 - Lo que ya está hecho en #938 lo dice la tabla de ese PR; este ADR no lleva la
   cuenta del avance. El relevo del día está en
   `docs/historico/HANDOFF-2026-12-22.md`.
