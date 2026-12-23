@@ -3,6 +3,7 @@
 //! Automatically processes the download queue in the background.
 //! Supports pause/resume, progress events, and concurrency control.
 
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use syncify_core_domain::errors::ErrorTaxonomy;
@@ -10,6 +11,7 @@ use syncify_core_domain::errors::ErrorTaxonomy;
 use crate::services::operation_recovery::classify_operation_error;
 
 use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -878,7 +880,7 @@ pub struct DownloadWorker {
 /// puede devolver la fila a la cola; en ese caso no hay entrega registrada y el
 /// llamador no debe confirmar el journal como «download complete» ni ejecutar
 /// la continuación de éxito.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionOutcome {
     /// La fila quedó `complete` (o una carrera previa la resolvió por otra
     /// vía): el llamador conserva su camino de éxito.
@@ -886,6 +888,17 @@ pub enum CompletionOutcome {
     /// El UPDATE de completado chocó con el bloqueo y la fila volvió a la cola,
     /// con el mensaje de usuario aplicado.
     Requeued(&'static str),
+    /// El fichero llegó, pero la base de datos no aceptó el completado. La fila
+    /// quedó `failed` con este mensaje (#660).
+    Unrecorded(String),
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| message.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown cause".to_string())
 }
 
 impl DownloadWorker {
@@ -962,6 +975,53 @@ impl DownloadWorker {
     }
 
     /// Emit a download progress event to the frontend
+    /// Evento terminal y aviso de un fallo que no viene del proveedor (#660).
+    async fn emit_failure(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        message: &str,
+    ) {
+        self.emit_progress(DownloadProgressEvent {
+            queue_id,
+            track_id,
+            title: title.to_string(),
+            artist: artist.to_string(),
+            status: "failed".to_string(),
+            progress_percent: 0.0,
+            message: Some(message.to_string()),
+            bytes_downloaded: 0,
+            total_bytes: None,
+            percent: None,
+            instant_kbps: 0.0,
+            average_kbps: 0.0,
+            phase: "failed".to_string(),
+            terminal: true,
+            phase_timings: None,
+        });
+        let Some(handle) = &self.app_handle else {
+            return;
+        };
+        if !crate::tray::notification_category_enabled(&self.db, "download", true).await {
+            return;
+        }
+        let notification = crate::commands::AppNotification::new(
+            crate::commands::NotificationKind::Error,
+            "Download Failed",
+            format!("{artist} - {title}: {message}"),
+            crate::commands::NotificationCategory::Download,
+            Some(serde_json::json!({
+                "queue_id": queue_id,
+                "track_id": track_id,
+                "status": "failed",
+                "error": message,
+            })),
+        );
+        let _ = crate::commands::emit_app_notification(handle, &notification);
+    }
+
     fn emit_progress(&self, event: DownloadProgressEvent) {
         if let Some(handle) = &self.app_handle {
             let _ = handle.emit("syncify:download_progress", &event);
@@ -1620,14 +1680,16 @@ impl DownloadWorker {
         .flatten()
         .unwrap_or_else(|| "lossless".to_string());
 
-        let current_status: Option<String> = match sqlx::query_scalar::<_, Option<String>>(
+        // #660: `None` es «no se pudo leer», que no es «la fila no existe». Decide
+        // entonces el UPDATE de abajo, condicionado a `downloading`.
+        let current_status: Option<Option<String>> = match sqlx::query_scalar::<_, Option<String>>(
             "SELECT status FROM download_queue WHERE id = ?",
         )
         .bind(queue_id)
         .fetch_optional(&self.db)
         .await
         {
-            Ok(status) => status.flatten(),
+            Ok(status) => Some(status.flatten()),
             Err(e) => {
                 tracing::error!(
                     "Cannot read current status for queue_id {} before completion: {}",
@@ -1649,9 +1711,9 @@ impl DownloadWorker {
         // transfer was in flight must never be overwritten by `complete`. The
         // queue row is the authoritative state, so the promotion is dropped
         // unless this worker still owns it as `downloading`.
-        match current_status.as_deref() {
-            Some("downloading") => {}
-            Some(other) => {
+        match current_status.as_ref().map(Option::as_deref) {
+            None | Some(Some("downloading")) => {}
+            Some(Some(other)) => {
                 tracing::warn!(
                     queue_id,
                     status = other,
@@ -1659,7 +1721,7 @@ impl DownloadWorker {
                 );
                 return CompletionOutcome::Completed;
             }
-            None => {
+            Some(None) => {
                 tracing::error!(
                     queue_id,
                     "[Worker] Dropping completion: queue row disappeared"
@@ -1732,6 +1794,11 @@ impl DownloadWorker {
         } else {
             ("CompletedExactQuality".to_string(), 0i64, None)
         };
+        // #660: lo que falta junto al audio queda en la fila, no solo en el aviso.
+        let dec_reason = dec_reason
+            .into_iter()
+            .chain(res.unsaved_files.iter().cloned())
+            .reduce(|all, next| format!("{all}. {next}"));
 
         let eff_q = if let Some(ref phys) = phys_info {
             phys.quality_string()
@@ -1829,7 +1896,12 @@ impl DownloadWorker {
                     queue_id,
                     e
                 );
-                return CompletionOutcome::Completed;
+                let message = format!(
+                    "The file was downloaded but could not be recorded in the library: {e}"
+                );
+                self.mark_permanent_failure(queue_id, "failed", &message)
+                    .await;
+                return CompletionOutcome::Unrecorded(message);
             }
         };
 
@@ -2206,20 +2278,33 @@ impl DownloadWorker {
     /// máquina pura, así que el siguiente claim puede reprogramar la fila sin
     /// volver a clasificar el mensaje.
     pub async fn mark_failed(&self, queue_id: i64, error: &str) {
-        let row: Option<(i64, Option<String>)> = sqlx::query_as(
+        let row: Result<Option<(i64, Option<String>)>, sqlx::Error> = sqlx::query_as(
             "SELECT retry_count, service_name FROM download_queue WHERE id = ? AND status = 'downloading'",
         )
         .bind(queue_id)
         .fetch_optional(&self.db)
-        .await
-        .unwrap_or(None);
+        .await;
 
-        let Some((retry_count_prev, service_name)) = row else {
-            tracing::debug!(
-                queue_id,
-                "Queue row is no longer downloading; failure not persisted"
-            );
-            return;
+        let (retry_count_prev, service_name) = match row {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                tracing::debug!(
+                    queue_id,
+                    "Queue row is no longer downloading; failure not persisted"
+                );
+                return;
+            }
+            Err(read_error) => {
+                // #660: la fila sigue `downloading` y nadie más la va a cerrar.
+                tracing::error!(queue_id, error = %read_error, "Could not read the failed queue row");
+                if crate::db::is_sqlite_locked_error(&read_error.to_string()) {
+                    self.requeue_row_for_db_lock(queue_id).await;
+                } else {
+                    // Sin saber cuántos intentos lleva no se reintenta sola.
+                    self.mark_permanent_failure(queue_id, "failed", error).await;
+                }
+                return;
+            }
         };
 
         let taxonomy = classify_operation_error(
@@ -3825,6 +3910,14 @@ impl DownloadWorker {
                     }
                     return AttemptOutcome::Finished;
                 }
+                if let CompletionOutcome::Unrecorded(message) = delivery_outcome {
+                    self.emit_failure(queue_id, track_id, title, artist, &message)
+                        .await;
+                    if let Some(ref j) = journal {
+                        j.fail(&message, true).await;
+                    }
+                    return AttemptOutcome::Finished;
+                }
 
                 // #872: entregado el lanzamiento original de una pista de compilación,
                 // la pista de la biblioteca pasa al álbum original del artista y deja
@@ -3947,7 +4040,8 @@ impl DownloadWorker {
                     phase_timings: download_result.phase_timings.clone(),
                 });
 
-                let notif_kind = if is_shortfall || is_fallback {
+                let unsaved_files = &download_result.unsaved_files;
+                let notif_kind = if is_shortfall || is_fallback || !unsaved_files.is_empty() {
                     crate::commands::NotificationKind::Warning
                 } else {
                     crate::commands::NotificationKind::Success
@@ -3957,6 +4051,8 @@ impl DownloadWorker {
                     "Download Complete (Quality Shortfall)"
                 } else if is_fallback {
                     "Download Complete (Quality Fallback)"
+                } else if !unsaved_files.is_empty() {
+                    "Download Complete (Missing Files)"
                 } else {
                     "Download Complete"
                 };
@@ -3968,6 +4064,10 @@ impl DownloadWorker {
                 } else {
                     format!("{} - {} (via {})", artist, title, service)
                 };
+                let notif_msg = std::iter::once(notif_msg)
+                    .chain(unsaved_files.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(". ");
 
                 if is_shortfall {
                     tracing::warn!("Download completed with Quality Shortfall for queue_id {}: delivered {}bit/{}kHz instead of requested Hi-Res", queue_id, bit_depth, (sample_rate as f64 / 1000.0));
@@ -3976,7 +4076,13 @@ impl DownloadWorker {
                 }
 
                 if let Some(handle) = &self.app_handle {
-                    if crate::tray::notification_category_enabled(&self.db, "download", false).await
+                    // Un fichero que falta es un error aunque el audio llegara.
+                    if crate::tray::notification_category_enabled(
+                        &self.db,
+                        "download",
+                        !unsaved_files.is_empty(),
+                    )
+                    .await
                     {
                         let notif = crate::commands::AppNotification::new(
                             notif_kind,
@@ -3991,7 +4097,8 @@ impl DownloadWorker {
                                 "bit_depth": bit_depth,
                                 "sample_rate": sample_rate,
                                 "quality_shortfall": is_shortfall,
-                                "quality_fallback": is_fallback
+                                "quality_fallback": is_fallback,
+                                "unsaved_files": unsaved_files,
                             })),
                         );
                         let _ = crate::commands::emit_app_notification(handle, &notif);
@@ -4568,13 +4675,21 @@ impl DownloadWorker {
             if let Some((queue_id, track_id, title, artist)) = self.claim_next_item().await {
                 last_start = Some(tokio::time::Instant::now());
                 let worker = self.clone();
+                let supervisor = self.clone();
+                let track = (track_id, title.clone(), artist.clone());
                 // El guard se crea antes del spawn: registra la fila como viva
                 // (el barrido no la puede matar) y cuenta el slot desde ya.
                 let guard = ActiveDownloadGuard::new(worker.state.clone(), queue_id);
                 let task = process(worker, queue_id, track_id, title, artist);
                 tokio::spawn(async move {
                     let _guard = guard;
-                    task.await;
+                    let panicked = AssertUnwindSafe(task)
+                        .catch_unwind()
+                        .await
+                        .map_err(|payload| panic_message(payload.as_ref()));
+                    if let Err(cause) = panicked {
+                        supervisor.close_after_panic(queue_id, track, &cause).await;
+                    }
                 });
             } else {
                 // No items in queue, wait before checking again or until notified of newly queued items
@@ -4584,6 +4699,43 @@ impl DownloadWorker {
                 }
             }
         }
+    }
+
+    /// #660 (F12): una descarga que entró en pánico deja la fila `failed` con su
+    /// causa en vez de `downloading` para siempre.
+    async fn close_after_panic(
+        &self,
+        queue_id: i64,
+        (track_id, title, artist): (i64, String, String),
+        cause: &str,
+    ) {
+        let message = format!("The download stopped because of an internal error: {cause}");
+        tracing::error!(queue_id, track_id, "{message}");
+        self.mark_permanent_failure(queue_id, "failed", &message)
+            .await;
+        // Si ya estaba entregada o cancelada, la fila conserva su estado.
+        let closed_here: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            "SELECT status = 'failed' AND last_error = ? FROM download_queue WHERE id = ?",
+        )
+        .bind(&message)
+        .bind(queue_id)
+        .fetch_one(&self.db)
+        .await;
+        match closed_here {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                tracing::error!(queue_id, %error, "Could not confirm that the queue row was closed");
+            }
+        }
+        // Una operación abierta devolvería la fila a la cola en el próximo
+        // arranque y el mismo pánico se repetiría solo.
+        crate::services::operation_recovery::close_open_download_operations(
+            &self.db, queue_id, track_id, &message,
+        )
+        .await;
+        self.emit_failure(queue_id, track_id, &title, &artist, &message)
+            .await;
     }
 
     /// Lo que falta para poder arrancar otra descarga según

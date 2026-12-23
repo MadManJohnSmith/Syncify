@@ -48,6 +48,7 @@ pub mod songlink;
 // lanzamiento original frente a compilación).
 pub mod source_refinement;
 // #891: staging por descarga dentro de `.staging`, con borrado al soltarlo.
+pub mod sidecars;
 pub mod staging;
 pub mod tidal;
 // DLX-01 (#42): cronología por pista como artefacto de medición.
