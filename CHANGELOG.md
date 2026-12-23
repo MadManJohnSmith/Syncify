@@ -7,7 +7,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
+
 ### Fixed
+- Cancelled or interrupted Tidal downloads no longer leave a copy in the system's temporary folder. Tidal now downloads inside the library's `.staging` folder, which cleans itself, and leftovers of earlier versions are removed on startup (#891).
+- An animated cover left behind by one Qobuz download was reused for the next album. Each download now keeps its covers, lyrics and booklet in its own temporary folder (#891).
+- A Tidal download that fails while it is being copied to another drive no longer truncates the file that was already in the library, and large files are no longer loaded whole into memory (#891).
+- Rejected downloads no longer leave covers, lyrics or empty album folders behind when the audio itself was already gone or the folder is on another drive (#891, #675).
 - A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
 - Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
 

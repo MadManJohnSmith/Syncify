@@ -954,6 +954,12 @@ auditoría de #759 contra el código de producción.
 | AJ-751 | `ui/src/components/settings/BaseToggle.vue`, `ui/src/views/settings/SliderInput.vue`, `ui/src/components/settings/tooltipId.ts` (nuevo), `ui/src/views/settings/SettingsProcessing.vue`, `ui/src/views/settings/SettingsMetadata.vue` | Icono «?» | Se retira el atributo `title` nativo que duplicaba el tooltip propio; el tooltip propio queda enlazado con `aria-describedby` y se muestra también con el foco del teclado. | Dos tooltips a la vez. | Bajo. | aplicado |
 | AJ-754 | `src-tauri/src/commands/tempo.rs`, `src-tauri/tests/dead_commands_hygiene_test.rs` | `analyze_library_bpm`, `update_track_bpm_manual` | Piden `State<'_, AppState>` (el registrado), no `State<'_, DbPool>` (nunca `.manage()`d). La puerta nueva `test_every_state_a_command_asks_for_is_managed` exige que todo `State<'_, T>` de un comando esté registrado en `main.rs`. | «state not managed for field `db`» al analizar BPM. | Bajo. | aplicado |
 
+Retención de descargas rechazadas (#891, #675, 2026-12-23):
+
+| ID | Fichero | Superficie | Qué se hizo | Por qué | Riesgo | Estado |
+|---|---|---|---|---|---|---|
+| AJ-891 | `src-tauri/src/download/rejection_retention.rs` (nuevo), `src-tauri/src/commands/rejected_downloads.rs` (nuevo), `src-tauri/src/settings_defaults.rs` (`SETTINGS_KV_KEYS`), `ui/src/components/settings/RejectedDownloadsSection.vue` (nuevo), `ui/src/api/rejectedDownloads.ts` (nuevo) | KV `dl_rejected_max_age_days` y `dl_rejected_max_size_gb` (default `0`, sin límite) | Borran lo rechazado que supera la edad y, después, lo más antiguo hasta caber en el tamaño. Se guardan tras confirmar cuántos ficheros y bytes se borrarían ya. | La cuarentena solo crecía (4,5 GiB en la biblioteca real). El borrado es decisión del dueño: de fábrica no se borra nada. | Medio: borra ficheros, solo los que llevan la marca `rejected-q<id>` dentro de `.syncify-quarantine`. | aplicado |
+
 ### Auditoría de pestañas (#759): un ajuste, una vez, en su categoría
 
 Mudanzas hechas (el componente conserva sus `data-testid`; las pruebas se movieron con ellas):

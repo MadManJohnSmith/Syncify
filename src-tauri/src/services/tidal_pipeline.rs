@@ -911,6 +911,19 @@ pub fn validate_tidal_codec(
     Ok(())
 }
 
+/// Primeros bytes de un fichero, suficientes para los validadores de cabecera
+/// (magic, STREAMINFO en los 42 primeros).
+async fn read_file_header(path: &Path) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut header = Vec::with_capacity(64);
+    tokio::fs::File::open(path)
+        .await?
+        .take(64)
+        .read_to_end(&mut header)
+        .await?;
+    Ok(header)
+}
+
 /// Intentos del fetch de portada estática del FLAC (#608): un reintento
 /// absorbe el fallo de red transitorio (la sesión masiva del 2026-12-02 dejó
 /// 6 ficheros escritos sin portada porque el primer intento falló).
@@ -1851,11 +1864,18 @@ where
             .with_resolved_track(resolved_info.clone()),
     );
 
-    let temp_staging_dir =
-        std::env::temp_dir().join(format!("syncify_staging_{}", uuid::Uuid::new_v4()));
-    tokio::fs::create_dir_all(&temp_staging_dir)
+    // Resolve library_root & layout: request override → folder_settings → OS default
+    let layout =
+        resolve_pipeline_library_layout(db, request.output_dir.as_deref().map(Path::new), None)
+            .await;
+    let base_dir = layout.base_dir.clone();
+
+    // #891: en el mismo volumen que la biblioteca (la promoción es un rename) y
+    // con borrado al soltarlo: ni un error ni una cancelación dejan restos.
+    let staging = crate::download::staging::StagingDir::create(&base_dir, "tidal")
         .await
         .map_err(|e| format!("Failed to create temporary staging directory: {}", e))?;
+    let temp_staging_dir = staging.path().to_path_buf();
 
     let staged_file_path = temp_staging_dir.join(format!("{}.{}", tidal_id, stream_res.extension));
 
@@ -1964,15 +1984,17 @@ where
         .await;
     }
 
-    let payload_bytes = tokio::fs::read(&staged_file_path)
+    // #891: la validación solo mira la cabecera; leer el fichero entero metía
+    // en RAM cada pista Hi-Res de cada hilo.
+    let payload_header = read_file_header(&staged_file_path)
         .await
         .map_err(|e| format!("Failed to read staged audio file: {}", e))?;
 
     let is_valid = match stream_res.codec.as_str() {
-        "FLAC" => AudioByteValidator::is_flac_magic(&payload_bytes),
-        "MP3" => AudioByteValidator::is_mp3_magic(&payload_bytes),
-        "AAC" => payload_bytes.get(4..8) == Some(&b"ftyp"[..]),
-        _ => !payload_bytes.is_empty(),
+        "FLAC" => AudioByteValidator::is_flac_magic(&payload_header),
+        "MP3" => AudioByteValidator::is_mp3_magic(&payload_header),
+        "AAC" => payload_header.get(4..8) == Some(&b"ftyp"[..]),
+        _ => !payload_header.is_empty(),
     };
 
     if !is_valid {
@@ -1989,7 +2011,7 @@ where
     // DLX-03: STREAMINFO ya está en los bytes validados. Etiquetado y rename no
     // lo modifican, así que las métricas post-promoción no necesitan otra lectura.
     let validated_streaminfo = if stream_res.codec == "FLAC" {
-        AudioByteValidator::parse_flac_streaminfo(&payload_bytes)
+        AudioByteValidator::parse_flac_streaminfo(&payload_header)
             .map(|s| (s.bits_per_sample as i32, s.sample_rate as f64))
     } else {
         None
@@ -3050,12 +3072,6 @@ where
             .with_resolved_track(resolved_info.clone()),
     );
 
-    // Resolve library_root & layout: request override → folder_settings → OS default
-    let layout =
-        resolve_pipeline_library_layout(db, request.output_dir.as_deref().map(Path::new), None)
-            .await;
-    let base_dir = layout.base_dir.clone();
-
     info!(
         staging_root = %temp_staging_dir.display(),
         library_root = %base_dir.display(),
@@ -3228,45 +3244,12 @@ where
     }
 
     let move_result: Result<(), String> = async {
-        // Move primary audio file
-        match tokio::fs::rename(&staged_file_path, &final_path).await {
-            Ok(()) => {
-                info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Primary audio atomic rename succeeded");
-            }
-            Err(rename_err) => {
-                info!(error = %rename_err, "[Pipeline §8] Atomic rename failed (cross-volume); falling back to verified copy+delete");
-                let staged_bytes = tokio::fs::read(&staged_file_path).await
-                    .map_err(|e| format!("Failed to read staged file {:?}: {}", staged_file_path, e))?;
-                let staged_sha256 = crate::services::repair_guardrail::compute_bytes_sha256(&staged_bytes);
-                let staged_size = staged_bytes.len() as u64;
-
-                tokio::fs::write(&final_path, &staged_bytes).await
-                    .map_err(|e| format!("Failed to write audio file to library {:?}: {}", final_path, e))?;
-
-                let dest_metadata = tokio::fs::metadata(&final_path).await
-                    .map_err(|e| format!("Failed to read metadata of promoted file {:?}: {}", final_path, e))?;
-                let dest_size = dest_metadata.len();
-
-                let dest_bytes = tokio::fs::read(&final_path).await
-                    .map_err(|e| format!("Failed to reread promoted file {:?}: {}", final_path, e))?;
-                let dest_sha256 = crate::services::repair_guardrail::compute_bytes_sha256(&dest_bytes);
-
-                if dest_size != staged_size || dest_sha256 != staged_sha256 {
-                    if let Err(rm_err) = tokio::fs::remove_file(&final_path).await {
-                        warn!(path = %final_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove corrupted promoted file");
-                    }
-                    return Err(format!(
-                        "IntegrityMismatch: Promoted file verification failed (size: {} vs {}, sha256: {} vs {})",
-                        dest_size, staged_size, dest_sha256, staged_sha256
-                    ));
-                }
-
-                if let Err(rm_err) = tokio::fs::remove_file(&staged_file_path).await {
-                    warn!(path = %staged_file_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove staged file after promotion");
-                }
-                info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Verified copy+delete fallback succeeded");
-            }
-        }
+        // Move primary audio file: rename, o copia verificada entre volúmenes.
+        // Un fallo deja intacto el fichero que ya ocupara `final_path` (#891).
+        crate::download::promotion::promote_file(&staged_file_path, &final_path)
+            .await
+            .map_err(|e| format!("Failed to write audio file to library {:?}: {:#}", final_path, e))?;
+        info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Primary audio promoted");
 
         // Copy/Move sidecar files from temp_staging_dir to target_dir
         if let Ok(mut dir_entries) = tokio::fs::read_dir(&temp_staging_dir).await {
@@ -3360,7 +3343,7 @@ where
     }.await;
 
     if let Err(move_err) = move_result {
-        error!(error = %move_err, "[Pipeline §8] File promotion failed — staged file preserved for diagnosis");
+        error!(error = %move_err, "[Pipeline §8] File promotion failed");
         on_prog_arc(
             PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::RecoverableError)
                 .with_resolved_track(resolved_info.clone())
@@ -4061,9 +4044,7 @@ where
             .with_resolved_track(resolved_info.clone()),
     );
 
-    if let Err(clean_err) = tokio::fs::remove_dir_all(&temp_staging_dir).await {
-        warn!(path = %temp_staging_dir.display(), error = %clean_err, "[Pipeline §9] Failed to clean up temp staging directory");
-    }
+    staging.close().await;
 
     // Verify final file exists and get size
     let final_file_size = tokio::fs::metadata(&final_path)

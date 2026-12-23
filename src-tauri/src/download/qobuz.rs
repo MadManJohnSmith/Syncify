@@ -13,6 +13,7 @@ use crate::download::progress::{
     ByteStreamTracker, DownloadPhase, DownloadPhaseTracker, DownloadProgress, DownloadRequest,
     DownloadResult, PROGRESS_TRACKER,
 };
+use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
@@ -2555,10 +2556,6 @@ impl QobuzDownloader {
         Box::pin(async move {
             let item_id = &request.item_id;
             let out_dir = PathBuf::from(&request.output_dir);
-            let staging_dir = staging_path
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| out_dir.join(".staging"));
 
             // 6. ValidateAudio phase
             phase_tracker.start_phase(DownloadPhase::ValidateAudio);
@@ -2607,6 +2604,13 @@ impl QobuzDownloader {
             };
 
             // 7. Tagging with metaflac (VORBIS_COMMENT and PICTURE) + Full Enrichment
+            // #891: letra, portadas y booklet en un directorio propio que se borra
+            // al soltarlo. En el `.staging` común, `cover.webp` tenía un nombre
+            // fijo: quedaba ahí con la portada animada desactivada y la descarga
+            // de otro álbum (a la vez o después) reutilizaba la que no era suya.
+            let sidecar_staging =
+                crate::download::staging::StagingDir::create(&out_dir, "qobuz").await?;
+            let staging_dir = sidecar_staging.path().to_path_buf();
             let mut staged_lrc_path: Option<PathBuf> = None;
             // #760: lo que la verificación de etiquetas confirmó incrustado en
             // el audio; decide si los sidecars aparte sobran.
@@ -3299,18 +3303,6 @@ impl QobuzDownloader {
                     }
                     Err(e) => {
                         let _ = tokio::fs::remove_file(&staging_path).await;
-                        if let Some(ref lrc_p) = staged_lrc_path {
-                            let _ = tokio::fs::remove_file(lrc_p).await;
-                        }
-                        if let Some(ref cov_p) = staged_cover_jpg_path {
-                            let _ = tokio::fs::remove_file(cov_p).await;
-                        }
-                        if let Some(ref webp_p) = staged_cover_webp_path {
-                            let _ = tokio::fs::remove_file(webp_p).await;
-                        }
-                        if let Some(ref bkt_p) = staged_booklet_path {
-                            let _ = tokio::fs::remove_file(bkt_p).await;
-                        }
                         return Err(anyhow!(
                             "Failed FLAC tagging and verification in staging: {}",
                             e
@@ -3427,29 +3419,12 @@ impl QobuzDownloader {
             tokio::fs::create_dir_all(target_dir).await?;
 
             // 8. Atomic promotion from staging to final path
-            if let Err(e) = tokio::fs::rename(&staging_path, &final_path).await {
-                if let Err(ce) = promote_by_verified_copy(&staging_path, &final_path).await {
-                    let _ = tokio::fs::remove_file(&staging_path).await;
-                    if let Some(ref p) = staged_lrc_path {
-                        let _ = tokio::fs::remove_file(p).await;
-                    }
-                    if let Some(ref p) = staged_cover_jpg_path {
-                        let _ = tokio::fs::remove_file(p).await;
-                    }
-                    if let Some(ref p) = staged_cover_webp_path {
-                        let _ = tokio::fs::remove_file(p).await;
-                    }
-                    if let Some(ref p) = staged_booklet_path {
-                        let _ = tokio::fs::remove_file(p).await;
-                    }
-                    return Err(anyhow!(
-                        "Failed to promote staging file to final path: rename err={}, copy err={}",
-                        e,
-                        ce
-                    ));
-                }
-
+            if let Err(e) = promote_file(staging_path, &final_path).await {
                 let _ = tokio::fs::remove_file(&staging_path).await;
+                return Err(anyhow!(
+                    "Failed to promote staging file to final path: {:#}",
+                    e
+                ));
             }
 
             // 9. Promote sidecars (lyrics, cover artwork, booklets)
@@ -3533,9 +3508,6 @@ impl QobuzDownloader {
                             }
                         }
                     }
-                    if !artifact_policy.lyrics_lrc {
-                        let _ = tokio::fs::remove_file(lrc_staged).await;
-                    }
                 }
             }
 
@@ -3577,16 +3549,12 @@ impl QobuzDownloader {
                             }
                         }
                     }
-                    let _ = tokio::fs::remove_file(cov_staged).await;
                 }
             }
 
             if request.artifact_policy.animated_cover {
                 if let Some(ref webp_staged) = staged_cover_webp_path {
                     let _ = promote_webp_sidecars(webp_staged, target_dir).await;
-                    let _ = tokio::fs::remove_file(staging_dir.join("folder.webp")).await;
-                    let _ = tokio::fs::remove_file(staging_dir.join("animated.webp")).await;
-                    let _ = tokio::fs::remove_file(staging_dir.join("cover.animated.webp")).await;
                 }
             }
 
@@ -3596,9 +3564,9 @@ impl QobuzDownloader {
                     if !is_valid_file(&final_booklet) {
                         let _ = tokio::fs::copy(booklet_staged, &final_booklet).await;
                     }
-                    let _ = tokio::fs::remove_file(booklet_staged).await;
                 }
             }
+            sidecar_staging.close().await;
 
             // Guard against 0-byte truncated sidecars: regenerate from FLAC PICTURE block if missing or empty
             if is_flac {
@@ -3989,48 +3957,10 @@ fn lyrics_blocked_without_db_identity() -> bool {
     false
 }
 
-/// Promoción entre volúmenes sin tocar el fichero que ya ocupa `final_path`
-/// hasta tener la copia verificada (#563 lo conserva durante una re-descarga):
-/// copia a un temporal junto al destino, compara tamaño y hash con el staging y
-/// solo entonces lo renombra encima (mismo volumen, atómico). Ante cualquier
-/// fallo se borra solo el temporal y el fichero de la biblioteca queda intacto.
-async fn promote_by_verified_copy(staging_path: &Path, final_path: &Path) -> Result<()> {
-    let staged_bytes = tokio::fs::read(staging_path)
-        .await
-        .map_err(|re| anyhow!("Failed to read staged file {:?}: {}", staging_path, re))?;
-    let staged_sha = crate::services::repair_guardrail::compute_bytes_sha256(&staged_bytes);
-    let staged_len = staged_bytes.len() as u64;
-
-    let mut tmp_name = final_path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".promote.tmp");
-    let tmp_path = final_path.with_file_name(tmp_name);
-
-    let verified = async {
-        tokio::fs::write(&tmp_path, &staged_bytes).await?;
-        let written = tokio::fs::read(&tmp_path).await?;
-        let written_sha = crate::services::repair_guardrail::compute_bytes_sha256(&written);
-        if written.len() as u64 != staged_len || written_sha != staged_sha {
-            return Err(anyhow!(
-                "Integrity mismatch on cross-volume promotion: size {} vs {}, hash {} vs {}",
-                written.len(),
-                staged_len,
-                written_sha,
-                staged_sha
-            ));
-        }
-        tokio::fs::rename(&tmp_path, final_path).await?;
-        Ok(())
-    }
-    .await;
-    if verified.is_err() {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-    }
-    verified
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::promotion::promote_by_verified_copy;
 
     /// RSQ-01: synthetic catalogue entries shaped like `track/search` returns.
     fn rsq_qobuz_track(id: i64, isrc: &str, duration: i32) -> QobuzTrack {

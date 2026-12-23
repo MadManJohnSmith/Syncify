@@ -2996,21 +2996,31 @@ pub async fn update_queue_priority(
 /// Cancel a download (canonical command with staging cleanup)
 #[tauri::command]
 pub async fn cancel_download(queue_id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let staging: Option<(Option<String>,)> =
-        sqlx::query_as("SELECT staging_path FROM download_queue WHERE id = ?")
-            .bind(queue_id)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
+    let db = state.db.clone();
+    // Primero se corta la transferencia; borrar antes su staging la dejaría
+    // escribiendo en un fichero suelto.
+    cancel_queue_item(queue_id, state).await?;
+    remove_cancelled_staging(&db, queue_id).await
+}
 
-    if let Some((Some(path),)) = staging {
-        let p = std::path::PathBuf::from(path);
-        if p.exists() {
-            let _ = tokio::fs::remove_file(p).await;
-        }
+/// Borra el staging de una fila ya cancelada. Solo ficheros de staging: la ruta
+/// sale de la BD.
+async fn remove_cancelled_staging(db: &crate::DbPool, queue_id: i64) -> Result<(), String> {
+    let staging: Option<String> = sqlx::query_scalar(
+        "SELECT staging_path FROM download_queue \
+         WHERE id = ? AND status = 'cancelled' AND staging_path IS NOT NULL",
+    )
+    .bind(queue_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| {
+        format!("Download cancelled, but its temporary file could not be looked up: {e}")
+    })?;
+    if let Some(path) = staging {
+        crate::services::operation_recovery::remove_staging_file(std::path::Path::new(&path), None)
+            .await;
     }
-
-    cancel_queue_item(queue_id, state).await
+    Ok(())
 }
 
 /// Cancel a queued or downloading item

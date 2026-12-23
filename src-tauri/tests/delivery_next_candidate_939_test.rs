@@ -578,7 +578,7 @@ async fn a_gate_rejection_downloads_the_next_candidate_before_failing() {
     let _ = crypto::init_crypto([42u8; 32]);
     reset_qobuz_env();
 
-    let (pool, _output_dir, mock, track_id, row) = run_row(true).await;
+    let (pool, output_dir, mock, track_id, row) = run_row(true).await;
 
     assert_eq!(row.status, "complete", "{:?}", row.error);
     let streamed = streams(&mock);
@@ -619,6 +619,30 @@ async fn a_gate_rejection_downloads_the_next_candidate_before_failing() {
         Some(GOOD_ID.to_string().as_str()),
         "la fila registra la ruta del ítem entregado"
     );
+
+    // #891: la fila declara el `.part` que escribió y no deja restos en staging.
+    let (queue_id, staging_path): (i64, Option<String>) =
+        sqlx::query_as("SELECT id, staging_path FROM download_queue WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .expect("queue row");
+    let staging = output_dir.path().join(".staging");
+    assert_eq!(
+        staging_path,
+        Some(
+            staging
+                .join(format!("{queue_id}.part"))
+                .display()
+                .to_string()
+        )
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&staging)
+        .expect("staging dir")
+        .map(|entry| entry.expect("staging entry").file_name())
+        .filter(|name| name != ".nomedia")
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }

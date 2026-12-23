@@ -9,11 +9,16 @@
 //!
 //! Nada se borra: los sidecars van a la misma cuarentena que el audio, y solo
 //! se eliminan carpetas que quedaron vacías (`remove_dir` falla si no lo
-//! están, así que un fichero ajeno las conserva).
+//! están, así que un fichero ajeno las conserva). La única excepción es el
+//! audio que no se puede apartar de ninguna forma: se borra, porque la
+//! biblioteca no debe indexarlo. Cuánto tiempo vive lo apartado lo decide
+//! `rejection_retention`.
 
 use std::path::{Path, PathBuf};
 
 use syncify_core_domain::layout::{rejection_quarantine_dir, REJECTION_QUARANTINE_DIR_NAME};
+
+use crate::download::promotion::{move_verified_blocking, same_content_blocking};
 
 /// Extensiones que cuentan como audio de la biblioteca: si queda alguna en una
 /// carpeta, la carpeta y sus portadas siguen siendo del usuario.
@@ -50,6 +55,93 @@ pub fn quarantine_dir_for(file: &Path, library_root: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Aparta el audio de una entrega rechazada a la cuarentena y recoge sus
+/// restos. Devuelve la ruta en cuarentena, o `None` si el fichero ya no estaba
+/// o no se pudo apartar (y entonces se borró).
+///
+/// #891: los restos se recogen siempre. Antes solo si el rename del audio salía
+/// bien, y un audio ya desaparecido o una cuarentena en otro volumen dejaban
+/// `cover.jpg` y la carpeta del álbum.
+pub fn quarantine_rejected_delivery(
+    audio: &Path,
+    queue_id: i64,
+    library_root: Option<&Path>,
+) -> Option<PathBuf> {
+    let quarantine = quarantine_dir_for(audio, library_root);
+    let target = if audio.exists() {
+        quarantine_audio(audio, &quarantine, queue_id)
+    } else {
+        None
+    };
+    let tidy = tidy_rejected_delivery(audio, &quarantine, queue_id, library_root);
+    if tidy != TidyReport::default() {
+        tracing::info!(
+            queue_id,
+            sidecars = tidy.moved.len(),
+            folders_removed = tidy.removed_dirs.len(),
+            "[Worker] Rejected delivery's sidecars and empty folders cleared"
+        );
+    }
+    target
+}
+
+fn quarantine_audio(audio: &Path, quarantine: &Path, queue_id: i64) -> Option<PathBuf> {
+    let stem = audio
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "track".to_string());
+    let name = match audio.extension() {
+        Some(ext) => format!("{stem}.rejected-q{queue_id}.{}", ext.to_string_lossy()),
+        None => format!("{stem}.rejected-q{queue_id}"),
+    };
+    let wanted = quarantine.join(name);
+    let moved = std::fs::create_dir_all(quarantine)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| {
+            // El mismo fichero rechazado otra vez no ocupa sitio dos veces; uno
+            // distinto (otro candidato de la misma fila) no pisa al anterior.
+            if wanted.exists() && same_content_blocking(audio, &wanted) {
+                std::fs::remove_file(audio)?;
+                return Ok(wanted.clone());
+            }
+            let target = unique_target(&wanted)
+                .ok_or_else(|| anyhow::anyhow!("no free name for {}", wanted.display()))?;
+            move_verified_blocking(audio, &target)?;
+            Ok(target)
+        });
+    match moved {
+        Ok(target) => {
+            tracing::warn!(
+                queue_id,
+                from = %audio.display(),
+                to = %target.display(),
+                "[Worker] Rejected delivery quarantined"
+            );
+            Some(target)
+        }
+        Err(error) => {
+            tracing::warn!(
+                queue_id,
+                from = %audio.display(),
+                to = %wanted.display(),
+                error = format!("{error:#}"),
+                "[Worker] Cannot quarantine the rejected delivery; removing it instead"
+            );
+            if let Err(error) = std::fs::remove_file(audio) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        queue_id,
+                        path = %audio.display(),
+                        %error,
+                        "[Worker] Failed to remove a rejected promoted file"
+                    );
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Qué recogió [`tidy_rejected_delivery`], para el log del worker.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TidyReport {
@@ -57,8 +149,8 @@ pub struct TidyReport {
     pub removed_dirs: Vec<PathBuf>,
 }
 
-/// Recoge lo que la entrega rechazada dejó alrededor de `audio_path` (ya
-/// movido a `quarantine`): su `.lrc` y, en cada carpeta hasta la raíz de la
+/// Recoge lo que la entrega rechazada dejó alrededor de `audio_path` (que ya no
+/// está ahí): su `.lrc` y, en cada carpeta hasta la raíz de la
 /// biblioteca que se haya quedado sin audio, los sidecars de carpeta; después
 /// elimina las carpetas vacías. Sin raíz conocida no sube ni elimina nada.
 pub fn tidy_rejected_delivery(
@@ -201,12 +293,12 @@ fn move_into(from: &Path, to: &Path, report: &mut TidyReport) {
         );
         return;
     };
-    match std::fs::rename(from, &target) {
+    match move_verified_blocking(from, &target) {
         Ok(()) => report.moved.push(target),
         Err(e) => tracing::warn!(
             from = %from.display(),
             to = %target.display(),
-            error = %e,
+            error = format!("{e:#}"),
             "[Worker] Cannot quarantine a rejected delivery's sidecar"
         ),
     }
@@ -434,6 +526,67 @@ mod tests {
 
     /// Sin raíz de biblioteca se conserva la cuarentena hermana de #338 y no
     /// se elimina ninguna carpeta.
+    /// #891: el audio ya no está (lo quitó otra limpieza), pero sus restos sí.
+    #[test]
+    fn leftovers_are_cleared_even_when_the_audio_is_already_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/Album");
+        touch(&album.join("cover.jpg"));
+        touch(&album.join("01 - Song.lrc"));
+
+        let target =
+            quarantine_rejected_delivery(&album.join("01 - Song.flac"), 4, Some(root.path()));
+
+        assert_eq!(target, None);
+        assert!(!root.path().join("Artist").exists());
+        let quarantine = root.path().join(".syncify-quarantine/Artist/Album");
+        assert!(quarantine.join("rejected-q4.cover.jpg").is_file());
+        assert!(quarantine.join("01 - Song.rejected-q4.lrc").is_file());
+    }
+
+    /// #891: sin cuarentena posible el audio se borra (invariante de #338) y la
+    /// portada, que no se pudo mover, se conserva.
+    #[test]
+    fn an_impossible_quarantine_removes_the_audio_and_keeps_the_cover() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(".syncify-quarantine"), b"not a folder").unwrap();
+        let album = root.path().join("Artist/Album");
+        let audio = album.join("01 - Song.flac");
+        touch(&audio);
+        touch(&album.join("cover.jpg"));
+
+        assert_eq!(
+            quarantine_rejected_delivery(&audio, 4, Some(root.path())),
+            None
+        );
+
+        assert!(!audio.exists());
+        assert!(album.join("cover.jpg").exists());
+    }
+
+    /// Dos candidatos de la misma fila (#939) son ficheros distintos: el segundo
+    /// no pisa al primero. El mismo fichero repetido sí ocupa una sola plaza.
+    #[test]
+    fn a_retry_keeps_different_audio_and_reuses_the_identical_one() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().join("Artist/Album/01 - Song.flac");
+        let reject = |content: &[u8]| {
+            fs::create_dir_all(audio.parent().unwrap()).unwrap();
+            fs::write(&audio, content).unwrap();
+            quarantine_rejected_delivery(&audio, 9, Some(root.path())).unwrap()
+        };
+
+        let first = reject(b"first candidate");
+        let second = reject(b"second candidate");
+        let again = reject(b"first candidate");
+
+        assert_eq!(fs::read(&first).unwrap(), b"first candidate");
+        assert_eq!(fs::read(&second).unwrap(), b"second candidate");
+        assert_ne!(first, second);
+        assert_eq!(again, first);
+        assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 2);
+    }
+
     #[test]
     fn outside_the_library_quarantine_stays_beside_the_file() {
         let dir = tempfile::tempdir().unwrap();
