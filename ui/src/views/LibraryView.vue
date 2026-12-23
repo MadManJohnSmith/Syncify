@@ -2813,7 +2813,11 @@ async function loadLibrary(options: { keepSelection?: boolean } = {}) {
       listContainerRef.value &&
       libraryScrollTop.value + listContainerRef.value.clientHeight >= totalVirtualHeight.value
     ) {
-      resetVirtualScroll()
+      // L-21: en un refresco se conserva la posición; pegado al fondo, se pide
+      // la página siguiente en vez de volver arriba (Q-14 sigue cubierto: la
+      // lista no queda encerrada).
+      if (keepSelection) await loadMore()
+      else resetVirtualScroll()
     }
   }
 }

@@ -1,4 +1,4 @@
-"""Q-14 (#266): durante la importación, una recarga con Library al fondo no deja la lista encerrada en la primera página.
+"""Q-14 (#266) y L-21: durante la importación, una recarga con Library al fondo conserva las filas, no deja la lista encerrada y sigue cargando.
 
 Siembra una biblioteca grande, baja al fondo de la primera página (con la
 segunda ya cargada), inserta pistas como hace la importación y emite
@@ -91,14 +91,19 @@ def run(session, app):
     _insert_tracks(session, TRACKS + 1000, IMPORTED)
     _push_event(app, "library-updated")
 
-    # La recarga (350 ms de debounce + consulta) vuelve a la primera página.
-    app.wait_for(SCROLLER + f" return el.scrollHeight <= 100 * {ROW_HEIGHT}",
-                 timeout=10, what="recarga a la primera página")
-    app.wait_for(f"const row = document.querySelector('{ROW}');"
-                 f" return !!row && Number(row.dataset.trackId) > {TRACKS}",
-                 timeout=10, what="pistas importadas en la ventana")
+    # L-21: un refresco (350 ms de debounce + consulta) conserva las filas que
+    # ya estaban y la posición; pegado al fondo pide la página siguiente.
+    app.wait_for(SCROLLER + f" return el.scrollHeight >= 300 * {ROW_HEIGHT}",
+                 timeout=15, what="la recarga conserva las filas y sigue cargando")
     after = _state(app)
     app.screenshot("after-reload")
+    # Las pistas importadas (las más recientes) están arriba de la lista.
+    app.wait_for(SCROLLER + " el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); return true",
+                 what="volver arriba")
+    app.wait_for(f"const row = document.querySelector('{ROW}');"
+                 f" return !!row && Number(row.dataset.trackId) > {TRACKS}",
+                 timeout=10, what="pistas importadas arriba de la lista")
+    _scroll_to_bottom(app)
 
     # Invariante del fallo: con el contenedor pegado al fondo no queda ningún
     # scroll que emitir, así que `maybeLoadMore` no vuelve a pedir páginas.
@@ -111,7 +116,7 @@ def run(session, app):
 
     # Y desde ahí se puede seguir avanzando: bajar pide la página siguiente.
     _scroll_to_bottom(app)
-    app.wait_for(SCROLLER + f" return el.scrollHeight >= 200 * {ROW_HEIGHT}", timeout=10,
+    app.wait_for(SCROLLER + f" return el.scrollHeight >= 400 * {ROW_HEIGHT}", timeout=10,
                  what="más filas al seguir bajando")
     app.settle()
     app.screenshot("after-advance")
