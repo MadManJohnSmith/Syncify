@@ -3,7 +3,7 @@
 //! Validates:
 //! 1. Complete absence of legacy/orphaned Python scripts and disposable archive directories from production tree.
 //! 2. Proper preservation in workspace/audit_archive/scripts/orphaned_python_modules/ with explanatory README.
-//! 3. Active presence of production IPC bridges (scanner, conversion, organizer, auth, download, lyrics, metadata, fingerprint, playlist).
+//! 3. Active presence of production IPC bridges (scanner, conversion, organizer, auth, download, metadata, fingerprint, playlist).
 //! 4. Architectural superseding of legacy Python health checks by native Tauri Rust batch health check commands.
 
 use std::path::PathBuf;
@@ -28,7 +28,6 @@ fn test_legitimate_production_bridges_exist() {
         "organizer_bridge.py",
         "auth_bridge.py",
         "download_bridge.py",
-        "lyrics_bridge.py",
         "metadata_bridge.py",
         "fingerprint_bridge.py",
         "playlist_bridge.py",

@@ -41,11 +41,11 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 242 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
 ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 335 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 333 tests (2 skipped)
 
 ```
 
-Todo corre sin red salvo los 16 tests `#[ignore]`, que necesitan servicios reales.
+Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
 No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:
 corre la suite en un namespace sin red (`unshare -rn`, solo loopback), así que un
 test que salga a la red sin `#[ignore]` falla ahí. En local:

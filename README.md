@@ -171,7 +171,7 @@ The release gate only tags commits with green CI. What neither a release nor gre
 - **Graphical session:** UI, audio, tray, and MPRIS/D-Bus run in automated virtual E2E sessions (Xvfb, private PipeWire and D-Bus), and the maintainer uses the app on Linux. Window-manager quirks and real Windows desktop usage remain unverified (#149).
 - **Live network paths:** Spotify and Tidal sign-in, sync, and Tidal/Qobuz FLAC downloads were exercised with real accounts on Linux. Deezer, SoundCloud, and Apple Music have not been re-verified with real accounts after the latest release.
 - **Lyrics endpoints:** The 12-source catalog was probed without credentials on 2026-11-14 ([lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md) §4). Credential-dependent sources and Tidal's native lyrics endpoint remain unconfirmed (#182).
-- **Ignored Rust tests:** The 16 ignored tests require live network, credentials, runtime SQLite DBs, physical storage, or wall-clock timing and are excluded from CI.
+- **Ignored Rust tests:** The 15 ignored tests require live network, credentials, runtime SQLite DBs, physical storage, or wall-clock timing and are excluded from CI.
 - **Windows builds:** Cross-checks for `x86_64-pc-windows-msvc` do not run on the maintainer's Linux host; CI builds the Windows installers.
 
 ## Where it's headed

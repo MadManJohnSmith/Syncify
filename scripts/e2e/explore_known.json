@@ -8,10 +8,6 @@
     {
       "issue": "#563",
       "pattern": "Failed to play track"
-    },
-    {
-      "issue": "#564",
-      "pattern": "test_lyrics_provider\" failed: Provider connectivity test is unavailable"
     }
   ]
 }

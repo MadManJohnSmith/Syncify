@@ -1,7 +1,7 @@
 /**
  * #564: el botón «Test» del diálogo de fuentes de letras solo se ofrece en las
- * fuentes que `test_lyrics_provider` puede sondear. Las 12 Fuentes del motor
- * Rust no lo admiten: el usuario pulsaba un botón condenado a fallar.
+ * fuentes que `test_lyrics_provider` puede sondear, las que declaran sonda en
+ * el motor. En el resto el usuario pulsaba un botón condenado a fallar.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -20,8 +20,8 @@ const PROVIDERS = [
     },
     {
         id: 2,
-        provider_id: 'legacy_lrclib',
-        provider_name: 'Legacy LRCLIB',
+        provider_id: 'spotify_color',
+        provider_name: 'Spotify Color Lyrics',
         enabled: true,
         priority: 2,
         sync_level: 'line',
@@ -47,7 +47,7 @@ describe('#564: «Test» solo en fuentes con prueba de conectividad', () => {
         document.body.innerHTML = '';
     });
 
-    it('oculta «Test» en las Fuentes del motor Rust y lo mantiene en las que lo admiten', async () => {
+    it('oculta «Test» en las Fuentes sin sonda y lo mantiene en las que la declaran', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_library') return { tracks: [], total: 0, offset: 0, limit: 500, has_more: false };
             if (cmd === 'get_lyrics_stats') return { total_tracks: 0, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
@@ -68,12 +68,12 @@ describe('#564: «Test» solo en fuentes con prueba de conectividad', () => {
         expect(dialog).not.toBeNull();
         const rows = Array.from(dialog!.querySelectorAll('.provider-list > div'));
 
-        const rustRow = rows.find(row => row.textContent?.includes('LRCLIB (synced)'));
-        expect(rustRow).toBeTruthy();
-        expect(testButtons(rustRow!)).toHaveLength(0);
+        const rowWithoutProbe = rows.find(row => row.textContent?.includes('LRCLIB (synced)'));
+        expect(rowWithoutProbe).toBeTruthy();
+        expect(testButtons(rowWithoutProbe!)).toHaveLength(0);
 
-        const legacyRow = rows.find(row => row.textContent?.includes('Legacy LRCLIB'));
-        expect(legacyRow).toBeTruthy();
-        expect(testButtons(legacyRow!)).toHaveLength(1);
+        const rowWithProbe = rows.find(row => row.textContent?.includes('Spotify Color Lyrics'));
+        expect(rowWithProbe).toBeTruthy();
+        expect(testButtons(rowWithProbe!)).toHaveLength(1);
     });
 });

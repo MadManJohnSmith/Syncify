@@ -66,8 +66,7 @@ el motor. Las colas batch no son cancelables: cerrar el diálogo no detiene el b
   Marcas de borrado en las cuatro rutas (#180), karaoke por palabra en pantalla
   completa (#181), cola batch cancelable (#186, follow-up #378) y candidato
   nativo de Tidal caracterizado (#192).
-- **Pendiente, y por eso este ADR sigue `propuesto`:** credenciales por Fuente y
-  sondas Rust (#185), retirada del puente Python (#188), auto-fetch y barrido
+- **Pendiente, y por eso este ADR sigue `propuesto`:** auto-fetch y barrido
   de reintentos (#190, #191) y spike del endpoint nativo de Tidal (#182).
 
 ## Alternativas descartadas
