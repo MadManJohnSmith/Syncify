@@ -606,7 +606,8 @@ describe('No se pudieron leer las cuentas (#894)', () => {
     const notice = wrapper.find('[data-testid="accounts-load-error"]')
     expect(notice.attributes('role')).toBe('alert')
     expect(notice.text()).toContain(REASON)
-    expect(notice.text()).toContain('Copy full message')
+    // Retry y copiar el mensaje completo.
+    expect(notice.findAll('button')).toHaveLength(2)
     expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(false)
     // «0 / 0» sería un dato inventado.
     expect(wrapper.find('[data-testid="accounts-online-badge"]').exists()).toBe(false)
@@ -640,7 +641,7 @@ describe('No se pudieron leer las cuentas (#894)', () => {
     emitMockEvent(TauriEvents.SYNC_COMPLETE, { service: 'qobuz' })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="accounts-load-error"]').text()).toContain('as they last loaded')
+    expect(wrapper.find('[data-testid="accounts-load-error"]').text()).toContain(REASON)
     expect(wrapper.find(`[data-testid="account-row-${FIRST_ACCOUNT.id}"]`).exists()).toBe(true)
     expect(wrapper.find('[data-testid="accounts-online-badge"]').exists()).toBe(true)
     wrapper.unmount()
