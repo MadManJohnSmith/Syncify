@@ -34,14 +34,13 @@ describe('AlbumDetailView — cambio de id (C-04)', () => {
         })
         const wrapper = mount(AlbumDetailView)
         await flushPromises()
-        expect(wrapper.text()).toContain('First Album')
+        expect(wrapper.find('h1').text()).toBe('First Album')
 
         route.params.id = '2'
         route.path = '/album/2'
         await flushPromises()
         expect(asked).toEqual([1, 2])
-        expect(wrapper.text()).toContain('Second Album')
-        expect(wrapper.text()).not.toContain('First Album')
+        expect(wrapper.find('h1').text()).toBe('Second Album')
         wrapper.unmount()
     })
 })
