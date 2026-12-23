@@ -180,7 +180,7 @@
 <script setup lang="ts">
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
-import { ref, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
 import { getAlbum, toggleAlbumFavorite } from '@/api/library'
@@ -205,8 +205,8 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 const isFavorite = ref(false)
 
-// Get album ID from route params
-const albumId = Number(route.params.id)
+// C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
+const albumIdRef = computed(() => Number(route.params.id))
 
 async function downloadAlbum(quality?: JobQuality) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
@@ -247,7 +247,8 @@ async function playAlbum() {
   try {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
-    await player.replaceQueueAndPlay(album.value.tracks.map(toPlayerTrack))
+    // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
+    await player.playFrom(album.value.tracks.map(toPlayerTrack))
     toast.success('Playing album', `${album.value.title} · ${album.value.tracks.length} tracks queued`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
@@ -283,7 +284,7 @@ async function handleToggleFavorite() {
   const previousState = isFavorite.value
   isFavorite.value = !previousState
   try {
-    const newState = await toggleAlbumFavorite(albumId)
+    const newState = await toggleAlbumFavorite(albumIdRef.value)
     isFavorite.value = newState
   } catch (err) {
     isFavorite.value = previousState
@@ -317,6 +318,7 @@ function formatTrackDuration(ms: number | null): string {
 }
 
 async function loadAlbum() {
+  const albumId = albumIdRef.value
   isLoading.value = true
   error.value = null
   
@@ -328,6 +330,8 @@ async function loadAlbum() {
 
   try {
     const result = await getAlbum(albumId)
+    // Respuesta de un álbum anterior: se descarta.
+    if (albumId !== albumIdRef.value) return
     if (result) {
       album.value = result
       isFavorite.value = result.is_favorite === true
@@ -351,6 +355,13 @@ watch(album, async (value, previous) => {
 })
 
 const eventBus = useEventBus()
+
+watch(albumIdRef, (next, prev) => {
+  if (next === prev || (route.path && !route.path.startsWith('/album/'))) return
+  album.value = null
+  isFavorite.value = false
+  void loadAlbum()
+})
 
 onMounted(() => {
   loadAlbum()

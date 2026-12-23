@@ -11,6 +11,7 @@ const mockReplaceQueueAndPlay = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         replaceQueueAndPlay: mockReplaceQueueAndPlay,
+        playFrom: (...args: unknown[]) => mockReplaceQueueAndPlay(...args),
     }),
 }));
 

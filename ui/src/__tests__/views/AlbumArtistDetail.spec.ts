@@ -19,6 +19,8 @@ vi.mock('@/composables/usePlayer', () => ({
         play: mockPlayerPlay,
         playNext: mockPlayerPlayNext,
         replaceQueueAndPlay: mockPlayerReplaceQueue,
+        // L-44: el detalle reproduce con playFrom (salta pistas sin fuente).
+        playFrom: (...args: unknown[]) => mockPlayerReplaceQueue(...args),
     }),
 }));
 

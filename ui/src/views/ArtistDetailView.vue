@@ -514,7 +514,8 @@ async function playArtist(shuffle: boolean) {
     // Phase 1: play the first track and queue the rest in listing order
     // (already shuffled above if coming from "Shuffle Play"); playNext used
     // to insert at the front and reverse the order.
-    await player.replaceQueueAndPlay(shuffled.map(toPlayerTrack))
+    // L-44: una pista sin fuente se salta en vez de cortar la reproducción.
+    await player.playFrom(shuffled.map(toPlayerTrack))
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     toast.error('Playback error', errStr)
