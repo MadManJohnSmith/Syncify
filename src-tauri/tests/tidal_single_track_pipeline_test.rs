@@ -113,6 +113,11 @@ async fn test_sanitize_filename_component() {
         ("/", "_"),
         ("\\", "_"),
         ("Artist / Name: 2024?", "Artist _ Name_ 2024_"),
+        // #892: lo que Windows no admite en un nombre de fichero.
+        ("Intro\u{0}\u{1f}\tOutro", "Intro___Outro"),
+        ("Ends with a dot. ", "Ends with a dot"),
+        ("CON", "CON_"),
+        ("nul", "nul_"),
     ];
     for (input, expected) in cases {
         assert_eq!(
@@ -120,14 +125,6 @@ async fn test_sanitize_filename_component() {
             expected,
             "sanitize_filename_component({input:?})"
         );
-    }
-    // Los nombres reservados de Windows (CON, NUL…) no se renombran en
-    // producción, así que aquí solo se afirma el contrato real de un
-    // componente: no vacío y sin separadores de ruta.
-    for reserved in ["CON", "PRN", "AUX", "NUL", "COM1"] {
-        let safe = sanitize_filename_component(reserved);
-        assert!(!safe.is_empty(), "{reserved}");
-        assert!(!safe.contains(['/', '\\']), "{reserved} -> {safe}");
     }
 }
 

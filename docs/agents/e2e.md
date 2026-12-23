@@ -343,7 +343,21 @@ Si una línea ERROR es la conducta esperada, el escenario la declara en
     `SHGetKnownFolderPath`: la sesión borra `%LOCALAPPDATA%\com.syncify.app`
     y por eso solo corre en CI o con `SYNCIFY_E2E_ALLOW_REAL_PROFILE=1`.
   - Los escenarios que dependen de Linux lo declaran con `PLATFORMS = {"linux"}`
-    y fuera se saltan.
+    y fuera se saltan. Por qué, con cada uno:
+
+    | Motivo | Escenarios |
+    |---|---|
+    | Audio en un PipeWire privado | `audio_playback`, `fullscreen_player`, `mpris_control` (y D-Bus), `recovery_no_freeze` (y `os.mkfifo`), `redownload_offline_local_kept` |
+    | D-Bus de escritorio (StatusNotifierItem) | `tray_menu` |
+    | Diálogo GTK conducido por X11 | `db_corrupt_at_start`, `db_migration_failed_at_start`, `disk_full` (y tmpfs en un namespace de montaje), `dashboard_export_cancel_no_file` |
+    | Sin HOME desechable en Windows | `db_locked_at_start`, `kill9_mid_write`, `second_instance` |
+    | Ventanas bajo Xvfb o motor WebKitGTK | `login_window_front`, `login_provider_windows` |
+    | FLAC sintéticos con el ffmpeg del sistema | `crash_recovery_queue` |
+    | BD escrita desde fuera con la app abierta | `library_rows_during_reload` |
+    | Medidas por `/proc`, captura o pintado por CPU | `perf_library_20k`, `perf_startup`, `perf_ui_jank`, `downloads_view_idle_cost` |
+    | No corren en CI (datos locales o nocturno del mantenedor) | `library_real_data`, `explore_random`, `explore_jev` |
+
+    Esos recorridos no están cubiertos en Windows: su CI solo prueba los demás.
   - El job `windows` de `.github/workflows/e2e.yml` corre como la pata Windows
     de CI (`scripts/ci/e2e_scope.py`): en `main`, cada noche, a mano y en PRs
     con base `main` (terminando en verde rápido si no hay cambios de app/e2e).

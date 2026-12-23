@@ -158,6 +158,7 @@ npm run build   # build de producción para tu SO
 - **Favoritos locales y alcance de migración:** Marcar una pista como favorita en Syncify es un marcador local. Tus cuentas conectadas solo se escriben desde la herramienta de migración, no desde la vista de biblioteca. La migración entre servicios transfiere las coincidencias como favoritos en la cuenta de destino y no reconstruye tus playlists allí todavía.
 - **Descargas vía Qobuz o Tidal:** Las pistas de Spotify, Deezer, SoundCloud o Apple Music solo se descargan si hay coincidencia en Qobuz, Tidal o respaldo de SongLink (ver [Servicios soportados](#servicios-soportados)).
 - **Solo Windows y Linux:** Windows (x64) y Linux (x86_64). No hay compilación para macOS.
+- **Sin teclas multimedia en Windows:** las teclas multimedia del teclado y los controles multimedia de Windows (SMTC) no manejan Syncify. Esa integración solo existe en Linux, por MPRIS. En Windows, la reproducción se maneja desde la ventana de la app.
 
 ### Verificación y limitaciones
 
