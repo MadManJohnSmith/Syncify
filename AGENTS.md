@@ -149,6 +149,15 @@ fallos que rompen un recorrido de la salida de beta (ADR-0002, enmienda
 - Deezer, SoundCloud, Apple Music, la capa de decisiones con modelo (Jev) y la
   optimización del flujo de descargas (DLX/DFL) son `post-beta`.
 
+## Decisiones del dueño
+
+- Las decisiones y el contexto de un trabajo se suben al repo en cuanto se
+  toman, no se quedan en el chat: reglas de producto en un ADR (las del cierre
+  de beta, en `docs/adr/0027-decisiones-del-dueno-cierre-beta.md`), reglas
+  visuales en `docs/design-system.md` y el relevo en `docs/historico/`.
+- Un arreglo repara lo roto; no quita funciones (ADR-0027, sección 9).
+- Nada se fusiona a `main` sin el sí explícito del dueño.
+
 ## Puertas que no se relajan
 
 El repo se vigila a sí mismo; si una falla, el fallo es el mensaje:
