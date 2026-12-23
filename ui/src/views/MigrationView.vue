@@ -485,6 +485,20 @@
 
               <!-- SERVICE → SERVICE MODE / STEP 4: Transfer with real progress -->
               <div v-else-if="assistantMode === 'service' && svcStep === 3" key="svc-transfer" class="wizard-step">
+                <!-- M-03: la misma puerta que el asistente: vista previa vigente del
+                     par y confirmación explícita antes de escribir en el destino. -->
+                <div v-if="!svcStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="svc-safety-review">
+                  <p class="font-semibold">Destination review · no changes made yet</p>
+                  <p class="mt-2">Source: {{ getServiceName(svcSource) }} · account {{ svcSourceAccount ?? 'service-wide' }}</p>
+                  <p class="mt-1">
+                    Destination: {{ getServiceName(svcDestination) }} · account {{ svcDestinationAccount ?? 'default' }}
+                    · {{ svcPreviewedPairMatches ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
+                  </p>
+                  <label class="mt-3 flex items-start gap-2 cursor-pointer">
+                    <input v-model="svcConfirmed" type="checkbox" data-testid="svc-confirm-transfer" class="mt-1" :disabled="!svcPreviewedPairMatches">
+                    <span>I confirm writing to this specific {{ getServiceName(svcDestination) }} destination account {{ svcDestinationAccount ?? 'default' }} after reviewing its preview.</span>
+                  </label>
+                </div>
                 <MigrationTransferPanel
                   :started="svcStarted"
                   :complete="svcComplete"
@@ -492,6 +506,7 @@
                   :error="svcError"
                   ready-title="Ready to migrate"
                   :ready-description="`Click &quot;Start Transfer&quot; to begin migrating your saved ${getServiceName(svcSource)} library (${serviceCollections.join(', ')}) to ${getServiceName(svcDestination)}.`"
+                  :start-disabled-reason="svcStartDisabledReason"
                   :progress="realProgress"
                   :activity-log="activityLog"
                   start-label="Start Transfer"
@@ -2068,7 +2083,8 @@ const canProceed = computed(() => {
       case 1: return svcDestination.value !== '' && accountSelectionValid(svcDestination.value, svcDestinationAccount.value) && !unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)
       // The review step cannot advance into the job while preflight blocks it.
       // Nor while the dry run is still comparing tracks (#863).
-      case 2: return servicePreflightBlock.value === null && !migration.isPreviewing.value
+      // M-03: a failed or stale preview no longer leads to Start.
+      case 2: return servicePreflightBlock.value === null && !migration.isPreviewing.value && svcPreviewedPairMatches.value
       default: return true
     }
   }
@@ -2221,6 +2237,24 @@ const pairKey = (source: string, sourceAccountId: number | null, dest: string, d
   JSON.stringify([source, sourceAccountId, dest, destAccountId, [...selectedCollections.value].sort()])
 const previewedPairMatches = (dest: string) =>
   previewedPair.value !== null && previewedPair.value === pairKey(sourceService.value, sourceAccount.value, dest, destinationAccounts.value[dest] ?? null) && migration.previewResult.value !== null
+/** M-03: par revisado y confirmación del modo servicio → servicio. */
+const svcPreviewedPair = ref<string | null>(null)
+const svcConfirmed = ref(false)
+const svcPreviewedPairMatches = computed(() =>
+  svcPreviewedPair.value !== null &&
+  svcPreviewedPair.value === pairKey(svcSource.value, svcSourceAccount.value, svcDestination.value, svcDestinationAccount.value) &&
+  migration.previewResult.value !== null
+)
+const svcStartDisabledReason = computed(() => {
+  if (migration.isPreviewing.value) return 'Comparing tracks…'
+  if (!svcPreviewedPairMatches.value) {
+    return svcPreviewError.value
+      ? `No match preview yet: ${svcPreviewError.value}`
+      : 'No match preview yet. Go back to the review step and wait for it to finish.'
+  }
+  if (!svcConfirmed.value) return 'Confirm the destination account above to start.'
+  return undefined
+})
 const visibleReviewCount = ref(25)
 
 const previewSummary = computed(() => {
@@ -2302,11 +2336,14 @@ async function loadServicePreview(): Promise<void> {
     svcPreviewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
     return
   }
+  svcPreviewedPair.value = null
+  svcConfirmed.value = false
   const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
   if (!result) {
     svcPreviewError.value = previewFailureText()
     return
   }
+  svcPreviewedPair.value = pairKey(svcSource.value, svcSourceAccount.value, svcDestination.value, svcDestinationAccount.value)
   await loadReviewItems(svcSource.value, svcDestination.value)
 }
 
@@ -2481,6 +2518,10 @@ async function startServiceMigration(): Promise<void> {
     svcError.value = `No migration started. ${servicePreflightBlock.value}`
     return
   }
+  if (!svcPreviewedPairMatches.value || !svcConfirmed.value) {
+    svcError.value = 'No migration started. Review a current preview for this destination account and confirm it explicitly.'
+    return
+  }
 
   svcError.value = null
   svcComplete.value = false
@@ -2527,6 +2568,8 @@ async function cancelServiceMigration(): Promise<void> {
 }
 
 function resetServiceMode(): void {
+  svcPreviewedPair.value = null
+  svcConfirmed.value = false
   svcStep.value = 0
   svcSource.value = ''
   svcDestination.value = ''
