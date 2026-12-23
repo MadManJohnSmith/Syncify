@@ -565,6 +565,18 @@ export interface ArtistDetail {
     tracks_total?: number;
     /** C-01: estado real del favorito del artista. */
     is_favorite?: boolean;
+    /** C-50: pistas donde el artista aparece en discos de otros (featured o invitado). */
+    appearances?: ArtistAppearanceTrack[];
+}
+
+export interface ArtistAppearanceTrack {
+    id: number;
+    title: string;
+    album: string | null;
+    album_id: number | null;
+    album_artist: string | null;
+    duration_ms: number | null;
+    role: string | null;
 }
 
 export interface ArtistAlbum {
