@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, error, info, warn};
 
 use crate::crypto;
-use crate::download::lyrics::{
-    validate_and_embed_flac_lyrics, LyricsResolution, LyricsSyncType, ResolutionStatus,
-};
+use crate::download::file_io;
+use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{DownloadPhase, DownloadPhaseTimings, DownloadPhaseTracker};
 use crate::download::resolver::ReleaseKind;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
@@ -2560,7 +2559,7 @@ where
         );
         crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
         let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-        match apply_and_verify_flac_tags_with_options(&staged_file_path, &flac_meta, &tag_opts) {
+        match file_io::tag_flac(&staged_file_path, flac_meta, tag_opts).await {
             Ok(verified) => {
                 tagging_result_str = "Success (metaflac Verified)".to_string();
                 info!(
@@ -2577,7 +2576,7 @@ where
                 if let Some(ref res) = resolved_lyrics_res {
                     if res.sync_type == LyricsSyncType::Plain {
                         if let Err(lyrics_err) =
-                            validate_and_embed_flac_lyrics(&staged_file_path, res)
+                            file_io::embed_flac_lyrics(&staged_file_path, res).await
                         {
                             warn!(error = %lyrics_err, "[Pipeline §6] Failed to validate and embed unsynced FLAC lyrics");
                         }
@@ -2612,7 +2611,7 @@ where
                 .with_message("Final FLAC verification".to_string()),
         );
 
-        match audit_flac_stage("post_tagging", &staged_file_path) {
+        match file_io::audit_flac("post_tagging", &staged_file_path).await {
             Ok(report) => {
                 info!(
                     picture_count = report.picture_count,
@@ -3027,7 +3026,7 @@ where
         let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
         apply_mp4_label_policy(&mut mp4_meta, &tag_prefs);
 
-        match apply_and_verify_mp4_tags(&staged_file_path, &mp4_meta) {
+        match file_io::tag_mp4(&staged_file_path, mp4_meta).await {
             Ok(report) => {
                 tagging_result_str = "Success (mp4ameta Verified)".to_string();
                 info!(
@@ -3420,9 +3419,7 @@ where
         .unwrap_or(false)
     {
         if artifact_policy.cover_art {
-            if let Ok(repaired) =
-                crate::services::flac_picture::ensure_flac_sidecars_intact(&final_path, &target_dir)
-            {
+            if let Ok(repaired) = file_io::restore_flac_sidecars(&final_path, &target_dir).await {
                 if !repaired.is_empty() {
                     info!(count = repaired.len(), "[Pipeline §8] ✓ Regenerated {} truncated/missing sidecar(s) from FLAC PICTURE block", repaired.len());
                 }
@@ -3435,9 +3432,7 @@ where
             .map(|e| e.eq_ignore_ascii_case("m4a") || e.eq_ignore_ascii_case("aac"))
             .unwrap_or(false)
     {
-        if let Ok(repaired) =
-            crate::services::mp4_writer::ensure_m4a_sidecars_intact(&final_path, &target_dir)
-        {
+        if let Ok(repaired) = file_io::restore_m4a_sidecars(&final_path, &target_dir).await {
             if !repaired.is_empty() {
                 info!(count = repaired.len(), "[Pipeline §8] ✓ Regenerated {} truncated/missing sidecar(s) from M4A covr atom", repaired.len());
             }

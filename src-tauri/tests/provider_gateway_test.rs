@@ -115,7 +115,7 @@ impl DownloadProvider for FakeProvider {
                         album: request.request.album_name.clone(),
                         ..Default::default()
                     };
-                    Ok(ProviderDelivery::from_result(result, request.account_id))
+                    Ok(ProviderDelivery::from_result(result, request.account_id).await)
                 }
                 FakeBehavior::AuthInvalid => Err(ProviderError::classify(
                     self.name,

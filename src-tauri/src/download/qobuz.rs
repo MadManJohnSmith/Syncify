@@ -1,14 +1,13 @@
 // Qobuz downloader - deterministic request signing, token resolution, and audio downloads
 
 use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, CatalogProof};
+use crate::download::file_io::{embed_flac_lyrics, restore_flac_sidecars, tag_flac};
 use crate::download::http_client::{
     calculate_backoff_with_jitter, create_http_client, get_user_agent, parse_retry_after,
     QOBUZ_LIMITER,
 };
 use crate::download::identity::{identity_conflicts, IdentityCandidate};
-use crate::download::lyrics::{
-    validate_and_embed_flac_lyrics, LyricsResolution, LyricsSyncType, ResolutionStatus,
-};
+use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{
     ByteStreamTracker, DownloadPhase, DownloadPhaseTracker, DownloadProgress, DownloadRequest,
     DownloadResult, PROGRESS_TRACKER,
@@ -30,7 +29,7 @@ use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::quality::FormatId;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
-use syncify_flac_writer::{apply_and_verify_flac_tags_with_options, FlacMetadata};
+use syncify_flac_writer::FlacMetadata;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -3285,8 +3284,7 @@ impl QobuzDownloader {
                 );
                 crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
                 let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-                match apply_and_verify_flac_tags_with_options(&staging_path, &flac_meta, &tag_opts)
-                {
+                match tag_flac(staging_path, flac_meta, tag_opts).await {
                     Ok(verified) => {
                         info!(
                         "[Qobuz] Tagged and verified FLAC (flac_valid: {}, tags_match: {}, cover: {}, lyrics: {})",
@@ -3297,7 +3295,7 @@ impl QobuzDownloader {
 
                         if let Some(ref res) = resolved_lyrics_res {
                             if lyrics_embed_allowed && res.sync_type == LyricsSyncType::Plain {
-                                let _ = validate_and_embed_flac_lyrics(&staging_path, res);
+                                let _ = embed_flac_lyrics(staging_path, res).await;
                             }
                         }
                     }
@@ -3606,10 +3604,7 @@ impl QobuzDownloader {
                     }
                 }
                 if artifact_policy.cover_art {
-                    if let Ok(repaired) = crate::services::flac_picture::ensure_flac_sidecars_intact(
-                        &final_path,
-                        target_dir,
-                    ) {
+                    if let Ok(repaired) = restore_flac_sidecars(&final_path, target_dir).await {
                         if !repaired.is_empty() {
                             info!(count = repaired.len(), "[Qobuz] ✓ Regenerated {} truncated/missing sidecar(s) from FLAC PICTURE block", repaired.len());
                         }
