@@ -173,6 +173,18 @@ pub fn lyrics_query(artist: &str, title: &str) -> LyricsQuery {
     }
 }
 
+/// Título para pedir la letra de una pista cuyo servicio sirve la versión aparte
+/// del título. Solo se añade la que cambia qué letra le toca (karaoke o
+/// instrumental): «Remastered» o «Live» no ayudan a encontrarla.
+pub fn lyrics_title(title: &str, version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) if has_mark(version, KARAOKE_MARKS) || is_instrumental_mark(version) => {
+            format!("{title} ({version})")
+        }
+        _ => title.to_string(),
+    }
+}
+
 /// Si los tiempos de la original sirven para una karaoke de `track_sec`. Sin una
 /// de las dos duraciones no se puede saber, y entonces no sirven.
 pub fn karaoke_timings_apply(track_sec: f64, original_sec: Option<f64>) -> bool {
@@ -238,6 +250,21 @@ mod tests {
                 (RecordingKind::Song, "Drake".into(), title.into()),
                 "{title}"
             );
+        }
+    }
+
+    #[test]
+    fn a_separate_version_only_counts_when_it_changes_the_lyrics() {
+        assert_eq!(
+            lyrics_title("Numb", Some(" Instrumental ")),
+            "Numb (Instrumental)"
+        );
+        assert_eq!(
+            query("X", &lyrics_title("Numb", Some("Karaoke Version"))).0,
+            RecordingKind::Karaoke
+        );
+        for version in [None, Some(""), Some("Remastered 2011"), Some("Live")] {
+            assert_eq!(lyrics_title("Numb", version), "Numb");
         }
     }
 

@@ -7,7 +7,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
+- Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
+- Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
+
+### Changed
+- Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
+- Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
+
 ### Fixed
+- Plain lyrics from LRCLIB, Musixmatch, and Tekstowo were saved as synced, with an invented time every 3 seconds. Fetch them again to correct saved ones (#852).
+- Apple Music word-synced lyrics kept only their first line in part of the engine (#852).
 - The lyrics sources dialog offers "Test" on Spotify and Musixmatch; the button could never appear (#188).
 
 ### Removed

@@ -1220,7 +1220,9 @@ pub use matching::{
     match_percent, MatchedTrack, EXACT_MATCH_PERCENT, MIN_MATCH_PERCENT, TRUSTED_MATCH_PERCENT,
 };
 pub use pauses::{close_lines_and_mark_pauses, INSTRUMENTAL_PAUSE_MS, INSTRUMENTAL_PAUSE_TEXT};
-pub use recording::{karaoke_timings_apply, lyrics_query, LyricsQuery, RecordingKind};
+pub use recording::{
+    karaoke_timings_apply, lyrics_query, lyrics_title, LyricsQuery, RecordingKind,
+};
 pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };

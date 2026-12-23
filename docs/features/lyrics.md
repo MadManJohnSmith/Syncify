@@ -12,7 +12,10 @@ declara como tal en §9. La evidencia de red de las Fuentes no se re-ejecutó en
 esta revisión: se cita la del spike LY00 (`docs/LYRICS_PROVIDER_MATRIX.md` §4,
 2026-11-14) y se mantienen sus límites. Sin sesión gráfica real ni red viva.
 
-**Último cambio:** 2026-12-19 — maximización de cobertura por sílaba
+**Último cambio:** 2026-12-23 — reglas del dueño para elegir y limpiar la letra
+(ADR-0027 §3 y §4, #852): coincidencia y texto sin censura en la elección
+(§2.3), cabeceras, descensura y pausas (§2.8), karaoke e instrumentales (§2.9).
+Probado con fixtures, sin red viva. Antes, 2026-12-19 — maximización de cobertura por sílaba
 (detección de sílabas en Kugou KRC, NetEase YRC y Spotify Color Lyrics,
 reintento con título simplificado y álbum en LyricsPlus V2, y carga de
 credenciales cifradas desde SQLite para Spotify/Musixmatch). Antes,
@@ -151,11 +154,21 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
 - Una candidata vale su **calidad entregada** (`delivered_quality`): una carga
   de palabra de una Fuente con techo de sílaba cuenta como sílaba; una Fuente
   que solo entrega líneas cuenta como línea y no detiene nada.
-- Gana la mejor calidad y, a igual calidad, la **prioridad del usuario**, no el
-  orden de sondeo. Una Fuente solo se salta cuando en el mejor caso empataría y
-  perdería por prioridad (`QualitySelection::can_improve`): el atajo no cambia
-  el resultado.
-- Solo se detiene antes de agotar la lista al obtener **sílaba**.
+- Cada candidata lleva también su **porcentaje de coincidencia** con la pista
+  (título, artista y duración que declara la Fuente,
+  `crates/syncify-lyrics-domain/src/matching.rs`). Por debajo de 50 % se rechaza
+  como letra de otra canción; por debajo de 70 % solo gana si no hay ninguna de
+  confianza. Una Fuente que no dice de qué canción es la letra no se penaliza.
+- El orden de elección (`CandidateScore`) es: de confianza, calidad entregada,
+  coincidencia exacta (90 % o más), texto **sin censura** (explícito, neutro,
+  censurado) y, al final, la **prioridad del usuario**. Nunca manda el orden de
+  sondeo. Una Fuente solo se salta cuando ni en el mejor caso ganaría
+  (`QualitySelection::can_improve`): el atajo no cambia el resultado.
+- Dentro de una Fuente que devuelve varios resultados se elige el que mejor
+  coincide, no el primero.
+- Solo se detiene antes de agotar la lista al obtener **sílaba** de la canción
+  exacta y sin palabras tapadas.
+- Una Fuente de letra plana entrega letra plana: no se le inventan tiempos.
 - Tope de tiempo (`CASCADE_LIMITS`): 45 s de presupuesto total y 20 s por
   Fuente. Una Fuente colgada se registra como fallo de esa Fuente (`… request
   timed out after Ns`, clasificado como `source_unavailable`) y no bloquea al
@@ -245,6 +258,37 @@ devuelve el motor (que no conoce la base de datos) a la tabla
 
 `probe_track_lyrics` y `harvest_missing_lyrics` no hacen red: son la vía para
 incorporar letras que ya estaban en disco. La cosecha es manual y limitada.
+
+### 2.8 Limpieza de la letra elegida
+
+`crates/syncify-lyrics-engine/src/refine.rs` aplica las funciones puras de
+`syncify-lyrics-domain` a cada letra recién resuelta. **No toca letras ya
+guardadas ni editadas a mano**: solo cambian cuando se vuelven a buscar.
+
+1. **Cabeceras** (`song_header.rs`): fuera las líneas de título, artista y
+   créditos del principio, también en las sincronizadas. Los tiempos del resto no
+   se mueven.
+2. **Descensura** (`censorship.rs`): una palabra tapada (`f**k`, `****`, `[__]`)
+   se rellena solo si otra Fuente trae la misma línea sin tapar y lo visible
+   encaja. Nunca se adivina ni se usa diccionario; sin fuente que la traiga, la
+   letra se queda como está. Si la mejor sigue tapada se consulta a las demás
+   Fuentes solo por esas palabras.
+3. **Pausas** (`pauses.rs`): en letra por palabra o sílaba, si tras acabar la
+   última palabra pasan 5 s o más hasta la línea siguiente, se escribe una línea
+   `[mm:ss.xx]…` en ese punto. El fin de la última palabra viaja como una marca
+   final sin texto (`<mm:ss.xx>`). La copia plana no lleva los «…».
+
+### 2.9 Karaoke e instrumentales
+
+La versión se lee de los calificativos del título, o del campo de versión de
+Qobuz y Tidal en una descarga (`recording.rs`):
+
+- **Karaoke:** busca la letra de la original, con el artista que nombre el
+  título («Originally Performed by …»). Conserva los tiempos solo si las
+  duraciones difieren 2 s o menos; si no, o si la Fuente no dice la duración, la
+  guarda como letra plana.
+- **Instrumental:** no se contacta a ninguna Fuente ni se anota un fallo; la
+  respuesta lleva `is_instrumental`.
 
 ## 3. Almacenamiento y lectura
 
@@ -371,6 +415,8 @@ Detalles que importan:
 - Pulsar una palabra o una línea busca esa posición en la pista.
 - La sílaba se trata como el nivel más fino en el motor; la UI pinta el mismo
   karaoke por palabra.
+- La última palabra se llena hasta su marca de fin; sin ella, hasta la línea
+  siguiente. Una línea que es solo «…» se pinta como los puntos de pausa.
 - La cobertura de karaoke es **solo pantalla completa**. Mini reproductor,
   dashboard y editor quedan fuera de alcance.
 - Una **Letra instrumental** es un resultado válido: se muestra como tal, no
@@ -509,6 +555,7 @@ comportamiento actual:
 | #190 (LY11) | Auto-fetch de letras al importar pistas; el ajuste existe pero no tiene consumidor. |
 | #191 (LY12) | Barrido de reintentos al arrancar según la frecuencia configurada; no hay worker. |
 | #193 (LY15) | Copy sin Genius en el reproductor y `lyrics_type` real en la ruta de `metadata.rs`. |
+| #852 | Marcar en la vista Lyrics la letra que sigue censurada porque ninguna Fuente trajo la palabra. El motor ya lo distingue (`censored_word_count`). |
 | #378 | Follow-up de cancelación: `cancelled` en `BatchLyricsResult` y rutas batch fuera del guard. |
 
 Consecuencia para el modelo de datos: el almacén de versiones existe desde la

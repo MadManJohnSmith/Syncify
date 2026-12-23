@@ -107,6 +107,9 @@ confirmado a las 21:19:07.
    última palabra de una línea hay un hueco largo, se inserta «…» como pausa
    instrumental. Umbral de 5 s.
 
+Los puntos 1 a 4 y la sección 3 están en el motor desde el 2026-12-23 (#852);
+el detalle vive en `docs/features/lyrics.md`, §2.3, §2.8 y §2.9.
+
 **Visualización (informe 56).** Origen: llamada, 21:32–21:33.
 
 - Tres estados de línea: las ya cantadas apagadas, la actual nítida y

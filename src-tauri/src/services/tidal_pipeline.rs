@@ -2242,7 +2242,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )
@@ -2756,7 +2756,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )
