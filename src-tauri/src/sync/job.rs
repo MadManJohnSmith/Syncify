@@ -420,6 +420,9 @@ where
         return Err(message);
     }
 
+    // Igual que el orquestador: al día antes del evento terminal.
+    crate::commands::playlists::refresh_all_smart_playlists(db).await;
+
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let final_event = SyncRunEvent::finished(
         meta.run_id,

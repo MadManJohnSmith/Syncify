@@ -1454,6 +1454,17 @@ pub async fn get_playlist_tracks(
         limit
     );
 
+    // Abrir una smart playlist la recalcula. Solo en la primera página: a mitad
+    // del recorrido, mover las posiciones repetiría o saltaría pistas. Si las
+    // reglas no se pueden evaluar se sirve lo último materializado.
+    if offset <= 0 {
+        if let Err(error) =
+            crate::commands::playlists::refresh_smart_playlist_core(&state.db, playlist_id).await
+        {
+            tracing::warn!(playlist_id, %error, "[smart-playlists] no se pudo recalcular al abrir");
+        }
+    }
+
     // Get total count first
     let total: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")

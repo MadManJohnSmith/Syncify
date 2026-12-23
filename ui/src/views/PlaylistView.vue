@@ -1043,6 +1043,7 @@ import type {
 // `window.confirm`/`window.prompt`, which open outside the window.
 import { useToast, confirm, prompt } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
+import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -1072,6 +1073,7 @@ import {
 const FAVORITES_PLAYLIST_ID = -1
 
 const toast = useToast()
+const eventBus = useEventBus()
 const player = usePlayer()
 // Chained to the router (optional chaining like SettingsView/LibraryView:
 // the view also mounts in tests without a router instance).
@@ -1437,6 +1439,28 @@ async function selectPlaylist(playlist: any) {
   }
 }
 
+/**
+ * Un sync recalcula las smart playlists en el backend. Relee la lista y, si la
+ * abierta es smart, sus pistas: solo se repintan si cambiaron, para no mover el
+ * scroll ni la selección cuando el sync no le afecta.
+ */
+async function reloadAfterSync() {
+  await loadPlaylists()
+  const open = selectedPlaylist.value
+  if (!open?.is_smart || typeof open.id !== 'number' || isLoading.value) return
+  const seq = playlistLoadSeq
+  try {
+    const page = await fetchPlaylistPage(open.id, 0, PLAYLIST_PAGE_SIZE)
+    if (seq !== playlistLoadSeq) return
+    const same = page.total === playlistTotal.value
+      && page.tracks.every((track, index) => playlistTracks.value[index]?.id === track.id)
+    if (!same) await selectPlaylist(open)
+  } catch (error) {
+    // Lo que se ve sigue siendo válido; abrir la playlist lo reintenta.
+    console.error('Failed to refresh the open smart playlist:', error)
+  }
+}
+
 /** Reloads the current selection's tracks after an error or a retry. */
 async function loadPlaylistTracks() {
   if (!selectedPlaylist.value) return
@@ -1633,6 +1657,8 @@ onMounted(() => {
   document.addEventListener('click', closePlaylistMenu)
   document.addEventListener('keydown', onMenuKeydown)
   window.addEventListener('resize', closePlaylistMenu)
+  void eventBus.on(TauriEvents.SYNC_COMPLETE, () => { void reloadAfterSync() })
+  void eventBus.on(TauriEvents.SYNC_RUN_FINISHED, () => { void reloadAfterSync() })
 })
 
 // Item 46: the "New Playlist" quick action (App.handleNewPlaylist) navigates to

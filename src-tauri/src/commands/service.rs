@@ -9350,6 +9350,10 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         );
     }
 
+    // Las smart playlists dependen de lo que se acaba de importar: se recalculan
+    // antes del evento de cierre para que la UI que recarga con él las lea al día.
+    crate::commands::playlists::refresh_all_smart_playlists(db).await;
+
     if success {
         emit(SyncProgressEvent::completed(
             &service_normalized,
