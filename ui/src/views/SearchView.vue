@@ -100,7 +100,9 @@
             <!-- Results list -->
             <div v-else class="space-y-2 pb-2">
               <div class="flex items-center justify-between">
-                <h2 class="text-title-md text-ink">Tracks ({{ tracks.length }})</h2>
+                <h2 class="text-title-md text-ink" data-testid="search-tracks-count">
+                  Tracks ({{ tracks.length < tracksTotal ? `${tracks.length} of ${tracksTotal}` : tracks.length }})
+                </h2>
               </div>
 
               <div class="rounded-lg border border-line bg-surface overflow-hidden">
@@ -148,6 +150,17 @@
                     <AppIcon :name="ICONS.nav.downloads" size="md" />
                   </button>
                 </div>
+              </div>
+              <div v-if="tracks.length < tracksTotal" class="flex justify-center pt-2">
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--compact target-min"
+                  data-testid="search-load-more"
+                  :disabled="isLoadingMore"
+                  @click="loadMoreTracks"
+                >
+                  {{ isLoadingMore ? 'Loading…' : `Load more (${tracksTotal - tracks.length} left)` }}
+                </button>
               </div>
             </div>
           </div>
@@ -375,7 +388,8 @@ function switchTab(tab: SearchTab) {
   const query = searchQuery.value.trim()
   if (!query) return
   if (tab === 'library') {
-    if (tracks.value.length === 0) void performSearch(query)
+    // X-04: se vuelve a buscar si los resultados son de otra consulta.
+    if (tracks.value.length === 0 || resultsQuery.value !== query) void performSearch(query)
   } else if (!catalogResponse.value || catalogResponse.value.query !== query) {
     void performCatalogSearch(query)
   }
@@ -781,6 +795,12 @@ function queueDetailTrack(track: CatalogTrack) {
 }
 
 function clearSearch() {
+  // X-04: el temporizador pendiente traía de vuelta los resultados viejos.
+  if (debounceTimer) clearTimeout(debounceTimer)
+  libraryRequestId += 1
+  isLoading.value = false
+  resultsQuery.value = ''
+  tracksTotal.value = 0
   searchQuery.value = ''
   tracks.value = []
   searchError.value = null
@@ -797,7 +817,10 @@ function handleInput() {
   catalogDownloadError.value = null
 
   if (!query) {
+    libraryRequestId += 1
     tracks.value = []
+    tracksTotal.value = 0
+    resultsQuery.value = ''
     isLoading.value = false
     resetProviderSearch()
     return
@@ -820,19 +843,52 @@ function handleInput() {
   }, 500)
 }
 
+// X-03/X-04: cada búsqueda lleva su número; una respuesta vieja no pisa a la
+// nueva. Los resultados recuerdan su consulta y traen el total para «Load
+// more» en vez de cortar en 50 sin decirlo.
+const SEARCH_PAGE = 50
+let libraryRequestId = 0
+const resultsQuery = ref('')
+const tracksTotal = ref(0)
+const isLoadingMore = ref(false)
+
 async function performSearch(query: string) {
   if (!query.trim()) return
+  const requestId = ++libraryRequestId
   isLoading.value = true
   searchError.value = null
   try {
-    const result = await searchTracks(query, 0, 50)
+    const result = await searchTracks(query, 0, SEARCH_PAGE)
+    if (requestId !== libraryRequestId) return
     tracks.value = result?.tracks ?? []
+    tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
+    resultsQuery.value = query
   } catch (error) {
+    if (requestId !== libraryRequestId) return
     console.error('Search failed:', error)
     tracks.value = []
+    tracksTotal.value = 0
     searchError.value = String(error)
   } finally {
-    isLoading.value = false
+    if (requestId === libraryRequestId) isLoading.value = false
+  }
+}
+
+async function loadMoreTracks() {
+  const query = resultsQuery.value
+  if (!query || isLoadingMore.value || tracks.value.length >= tracksTotal.value) return
+  const requestId = libraryRequestId
+  isLoadingMore.value = true
+  try {
+    const result = await searchTracks(query, tracks.value.length, SEARCH_PAGE)
+    if (requestId !== libraryRequestId) return
+    const seen = new Set(tracks.value.map(t => t.id))
+    tracks.value = [...tracks.value, ...(result?.tracks ?? []).filter(t => !seen.has(t.id))]
+    if ((result?.tracks ?? []).length === 0) tracksTotal.value = tracks.value.length
+  } catch (error) {
+    if (requestId === libraryRequestId) searchError.value = String(error)
+  } finally {
+    isLoadingMore.value = false
   }
 }
 

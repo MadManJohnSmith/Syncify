@@ -1462,6 +1462,15 @@ pub fn validate_safe_lyrics_read_path_with_bases(
         }
     }
 
+    // Carpetas de sistema y de credenciales: nunca, aunque las elija el
+    // diálogo (la carpeta elegida es la base desde el 22 dic).
+    if crate::commands::tools::is_protected_system_path(path) {
+        return Err(
+            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
+                .to_string(),
+        );
+    }
+
     // 3. Reject hidden files
     let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
         "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
@@ -1607,7 +1616,16 @@ pub async fn import_lyrics_file(
     }
     tracing::info!("import_lyrics_file: track_id={} path={}", track_id, trimmed);
 
-    let safe_path = validate_safe_lyrics_read_path(std::path::Path::new(trimmed))?;
+    // Clase 4 (22 dic): el archivo sale del diálogo nativo; su carpeta es la
+    // base permitida. Siguen la ruta absoluta, sin '..', extensión, existencia
+    // y el límite de tamaño.
+    let picked = std::path::Path::new(trimmed);
+    let bases = if picked.is_absolute() {
+        crate::commands::playlists::user_picked_bases(picked)
+    } else {
+        Vec::new()
+    };
+    let safe_path = validate_safe_lyrics_read_path_with_bases(picked, &bases)?;
 
     let content = std::fs::read_to_string(&safe_path)
         .map_err(|e| format!("No se pudo leer el archivo de letras: {}", e))?;

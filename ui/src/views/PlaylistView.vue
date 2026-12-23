@@ -11,9 +11,15 @@
           <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlists</AppBadge>
         </template>
         <template #actions>
-          <button @click="triggerSyncPlaylists" :disabled="isSyncing" class="btn btn--compact btn--secondary">
+          <button
+            @click="triggerSyncPlaylists"
+            :disabled="isSyncing"
+            class="btn btn--compact btn--secondary"
+            data-testid="playlists-sync"
+            title="Sync only your playlists from every connected account. Nothing is downloaded."
+          >
             <AppIcon :name="ICONS.sync.sync" size="sm" :class="{ 'animate-spin': isSyncing }" />
-            {{ isSyncing ? 'Syncing...' : 'Sync All' }}
+            {{ isSyncing ? 'Syncing…' : 'Sync playlists' }}
           </button>
           <button @click="showImportModal = true" class="btn btn--compact btn--secondary">
             <AppIcon :name="ICONS.sync.linked" size="sm" />
@@ -88,8 +94,21 @@
           </div>
         </div>
         
+        <div v-if="playlistsLoadError" class="px-2 mt-4" data-testid="playlists-load-error">
+          <ErrorMessage
+            title="Could not load your playlists"
+            :message="playlistsLoadError"
+            retry-label="Retry"
+            retry-testid="playlists-retry"
+            @retry="loadPlaylists()"
+          />
+        </div>
+        <div v-else-if="playlistsLoading && playlists.length === 0" class="px-2 mt-4" data-testid="playlists-loading">
+          <SkeletonRows :count="6" label="Loading playlists…" />
+        </div>
+
         <!-- My Playlists -->
-        <div v-if="playlistKind === 'all' || playlistKind === 'local'" class="mt-4">
+        <div v-if="!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'local')" class="mt-4">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -138,7 +157,7 @@
         </div>
         
         <!-- Imported Playlists (per service) -->
-        <div v-for="service in (playlistKind === 'all' || playlistKind === 'imported' ? filteredImportedServices : [])" :key="service.id" class="mt-2">
+        <div v-for="service in (!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'imported') ? filteredImportedServices : [])" :key="service.id" class="mt-2">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -194,7 +213,7 @@
         </div>
 
         <!-- Smart Playlists -->
-        <div v-if="playlistKind === 'all' || playlistKind === 'smart'" class="mt-2">
+        <div v-if="!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'smart')" class="mt-2">
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
@@ -257,9 +276,12 @@
         />
       </div>
       
-      <!-- Playlist Header -->
-      <div v-else class="playlist-header p-5 border-b border-line bg-lowest/40">
-        <div class="flex flex-wrap gap-5 items-center">
+      <!-- Playlist Header: compacta (#13). Portada pequeña, nombre y datos en
+           dos líneas y acciones a la derecha; en ancho estrecho las acciones
+           bajan a su propia fila. No se quitó nada: la descripción, el modo de
+           conflicto y las insignias de servicio siguen aquí. -->
+      <div v-else class="playlist-header px-4 py-3 border-b border-line bg-lowest/40">
+        <div class="flex flex-wrap gap-x-4 gap-y-3 items-center">
           <!-- Cover Art -->
           <div class="relative group shrink-0">
             <PlaylistCover
@@ -267,137 +289,154 @@
               :tiles="playlistPresentation[selectedPlaylist.id]?.tiles ?? []"
               :item-id="selectedPlaylist.id"
               :alt="selectedPlaylist.name"
-              size-class="w-24 h-24 shadow-card"
-              rounded="rounded-xl"
+              size-class="w-16 h-16 shadow-card"
+              rounded="rounded-lg"
               icon="queue_music"
             />
-
           </div>
-          
+
           <!-- Playlist Info -->
-          <div class="flex-1 min-w-0">
-            <div class="flex items-start justify-between">
-              <div class="min-w-0">
-                <p class="text-label-sm font-semibold text-accent-ink uppercase tracking-wider mb-1">
-                  {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Local Playlist' }}
-                </p>
-                <h2 
-                  v-if="!isEditingName"
-                  data-testid="playlist-name-heading"
-                  class="text-2xl font-bold text-ink mb-1 cursor-pointer hover:text-accent-ink"
-                  @click="startEditName"
-                >
-                  {{ selectedPlaylist.name }}
-                </h2>
-                <input 
-                  v-else
-                  ref="nameInput"
-                  v-model="editingName"
-                  class="text-2xl font-bold bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1"
-                  @blur="saveName"
-                  @keyup.enter="saveName"
-                  @keyup.escape="cancelEditName"
-                >
-                <p
-                  v-if="!isEditingDescription"
-                  class="text-sm text-ink-2 mb-2 cursor-pointer hover:text-accent-ink"
-                  @click="startEditDescription"
-                >
-                  {{ selectedPlaylist.description || 'Add description...' }}
-                </p>
-                <textarea
-                  v-else
-                  ref="descriptionInput"
-                  v-model="editingDescription"
-                  rows="2"
-                  class="w-full text-sm bg-transparent text-ink mb-2 focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
-                  @blur="saveDescription"
-                  @keyup.escape="cancelEditDescription"
-                ></textarea>
-              </div>
-              
+          <div class="flex-1 min-w-[14rem]">
+            <div class="flex items-center gap-2 min-w-0">
+              <h2
+                v-if="!isEditingName"
+                data-testid="playlist-name-heading"
+                class="text-xl font-bold text-ink truncate cursor-pointer hover:text-accent-ink"
+                :title="selectedPlaylist.name"
+                @click="startEditName"
+              >
+                {{ selectedPlaylist.name }}
+              </h2>
+              <input
+                v-else
+                ref="nameInput"
+                v-model="editingName"
+                data-testid="playlist-name-input"
+                class="text-xl font-bold bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                @blur="saveName"
+                @keyup.enter="saveName"
+                @keyup.escape="cancelEditName"
+              >
               <!-- Service Badges -->
-              <div v-if="selectedPlaylist.linkedServices?.length" class="flex gap-1">
-                <div 
-                  v-for="service in selectedPlaylist.linkedServices" 
+              <div v-if="selectedPlaylist.linkedServices?.length" class="flex gap-1 shrink-0">
+                <div
+                  v-for="service in selectedPlaylist.linkedServices"
                   :key="service"
-                  :class="['w-6 h-6 rounded-full flex items-center justify-center', getServiceColor(service)]"
+                  :class="['w-5 h-5 rounded-full flex items-center justify-center', getServiceColor(service)]"
                   :title="`Synced with ${service}`"
                 >
-                  <span class="text-xs text-on-accent font-bold">{{ service[0] }}</span>
+                  <span class="text-[10px] text-on-accent font-bold">{{ service[0] }}</span>
                 </div>
               </div>
             </div>
-            
-            <!-- Stats -->
-            <div class="flex flex-wrap items-center gap-4 text-sm text-ink-2 mb-4">
-              <span>{{ selectedPlaylist.track_count }} tracks</span>
-              <span>{{ (selectedPlaylist as any).duration || '0m' }}</span>
-              <span>{{ (selectedPlaylist as any).size || '0 MB' }}</span>
-              <span v-if="selectedPlaylist.last_synced" class="flex items-center gap-1">
-                <AppIcon :name="ICONS.sync.sync" size="xs" />
-                {{ selectedPlaylist.last_synced }}
+
+            <!-- Tipo · pistas · duración · tamaño · última sincronización -->
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2">
+              <span class="font-semibold text-accent-ink uppercase tracking-wider">
+                {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Local Playlist' }}
               </span>
+              <span aria-hidden="true">·</span>
+              <span>{{ selectedPlaylist.track_count }} tracks</span>
+              <span aria-hidden="true">·</span>
+              <span>{{ (selectedPlaylist as any).duration || '0m' }}</span>
+              <span aria-hidden="true">·</span>
+              <span>{{ (selectedPlaylist as any).size || '0 MB' }}</span>
+              <template v-if="selectedPlaylist.last_synced">
+                <span aria-hidden="true">·</span>
+                <span class="flex items-center gap-1">
+                  <AppIcon :name="ICONS.sync.sync" size="xs" />
+                  {{ selectedPlaylist.last_synced }}
+                </span>
+              </template>
+              <!-- #410: modo de conflicto persistido de una playlist remota -->
+              <template v-if="selectedConflictState?.is_remote">
+                <span aria-hidden="true">·</span>
+                <label class="flex items-center gap-1" data-testid="playlist-conflict-mode">
+                  <AppIcon :name="ICONS.sync.conflict" size="xs" />
+                  <span>Conflict mode</span>
+                  <select
+                    data-testid="playlist-conflict-mode-select"
+                    :value="selectedConflictState.conflict_mode"
+                    class="filter-field"
+                    @change="onConflictModeSelected"
+                  >
+                    <option value="gana_proveedor">Provider wins</option>
+                    <option value="editable">Editable (review conflicts)</option>
+                    <option value="gana_local">Local wins</option>
+                  </select>
+                </label>
+              </template>
             </div>
 
-            <!-- #410: modo de conflicto persistido de una playlist remota -->
-            <div v-if="selectedConflictState?.is_remote" class="flex items-center gap-2 text-xs text-ink-2 mb-4" data-testid="playlist-conflict-mode">
-              <AppIcon :name="ICONS.sync.conflict" size="sm" />
-              <span>Conflict mode</span>
-              <select
-                data-testid="playlist-conflict-mode-select"
-                :value="selectedConflictState.conflict_mode"
-                class="filter-field target-min"
-                @change="onConflictModeSelected"
-              >
-                <option value="gana_proveedor">Provider wins</option>
-                <option value="editable">Editable (review conflicts)</option>
-                <option value="gana_local">Local wins</option>
-              </select>
-            </div>
-            
-            <!-- Actions -->
-            <div class="flex flex-wrap items-center gap-3">
-              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary target-min flex items-center gap-2" @click="playAll">
-                <AppIcon :name="isPlaylistPlaybackBusy ? ICONS.status.loading : ICONS.media.play" size="md" :class="{ 'animate-spin': isPlaylistPlaybackBusy }" />
-                {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
-              </button>
-              <button
-                v-if="isSelectedSmartPlaylist"
-                type="button"
-                class="btn btn--secondary target-min flex items-center gap-2"
-                data-testid="smart-playlist-edit"
-                @click="openSmartBuilder(selectedPlaylist)"
-              >
-                <AppIcon :name="ICONS.action.tune" size="md" />
-                Edit rules
-              </button>
-              <button type="button" class="btn btn--secondary target-min flex items-center gap-2" @click="openDownloadModal">
-                <AppIcon :name="ICONS.nav.downloads" size="md" />
-                Download Playlist
-              </button>
-              <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min" aria-label="Shuffle play" @click="shufflePlay">
-                <AppIcon :name="ICONS.media.shuffle" size="md" />
-              </button>
-              <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
-                   desde su proveedor, sin barrer la cuenta. -->
-              <button
-                v-if="selectedConflictState?.is_remote"
-                type="button"
-                :disabled="isRefreshingPlaylist"
-                class="btn btn--ghost btn--compact target-min"
-                aria-label="Refresh from provider"
-                title="Refresh this playlist from its provider"
-                data-testid="playlist-refresh-button"
-                @click="refreshSelectedPlaylist"
-              >
-                <AppIcon :name="ICONS.sync.sync" size="md" :class="{ 'animate-spin': isRefreshingPlaylist }" />
-              </button>
-              <button v-if="canDeleteSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min text-error hover:bg-error/10" aria-label="Delete playlist" title="Delete playlist" @click="deleteSelectedPlaylist">
-                <AppIcon :name="ICONS.action.delete" size="md" />
-              </button>
-            </div>
+            <p
+              v-if="!isEditingDescription"
+              class="mt-1 text-xs text-ink-3 truncate cursor-pointer hover:text-accent-ink"
+              :title="selectedPlaylist.description || undefined"
+              @click="startEditDescription"
+            >
+              {{ selectedPlaylist.description || 'Add description...' }}
+            </p>
+            <textarea
+              v-else
+              ref="descriptionInput"
+              v-model="editingDescription"
+              rows="2"
+              class="mt-1 w-full text-sm bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              @blur="saveDescription"
+              @keyup.escape="cancelEditDescription"
+            ></textarea>
+          </div>
 
+          <!-- Actions -->
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary btn--compact target-min flex items-center gap-2" @click="playAll">
+              <AppIcon :name="isPlaylistPlaybackBusy ? ICONS.status.loading : ICONS.media.play" size="sm" :class="{ 'animate-spin': isPlaylistPlaybackBusy }" />
+              {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
+            </button>
+            <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min" aria-label="Shuffle play" title="Shuffle play" @click="shufflePlay">
+              <AppIcon :name="ICONS.media.shuffle" size="md" />
+            </button>
+            <button
+              v-if="isSelectedSmartPlaylist"
+              type="button"
+              class="btn btn--secondary btn--compact target-min flex items-center gap-2"
+              data-testid="smart-playlist-edit"
+              @click="openSmartBuilder(selectedPlaylist)"
+            >
+              <AppIcon :name="ICONS.action.tune" size="sm" />
+              Edit rules
+            </button>
+            <!-- #17: descarga con calidad elegible, como en Favorites. -->
+            <QualitySplitButton
+              testid="playlist-download"
+              title="Download playlist"
+              button-class="btn btn--compact btn--secondary target-min"
+              @choose="openDownloadModal($event)"
+            >
+              <AppIcon :name="ICONS.nav.downloads" size="sm" /> Download Playlist
+            </QualitySplitButton>
+            <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
+                 desde su proveedor, sin barrer la cuenta. -->
+            <button
+              v-if="selectedConflictState?.is_remote"
+              type="button"
+              :disabled="isRefreshingPlaylist"
+              class="btn btn--ghost btn--compact target-min"
+              aria-label="Refresh from provider"
+              title="Refresh this playlist from its provider"
+              data-testid="playlist-refresh-button"
+              @click="refreshSelectedPlaylist"
+            >
+              <AppIcon :name="ICONS.sync.sync" size="md" :class="{ 'animate-spin': isRefreshingPlaylist }" />
+            </button>
+            <button v-if="canDeleteSelectedPlaylist" type="button" class="btn btn--ghost btn--compact target-min text-error hover:bg-error/10" aria-label="Delete playlist" title="Delete playlist" @click="deleteSelectedPlaylist">
+              <AppIcon :name="ICONS.action.delete" size="md" />
+            </button>
+          </div>
+        </div>
+
+        <!-- Avisos y resultados: a todo el ancho, bajo la cabecera -->
+        <div>
             <!-- #410: conflictos pendientes de esta playlist; nada se pisó -->
             <div v-if="selectedConflictReviews.length" class="mt-3" data-testid="playlist-conflict-banner">
               <ShellBanner tone="warn">
@@ -483,7 +522,7 @@
               <template v-else>
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-ink">
-                    Download queue: {{ downloadResult.enqueued }} queued<template v-if="downloadResult.deduplicated !== undefined"> · {{ downloadResult.deduplicated }} already downloaded or queued</template><template v-if="downloadResult.skipped > 0"> · {{ downloadResult.skipped }} skipped</template>.
+                    Download queue: {{ downloadResult.enqueued }} queued<template v-if="downloadResult.deduplicated !== undefined"> · {{ downloadResult.deduplicated }} already downloaded or queued</template><template v-if="downloadResult.skipped > 0"> · {{ downloadResult.skipped }} skipped<template v-if="downloadResult.skipReason"> ({{ downloadResult.skipReason }})</template></template>.
                   </span>
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 shrink-0" aria-label="Close" @click="downloadResult = null">
                     <AppIcon :name="ICONS.nav.close" size="sm" />
@@ -598,7 +637,6 @@
                 </p>
               </div>
             </section>
-          </div>
         </div>
       </div>
       
@@ -652,11 +690,13 @@
                   :data-track-id="track.id"
                   :style="{ height: playlistRowHeight + 'px' }"
                   class="track-row px-4 flex items-center group cursor-pointer box-border border-b border-line/60"
-                  :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60']"
+                  :class="[density === 'compact' ? 'py-0.5' : 'py-2', selectedTracks.includes(track.id) ? 'bg-accent-soft' : 'hover:bg-elevated/60', { 'is-now-playing': player.current?.value?.id === track.id }]"
+                  :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
                   @drop="onTrackDrop($event, virtualStartIndex + index)"
+                  @contextmenu.prevent="trackMenuAt = { x: $event.clientX, y: $event.clientY, track }"
                 >
                   <!-- Index / Play -->
                   <div class="w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
@@ -945,6 +985,15 @@
       @close="showConflictReviewsDialog = false"
     />
   </div>
+    <!-- #49: menú contextual central en las pistas de la playlist -->
+    <ContextMenu
+      :open="!!trackMenuAt"
+      :x="trackMenuAt?.x ?? 0"
+      :y="trackMenuAt?.y ?? 0"
+      :items="playlistTrackMenu"
+      testid-prefix="playlist-track-context"
+      @close="trackMenuAt = null"
+    />
   </div>
 </template>
 
@@ -952,6 +1001,11 @@
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '@/actions/contextMenu'
+import { useEntityActions } from '@/composables/useEntityActions'
+import type { JobQuality } from '@/utils/downloadQuality'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
@@ -959,13 +1013,16 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
 import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { accountsApi } from '@/api/accounts'
+import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { defaultDownloadQuality } from '@/api/settings'
 import type {
   Playlist,
   LibraryTrack,
@@ -1061,7 +1118,7 @@ const isDownloadBusy = computed(() => isExportingM3u.value || isQueueingMissing.
 
 type DownloadPlaylistBanner =
   | { mode: 'm3u'; total: number; verified: number; missing: MissingPlaylistFile[]; filePath?: string | null }
-  | { mode: 'queue'; enqueued: number; deduplicated?: number; skipped: number }
+  | { mode: 'queue'; enqueued: number; deduplicated?: number; skipped: number; skipReason?: string }
 const downloadResult = ref<DownloadPlaylistBanner | null>(null)
 const showMissingDetails = ref(false)
 const isEditingName = ref(false)
@@ -1474,8 +1531,14 @@ function requestPlaylistArtwork(playlist: Playlist) {
   pumpArtworkQueue()
 }
 
+// P-13: primera carga con esqueleto y un fallo con Retry, en vez de
+// «My Playlists (0)», que parecía que no había playlists.
+const playlistsLoading = ref(true)
+const playlistsLoadError = ref<string | null>(null)
+
 async function loadPlaylists() {
   const seq = ++playlistCatalogLoadSeq
+  playlistsLoadError.value = null
   try {
     const loadedPlaylists = await libraryApi.getPlaylists()
     if (seq !== playlistCatalogLoadSeq) return
@@ -1495,31 +1558,76 @@ async function loadPlaylists() {
     }
   } catch (error) {
     console.error('Failed to load playlists:', error)
+    if (seq === playlistCatalogLoadSeq) playlistsLoadError.value = String(error)
+  } finally {
+    if (seq === playlistCatalogLoadSeq) playlistsLoading.value = false
   }
 }
 
 const isSyncing = ref(false)
 
+// Pruebas v0.6.6: «Sync playlists» sincroniza SOLO las playlists de cada
+// cuenta activa, con el mismo orquestador que «Sync now › Playlists» de
+// Accounts (antes solo contaba el catálogo local y no hablaba con nadie).
+// Dos cuentas del mismo servicio se serializan en el backend; servicios
+// distintos corren en paralelo.
 async function triggerSyncPlaylists() {
+  if (isSyncing.value) return
   isSyncing.value = true
   try {
-    const res = await playlistsApi.syncPlaylists()
-    if (res.playlists_synced > 0) {
-      toast.success(res.message)
+    const accounts = (await accountsApi.getAccounts()).filter((a) => a.is_active)
+    if (accounts.length === 0) {
+      toast.warning('No connected accounts', 'Connect a service in Accounts to sync its playlists.')
+      return
+    }
+    const results = await Promise.allSettled(
+      accounts.map((account) => syncRunsApi.syncAccountScope(account.id, 'playlists')),
+    )
+    const failed: string[] = []
+    let playlists = 0
+    results.forEach((result, index) => {
+      const name = accounts[index].display_name || accounts[index].service_name
+      if (result.status === 'rejected' || !result.value.success) {
+        failed.push(name)
+        return
+      }
+      playlists += result.value.playlists_total ?? result.value.playlistsTotal ?? 0
+    })
+    if (failed.length > 0) {
+      toast.error('Playlist sync incomplete', `Failed: ${failed.join(', ')}. ${playlists} playlists synced from the other accounts.`)
     } else {
-      toast.info(res.message || 'No linked service playlists found.')
+      toast.success('Playlists synced', `${playlists} playlists from ${accounts.length} account(s).`)
     }
     await loadPlaylists()
     await loadPendingConflictReviews()
-  } catch (e: any) {
-    toast.error(`Sync failed: ${e}`)
+  } catch (e) {
+    toast.error('Could not sync playlists', e instanceof Error ? e.message : String(e))
   } finally {
     isSyncing.value = false
   }
 }
 
+// #47: /playlists?id=N abre esa playlist (lo usa el badge «en N playlists»
+// de Library). Se consume el parámetro para que volver atrás no lo repita.
+async function consumePlaylistIdQuery() {
+  const raw = route?.query?.id
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(id) || id <= 0) return
+  if (playlists.value.length === 0) await loadPlaylists()
+  const target = playlists.value.find(p => p.id === id)
+  const rest: LocationQueryRaw = { ...route.query }
+  delete rest.id
+  await router.replace({ query: rest })
+  if (target) await selectPlaylist(target)
+}
+
+watch(() => route?.query?.id, (id) => {
+  if (id !== undefined) void consumePlaylistIdQuery()
+})
+
 onMounted(() => {
   loadPlaylists()
+  void consumePlaylistIdQuery()
   void loadPendingConflictReviews()
   void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
@@ -2046,7 +2154,8 @@ async function importPlaylist() {
     if (result.errors.length > 0 && result.imported === 0) {
       throw new Error(result.errors.join('; '))
     }
-    toast.success(`Imported ${result.imported} playlist${result.imported === 1 ? '' : 's'} from ${service}`)
+    if (result.imported === 0) toast.info('No new playlists', `Nothing new to import from ${service}.`)
+    else toast.success(`Imported ${result.imported} playlist${result.imported === 1 ? '' : 's'} from ${service}`)
     showImportModal.value = false
     importUrl.value = ''
     await loadPlaylists()
@@ -2056,6 +2165,32 @@ async function importPlaylist() {
     isImporting.value = false
   }
 }
+
+const entityActions = useEntityActions()
+const trackMenuAt = ref<{ x: number; y: number; track: any } | null>(null)
+const playlistTrackMenu = computed<MenuItem[]>(() => {
+  const row = trackMenuAt.value?.track
+  if (!row) return []
+  const subject = {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    coverUrl: row.albumArt || null,
+    services: row.services ?? [],
+    downloadStatus: row.download_status ?? row.downloadStatus ?? null,
+  }
+  return trackMenu(subject, {
+    ...entityActions.trackHandlers(subject),
+    playNow: () => playTrack(row),
+    // P-07: la descarga de la fila usa downloadTrack (elige Tidal si es la
+    // única fuente), que antes no se llamaba desde ningún sitio.
+    download: () => downloadTrack(row),
+    trailing: [
+      { id: 'remove-from-playlist', label: 'Remove from this Playlist', icon: 'playlist_remove', danger: true, separatorBefore: true, disabled: !canMutateSelectedPlaylist.value, run: () => removeTrack(row) },
+    ],
+  })
+})
 
 async function playTrackNow(track: any) {
   try {
@@ -2133,7 +2268,11 @@ function selectedNumericPlaylistId(): number | null {
   return typeof id === 'number' && id > 0 ? id : null
 }
 
-function openDownloadModal() {
+// #17: calidad elegida en el botón partido; sin elegir, la de siempre (hires).
+const playlistDownloadQuality = ref<JobQuality | undefined>(undefined)
+
+function openDownloadModal(quality?: JobQuality) {
+  playlistDownloadQuality.value = quality
   if (!selectedPlaylist.value || selectedNumericPlaylistId() === null) {
     toast.warning('Select a playlist', 'Choose a real playlist to download (Favorites does not apply).')
     return
@@ -2176,7 +2315,8 @@ async function downloadExistingAsM3u() {
       missing: res.missing_tracks,
       filePath: res.file_path,
     }
-    toast.success('M3U exported', `${res.verified_count}/${res.total_tracks} tracks verified`)
+    if (res.verified_count === 0) toast.warning('M3U exported with no tracks', `None of the ${res.total_tracks} tracks has a downloaded file yet.`)
+    else toast.success('M3U exported', `${res.verified_count}/${res.total_tracks} tracks verified`)
     showDownloadModal.value = false
   } catch (error: any) {
     toast.error('Could not export M3U', String(error?.message || error || ''))
@@ -2236,12 +2376,13 @@ async function downloadMissingTracks() {
       return
     }
 
-    // Same policy as manual queueing in Library: priority 50, hires, fallback allowed.
+    // Same policy as manual queueing in Library: priority 50, the user's quality, fallback allowed.
     const res = await enqueueDownloads({
       target: 'tracks',
       trackIds: missingIds,
       priority: 50,
-      qualityPreference: 'hires',
+      // P-09: «Default» sigue tu límite de Settings; antes forzaba Hi-Res.
+      qualityPreference: playlistDownloadQuality.value ?? await defaultDownloadQuality(),
       allowFallback: true,
       jobKind: 'playlist',
       playlistId,
@@ -2253,8 +2394,12 @@ async function downloadMissingTracks() {
       enqueued,
       deduplicated: res.deduplicated,
       skipped: res.skipped,
+      skipReason: res.skipReasons[0],
     }
-    toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
+    // P-10: con 0 en cola no hay éxito que anunciar; se dice por qué.
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Nothing queued', refusal)
+    else toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
     showDownloadModal.value = false
   } catch (error: any) {
     const errStr = String(error?.message || error || '')
@@ -2289,6 +2434,7 @@ async function downloadTrack(track: any) {
       target: 'tracks',
       trackIds: [track.id],
       ...(tidalOnly ? { serviceName: 'tidal' } : {}),
+      qualityPreference: await defaultDownloadQuality(),
       allowFallback: true,
     })
     const refusal = enqueueRefusal(res)

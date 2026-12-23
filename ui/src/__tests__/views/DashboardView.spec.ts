@@ -6,9 +6,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import DashboardView from '@/views/DashboardView.vue'
 import { mockInvoke, resetMocks } from '../setup'
+import { useDialog } from '@/composables/useToast'
 
 const mockPush = vi.fn()
 
@@ -219,6 +219,8 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
       }),
       get_queue_stats: { total: 10, queued: 3, downloading: 2, completed: 4, failed: 1, paused: 0 },
       get_duplicate_stats: 2,
+      // C-13: los KPIs leen las cifras vivas de Library.
+      query_library_counts: { total: 100, downloaded: 60, albums: 12, artists: 7, byService: [], byAccount: [] },
       list_track_identity_reviews: [{ id: 1, service_id: 1, service_name: 'qobuz', service_track_id: 'q1', reason: 'ambiguous' }],
       list_metadata_reviews: [{ id: 1, track_id: 5 }, { id: 2, track_id: 6 }, { id: 3, track_id: 7 }],
       get_service_statuses: [
@@ -240,13 +242,42 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(testText(wrapper, 'kpi-identified-value')).toBe('45')
     expect(testText(wrapper, 'kpi-identified-percent')).toBe('45%')
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('6')
-    expect(testText(wrapper, 'kpi-reviews-breakdown')).toBe('2 dupes · 1 identity · 3 tags')
+    expect(testText(wrapper, 'kpi-reviews-breakdown')).toBe('2 duplicate groups · 1 identity · 3 tags')
     expect(testText(wrapper, 'kpi-queue-value')).toBe('5')
     expect(testText(wrapper, 'kpi-queue-failed')).toBe('1 failed')
     // Una cuenta con credenciales caducadas no cuenta como conectada.
     expect(testText(wrapper, 'kpi-providers-value')).toBe('1 / 2')
     expect(wrapper.find('[data-testid="review-conflicts"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="auto-resolve"]').exists()).toBe(true)
+  })
+
+  it('L-01: Auto-resolve merges only identity proposals through the undoable engine', async () => {
+    const calls: { cmd: string, args: unknown }[] = []
+    const track = (id: number) => ({ id, title: `T${id}`, artist: 'A', album: 'B', sources: [], accounts: [] })
+    const base = populated({
+      get_track_merge_proposals: [
+        { rule: 'identity', keep: track(1), merge: [track(2)] },
+        { rule: 'same_song', keep: track(3), merge: [track(4)] },
+      ],
+      apply_track_merge_proposals: 1,
+    })
+    mockInvoke((cmd: string, args?: unknown) => {
+      calls.push({ cmd, args })
+      return base(cmd, args as never)
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="auto-resolve"]').trigger('click')
+    await flushPromises()
+    const { dialogQueue, resolveDialog } = useDialog()
+    expect(dialogQueue.value.length).toBe(1)
+    resolveDialog('confirm')
+    await flushPromises()
+
+    expect(calls.some(c => c.cmd === 'auto_resolve_duplicates')).toBe(false)
+    const apply = calls.find(c => c.cmd === 'apply_track_merge_proposals')
+    expect(apply?.args).toEqual({ groups: [{ keepTrackId: 1, mergeTrackIds: [2] }] })
   })
 
   it('sends each card to the screen that resolves it', async () => {
@@ -260,14 +291,14 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
   })
 
-  it('sends reviews to duplicates when only duplicates are pending', async () => {
+  it('C-15: opens the Reviews inbox on the Duplicates tab when only duplicates are pending', async () => {
     mockInvoke(populated({ list_track_identity_reviews: [], list_metadata_reviews: [] }))
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('2')
     await wrapper.get('[data-testid="review-conflicts"]').trigger('click')
-    expect(mockPush).toHaveBeenLastCalledWith('/library/duplicates')
+    expect(mockPush).toHaveBeenLastCalledWith('/reviews?tab=duplicate')
   })
 
   it('keeps the page when a review list fails, counting it as zero', async () => {
@@ -277,6 +308,16 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
 
     expect(testText(wrapper, 'kpi-reviews-value')).toBe('3')
     expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
+  })
+
+  it('C-13: con las cifras de Library, los KPIs no usan las tablas crudas del snapshot', async () => {
+    mockInvoke(populated({
+      get_dashboard_snapshot: unifiedSnapshot({ stats: { total_tracks: 140, total_downloads: 90, total_albums: 30 } }),
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(testText(wrapper, 'kpi-tracks-value')).toBe('100')
+    expect(testText(wrapper, 'kpi-tracks-foot')).toBe('60 downloaded · 60%')
   })
 
   it('shows no delta without history', async () => {
@@ -463,70 +504,27 @@ describe('DashboardView.vue — discovery', () => {
 })
 
 /**
- * #568 — la descarga por `<a download>` la guardaba WebKitGTK sin preguntar en
- * el directorio de trabajo del proceso. Ahora la ruta sale del diálogo de
- * guardar y el fichero lo escribe `write_text_file`.
+ * Pruebas de v0.6.6: el informe de diagnóstico salió de la cabecera del
+ * Dashboard y vive en Logs (utils/diagnosticReport.spec.ts).
  */
-describe('DashboardView.vue — export report (#568)', () => {
-  function stubDashboard(writes: Array<{ path: string; contents: string }>) {
-    mockInvoke((command, args) => {
+describe('DashboardView.vue — header actions', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+  })
+
+  it('no longer offers Export Report in the header', async () => {
+    mockInvoke((command) => {
       if (command === 'get_dashboard_snapshot') return unifiedSnapshot()
       if (command === 'get_queue_stats') {
         return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
       }
-      if (command === 'write_text_file') {
-        const a = args as { path: string; contents: string }
-        writes.push({ path: a.path, contents: a.contents })
-        return a.contents.length
-      }
       return null
     })
-  }
-
-  function exportButton(wrapper: ReturnType<typeof mount>) {
-    return wrapper.findAll('button').find(b => b.text().includes('Export Report'))
-  }
-
-  beforeEach(() => {
-    resetMocks()
-    mockPush.mockReset()
-    vi.mocked(saveDialog).mockClear()
-  })
-
-  it('saves through the dialog-resolved path instead of the process cwd', async () => {
-    const writes: Array<{ path: string; contents: string }> = []
-    stubDashboard(writes)
-    vi.mocked(saveDialog).mockResolvedValueOnce('/home/user/Documents/syncify-dashboard-report.json')
-
     const wrapper = mount(DashboardView)
     await flushPromises()
-
-    const button = exportButton(wrapper)
-    expect(button).toBeDefined()
-    await button!.trigger('click')
-    await flushPromises()
-
-    expect(saveDialog).toHaveBeenCalledOnce()
-    expect(writes).toHaveLength(1)
-    expect(writes[0].path).toBe('/home/user/Documents/syncify-dashboard-report.json')
-    const report = JSON.parse(writes[0].contents)
-    expect(typeof report.exportedAt).toBe('string')
-    expect(report.libraryStats).toBeTypeOf('object')
-  })
-
-  it('writes nothing when the user cancels the save dialog', async () => {
-    const writes: Array<{ path: string; contents: string }> = []
-    stubDashboard(writes)
-    vi.mocked(saveDialog).mockResolvedValueOnce(null)
-
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    await exportButton(wrapper)!.trigger('click')
-    await flushPromises()
-
-    expect(saveDialog).toHaveBeenCalledOnce()
-    expect(writes).toHaveLength(0)
+    expect(wrapper.find('[data-testid="export-report"]').exists()).toBe(false)
+    expect(wrapper.findAll('button').some(b => b.text().includes('Export Report'))).toBe(false)
   })
 })
 

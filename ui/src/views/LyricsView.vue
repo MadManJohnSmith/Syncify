@@ -1263,6 +1263,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1278,6 +1279,7 @@ import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
+import { confirm, useToast } from '@/composables/useToast'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1324,7 +1326,15 @@ const showExportDropdown = ref(false)
 const actionMessage = ref<string | null>(null)
 const actionMessageType = ref<'success' | 'error' | 'info'>('info')
 let actionTimer: ReturnType<typeof setTimeout> | null = null
+const lyricsToast = useToast()
 function notify(message: string, type: 'success' | 'error' | 'info' = 'info'): void {
+  // X-30: los errores van al aviso de la app, que no se cierra solo, deja
+  // seleccionar el texto y tiene «Copy full message». El banner propio se
+  // queda para éxitos e información.
+  if (type === 'error') {
+    lyricsToast.error('Lyrics', message)
+    return
+  }
   actionMessage.value = message
   actionMessageType.value = type
   if (actionTimer) clearTimeout(actionTimer)
@@ -1334,15 +1344,22 @@ function notify(message: string, type: 'success' | 'error' | 'info' = 'info'): v
 // Audio playback via the usePlayer singleton (native player engine)
 const player = usePlayer()
 const isPlayingAudio = computed(() => player.isPlaying.value)
-const playbackPosition = computed(() => player.positionSec.value)
 const playbackRateValue = computed(() => player.playbackRate.value)
 const playerTrackId = computed(() => {
   const id = player.current.value?.id
   return id !== undefined && id > 0 ? id : null
 })
+// PL-36: el reloj del reproductor solo vale para la pista seleccionada si es la
+// que suena. Antes la vista resaltaba B con el tiempo de A y tocar una línea
+// de B movía A.
+const isSelectedPlaying = computed(() =>
+  playerTrackId.value !== null && playerTrackId.value === selectedTrackId.value,
+)
+const playbackPosition = computed(() => (isSelectedPlaying.value ? player.positionSec.value : 0))
 
 // Real data refs
 const tracks = ref<LibraryTrack[]>([])
+const route = useRoute()
 const currentLyrics = ref<Lyrics | null>(null)
 const allLyrics = ref<Lyrics[]>([])
 const lyricsStats = ref({
@@ -1529,6 +1546,7 @@ function onTrackListScroll(e: Event) {
   const target = e.target as HTMLElement
   trackScrollTop.value = target.scrollTop
   trackViewportHeight.value = target.clientHeight || 520
+  maybeLoadMoreTracks(target)
 }
 
 watch(trackListRef, (element, _, onCleanup) => {
@@ -1552,6 +1570,7 @@ watch([searchQuery, filterType], () => {
 watch(filteredTracks, () => {
   const element = trackListRef.value
   if (!element) return
+  void nextTick(() => maybeLoadMoreTracks(element))
   const maxScrollTop = Math.max(0, totalTrackHeight.value - (element.clientHeight || trackViewportHeight.value))
   if (trackScrollTop.value > maxScrollTop) {
     element.scrollTop = maxScrollTop
@@ -1692,32 +1711,112 @@ async function playCurrentTrack(): Promise<void> {
   }
 }
 
+// PL-36: si suena otra pista, tocar una línea o la barra reproduce primero la
+// seleccionada y después busca en ella.
+async function seekSelected(sec: number): Promise<void> {
+  if (!isSelectedPlaying.value) {
+    await playCurrentTrack()
+    if (!isSelectedPlaying.value) return
+  }
+  player.seek(sec)
+}
+
 function seekToLine(index: number): void {
   const line = syncedLyrics.value[index]
   if (!line) return
-  player.seek(line.t)
+  void seekSelected(line.t)
 }
 
 function onSeekPercent(pct: number): void {
   const dur = effectiveDurationSec.value
-  if (dur > 0) player.seek((pct / 100) * dur)
+  if (dur > 0) void seekSelected((pct / 100) * dur)
+}
+
+function requireSelectedPlaying(): boolean {
+  if (isSelectedPlaying.value) return true
+  notify('Play this track to sync its lyrics.', 'info')
+  return false
 }
 
 // ==============================================
 // DATA LOADING
 // ==============================================
 
+// #27 (pruebas v0.6.6): igual que Metadata, la lista cargaba una sola tanda de
+// 500 pistas y al bajar no traía más, y el buscador solo miraba lo cargado.
+// Ahora pide páginas al acercarse al final y el texto se busca en el servidor
+// (query_library, el mismo texto libre que Library > Tracks).
+const LYRICS_PAGE_SIZE = 500
+const tracksHasMore = ref(false)
+const tracksLoadingMore = ref(false)
+let tracksLoadSeq = 0
+
+async function fetchLyricsTracksPage(offset: number) {
+  const text = searchQuery.value.trim()
+  if (!text) return libraryApi.getLibrary(offset, LYRICS_PAGE_SIZE)
+  return libraryApi.queryLibrary({
+    text,
+    serviceIds: [],
+    accountIds: [],
+    collections: [],
+    favoritesOnly: false,
+    downloadStatuses: [],
+    qualityBuckets: [],
+    inPlaylists: null,
+    duplicates: null,
+    quarantine: 'exclude',
+    genre: [],
+    sort: 'title',
+    direction: 'asc',
+    offset,
+    limit: LYRICS_PAGE_SIZE,
+  })
+}
+
 async function loadTracks() {
+  const seq = ++tracksLoadSeq
   isLoading.value = true
   try {
-    const result = await libraryApi.getLibrary(0, 500)
+    const result = await fetchLyricsTracksPage(0)
+    if (seq !== tracksLoadSeq) return
     tracks.value = result.tracks
+    tracksHasMore.value = result.tracks.length < result.total
   } catch (err) {
     console.error('Failed to load tracks:', err)
   } finally {
-    isLoading.value = false
+    if (seq === tracksLoadSeq) isLoading.value = false
   }
 }
+
+async function loadMoreTracks() {
+  if (tracksLoadingMore.value || !tracksHasMore.value || isLoading.value) return
+  const seq = tracksLoadSeq
+  tracksLoadingMore.value = true
+  try {
+    const result = await fetchLyricsTracksPage(tracks.value.length)
+    if (seq !== tracksLoadSeq) return
+    tracks.value = tracks.value.concat(result.tracks)
+    tracksHasMore.value = result.tracks.length > 0 && tracks.value.length < result.total
+  } catch (err) {
+    console.error('Failed to load more tracks:', err)
+  } finally {
+    tracksLoadingMore.value = false
+  }
+}
+
+function maybeLoadMoreTracks(element: HTMLElement | null) {
+  if (!element || !element.clientHeight) return
+  if (element.scrollHeight - element.scrollTop - element.clientHeight < 600) void loadMoreTracks()
+}
+
+let lyricsSearchTimer: ReturnType<typeof setTimeout> | null = null
+watch(searchQuery, () => {
+  if (lyricsSearchTimer) clearTimeout(lyricsSearchTimer)
+  lyricsSearchTimer = setTimeout(() => {
+    lyricsSearchTimer = null
+    void loadTracks()
+  }, 250)
+})
 
 async function loadLyricsStats() {
   try {
@@ -2136,7 +2235,7 @@ function nudgeVisualLine(idx: number, delta: number) {
 
 function setVisualLineFromPlayer(idx: number) {
   const line = visualLines.value[idx]
-  if (!line) return
+  if (!line || !requireSelectedPlaying()) return
   const t = player.positionSec.value || 0
   line.label = formatTimestampSec(t)
   updateTextFromVisualLines()
@@ -2548,16 +2647,34 @@ async function embedSelectedLyrics() {
 
 async function deleteSelectedLyrics() {
   if (selectedTracks.value.length === 0) return
-  try {
-    for (const trackId of selectedTracks.value) {
+  // X-02: borrar quita letras y archivos .lrc; antes iba sin confirmar e
+  // incluía pistas ocultas por el filtro. Solo cuenta lo que se ve.
+  const visible = new Set(filteredTracks.value.map(t => t.id))
+  const ids = selectedTracks.value.filter(id => visible.has(id))
+  if (ids.length === 0) return
+  const hidden = selectedTracks.value.length - ids.length
+  const ok = await confirm(
+    `Delete lyrics from ${ids.length} track${ids.length === 1 ? '' : 's'}? This also removes their .lrc files.`
+      + (hidden > 0 ? ` ${hidden} selected track${hidden === 1 ? ' is' : 's are'} hidden by the filter and won't be touched.` : ''),
+    { title: 'Delete Lyrics', variant: 'danger' },
+  )
+  if (ok !== true) return
+  const failed: string[] = []
+  for (const trackId of ids) {
+    try {
       await lyricsApi.deleteLyrics(trackId)
+    } catch (err) {
+      console.error('Failed to delete lyrics:', trackId, err)
+      failed.push(err instanceof Error ? err.message : String(err))
     }
-    await refreshAfterBatch()
-    notify('Lyrics deleted from the selected tracks', 'success')
+  }
+  await refreshAfterBatch()
+  const deleted = ids.length - failed.length
+  if (failed.length === 0) {
+    notify(`Lyrics deleted from ${deleted} track${deleted === 1 ? '' : 's'}`, 'success')
     clearSelection()
-  } catch (err) {
-    console.error('Failed to delete selected lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+  } else {
+    notify(`Deleted lyrics from ${deleted} of ${ids.length} tracks. ${failed.length} failed: ${failed[0]}`, 'error')
   }
 }
 
@@ -2636,7 +2753,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
         await toolsApi.writeTextFile(`${dir}/${f.name}`, f.content)
         written++
       }
-      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, 'success')
+      notify(`${written} files exported to ${dir}${skipped ? ` (${skipped} skipped)` : ''}`, written > 0 ? 'success' : 'info')
     }
   } catch (err) {
     console.error('Lyrics export failed:', err)
@@ -2792,7 +2909,8 @@ async function autoFixAll() {
     const upgraded = await runUpgradeUnsyncedQuiet(50)
     await loadAllLyrics()
     await loadLyricsStats()
-    notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
+    if (fetched.fetched === 0 && upgraded === 0) notify('Auto-Fix found nothing to fix right now.', 'info')
+    else notify(`Auto-Fix: ${fetched.fetched} new lyrics, ${upgraded} upgrades to synced`, 'success')
   } catch (err) {
     console.error('Auto-fix failed:', err)
     notify(err instanceof Error ? err.message : String(err), 'error')
@@ -3047,7 +3165,7 @@ function addSyncLine() {
 function markLineAtPlayhead(index?: number) {
   const idx = index ?? syncSelectedIdx.value
   const line = syncLines.value[idx]
-  if (!line) return
+  if (!line || !requireSelectedPlaying()) return
   line.t = Math.max(0, Math.round(playbackPosition.value * 100) / 100)
   if (idx < syncLines.value.length - 1) syncSelectedIdx.value = idx + 1
 }
@@ -3258,10 +3376,30 @@ watch(selectedTrackId, (newId) => {
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
   await Promise.all([loadTracks(), loadLyricsStats(), loadProviderSettings()])
+  // Con ?trackId (abrir las letras de una pista desde otra vista) se siguen
+  // pidiendo páginas hasta encontrarla, y se selecciona y se trae a la vista.
+  const targetId = Number(route?.query?.trackId)
+  if (Number.isFinite(targetId) && targetId > 0) {
+    let found = tracks.value.find(t => t.id === targetId)
+    for (let page = 0; !found && tracksHasMore.value && page < 80; page++) {
+      await loadMoreTracks()
+      found = tracks.value.find(t => t.id === targetId)
+    }
+    if (found) {
+      selectTrack(found)
+      await nextTick()
+      const index = filteredTracks.value.findIndex(t => t.id === targetId)
+      if (index >= 0 && trackListRef.value) {
+        trackListRef.value.scrollTop = Math.max(0, (index - 1) * trackRowHeight.value)
+        trackScrollTop.value = trackListRef.value.scrollTop
+      }
+    }
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  if (lyricsSearchTimer) clearTimeout(lyricsSearchTimer)
   if (actionTimer) clearTimeout(actionTimer)
   for (const unlisten of activeListeners) {
     try {

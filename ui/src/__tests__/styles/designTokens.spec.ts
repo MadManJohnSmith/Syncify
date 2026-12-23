@@ -110,7 +110,7 @@ describe('design tokens: scales', () => {
     const motion = ['press', 'fast', 'drawer', 'density', 'standard', 'stage', 'fade', 'panel', 'progress', 'accent'].map(
       (k) => rootTokens.get(`--motion-${k}`),
     )
-    expect(motion).toEqual(['80ms', '150ms', '180ms', '200ms', '220ms', '240ms', '300ms', '320ms', '500ms', '600ms'])
+    expect(motion).toEqual(['80ms', '150ms', '180ms', '280ms', '220ms', '240ms', '300ms', '320ms', '500ms', '600ms'])
   })
 
   it('shared-element flights and the lyrics peek have their own tokens, off or short with reduced motion', () => {

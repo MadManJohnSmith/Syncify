@@ -279,9 +279,29 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   letter-spacing: -0.01em;
   color: var(--text-1);
   opacity: var(--lyric-opacity);
-  transform: scale(0.92);
+  transform: scale(0.95);
   transform-origin: left center;
-  transition: opacity 0.5s ease, transform 0.5s ease, color 0.4s ease;
+  /* #56: avance más ligero. Escala más corta (0.95 → 1) y una curva que
+     arranca rápido y frena suave, para que el cambio de línea fluya en vez
+     de saltar. */
+  transition:
+    opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+/* #56: tres estados distintos. Lo ya cantado se ve en un tono apagado y algo
+   desenfocado; la línea actual, nítida y a tamaño completo; lo que viene,
+   con el color normal del texto y atenuado por distancia. */
+.lyrics-line[data-state='past'] {
+  color: var(--text-2);
+  filter: blur(0.4px);
+}
+
+.lyrics-line[data-state='upcoming'] {
+  color: var(--text-1);
 }
 
 .lyrics-line[data-state='active'] {
@@ -323,19 +343,26 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   color: var(--accent);
 }
 
+/* #56: lo que falta por cantar en la línea actual ya no usa el gris más
+   tenue (se perdía con poco contraste): es el color del texto a media
+   opacidad, así el borde entre cantado y pendiente se lee de un vistazo. */
 .karaoke-word--pending {
-  color: var(--text-3);
+  color: color-mix(in srgb, var(--text-1) 45%, transparent);
 }
 
+/* El barrido lleva un borde suave de 6 puntos en lugar de un corte duro, y
+   la palabra activa tiene un halo leve del acento: marca dónde va la canción
+   sin destellos. */
 .karaoke-word--active {
   background-image: linear-gradient(
     90deg,
-    var(--accent) 0 var(--word-fill, 0%),
-    var(--text-3) var(--word-fill, 0%) 100%
+    var(--accent) 0 max(0%, calc(var(--word-fill, 0%) - 3%)),
+    color-mix(in srgb, var(--text-1) 45%, transparent) min(100%, calc(var(--word-fill, 0%) + 3%)) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter: drop-shadow(0 0 0.28em color-mix(in srgb, var(--accent) 35%, transparent));
 }
 
 /* Instrumental break: three dots that light up with the break's progress. */
@@ -482,4 +509,5 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   animation: none !important;
 }
 .lyrics-pane[data-reduced-motion='true'] .lyrics-line { transform: none; }
+.lyrics-pane[data-reduced-motion='true'] .karaoke-word--active { filter: none; }
 </style>

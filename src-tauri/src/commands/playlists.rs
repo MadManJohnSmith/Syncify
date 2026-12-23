@@ -1194,16 +1194,13 @@ pub fn validate_safe_m3u_write_path_with_bases(
 ) -> Result<std::path::PathBuf, String> {
     // 1. Must be an absolute path
     if !target_path.is_absolute() {
-        return Err("Acceso denegado: la ruta debe ser absoluta (sandbox violation)".to_string());
+        return Err("Access denied: the path must be absolute".to_string());
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in target_path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err(
-                "Acceso denegado: secuencias de escape ('..') detectadas (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the path contains '..'".to_string());
         }
     }
 
@@ -1211,12 +1208,10 @@ pub fn validate_safe_m3u_write_path_with_bases(
     let file_name = target_path
         .file_name()
         .and_then(|f| f.to_str())
-        .ok_or_else(|| {
-            "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
-        })?;
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
 
     if file_name.starts_with('.') {
-        return Err("Acceso denegado: no se permite escribir archivos ocultos o de configuración (sandbox violation)".to_string());
+        return Err("Access denied: hidden or configuration files can't be written".to_string());
     }
 
     // 4. Strict extension check: .m3u or .m3u8 (case-insensitive)
@@ -1228,39 +1223,24 @@ pub fn validate_safe_m3u_write_path_with_bases(
     let ext_str = match &ext {
         Some(e) => e.as_str(),
         None => {
-            return Err("Acceso denegado: el archivo debe tener extensión obligatoria .m3u o .m3u8 (sandbox violation)".to_string());
+            return Err("Access denied: the file must end in .m3u or .m3u8".to_string());
         }
     };
 
     if !ALLOWED_M3U_EXTENSIONS.contains(&ext_str) {
         return Err(format!(
-            "Acceso denegado: extensión '.{}' no permitida. Solo se permite .m3u o .m3u8 (sandbox violation)",
+            "Access denied: '.{}' files aren't allowed, only .m3u or .m3u8",
             ext_str
         ));
     }
 
     // 5. Defense in depth: reject sensitive system directories
-    let path_str = target_path.to_string_lossy();
-    if path_str.starts_with("/etc")
-        || path_str.starts_with("/proc")
-        || path_str.starts_with("/sys")
-        || path_str.starts_with("/dev")
-        || path_str.starts_with("/var")
-        || path_str.contains("/.ssh")
-        || path_str.contains("/.gnupg")
-        || path_str.contains("/.aws")
-    {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+    if crate::commands::tools::is_protected_system_path(target_path) {
+        return Err("Access denied: that is a protected system folder".to_string());
     }
 
     if allowed_bases.is_empty() {
-        return Err(
-            "Acceso denegado: no se definieron directorios base permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: no allowed folders are defined".to_string());
     }
 
     // 6. Lexical containment check against allowed bases
@@ -1268,16 +1248,13 @@ pub fn validate_safe_m3u_write_path_with_bases(
         .iter()
         .any(|base| target_path.starts_with(base));
     if !matches_lexical {
-        return Err(
-            "Acceso denegado: la ruta está fuera de los directorios permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: the path is outside the allowed folders".to_string());
     }
 
     // 7. Parent directory resolution and creation
-    let parent = target_path.parent().ok_or_else(|| {
-        "Acceso denegado: ruta sin directorio padre válido (sandbox violation)".to_string()
-    })?;
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
 
     if !parent.exists() {
         std::fs::create_dir_all(parent)
@@ -1285,13 +1262,8 @@ pub fn validate_safe_m3u_write_path_with_bases(
     }
 
     // 8. Canonicalize parent directory and verify containment
-    let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
-        format!(
-            "Error al canonicalizar directorio {}: {}",
-            parent.display(),
-            e
-        )
-    })?;
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
 
     let mut canonical_allowed_bases = Vec::new();
     for b in allowed_bases {
@@ -1305,7 +1277,10 @@ pub fn validate_safe_m3u_write_path_with_bases(
         .iter()
         .any(|base| canonical_parent.starts_with(base))
     {
-        return Err("Acceso denegado: el directorio destino canonicalizado está fuera del sandbox permitido (sandbox violation)".to_string());
+        return Err(
+            "Access denied: the destination folder resolves outside the allowed folders"
+                .to_string(),
+        );
     }
 
     let safe_target = canonical_parent.join(file_name);
@@ -1316,20 +1291,19 @@ pub fn validate_safe_m3u_write_path_with_bases(
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false)
     {
-        return Err(
-            "Acceso denegado: no se permite sobreescribir enlaces simbólicos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: symbolic links can't be overwritten".to_string());
     }
 
     if safe_target.exists() {
         let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Error al canonicalizar archivo existente: {}", e))?;
+            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
         if !canonical_allowed_bases
             .iter()
             .any(|base| canonical_target.starts_with(base))
         {
-            return Err("Acceso denegado: el archivo destino existente resuelve fuera del sandbox permitido (sandbox violation)".to_string());
+            return Err(
+                "Access denied: the existing file resolves outside the allowed folders".to_string(),
+            );
         }
     }
 
@@ -1344,16 +1318,37 @@ pub fn validate_safe_m3u_write_path(
     validate_safe_m3u_write_path_with_bases(target_path, &allowed_bases)
 }
 
-/// Escritura de M3U en disco confinado a directorios permitidos (Música, Descargas, Documentos, App Data).
+/// Carpeta elegida por el usuario en el diálogo nativo como única base
+/// permitida (P-15, decisión del usuario del 22 dic: el M3U se exporta a la
+/// carpeta que elija). Siguen todas las demás defensas: ruta absoluta, sin
+/// `..`, sin ocultos, extensión .m3u/.m3u8, sin carpetas de sistema, sin
+/// sobrescribir enlaces simbólicos ni salir de la carpeta por uno.
+pub fn user_picked_bases(target: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut bases = Vec::new();
+    if let Some(parent) = target.parent() {
+        if let Ok(canon) = std::fs::canonicalize(parent) {
+            bases.push(canon);
+        }
+        bases.push(parent.to_path_buf());
+    }
+    bases
+}
+
+/// Escritura de un M3U en la carpeta que el usuario eligió en el diálogo.
 pub fn write_m3u_to_disk(path: &str, contents: &str) -> Result<u64, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err(
-            "Acceso denegado: la ruta no puede estar vacía (sandbox violation)".to_string(),
-        );
+        return Err("Access denied: the path is empty".to_string());
     }
     let target = std::path::Path::new(trimmed);
-    let safe_target = validate_safe_m3u_write_path(target)?;
+    // Las comprobaciones de ruta van primero, con la base de siempre; la
+    // carpeta del usuario solo sustituye a la lista fija de bases.
+    let bases = if target.is_absolute() {
+        user_picked_bases(target)
+    } else {
+        Vec::new()
+    };
+    let safe_target = validate_safe_m3u_write_path_with_bases(target, &bases)?;
 
     std::fs::write(&safe_target, contents)
         .map_err(|e| format!("Could not write {}: {}", safe_target.display(), e))?;
@@ -1391,8 +1386,8 @@ pub async fn export_playlist_m3u_core(
 
     if verified.is_empty() && target.is_some() {
         return Err(
-            "Ninguna pista tiene un archivo local verificado: no se escribió el .m3u \
-             (usa «Descargar las pistas faltantes» para obtenerlas)"
+            "No track has a downloaded file yet, so no .m3u was written. \
+             Use \"Download missing tracks\" first."
                 .to_string(),
         );
     }
@@ -3483,7 +3478,11 @@ pub async fn create_smart_playlist_core(
     };
 
     let service_playlist_id = format!("smart_{}", uuid::Uuid::new_v4());
-    let target_account_id = account_id.unwrap_or(1);
+    // P-01: una smart playlist es local (sin cuenta, con local_uuid), como las
+    // playlists locales de 0110. Con cuenta 1 fija, borrar esa cuenta las
+    // borraba todas y sin cuenta 1 no se podían crear. `account_id` se ignora.
+    let _ = account_id;
+    let local_uuid = uuid::Uuid::new_v4().to_string();
     let track_count = track_ids.len() as i64;
 
     let mut tx = pool
@@ -3494,13 +3493,13 @@ pub async fn create_smart_playlist_core(
     let playlist_id: i64 = sqlx::query_scalar(
         r#"
         INSERT INTO playlists (
-            account_id, service_playlist_id, name, description, is_public, track_count, is_smart, rules_json, created_at
+            account_id, local_uuid, service_playlist_id, name, description, is_public, track_count, is_smart, rules_json, created_at
         )
-        VALUES (?, ?, ?, NULL, 0, ?, 1, ?, CURRENT_TIMESTAMP)
+        VALUES (NULL, ?, ?, ?, NULL, 0, ?, 1, ?, CURRENT_TIMESTAMP)
         RETURNING id
         "#,
     )
-    .bind(target_account_id)
+    .bind(&local_uuid)
     .bind(&service_playlist_id)
     .bind(&playlist_name)
     .bind(track_count)

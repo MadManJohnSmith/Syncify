@@ -1530,6 +1530,26 @@ impl TidalClient {
 
                 let track_id = tid.0;
 
+                // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+
+                // edición que llegó se liga (o la pista pasa al disco original).
+
+                if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                    let incoming_is_original = album
+                        .album_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                        && !album.is_compilation();
+
+                    crate::services::orphan_albums::settle_imported_track_album_conn(
+                        &mut tx,
+                        track_id,
+                        album_db_id,
+                        incoming_is_original,
+                    )
+                    .await?;
+                }
+
                 // 4. Link artist
                 let _ = sqlx::query("INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
                     .bind(track_id)
@@ -2171,6 +2191,26 @@ impl TidalClient {
 
                         let track_id = tid.0;
 
+                        // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+
+                        // edición que llegó se liga (o la pista pasa al disco original).
+
+                        if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                            let incoming_is_original = album
+                                .album_type
+                                .as_deref()
+                                .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                                && !album.is_compilation();
+
+                            crate::services::orphan_albums::settle_imported_track_album_conn(
+                                &mut tx,
+                                track_id,
+                                album_db_id,
+                                incoming_is_original,
+                            )
+                            .await?;
+                        }
+
                         // 4. Link artist
                         let _ = sqlx::query("INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
                             .bind(track_id)
@@ -2553,6 +2593,22 @@ impl TidalClient {
                 .bind(ext_id)
                 .execute(&mut *tx)).await;
                 report.metadata_updates += 1;
+                // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+                // edición que llegó se liga (o la pista pasa al disco original).
+                if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                    let incoming_is_original = album
+                        .album_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                        && !album.is_compilation();
+                    crate::services::orphan_albums::settle_imported_track_album_conn(
+                        &mut tx,
+                        ext_id,
+                        album_db_id,
+                        incoming_is_original,
+                    )
+                    .await?;
+                }
                 ext_id
             } else {
                 report.new_canonical_tracks += 1;

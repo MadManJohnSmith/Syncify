@@ -141,3 +141,6 @@ tools/identity_audio_bench/blind/
 # Salidas del banco DT-M de identidad: resultados locales, nunca versionados.
 tools/jev_identity_bench/out/
 tools/jev_identity_bench/*.jsonl
+
+# Restos de pruebas locales que usan la ruta de descarga por defecto de Windows.
+src-tauri/C:*

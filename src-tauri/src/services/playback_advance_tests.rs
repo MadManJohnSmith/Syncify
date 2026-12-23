@@ -411,6 +411,37 @@ async fn repeat_one_repite_la_actual_con_sesion_nueva_y_sin_duplicar_historial()
     assert_eq!(snapshot.position_sec, 0.0);
 }
 
+/// PL-20: con pistas en la cola, `repeat one` repite la actual en vez de
+/// pasar a la cabeza de los pendientes.
+#[tokio::test]
+async fn repeat_one_repite_la_actual_aunque_haya_pendientes() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    perform_set_modes(&db, false, "one").await.unwrap();
+    load_playing(&app, a).await;
+
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
+    let payload = run_auto_advance(app.handle(), ended.seq)
+        .await
+        .expect("avance sin error")
+        .expect("repeat one repite");
+    assert_eq!(payload.track_id, a, "repite A, no salta a B");
+
+    let snapshot = perform_get_playback_queue(&db).await.unwrap();
+    assert_eq!(snapshot.pending.len(), 1, "B sigue pendiente");
+    assert_eq!(snapshot.pending[0].track_id, b);
+}
+
 #[tokio::test]
 async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
     let db = memory_pool().await;

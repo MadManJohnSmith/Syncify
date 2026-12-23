@@ -19,6 +19,8 @@ vi.mock('@/composables/usePlayer', () => ({
         play: mockPlayerPlay,
         playNext: mockPlayerPlayNext,
         replaceQueueAndPlay: mockPlayerReplaceQueue,
+        // L-44: el detalle reproduce con playFrom (salta pistas sin fuente).
+        playFrom: (...args: unknown[]) => mockPlayerReplaceQueue(...args),
     }),
 }));
 
@@ -133,7 +135,7 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
             const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
             expect(batchCall).toBeDefined();
             expect(batchCall?.args).toEqual({
-                request: { target: 'tracks', trackIds: [201, 202], allowFallback: true, jobKind: 'album' },
+                request: { target: 'tracks', trackIds: [201, 202], allowFallback: true, jobKind: 'album', jobLabel: 'Abbey Road', qualityPreference: 'hires' },
             });
         });
     });

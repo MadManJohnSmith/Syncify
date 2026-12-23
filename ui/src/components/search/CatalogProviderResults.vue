@@ -45,7 +45,7 @@
       >
         <header class="flex items-center justify-between gap-3 px-4 py-2.5 bg-shell border-b border-line">
           <div class="flex items-center gap-2 min-w-0">
-            <h2 class="text-title-md text-ink truncate">{{ provider.provider }}</h2>
+            <h2 class="text-title-md text-ink truncate">{{ formatServiceName(provider.provider) }}</h2>
             <AppBadge :tone="statusTone(provider)" data-testid="catalog-provider-status">
               {{ statusLabel(provider) }}
             </AppBadge>
@@ -229,6 +229,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatServiceName } from '@/composables/useGlobalTasks'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.
  *

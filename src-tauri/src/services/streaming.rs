@@ -244,14 +244,17 @@ pub async fn resolve_stream_for_track(
         return Ok(fallback);
     }
 
+    // C-35: código estable al principio (la UI decide por él, no por la frase)
+    // y texto en inglés para la pantalla.
     if failures.is_empty() {
         return Err(
-            "Esta pista no tiene fuentes de streaming disponibles (Qobuz/Tidal).".to_string(),
+            "NoPlayableSource: this track has no streaming source available (Qobuz/Tidal)."
+                .to_string(),
         );
     }
 
     Err(format!(
-        "No se pudo resolver ninguna fuente reproducible: {}",
+        "NoPlayableSource: no playable source could be resolved: {}",
         failures.join(" · ")
     ))
 }

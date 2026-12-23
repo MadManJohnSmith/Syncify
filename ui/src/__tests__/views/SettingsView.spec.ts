@@ -155,18 +155,17 @@ describe('SettingsView', () => {
         wrapper.unmount();
     });
 
-    it('shows Appearance beside General (Stitch three-column layout)', async () => {
+    it('shows Appearance only in its own category, not inside General (#51)', async () => {
         const wrapper = mount(SettingsView);
         await flushPromises();
 
-        const grid = wrapper.get('[data-testid="settings-general-appearance"]');
-        expect(grid.find('section[aria-label="General"]').exists()).toBe(true);
-        expect(grid.find('section[aria-label="Appearance"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="settings-general-appearance"]').exists()).toBe(false);
+        expect(wrapper.findAll('h3').some(h => h.text() === 'Appearance')).toBe(false);
 
         const appearanceTab = wrapper.findAll('aside button').find(b => b.text().includes('Appearance'));
         await appearanceTab!.trigger('click');
         await flushPromises();
-        expect(wrapper.find('[data-testid="settings-general-appearance"]').exists()).toBe(false);
+        expect(wrapper.find('h2').text()).toBe('Appearance');
         wrapper.unmount();
     });
 });

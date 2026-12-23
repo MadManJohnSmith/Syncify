@@ -96,11 +96,13 @@ describe('workspace screens share the page skeleton', () => {
     ['Accounts', AccountsView, 'Accounts sections'],
     ['Reviews', IdentityReviewsView, 'Review types'],
     ['Settings', SettingsView, 'Settings groups'],
-  ] as [string, Component, string][])('%s keeps its page tabs in .page-tabs', async (_title, view, label) => {
+  ] as [string, Component, string][])('%s keeps its page tabs inside the page header', async (_title, view, label) => {
     const wrapper = mountView(view)
     await flushPromises()
 
-    const tablist = wrapper.get('.page-top .page-tabs .view-tabs[role="tablist"]')
+    // Pruebas v0.6.6: las pestañas van dentro de la cabecera, a la derecha.
+    expect(wrapper.find('.page-top .page-tabs').exists()).toBe(false)
+    const tablist = wrapper.get('.page-top [data-testid="page-header"] .page-header__actions .view-tabs[role="tablist"]')
     expect(tablist.attributes('aria-label')).toBe(label)
     expect(tablist.findAll('[role="tab"][aria-selected="true"]')).toHaveLength(1)
   })

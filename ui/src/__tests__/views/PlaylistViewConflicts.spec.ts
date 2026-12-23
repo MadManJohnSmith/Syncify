@@ -115,7 +115,7 @@ describe('PlaylistView conflict mode (#410)', () => {
         await nameHeading.trigger('click');
         await flushPromises();
 
-        const nameInput = wrapper.find('input.text-2xl');
+        const nameInput = wrapper.find('[data-testid="playlist-name-input"]');
         expect(nameInput.exists()).toBe(true);
         await nameInput.setValue(name);
         await nameInput.trigger('blur');
@@ -145,7 +145,7 @@ describe('PlaylistView conflict mode (#410)', () => {
         // The persisted mode stops the warning on the next edit, even in a new mount.
         await wrapper.find('[data-testid="playlist-name-heading"]').trigger('click');
         await flushPromises();
-        const secondInput = wrapper.find('input.text-2xl');
+        const secondInput = wrapper.find('[data-testid="playlist-name-input"]');
         await secondInput.setValue('Otro nombre');
         await secondInput.trigger('blur');
         await flushPromises();

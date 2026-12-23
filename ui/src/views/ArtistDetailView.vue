@@ -15,6 +15,45 @@
           <h1 class="select-text text-xl font-semibold text-ink truncate">{{ artist?.name || 'Artist' }}</h1>
           <p class="text-sm text-ink-2">Artist</p>
         </div>
+        <!-- Pestañas dentro de la tarjeta de título (regla del usuario, 22 dic: en
+             toda vista con pestañas van dentro de la tarjeta de título). -->
+        <div v-if="artist" role="tablist" aria-label="Artist sections" class="view-tabs ml-auto shrink-0" @keydown="onArtistTabKeydown">
+          <button
+            type="button"
+            role="tab"
+            data-tab="albums"
+            :aria-selected="activeTab === 'albums'"
+            :tabindex="activeTab === 'albums' ? 0 : -1"
+            class="view-tab target-min"
+            @click="activeTab = 'albums'"
+          >
+            Albums ({{ artist.album_count }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tab="tracks"
+            :aria-selected="activeTab === 'tracks'"
+            :tabindex="activeTab === 'tracks' ? 0 : -1"
+            class="view-tab target-min"
+            @click="activeTab = 'tracks'"
+          >
+            All Tracks ({{ tracksTotal }})
+          </button>
+          <button
+            v-if="appearances.length > 0"
+            type="button"
+            role="tab"
+            data-tab="appears"
+            :aria-selected="activeTab === 'appears'"
+            :tabindex="activeTab === 'appears' ? 0 : -1"
+            class="view-tab target-min"
+            data-testid="artist-tab-appears"
+            @click="activeTab = 'appears'"
+          >
+            Appears on ({{ appearances.length }})
+          </button>
+        </div>
       </header>
     </div>
 
@@ -65,15 +104,16 @@
 
               <!-- Actions -->
               <div class="flex flex-wrap gap-3 mt-4 items-center">
+                <!-- #53: reproducir todas las pistas del artista, en orden -->
                 <button
                   type="button"
                   :disabled="collectionLoading"
-                  data-testid="artist-download-all"
+                  data-testid="artist-play-all"
                   class="btn btn--primary target-min flex items-center gap-2 disabled:cursor-progress"
-                  @click="downloadArtistTracks"
+                  @click="playArtist(false)"
                 >
-                  <AppIcon :name="ICONS.nav.downloads" size="md" />
-                  Download All
+                  <AppIcon :name="ICONS.media.play" size="md" />
+                  Play All
                 </button>
                 <button
                   type="button"
@@ -85,6 +125,16 @@
                   <AppIcon :name="ICONS.media.shuffle" size="md" />
                   Shuffle Play
                 </button>
+                <!-- #54: el botón usa tu límite de calidad; la flecha deja elegir otra -->
+                <QualitySplitButton
+                  testid="artist-download-all"
+                  title="Download every track by this artist"
+                  :disabled="collectionLoading"
+                  button-class="btn btn--secondary target-min"
+                  @choose="downloadArtistTracks($event)"
+                >
+                  <AppIcon :name="ICONS.nav.downloads" size="md" /> Download All
+                </QualitySplitButton>
                 <button
                   type="button"
                   class="btn btn--secondary target-min p-2"
@@ -103,29 +153,6 @@
             </div>
           </div>
 
-          <!-- Tabs -->
-          <div class="page-tabs border-b border-line pb-2">
-            <div role="tablist" aria-label="Artist sections" class="view-tabs">
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="activeTab === 'albums'"
-                class="view-tab target-min"
-                @click="activeTab = 'albums'"
-              >
-                Albums ({{ artist.album_count }})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="activeTab === 'tracks'"
-                class="view-tab target-min"
-                @click="activeTab = 'tracks'"
-              >
-                All Tracks ({{ tracksTotal }})
-              </button>
-            </div>
-          </div>
         </div>
 
         <!-- Albums tab -->
@@ -151,9 +178,53 @@
               />
               <h4 class="font-medium text-ink text-sm truncate group-hover:text-accent-ink transition-colors">{{ album.title }}</h4>
               <p class="text-xs text-ink-2">
-                {{ album.release_year || 'Unknown' }} • {{ album.track_count }} tracks
+                {{ album.release_year || 'Year unknown' }} • {{ formatAlbumTrackCount(album.track_count, album.declared_tracks, album.is_stub) }}
               </p>
             </div>
+          </div>
+        </section>
+
+        <!-- C-50: Appears on, pistas del artista en discos de otros artistas. -->
+        <section v-if="activeTab === 'appears'" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-appears">
+          <div
+            v-for="(track, index) in appearances"
+            :key="track.id"
+            data-testid="artist-appears-row"
+            :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+            :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
+            :style="{ height: trackRowHeight + 'px' }"
+            class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
+          >
+            <button
+              type="button"
+              class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
+              :aria-label="`Play ${track.title}`"
+              title="Play from here"
+              @click="playAppearancesFrom(index)"
+            >
+              <AppIcon :name="ICONS.media.play" size="md" />
+            </button>
+            <TrackCover
+              :src="coverForAlbum(track.album_id, track.album)"
+              :item-id="track.id"
+              :alt="track.album || track.title"
+              :size-class="density === 'compact' ? 'w-8 h-8' : 'w-9 h-9'"
+            />
+            <div class="flex-1 min-w-0">
+              <p class="font-medium text-ink truncate select-text">{{ track.title }}</p>
+              <p class="text-sm text-ink-2 truncate">
+                <button
+                  v-if="track.album_id && track.album"
+                  type="button"
+                  class="hover:text-ink hover:underline cursor-pointer"
+                  @click="navigateToAlbum(track.album_id)"
+                >{{ track.album }}</button>
+                <span v-else>{{ track.album || 'Unknown album' }}</span>
+                <span v-if="track.album_artist"> · {{ track.album_artist }}</span>
+              </p>
+            </div>
+            <span v-if="track.role" class="text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
+            <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
           </div>
         </section>
 
@@ -194,12 +265,25 @@
                   :key="track.id"
                   data-testid="artist-track-row"
                   :data-track-id="track.id"
+                  :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+                  :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
                   :style="{ height: trackRowHeight + 'px' }"
                   class="page-gutter flex items-center gap-4 border-b border-line box-border group hover:bg-surface"
                 >
-                  <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ virtualStartIndex + index + 1 }}</span>
+                  <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</span>
+                  <!-- C-41: reproducir desde esta fila. -->
+                  <button
+                    type="button"
+                    class="hidden group-hover:inline-flex group-focus-within:inline-flex w-8 justify-center text-ink-2 hover:text-accent-ink"
+                    :aria-label="`Play ${track.title}`"
+                    title="Play from here"
+                    data-testid="artist-track-play"
+                    @click="playTracksFrom(virtualStartIndex + index)"
+                  >
+                    <AppIcon :name="ICONS.media.play" size="md" />
+                  </button>
                   <TrackCover
-                    :src="coverByAlbumTitle(track.album)"
+                    :src="coverForAlbum(track.albumId, track.album)"
                     :item-id="track.id"
                     :alt="track.album || track.title"
                     :size-class="density === 'compact' ? 'w-8 h-8' : 'w-9 h-9'"
@@ -244,6 +328,10 @@
 </template>
 
 <script setup lang="ts">
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
+import { defaultDownloadQuality } from '@/api/settings'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import type { JobQuality } from '@/utils/downloadQuality'
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
@@ -273,7 +361,7 @@ const player = usePlayer()
 const artist = ref<ArtistDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
-const activeTab = ref<'albums' | 'tracks'>('albums')
+const activeTab = ref<'albums' | 'tracks' | 'appears'>('albums')
 const isFavorite = ref(false)
 
 /** Todas las pistas vivas cargadas hasta ahora (no todas de golpe). */
@@ -372,9 +460,50 @@ function ensureExtraTracksPage(): void {
  * `top_tracks` only brings the album title; the cover is resolved against the
  * albums already present in the same response, without querying again.
  */
-function coverByAlbumTitle(albumTitle: string | null | undefined): string | null {
-  if (!artist.value?.albums || !albumTitle) return null
-  return artist.value.albums.find(a => a.title === albumTitle)?.cover_url ?? null
+/** C-41: portada por id del álbum; dos ediciones con el mismo título no se confunden. */
+function coverForAlbum(albumId: number | null | undefined, albumTitle?: string | null): string | null {
+  const albums = artist.value?.albums
+  if (!albums) return null
+  if (albumId != null) return albums.find(a => a.id === albumId)?.cover_url ?? null
+  if (!albumTitle) return null
+  return albums.find(a => a.title === albumTitle)?.cover_url ?? null
+}
+
+const appearances = computed(() => artist.value?.appearances ?? [])
+
+/** C-41: reproduce desde una fila con las pistas ya cargadas; una que falla se salta. */
+async function playTracksFrom(start: number) {
+  const name = artist.value?.name || 'Unknown Artist'
+  const queue = tracks.value.slice(start).map(t => ({
+    id: t.id,
+    title: t.title,
+    artist: name,
+    album: t.album || null,
+    coverUrl: coverForAlbum(t.albumId, t.album),
+  }))
+  if (queue.length === 0) return
+  try {
+    await player.playFrom(queue)
+  } catch (err: any) {
+    toast.error('Playback error', String(err?.message || err || ''))
+  }
+}
+
+/** C-50: reproduce las apariciones desde una fila. */
+async function playAppearancesFrom(start: number) {
+  const queue = appearances.value.slice(start).map(t => ({
+    id: t.id,
+    title: t.title,
+    artist: t.album_artist || artist.value?.name || 'Unknown Artist',
+    album: t.album || null,
+    coverUrl: coverForAlbum(t.album_id, t.album),
+  }))
+  if (queue.length === 0) return
+  try {
+    await player.playFrom(queue)
+  } catch (err: any) {
+    toast.error('Playback error', String(err?.message || err || ''))
+  }
 }
 
 /**
@@ -409,7 +538,7 @@ async function loadArtistCollection(): Promise<ArtistTrackRow[]> {
   return collected
 }
 
-async function downloadArtistTracks() {
+async function downloadArtistTracks(quality?: JobQuality) {
   if (!artist.value) return
   const artistName = artist.value.name
   collectionLoading.value = true
@@ -427,7 +556,16 @@ async function downloadArtistTracks() {
 
   const trackIds = collection.map(t => t.id)
   try {
-    const res = await enqueueDownloads({ target: 'tracks', trackIds, allowFallback: true, jobKind: 'artist' })
+    const res = await enqueueDownloads({
+      target: 'tracks',
+      trackIds,
+      allowFallback: true,
+      jobKind: 'artist',
+      // C-47: el job lleva el nombre del artista en Downloads.
+      jobLabel: artist.value?.name,
+      // P-09/D-30: «Default» pide tu límite de Settings.
+      qualityPreference: quality ?? await defaultDownloadQuality(),
+    })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)
     else toast.success('Queued for download', `${res.enqueued} tracks from ${artistName}`)
@@ -441,7 +579,11 @@ async function downloadArtistTracks() {
   }
 }
 
-async function shufflePlay() {
+function shufflePlay() {
+  return playArtist(true)
+}
+
+async function playArtist(shuffle: boolean) {
   if (!artist.value) {
     toast.warning('No tracks available', 'This artist has no indexed tracks to play.')
     return
@@ -464,9 +606,11 @@ async function shufflePlay() {
   }
 
   const shuffled = [...collection]
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  if (shuffle) {
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
   }
 
   const toPlayerTrack = (t: { id: number; title: string; album: string | null }) => ({
@@ -474,14 +618,15 @@ async function shufflePlay() {
     title: t.title,
     artist: artistName,
     album: t.album || null,
-    coverUrl: coverByAlbumTitle(t.album),
+    coverUrl: coverForAlbum((t as { albumId?: number | null }).albumId, t.album),
   })
 
   try {
     // Phase 1: play the first track and queue the rest in listing order
     // (already shuffled above if coming from "Shuffle Play"); playNext used
     // to insert at the front and reverse the order.
-    await player.replaceQueueAndPlay(shuffled.map(toPlayerTrack))
+    // L-44: una pista sin fuente se salta en vez de cortar la reproducción.
+    await player.playFrom(shuffled.map(toPlayerTrack))
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     toast.error('Playback error', errStr)
@@ -513,11 +658,15 @@ async function handleToggleFavorite() {
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle artist favorite:', err)
+    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
   }
 }
 
 function goBack() {
-  router.back()
+  // X-38: tras un enlace directo o una recarga no hay página anterior en el
+  // historial; entonces Back lleva a la lista correspondiente de Library.
+  if (typeof window !== 'undefined' && window.history.state?.back) router.back()
+  else router.push('/library/artists')
 }
 
 function formatTrackDuration(ms: number | null): string {
@@ -550,6 +699,7 @@ async function loadArtist() {
     const result = await getArtist(artistId.value)
     if (result) {
       artist.value = result
+      isFavorite.value = result.is_favorite === true
       // `top_tracks` ES la primera página de la consulta del detalle (L08) y
       // ya llega normalizada por `getArtist` (un solo normalizador, #336).
       tracksRequestSeq += 1
@@ -604,4 +754,20 @@ watch(() => route.params.id, () => {
 onMounted(() => {
   loadArtist()
 })
+
+/** C-55: flechas, Inicio y Fin mueven entre pestañas, como en las demás vistas. */
+function onArtistTabKeydown(event: KeyboardEvent): void {
+  const order = (appearances.value.length > 0 ? ['albums', 'tracks', 'appears'] : ['albums', 'tracks']) as Array<'albums' | 'tracks' | 'appears'>
+  const idx = order.indexOf(activeTab.value)
+  let next: 'albums' | 'tracks' | 'appears' | null = null
+  if (event.key === 'ArrowRight') next = order[(idx + 1) % order.length]
+  else if (event.key === 'ArrowLeft') next = order[(idx - 1 + order.length) % order.length]
+  else if (event.key === 'Home') next = order[0]
+  else if (event.key === 'End') next = order[order.length - 1]
+  if (!next) return
+  event.preventDefault()
+  activeTab.value = next
+  const target = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+  target?.focus()
+}
 </script>

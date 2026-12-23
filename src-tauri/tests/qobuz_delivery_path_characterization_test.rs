@@ -397,7 +397,7 @@ async fn dispatch_without_token_or_fallback_requires_auth_before_any_network() {
     // distinto tras el mismo prefijo "RequiresAuth: ... desconectada.".
     assert_eq!(
         error.to_string(),
-        "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas)."
+        "RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts)."
     );
 }
 
@@ -415,7 +415,7 @@ async fn dispatch_with_blank_token_and_no_fallback_requires_auth_without_the_pro
             .expect_err("un token en blanco sin fallback no da URL");
         assert_eq!(
             error.to_string(),
-            "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas).",
+            "RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts).",
             "token {blank:?}"
         );
     }
@@ -631,14 +631,14 @@ async fn explicit_account_id_must_belong_to_qobuz_and_exist() {
             .resolve_token_for_account(&pool, Some(spotify_account))
             .await,
     );
-    assert!(foreign.contains("desconectada"), "{foreign}");
+    assert!(foreign.contains("disconnected"), "{foreign}");
 
     let missing = requires_auth(
         QobuzDownloader::new()
             .resolve_token_for_account(&pool, Some(999_999))
             .await,
     );
-    assert!(missing.contains("desconectada"), "{missing}");
+    assert!(missing.contains("disconnected"), "{missing}");
 }
 
 // ============================================================

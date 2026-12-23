@@ -207,6 +207,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { ref, computed, watch } from 'vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -238,7 +239,7 @@ function closeModal() {
 function formatDate(timestamp: string): string {
   if (!timestamp) return 'N/A'
   try {
-    const d = new Date(timestamp)
+    const d = parseSqliteUtc(timestamp) ?? new Date(NaN)
     if (isNaN(d.getTime())) return timestamp
     return d.toLocaleString()
   } catch {

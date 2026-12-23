@@ -352,7 +352,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(wrapper.text()).not.toContain('Unavailable')
 
     // Apple Music and SoundCloud show exactly the same enabled Sync button as Spotify
-    const cardNames = ['Spotify', 'Apple_music', 'Soundcloud']
+    const cardNames = ['Spotify', 'Apple Music', 'SoundCloud']
     for (const name of cardNames) {
       const card = wrapper.findAll('.service-card').find(c => c.text().includes(name))
       expect(card, `card for ${name}`).toBeDefined()
@@ -362,12 +362,12 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     }
 
     // And clicking them launches the same unified sync_service flow as the rest
-    const soundcloudCard = wrapper.findAll('.service-card').find(c => c.text().includes('Soundcloud'))
+    const soundcloudCard = wrapper.findAll('.service-card').find(c => c.text().includes('SoundCloud'))
     const soundcloudSync = soundcloudCard!.findAll('button').find(b => b.text().includes('Sync'))
     await soundcloudSync!.trigger('click')
     await flushPromises()
 
-    const appleCard = wrapper.findAll('.service-card').find(c => c.text().includes('Apple_music'))
+    const appleCard = wrapper.findAll('.service-card').find(c => c.text().includes('Apple Music'))
     const appleSync = appleCard!.findAll('button').find(b => b.text().includes('Sync'))
     await appleSync!.trigger('click')
     await flushPromises()
@@ -803,7 +803,7 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
   it('starts the unified Apple run for the chosen account, never a fake SyncRun', async () => {
     installRunBackend()
     const wrapper = await mountRunAccounts()
-    await openAccountTab(wrapper, 'Apple_music')
+    await openAccountTab(wrapper, 'Apple Music')
 
     const start = document.body.querySelector('[data-testid="sync-run-start-4"]') as HTMLButtonElement
     expect(start).not.toBeNull()
@@ -936,7 +936,7 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
   it('#78: does not offer collections the provider does not expose', async () => {
     installRunBackend()
     const wrapper = await mountRunAccounts()
-    await openAccountTab(wrapper, 'Apple_music')
+    await openAccountTab(wrapper, 'Apple Music')
 
     const select = document.body.querySelector('[data-testid="sync-scope-select-4"]') as HTMLSelectElement
     expect(select).not.toBeNull()

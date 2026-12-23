@@ -2440,6 +2440,7 @@ impl DownloadWorker {
             || error.contains("401")
             || error.contains("403")
             || error.contains("desconectada")
+            || error.contains("disconnected")
             || error.contains("not connected");
         let q_decision = if is_rejected_q {
             Some("RejectedQuality")

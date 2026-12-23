@@ -32,6 +32,8 @@ export interface TracksDownloadRequest {
     jobKind?: 'single' | 'selection' | 'album' | 'artist' | 'playlist'
     /** Playlist of origin: closing the job writes its .m3u8 into the library. */
     playlistId?: number
+    /** C-47: the job's name in Downloads (the album or artist). */
+    jobLabel?: string
 }
 
 export interface RedownloadRequest {
@@ -88,7 +90,8 @@ const QUALITY_MAP: Record<string, string> = {
 
 function normalizeQuality(q?: string | null): string | undefined {
     if (!q) return undefined
-    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || 'hires'
+    // D-30: un valor desconocido ya no sube a Hi-Res; sin valor, manda Settings.
+    return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || undefined
 }
 
 function normalizeTracksResult(raw: unknown, requested: number): EnqueueTracksResult {
