@@ -95,3 +95,195 @@ pub async fn discard_after_import(db: &SqlitePool, since: &str) {
         tracing::warn!(error = %e, "could not remove empty albums left by the import");
     }
 }
+
+/// Marca de la limpieza única (beta #42/#43, sí del usuario el 22 dic).
+pub const ONE_TIME_CLEANUP_KEY: &str = "orphan_albums_cleanup_v1";
+/// Hasta cuándo se barrió; el barrido del arranque mira solo lo creado después.
+pub const SWEEP_MARKER_KEY: &str = "orphan_albums_swept_at";
+/// Tope de la limpieza única. El conteo revisado fue 2,988; si hay muchos más,
+/// algo distinto pasó y no se borra nada sin volver a revisar.
+pub const ONE_TIME_CLEANUP_MAX: i64 = 3_500;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupCleanupOutcome {
+    /// Limpieza única hecha ahora: cuántos se quitaron y dónde quedó la copia.
+    Removed { count: u64, backup: String },
+    /// Hay más de [`ONE_TIME_CLEANUP_MAX`]: no se borra nada.
+    SkippedTooMany { count: i64 },
+    /// No hay archivo de base (p. ej. en memoria): sin copia no se borra.
+    SkippedNoBackup { count: i64 },
+    /// La limpieza única ya corrió; se barrieron los creados desde la última vez.
+    Swept { count: u64 },
+}
+
+async fn setting(db: &SqlitePool, key: &str) -> Result<Option<String>, String> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("settings read error: {e}"))
+}
+
+async fn set_setting(db: &SqlitePool, key: &str, value: &str) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(db)
+    .await
+    .map_err(|e| format!("settings write error: {e}"))?;
+    Ok(())
+}
+
+/// Ruta de la copia junto a la base viva, o `None` si la base no es un archivo.
+pub async fn default_backup_path(db: &SqlitePool) -> Option<std::path::PathBuf> {
+    let row: Option<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let (_, _, file) = row?;
+    if file.is_empty() || file == ":memory:" {
+        return None;
+    }
+    let path = std::path::Path::new(&file);
+    if !path.is_file() {
+        return None;
+    }
+    let name = format!(
+        "syncify_before_empty_album_cleanup_{}.db.bak",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S")
+    );
+    Some(
+        path.parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join(name),
+    )
+}
+
+/// Copia completa con `VACUUM INTO` y verificación: el archivo existe, pasa
+/// `quick_check` y tiene el mismo número de álbumes que la base viva.
+async fn backup_and_verify(db: &SqlitePool, target: &std::path::Path) -> Result<(), String> {
+    let escaped = target.to_string_lossy().replace('\'', "''");
+    sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+        .execute(db)
+        .await
+        .map_err(|e| format!("backup failed: {e}"))?;
+    let live_albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("backup check failed: {e}"))?;
+    let url = format!("sqlite://{}?mode=ro", target.to_string_lossy());
+    let copy = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .map_err(|e| format!("backup check failed: cannot open the copy: {e}"))?;
+    let check: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(&copy)
+        .await
+        .map_err(|e| format!("backup check failed: {e}"))?;
+    let copy_albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&copy)
+        .await
+        .map_err(|e| format!("backup check failed: {e}"))?;
+    copy.close().await;
+    if check != "ok" || copy_albums != live_albums {
+        return Err(format!(
+            "backup check failed: quick_check={check}, albums copy={copy_albums} live={live_albums}"
+        ));
+    }
+    Ok(())
+}
+
+/// Al arrancar. La primera vez hace la limpieza única aprobada: copia
+/// completa verificada y, solo entonces, borra en una transacción los álbumes
+/// que cumplen [`ORPHAN_ALBUM_SQL`]. Si la copia falla no borra nada. Después
+/// de esa vez, en cada arranque quita solo los creados desde el último barrido,
+/// para cubrir las importaciones que no abren `sync_runs`.
+pub async fn run_startup_cleanup(
+    db: &SqlitePool,
+    backup_path: Option<std::path::PathBuf>,
+) -> Result<StartupCleanupOutcome, String> {
+    let now = db_now(db).await?;
+    if setting(db, ONE_TIME_CLEANUP_KEY).await?.is_some() {
+        // Con una sincronización en marcha no se barre ni se mueve la marca:
+        // podría estar a punto de colgar una pista de un álbum recién creado.
+        let running: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE status = 'running'")
+                .fetch_one(db)
+                .await
+                .map_err(|e| format!("sync runs read error: {e}"))?;
+        if running > 0 {
+            return Ok(StartupCleanupOutcome::Swept { count: 0 });
+        }
+        let since = setting(db, SWEEP_MARKER_KEY)
+            .await?
+            .unwrap_or_else(|| now.clone());
+        let count = discard_orphans_created_since(db, &since).await?;
+        set_setting(db, SWEEP_MARKER_KEY, &now).await?;
+        return Ok(StartupCleanupOutcome::Swept { count });
+    }
+
+    let count = count_orphan_albums(db).await?;
+    if count > ONE_TIME_CLEANUP_MAX {
+        tracing::warn!(
+            count,
+            max = ONE_TIME_CLEANUP_MAX,
+            "empty album cleanup skipped: far more rows than the reviewed count; nothing deleted"
+        );
+        return Ok(StartupCleanupOutcome::SkippedTooMany { count });
+    }
+    let Some(target) = backup_path else {
+        tracing::warn!(
+            count,
+            "empty album cleanup skipped: no database file to back up"
+        );
+        return Ok(StartupCleanupOutcome::SkippedNoBackup { count });
+    };
+    backup_and_verify(db, &target).await?;
+
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("cleanup transaction error: {e}"))?;
+    let removed = sqlx::query(&format!(
+        "DELETE FROM albums WHERE id IN (SELECT a.id FROM albums a WHERE {ORPHAN_ALBUM_SQL})"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("cleanup delete error: {e}"))?
+    .rows_affected();
+    let backup = target.to_string_lossy().to_string();
+    for (key, value) in [
+        (
+            ONE_TIME_CLEANUP_KEY,
+            format!("{now} removed={removed} backup={backup}"),
+        ),
+        (SWEEP_MARKER_KEY, now.clone()),
+    ] {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(key)
+        .bind(&value)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("cleanup marker error: {e}"))?;
+    }
+    tx.commit()
+        .await
+        .map_err(|e| format!("cleanup commit error: {e}"))?;
+    tracing::info!(
+        removed,
+        backup = %backup,
+        "empty album cleanup done: removed empty albums without tracks, UPC, service id or favorite; full copy kept"
+    );
+    Ok(StartupCleanupOutcome::Removed {
+        count: removed,
+        backup,
+    })
+}

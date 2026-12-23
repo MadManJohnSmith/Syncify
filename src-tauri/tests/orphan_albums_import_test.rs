@@ -155,3 +155,193 @@ async fn el_criterio_respeta_upc_ids_favoritos_y_filas_anteriores_aunque_esten_m
         );
     }
 }
+
+// ==========================================================================
+// Limpieza única del arranque (sí del usuario, 22 dic): copia primero
+// ==========================================================================
+
+use syncify_tauri_lib::services::orphan_albums::{
+    default_backup_path, run_startup_cleanup, StartupCleanupOutcome, ONE_TIME_CLEANUP_KEY,
+    ONE_TIME_CLEANUP_MAX,
+};
+
+async fn file_pool(dir: &tempfile::TempDir) -> SqlitePool {
+    let path = dir.path().join("syncify.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}?mode=rwc", path.display()))
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    pool
+}
+
+async fn seed_cleanup_cases(pool: &SqlitePool) {
+    let artist: i64 = sqlx::query_scalar("INSERT INTO artists (name) VALUES ('A') RETURNING id")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let with_tracks: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Has tracks') RETURNING id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO tracks (title, album_id) VALUES ('T', ?)")
+        .bind(with_tracks)
+        .execute(pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO albums (title, is_stub) VALUES ('Empty stub 1', 1)",
+        "INSERT INTO albums (title, is_stub) VALUES ('Empty stub 2', 1)",
+        "INSERT INTO albums (title, upc) VALUES ('Empty with UPC', '0602')",
+        "INSERT INTO albums (title, spotify_id) VALUES ('Empty with Spotify id', 's1')",
+        "INSERT INTO albums (title, musicbrainz_id) VALUES ('Empty with MBID', 'mb1')",
+        "INSERT INTO albums (title, is_favorite, is_stub) VALUES ('Favorite stub', 1, 1)",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    // Un álbum vacío con pertenencia de colección se queda.
+    let in_collection: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('In collection') RETURNING id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let track: i64 = sqlx::query_scalar("SELECT id FROM tracks LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO accounts (id, service_id, display_name) VALUES (1, 1, 'A1')")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id) \
+         VALUES (1, ?, 'album', ?)",
+    )
+    .bind(track)
+    .bind(in_collection)
+    .execute(pool)
+    .await
+    .unwrap();
+    let _ = artist;
+}
+
+async fn titles(pool: &SqlitePool) -> Vec<String> {
+    sqlx::query_scalar("SELECT title FROM albums ORDER BY title")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn la_limpieza_unica_copia_la_base_y_borra_solo_lo_que_cumple() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = file_pool(&dir).await;
+    seed_cleanup_cases(&pool).await;
+    let albums_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let backup = default_backup_path(&pool)
+        .await
+        .expect("file db has a backup path");
+    let outcome = run_startup_cleanup(&pool, Some(backup.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        StartupCleanupOutcome::Removed {
+            count: 2,
+            backup: backup.to_string_lossy().to_string()
+        }
+    );
+
+    let left = titles(&pool).await;
+    assert!(!left.contains(&"Empty stub 1".to_string()));
+    assert!(!left.contains(&"Empty stub 2".to_string()));
+    for kept in [
+        "Has tracks",
+        "Empty with UPC",
+        "Empty with Spotify id",
+        "Empty with MBID",
+        "Favorite stub",
+        "In collection",
+    ] {
+        assert!(
+            left.contains(&kept.to_string()),
+            "{kept} debe quedarse: {left:?}"
+        );
+    }
+
+    // La copia tiene todos los álbumes de antes del borrado.
+    let copy = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}?mode=ro", backup.display()))
+        .await
+        .unwrap();
+    let in_copy: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&copy)
+        .await
+        .unwrap();
+    assert_eq!(in_copy, albums_before);
+
+    // Corre una sola vez: la siguiente solo barre lo creado desde entonces.
+    let marker: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(ONE_TIME_CLEANUP_KEY)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    assert!(marker.unwrap().contains("removed=2"));
+    let again = run_startup_cleanup(&pool, Some(backup)).await.unwrap();
+    assert_eq!(again, StartupCleanupOutcome::Swept { count: 0 });
+}
+
+#[tokio::test]
+async fn sin_copia_posible_no_borra_nada() {
+    let pool = fresh_pool().await;
+    seed_cleanup_cases(&pool).await;
+    let before = titles(&pool).await;
+    let outcome = run_startup_cleanup(&pool, None).await.unwrap();
+    assert_eq!(outcome, StartupCleanupOutcome::SkippedNoBackup { count: 2 });
+    assert_eq!(titles(&pool).await, before);
+}
+
+#[tokio::test]
+async fn si_la_copia_falla_no_borra_nada() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = file_pool(&dir).await;
+    seed_cleanup_cases(&pool).await;
+    let before = titles(&pool).await;
+    let bad_target = dir.path().join("no-such-dir").join("copy.db.bak");
+    assert!(run_startup_cleanup(&pool, Some(bad_target)).await.is_err());
+    assert_eq!(titles(&pool).await, before);
+}
+
+#[tokio::test]
+async fn con_muchos_mas_de_lo_revisado_no_borra_y_lo_avisa() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = file_pool(&dir).await;
+    sqlx::query(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {}) \
+         INSERT INTO albums (title, is_stub) SELECT 'Empty ' || i, 1 FROM n",
+        ONE_TIME_CLEANUP_MAX + 1
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let backup = default_backup_path(&pool).await;
+    let outcome = run_startup_cleanup(&pool, backup).await.unwrap();
+    assert_eq!(
+        outcome,
+        StartupCleanupOutcome::SkippedTooMany {
+            count: ONE_TIME_CLEANUP_MAX + 1
+        }
+    );
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, ONE_TIME_CLEANUP_MAX + 1);
+}
