@@ -2774,7 +2774,25 @@ const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
 async function loadLibrary(options: { keepSelection?: boolean } = {}) {
   const keepSelection = options.keepSelection === true;
   const previousRowCount = tracks.value.length;
+  const previousScrollTop = libraryScrollTop.value;
   await browser.load();
+  // L-21: un refresco (favorito, descarga terminada, sync) no devuelve la
+  // lista a 100 filas ni salta arriba: se vuelven a cargar las páginas que ya
+  // estaban y se restaura la posición.
+  if (keepSelection && browser.loadError.value === null) {
+    let pages = 0
+    while (tracks.value.length < previousRowCount && hasMore.value && pages < TRACK_DEEP_LINK_MAX_PAGES) {
+      const before = tracks.value.length
+      await loadMore()
+      pages++
+      if (tracks.value.length === before) break
+    }
+    await nextTick()
+    if (listContainerRef.value && previousScrollTop > 0) {
+      listContainerRef.value.scrollTop = previousScrollTop
+      libraryScrollTop.value = listContainerRef.value.scrollTop
+    }
+  }
   // Los flags de selección morían con las filas al recargar: por ids, la
   // recarga parte de selección vacía (solo con carga exitosa; el contador
   // derivado no puede quedar huérfano como antes quedaba el incremental).
@@ -4362,9 +4380,21 @@ let highlightClearTimer: ReturnType<typeof setTimeout> | null = null
 /** Cap on pages loaded while looking for the linked track (50 × PAGE_SIZE). */
 const TRACK_DEEP_LINK_MAX_PAGES = 50
 
+let focusingTrack = false
 async function focusTrackFromQuery() {
   const raw = route?.query?.track
   if (raw === undefined || raw === null || raw === '') return
+  // El montaje y onActivated llegan juntos: un solo salto por enlace.
+  if (focusingTrack) return
+  focusingTrack = true
+  try {
+    await focusTrackFromQueryOnce(raw)
+  } finally {
+    focusingTrack = false
+  }
+}
+
+async function focusTrackFromQueryOnce(raw: LocationQueryValue | LocationQueryValue[]) {
 
   // The parameter is ALWAYS consumed, whether or not the track exists: that way
   // a reload or going back does not repeat the scroll.
@@ -4725,6 +4755,11 @@ watch(
   () => {
     if (!route || route.path !== '/library') return
     const serialized = JSON.stringify(route.query)
+    // L-28: con la vista ya cacheada, «ir a la pista» llega como cambio de query.
+    if (route.query.track !== undefined) {
+      void focusTrackFromQuery()
+      return
+    }
     if (serialized === lastWrittenUrl) return
     if (applyUrlState()) {
       void loadLibrary()
@@ -4770,6 +4805,8 @@ onActivated(() => {
   // decidir volver arriba si estaba al fondo, ver Q-14).
   restoreVirtualScroll()
   startQueueStatsInterval()
+  // L-28: «ir a la pista» desde la paleta también al volver a la vista cacheada.
+  if (route?.query?.track !== undefined) void focusTrackFromQuery()
   if (searchPendingOnReturn) {
     searchPendingOnReturn = false
     void loadLibrary()
