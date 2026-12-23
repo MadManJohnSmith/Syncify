@@ -1542,7 +1542,7 @@ impl TidalClient {
                         && !album.is_compilation();
 
                     crate::services::orphan_albums::settle_imported_track_album_conn(
-                        &mut *tx,
+                        &mut tx,
                         track_id,
                         album_db_id,
                         incoming_is_original,
@@ -2203,7 +2203,7 @@ impl TidalClient {
                                 && !album.is_compilation();
 
                             crate::services::orphan_albums::settle_imported_track_album_conn(
-                                &mut *tx,
+                                &mut tx,
                                 track_id,
                                 album_db_id,
                                 incoming_is_original,
@@ -2602,7 +2602,7 @@ impl TidalClient {
                         .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
                         && !album.is_compilation();
                     crate::services::orphan_albums::settle_imported_track_album_conn(
-                        &mut *tx,
+                        &mut tx,
                         ext_id,
                         album_db_id,
                         incoming_is_original,
