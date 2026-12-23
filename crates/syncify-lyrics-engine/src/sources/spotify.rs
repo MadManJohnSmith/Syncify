@@ -10,8 +10,22 @@ use super::super::client::LyricsClient;
 use crate::quality::tokens_split_words;
 use crate::types::{LyricsLine, LyricsResponse};
 use syncify_lyrics_domain::{
-    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+    ms_to_lrc_timestamp, simplify_track_name, MatchedTrack, KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
+
+/// Pista que describe un resultado de la búsqueda de Spotify.
+fn spotify_matched(track: &serde_json::Value) -> MatchedTrack {
+    MatchedTrack {
+        title: track["name"].as_str().map(str::to_string),
+        artist: track["artists"].as_array().map(|list| {
+            list.iter()
+                .filter_map(|artist| artist["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+        duration_sec: track["duration_ms"].as_f64().map(|ms| ms / 1000.0),
+    }
+}
 
 impl LyricsClient {
     /// Obtain a Spotify Web Player access token using the user's sp_dc cookie
@@ -104,7 +118,7 @@ impl LyricsClient {
         let track_lower = simplify_track_name(track).to_lowercase();
         let artist_lower = artist.to_lowercase();
 
-        let mut matched_id: Option<String> = None;
+        let mut matched: Option<&serde_json::Value> = None;
         for t in tracks {
             let t_name = t["name"].as_str().unwrap_or("").to_lowercase();
             let t_dur_sec = t["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
@@ -123,15 +137,16 @@ impl LyricsClient {
 
             let title_matches = t_name.contains(&track_lower) || track_lower.contains(&t_name);
             if title_matches && artist_matches {
-                matched_id = t["id"].as_str().map(|s| s.to_string());
+                matched = Some(t);
                 break;
-            } else if title_matches && matched_id.is_none() {
-                matched_id = t["id"].as_str().map(|s| s.to_string());
+            } else if title_matches && matched.is_none() {
+                matched = Some(t);
             }
         }
 
-        let spotify_track_id = matched_id
-            .ok_or_else(|| anyhow!("No matching track ID on Spotify for {} - {}", artist, track))?;
+        let no_match = || anyhow!("No matching track ID on Spotify for {} - {}", artist, track);
+        let matched = matched.ok_or_else(no_match)?;
+        let spotify_track_id = matched["id"].as_str().ok_or_else(no_match)?;
 
         // Step 2: Fetch Color Lyrics
         let lyrics_url = format!(
@@ -201,6 +216,7 @@ impl LyricsClient {
             provider: "Spotify Color Lyrics".to_string(),
             source: "spotify.com".to_string(),
             elrc_content: if has_syllables { Some(elrc_buf) } else { None },
+            matched: Some(spotify_matched(matched)),
         })
     }
 }
@@ -249,7 +265,11 @@ pub(crate) fn parse_spotify_color_lines(
         lines.push(LyricsLine {
             start_time_ms: start_ms,
             words,
-            end_time_ms: None,
+            // «0» es su forma de decir que no lo sabe.
+            end_time_ms: line_item["endTimeMs"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .filter(|end: &i64| *end > start_ms),
         });
     }
 

@@ -89,6 +89,7 @@ impl LyricsClient {
             provider: "UltraStar Karaoke".to_string(),
             source: "usdb.animux.de".to_string(),
             elrc_content: Some(elrc_buf),
+            matched: None,
         })
     }
 }

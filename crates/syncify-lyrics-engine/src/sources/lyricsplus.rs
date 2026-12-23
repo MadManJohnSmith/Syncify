@@ -17,7 +17,7 @@ use super::super::client::LyricsClient;
 pub(crate) use crate::quality::tokens_split_words;
 use crate::types::{LyricsLine, LyricsResponse};
 use syncify_lyrics_domain::{
-    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+    ms_to_lrc_timestamp, simplify_track_name, MatchedTrack, KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
 
 /// Servidores del backend en orden de preferencia. Solo se pasa al siguiente
@@ -244,13 +244,17 @@ pub(crate) fn parse_lyricsplus_v2(
         .as_array()
         .ok_or_else(|| anyhow!("No lyrics field in LyricsPlus response"))?;
 
-    if let Some(found) = json["processingTime"]["selectedSongMetadata"]["duration"].as_f64() {
-        // Seconds in every payload seen; a value no song reaches in seconds is ms.
-        let found = if found > 10_000.0 {
-            found / 1000.0
-        } else {
-            found
-        };
+    // Seconds in every payload seen; a value no song reaches in seconds is ms.
+    let found_sec = json["processingTime"]["selectedSongMetadata"]["duration"]
+        .as_f64()
+        .map(|found| {
+            if found > 10_000.0 {
+                found / 1000.0
+            } else {
+                found
+            }
+        });
+    if let Some(found) = found_sec {
         if duration_sec > 0.0
             && found > 0.0
             && (found - duration_sec).abs() > MAX_DURATION_DRIFT_SEC
@@ -335,6 +339,11 @@ pub(crate) fn parse_lyricsplus_v2(
         },
         source: server_host.to_string(),
         elrc_content,
+        // El backend solo dice la duración de la pista que eligió.
+        matched: found_sec.map(|sec| MatchedTrack {
+            duration_sec: Some(sec),
+            ..MatchedTrack::default()
+        }),
     })
 }
 

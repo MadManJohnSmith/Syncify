@@ -131,6 +131,7 @@ pub fn parse_tidal_native_payload(payload: &Value) -> Option<LyricsResponse> {
                 provider: TIDAL_NATIVE_PROVIDER.to_string(),
                 source: TIDAL_NATIVE_SOURCE.to_string(),
                 elrc_content: is_karaoke.then(|| subtitles_lrc.to_string()),
+                matched: None,
             });
         }
     }
@@ -145,6 +146,7 @@ pub fn parse_tidal_native_payload(payload: &Value) -> Option<LyricsResponse> {
             provider: TIDAL_NATIVE_PROVIDER.to_string(),
             source: TIDAL_NATIVE_SOURCE.to_string(),
             elrc_content: None,
+            matched: None,
         });
     }
 
@@ -156,6 +158,7 @@ pub fn parse_tidal_native_payload(payload: &Value) -> Option<LyricsResponse> {
         provider: TIDAL_NATIVE_PROVIDER.to_string(),
         source: TIDAL_NATIVE_SOURCE.to_string(),
         elrc_content: None,
+        matched: None,
     })
 }
 

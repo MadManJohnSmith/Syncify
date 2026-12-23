@@ -3,9 +3,9 @@
 //! # Where this runs
 //!
 //! This module is a **boundary** utility for the *derived* copy of a payload, never
-//! for the payload itself. The synced original keeps its headers byte for byte, so
-//! `LYRICS` / the `.lrc` sidecar / the provenance fields still carry exactly what the
-//! provider sent.
+//! for the payload itself. Freshly resolved lyrics lose their song header earlier,
+//! synced ones included: that is `crate::song_header` (ADR-0027 §4.2), and it runs in
+//! the engine. Lyrics already stored are not rewritten.
 //!
 //! Applied today at every UNSYNCEDLYRICS writing boundary:
 //!

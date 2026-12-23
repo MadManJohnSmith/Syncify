@@ -195,6 +195,22 @@ describe('pausa instrumental', () => {
     expect(timed[1]).toMatchObject({ startSec: 4, endSec: 30 })
   })
 
+  it('la línea «…» del motor se pinta como pausa y la última palabra acaba donde empieza', () => {
+    const items = buildLyricsItems(
+      parseLrc('[00:10.00]<00:10.00>hold <00:10.50>on<00:12.00>\n[00:12.00]…\n[00:30.00]<00:30.00>again'),
+    )
+    expect(items.map(i => i.kind)).toEqual(['break', 'line', 'break', 'line'])
+    expect(items[2]).toMatchObject({ startSec: 12, endSec: 30 })
+    const line = items[1]
+    if (line.kind !== 'line') throw new Error('se esperaba una línea')
+    expect(wordFill(line.line.words, 1, 11.25, 30)).toBe(50)
+    expect(wordFill(line.line.words, 1, 12, 30)).toBe(100)
+
+    // Sin fin conocido la pausa sigue ahí, y la palabra se llena hasta ella.
+    const guessed = buildLyricsItems(parseLrc('[00:10.00]<00:10.00>hold\n[00:11.00]…\n[00:30.00]again'))
+    expect(guessed[2]).toMatchObject({ kind: 'break', startSec: 11, endSec: 30 })
+  })
+
   it('un silencio corto no genera pausa y las líneas vacías no se pintan', () => {
     const items = buildLyricsItems(parseLrc('[00:01.00]uno\n[00:02.00]\n[00:04.00]dos'))
     expect(items.map(i => i.kind)).toEqual(['line', 'line'])

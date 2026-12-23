@@ -11,9 +11,10 @@ use tracing::info;
 
 use super::super::client::LyricsClient;
 use crate::quality::tokens_split_words;
+use crate::refine::{best_match, ProbeTarget};
 use crate::types::{LyricsLine, LyricsResponse};
 use syncify_lyrics_domain::{
-    ms_to_lrc_timestamp, simplify_track_name, KARAOKE_SYLLABLE_SYNC_FORMAT,
+    ms_to_lrc_timestamp, simplify_track_name, MatchedTrack, KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
 
 const KRC_KEY: [u8; 16] = [
@@ -48,12 +49,22 @@ fn title_overlaps(candidate_title: &str, expected_track: &str) -> bool {
     cand.contains(&expected) || expected.contains(&cand) || words.iter().any(|w| cand.contains(w))
 }
 
+/// Pista que describe un candidato de Kugou (duración en ms).
+fn kugou_matched(candidate: &serde_json::Value) -> MatchedTrack {
+    MatchedTrack {
+        title: candidate["song"].as_str().map(str::to_string),
+        artist: candidate["singer"].as_str().map(str::to_string),
+        duration_sec: candidate["duration"].as_f64().map(|ms| ms / 1000.0),
+    }
+}
+
 pub(crate) fn select_kugou_candidate<'a>(
     candidates: &'a [serde_json::Value],
+    artist: &str,
     track: &str,
     duration_sec: f64,
 ) -> Option<&'a serde_json::Value> {
-    candidates.iter().find(|cand| {
+    let fits = candidates.iter().filter(|cand| {
         let cand_dur_ms = cand["duration"].as_f64().unwrap_or(0.0);
         if duration_sec > 0.0
             && cand_dur_ms > 0.0
@@ -63,7 +74,13 @@ pub(crate) fn select_kugou_candidate<'a>(
         }
         let cand_title = cand["song"].as_str().unwrap_or("");
         cand_title.trim().is_empty() || title_overlaps(cand_title, track)
-    })
+    });
+    let target = ProbeTarget {
+        artist,
+        title: track,
+        duration_sec,
+    };
+    best_match(fits, kugou_matched, &target)
 }
 
 pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, bool) {
@@ -89,11 +106,16 @@ pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, boo
             let mut elrc_line = line_ts;
             let mut line_words = String::new();
             let mut token_texts: Vec<&str> = Vec::new();
+            let mut end_ms: Option<i64> = None;
 
             for syl_cap in re_syl.captures_iter(body) {
                 let off: i64 = syl_cap[1].parse().unwrap_or(0);
                 let text = syl_cap.get(3).map_or("", |m| m.as_str());
                 let word_ms = start_ms + off;
+                let word_dur: i64 = syl_cap[2].parse().unwrap_or(0);
+                if !text.trim().is_empty() && word_dur > 0 {
+                    end_ms = Some(word_ms + word_dur);
+                }
 
                 let w_mins = word_ms / 60000;
                 let w_secs = (word_ms % 60000) as f64 / 1000.0;
@@ -111,7 +133,7 @@ pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, boo
                 lines.push(LyricsLine {
                     start_time_ms: start_ms,
                     words: line_words.trim().to_string(),
-                    end_time_ms: None,
+                    end_time_ms: end_ms,
                 });
             }
         }
@@ -190,13 +212,14 @@ impl LyricsClient {
             ));
         }
 
-        let first = select_kugou_candidate(candidates, track, duration_sec).ok_or_else(|| {
-            anyhow!(
-                "Kugou: no title/duration matching candidates for {} - {}",
-                artist,
-                track
-            )
-        })?;
+        let first =
+            select_kugou_candidate(candidates, artist, track, duration_sec).ok_or_else(|| {
+                anyhow!(
+                    "Kugou: no title/duration matching candidates for {} - {}",
+                    artist,
+                    track
+                )
+            })?;
         let c_id = first["id"]
             .as_str()
             .or_else(|| first["id"].as_i64().map(|_| ""))
@@ -273,6 +296,7 @@ impl LyricsClient {
             provider: "Kugou Karaoke KRC".to_string(),
             source: "kugou.com".to_string(),
             elrc_content: Some(elrc_buf),
+            matched: Some(kugou_matched(first)),
         })
     }
 }
