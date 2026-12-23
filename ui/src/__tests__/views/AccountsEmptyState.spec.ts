@@ -83,12 +83,15 @@ function installBackend(state: {
   recordedOutcome?: { outcome: string; payload: Record<string, unknown> } | null
   /** El backend ya ofreció el navegador del sistema para Tidal (#765). */
   tidalFallbackOffered?: boolean
+  /** Motivo con el que falla la lectura de cuentas (#894). */
+  accountsError?: string
 }) {
   let accountsReads = 0
   mockInvoke((command, args) => {
     state.calls.push({ command, args })
     if (command === 'get_services') return SERVICES
     if (command === 'get_accounts') {
+      if (state.accountsError) return Promise.reject(state.accountsError)
       accountsReads++
       return accountsReads > 1 && state.savedOnRefresh
         ? [...state.accounts, state.savedOnRefresh]
@@ -583,6 +586,63 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     expect(state.calls.some(call => call.command === 'tidal_login_fallback_offered')).toBe(true)
     // El navegador lo abre el backend con `start_account_login`: la UI no crea ninguna ventana de login.
     expect(state.calls.filter(call => call.command === 'start_account_login')).toHaveLength(1)
+    wrapper.unmount()
+  })
+})
+
+describe('No se pudieron leer las cuentas (#894)', () => {
+  const REASON = 'Database error: database disk image is malformed (code 11)'
+
+  it('muestra el motivo completo y Retry, no «No services connected yet»', async () => {
+    const state = {
+      accounts: [FIRST_ACCOUNT],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      accountsError: REASON as string | undefined,
+    }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    const notice = wrapper.find('[data-testid="accounts-load-error"]')
+    expect(notice.attributes('role')).toBe('alert')
+    expect(notice.text()).toContain(REASON)
+    expect(notice.text()).toContain('Copy full message')
+    expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(false)
+    // «0 / 0» sería un dato inventado.
+    expect(wrapper.find('[data-testid="accounts-online-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="accounts-tab-services"]').text()).toBe('Services')
+
+    // Reintentar sin éxito no quita el aviso.
+    await wrapper.find('[data-testid="accounts-load-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="accounts-load-error"]').exists()).toBe(true)
+
+    state.accountsError = undefined
+    await wrapper.find('[data-testid="accounts-load-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="accounts-load-error"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="account-row-${FIRST_ACCOUNT.id}"]`).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('si falla al refrescar, avisa y conserva las cuentas ya cargadas', async () => {
+    const state = {
+      accounts: [FIRST_ACCOUNT],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      accountsError: undefined as string | undefined,
+    }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+    expect(wrapper.find('[data-testid="accounts-load-error"]').exists()).toBe(false)
+
+    state.accountsError = REASON
+    emitMockEvent(TauriEvents.SYNC_COMPLETE, { service: 'qobuz' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="accounts-load-error"]').text()).toContain('as they last loaded')
+    expect(wrapper.find(`[data-testid="account-row-${FIRST_ACCOUNT.id}"]`).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="accounts-online-badge"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })
