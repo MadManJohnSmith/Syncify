@@ -1,4 +1,4 @@
-# ADR-0027 — Limpieza de álbumes vacíos sin identidad
+# ADR-0028 — Limpieza de álbumes vacíos sin identidad
 
 **Estado:** aceptado · **Fecha:** 2026-12-22
 **Origen:** cierre de la beta, reportes 42 y 43. Decisiones del propietario el
