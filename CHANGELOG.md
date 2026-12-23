@@ -7,6 +7,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
+- Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
+
 ## [0.6.6] - 2026-12-21
 
 The redesigned interface plus the fixes from the first desktop test of it. Brings migrations `0152`–`0153`.

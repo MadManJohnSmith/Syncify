@@ -312,6 +312,113 @@ fn is_expected_account_state_failure(error: &str, taxonomy: &ErrorTaxonomy) -> b
     permanent_failure_class_for(error, taxonomy) == "auth_invalid"
 }
 
+/// #939 (punto 1): candidatos que una fila puede probar cuando el gate de
+/// entrega rechaza el fichero: el primero y hasta dos más. Cada intento baja
+/// el fichero completo, así que el límite acota el coste de una pista que no
+/// tiene ninguna copia buena.
+const MAX_DELIVERY_CANDIDATES: usize = 3;
+
+/// #939: rechazo del gate de entrega que deja la fila a la espera de otro
+/// candidato. Guarda el error y la ruta tal como se habrían persistido.
+#[derive(Debug, Clone)]
+struct GateRejection {
+    error: String,
+    route: AttemptedRoute,
+}
+
+/// #939: memoria de una fila entre candidatos. Los ítems rechazados se
+/// excluyen del plan (`exclusions`, por id de servicio) y de la búsqueda en
+/// catálogo (`rejected`, por nombre de servicio e ítem).
+#[derive(Debug, Default)]
+struct DeliveryRetry {
+    exclusions: crate::download::ResolutionExclusions,
+    rejected: Vec<(String, String)>,
+    last: Option<GateRejection>,
+}
+
+impl DeliveryRetry {
+    fn was_rejected(&self, service: &str, item: &str) -> bool {
+        self.rejected
+            .iter()
+            .any(|(s, i)| s.eq_ignore_ascii_case(service) && i == item)
+    }
+
+    /// ¿Queda presupuesto para otro candidato después del intento en curso?
+    fn can_try_another(&self) -> bool {
+        self.rejected.len() + 1 < MAX_DELIVERY_CANDIDATES
+    }
+
+    fn record(
+        &mut self,
+        service_id: Option<i64>,
+        service: String,
+        item: String,
+        rejection: GateRejection,
+    ) {
+        if let Some(service_id) = service_id {
+            let identity = (service_id, item.clone());
+            if !self.exclusions.excluded_identities.contains(&identity) {
+                self.exclusions.excluded_identities.push(identity);
+            }
+        }
+        if !self.was_rejected(&service, &item) {
+            self.rejected.push((service, item));
+        }
+        self.last = Some(rejection);
+    }
+}
+
+/// Resultado de un intento de descarga de una fila.
+#[derive(Debug)]
+enum AttemptOutcome {
+    /// La fila quedó resuelta (completa, fallida, omitida o reencolada).
+    Finished,
+    /// El gate rechazó la entrega y hay otro candidato que probar.
+    NextCandidate {
+        service: String,
+        item: String,
+        rejection: GateRejection,
+    },
+}
+
+/// #939: ¿un veredicto del gate de entrega justifica probar otro candidato?
+/// Sí para lo que dice que ESE fichero no es la pista pedida (duración, ISRC,
+/// tags): otra edición u otro servicio pueden traer la correcta. No para la
+/// revisión por identidad (ED-04: va a revisión sin reintentos), ni para el
+/// rechazo de calidad estricta (tiene su propia evidencia de cuenta), ni para
+/// una verificación que no llegó a correr.
+fn gate_rejection_tries_next_candidate(reason: &str) -> bool {
+    !reason.contains("IdentityConflict")
+        && !reason.contains("RejectedQuality")
+        && !reason.contains("delivery verification task was cancelled")
+}
+
+/// #939: el error final de una fila que probó varios candidatos dice cuántos.
+fn with_candidates_tried(error: &str, tried: usize, none_left: bool) -> String {
+    let noun = if tried == 1 {
+        "candidate"
+    } else {
+        "candidates"
+    };
+    match (tried, none_left) {
+        (0 | 1, false) => error.to_string(),
+        (_, false) => format!("{error} [{tried} {noun} tried]"),
+        (_, true) => format!("{error} [{tried} {noun} tried; no other candidate left]"),
+    }
+}
+
+/// Id de `services` para un nombre de servicio, sin distinguir mayúsculas.
+async fn service_id_by_name(db: &SqlitePool, service: &str) -> Option<i64> {
+    sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = LOWER(?) LIMIT 1")
+        .bind(service)
+        .fetch_optional(db)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(service, %error, "[939] Could not read the service id");
+            None
+        })
+}
+
 /// `Instant` del veredicto a la fecha UTC que SQLite compara con `datetime('now')`.
 fn sqlite_utc_timestamp(at: std::time::Instant) -> String {
     let delay = at.saturating_duration_since(std::time::Instant::now());
@@ -419,6 +526,7 @@ async fn resolve_plan_with_catalog_source(
     track_id: i64,
     meta: &TrackMeta,
     intent: &crate::download::DownloadIntent,
+    retry: &DeliveryRetry,
 ) -> Option<Result<crate::download::DownloadPlan, crate::download::ResolutionError>> {
     let expected = crate::download::identity::IdentityCandidate::new(
         meta.title.clone().unwrap_or_default(),
@@ -426,12 +534,14 @@ async fn resolve_plan_with_catalog_source(
         meta.duration_ms.unwrap_or(0),
     )
     .with_release(meta.album_name.clone(), meta.track_number);
-    let hit = crate::commands::queue::resolve_catalog_source(
+    // #939: los ítems que el gate ya rechazó no vuelven a salir de la búsqueda.
+    let hit = crate::commands::queue::resolve_catalog_source_skipping(
         db,
         track_id,
         meta.isrc.as_deref(),
         &expected,
         None,
+        &retry.rejected,
     )
     .await?;
 
@@ -447,13 +557,7 @@ async fn resolve_plan_with_catalog_source(
     }
     let service = hit.service_name;
 
-    match crate::download::resolve_download_plan(
-        db,
-        &intent,
-        &crate::download::ResolutionExclusions::default(),
-    )
-    .await
-    {
+    match crate::download::resolve_download_plan(db, &intent, &retry.exclusions).await {
         Ok(plan) => {
             tracing::info!(
                 track_id,
@@ -1157,6 +1261,43 @@ impl DownloadWorker {
             }
         }
         Ok(gate)
+    }
+
+    /// #939: la fila probó todos los candidatos que pudo y no queda ninguno
+    /// sin rechazar: falla con el último veredicto del gate y su ruta, no con
+    /// «sin fuente» (que contaría la pista como no disponible).
+    async fn fail_after_rejected_candidates(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        retry: &DeliveryRetry,
+    ) {
+        let Some(last) = retry.last.as_ref() else {
+            return;
+        };
+        let err_msg = with_candidates_tried(&last.error, retry.rejected.len(), true);
+        tracing::error!(queue_id, "{}", err_msg);
+        self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &last.route)
+            .await;
+        self.emit_progress(DownloadProgressEvent {
+            queue_id,
+            track_id,
+            title: title.to_string(),
+            artist: artist.to_string(),
+            status: "failed".to_string(),
+            progress_percent: 0.0,
+            message: Some(err_msg),
+            bytes_downloaded: 0,
+            total_bytes: None,
+            percent: None,
+            instant_kbps: 0.0,
+            average_kbps: 0.0,
+            phase: "failed".to_string(),
+            terminal: true,
+            phase_timings: None,
+        });
     }
 
     /// D05/#338: costura observable del orden gate → `mark_complete`.
@@ -2619,6 +2760,37 @@ impl DownloadWorker {
         title: &str,
         artist: &str,
     ) {
+        // #939 (punto 1): un rechazo del gate de entrega ya no termina la fila
+        // si queda otro candidato. Cada intento vuelve a reclamar el lock y la
+        // cancelación, y resuelve el plan sin los ítems ya rechazados.
+        let mut retry = DeliveryRetry::default();
+        loop {
+            let outcome =
+                Box::pin(self.process_download_attempt(queue_id, track_id, title, artist, &retry))
+                    .await;
+            match outcome {
+                AttemptOutcome::Finished => return,
+                AttemptOutcome::NextCandidate {
+                    service,
+                    item,
+                    rejection,
+                } => {
+                    let service_id = service_id_by_name(&self.db, &service).await;
+                    retry.record(service_id, service, item, rejection);
+                }
+            }
+        }
+    }
+
+    /// Un intento de descarga de la fila: resolución, transferencia y gate.
+    async fn process_download_attempt(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        retry: &DeliveryRetry,
+    ) -> AttemptOutcome {
         // ADR-0022: reclamar el job registra su token de cancelación. El guard
         // lo libera también si el procesamiento termina por error o pánico.
         let cancel_token = self.state.cancellations().register(queue_id);
@@ -2639,7 +2811,7 @@ impl DownloadWorker {
                 status = row_status.as_deref().unwrap_or("<missing>"),
                 "Skipping claimed job that is no longer downloading"
             );
-            return;
+            return AttemptOutcome::Finished;
         }
 
         let (embed_lyrics, embed_artwork) = match self.resolve_embed_preferences().await {
@@ -2648,7 +2820,7 @@ impl DownloadWorker {
                 tracing::error!(queue_id, "{error}");
                 self.mark_permanent_failure(queue_id, "failed", &error)
                     .await;
-                return;
+                return AttemptOutcome::Finished;
             }
         };
 
@@ -2658,7 +2830,7 @@ impl DownloadWorker {
                 tracing::error!(queue_id, "{error}");
                 self.mark_permanent_failure(queue_id, "failed", &error)
                     .await;
-                return;
+                return AttemptOutcome::Finished;
             }
         };
 
@@ -2744,7 +2916,7 @@ impl DownloadWorker {
                 let err_msg = format!("ConcurrencyTimeout: Failed to acquire download lock: {}", e);
                 tracing::warn!("[Worker] Queue item {}: {}", queue_id, err_msg);
                 self.requeue_row_for_lock_timeout(queue_id, &err_msg).await;
-                return;
+                return AttemptOutcome::Finished;
             }
         };
 
@@ -2825,7 +2997,7 @@ impl DownloadWorker {
                 terminal: true,
                 phase_timings: None,
             });
-            return;
+            return AttemptOutcome::Finished;
         }
 
         // Get full track metadata for fallback / enrichment
@@ -2905,7 +3077,7 @@ impl DownloadWorker {
             match crate::download::resolve_download_plan(
                 &self.db,
                 &resolver_intent,
-                &crate::download::ResolutionExclusions::default(),
+                &retry.exclusions,
             )
             .await
             {
@@ -2919,8 +3091,11 @@ impl DownloadWorker {
                         .as_deref()
                         .is_some_and(|service| !service.trim().is_empty())
                         || (!is_allowed_fallback && names_provider);
+                    // #939: tras un rechazo del gate no se refina otra vez: el
+                    // refinamiento ya eligió en el primer intento y su búsqueda
+                    // no conoce los ítems rechazados. Manda el plan sin ellos.
                     let refined = match track_meta.as_ref() {
-                        Some(meta) if !source_pinned => {
+                        Some(meta) if !source_pinned && retry.last.is_none() => {
                             crate::download::source_refinement::refine_plan_source(
                                 &self.db,
                                 &crate::download::source_refinement::RefineTrack {
@@ -3013,6 +3188,7 @@ impl DownloadWorker {
                                     track_id,
                                     meta,
                                     &resolver_intent,
+                                    retry,
                                 )
                                 .await
                             }
@@ -3026,6 +3202,20 @@ impl DownloadWorker {
                         Some(Err(error)) => (None, Some(error)),
                         None => (None, None),
                     };
+
+                    // #939: tras un rechazo del gate, sin otro candidato la fila
+                    // falla con el veredicto del gate, no con «sin fuente».
+                    if live_plan.is_none() && retry.last.is_some() {
+                        self.fail_after_rejected_candidates(
+                            queue_id,
+                            track_id,
+                            &effective_title,
+                            &effective_artist,
+                            retry,
+                        )
+                        .await;
+                        return AttemptOutcome::Finished;
+                    }
 
                     if let Some(plan) = live_plan {
                         let quality = plan.quality.effective.clone();
@@ -3093,7 +3283,7 @@ impl DownloadWorker {
                             terminal: true,
                             phase_timings: None,
                         });
-                        return;
+                        return AttemptOutcome::Finished;
                     } else if s_track_id
                         .as_deref()
                         .is_some_and(|id| !id.trim().is_empty())
@@ -3104,7 +3294,7 @@ impl DownloadWorker {
                         let reason = format!("{:?}", resolution_error);
                         self.mark_permanent_failure(queue_id, "failed", &reason)
                             .await;
-                        return;
+                        return AttemptOutcome::Finished;
                     } else {
                         // Only a genuinely ad-hoc item without an identity can use
                         // the legacy resolver until every ED-04 boundary is verified.
@@ -3179,6 +3369,23 @@ impl DownloadWorker {
             release_title: None,
         };
 
+        // #939: el ítem ya lo rechazó el gate en un intento anterior de esta
+        // misma fila (p. ej. la edición fijada vuelve a ser la primaria): no se
+        // baja otra vez; la fila falla con el veredicto que ya tiene.
+        if let (Some(service), Some(item_id)) = (s_name.as_deref(), s_track_id.as_deref()) {
+            if retry.was_rejected(service, item_id) {
+                self.fail_after_rejected_candidates(
+                    queue_id,
+                    track_id,
+                    &effective_title,
+                    &effective_artist,
+                    retry,
+                )
+                .await;
+                return AttemptOutcome::Finished;
+            }
+        }
+
         // #871: el gate de entrega ya rechazó este mismo ítem para esta pista en
         // otra fila: no se baja el fichero completo otra vez para el mismo
         // veredicto. El fallo es terminal y remite a la fila anterior.
@@ -3212,7 +3419,7 @@ impl DownloadWorker {
                     terminal: true,
                     phase_timings: None,
                 });
-                return;
+                return AttemptOutcome::Finished;
             }
         }
 
@@ -3484,7 +3691,7 @@ impl DownloadWorker {
                     if let Some(ref j) = journal {
                         j.fail(&err_msg, true).await;
                     }
-                    return;
+                    return AttemptOutcome::Finished;
                 }
 
                 // D05 (#117): gate de verificación de entrega ANTES de
@@ -3549,8 +3756,61 @@ impl DownloadWorker {
                     Ok((_, outcome)) => outcome,
                     Err(reason) => {
                         let err_msg = format!("DeliveryVerificationFailed: {}", reason);
-                        tracing::error!(queue_id, "{}", err_msg);
                         let route = AttemptedRoute::from_result(&download_result);
+                        // #939 (punto 1): si el veredicto dice que ESTE fichero
+                        // no es la pista y queda presupuesto, se excluye el ítem
+                        // y se prueba el siguiente candidato antes de fallar.
+                        let next_candidate = route
+                            .effective_service
+                            .clone()
+                            .zip(route.effective_service_track_id.clone())
+                            .filter(|(service, item)| {
+                                gate_rejection_tries_next_candidate(&reason)
+                                    && retry.can_try_another()
+                                    && !retry.was_rejected(service, item)
+                            });
+                        if let Some((service, item)) = next_candidate {
+                            tracing::warn!(
+                                queue_id,
+                                service = %service,
+                                service_track_id = %item,
+                                "[939] {}; trying the next candidate",
+                                err_msg
+                            );
+                            self.emit_progress(DownloadProgressEvent {
+                                queue_id,
+                                track_id,
+                                title: effective_title.clone(),
+                                artist: effective_artist.clone(),
+                                status: "started".to_string(),
+                                progress_percent: 0.0,
+                                message: Some(format!(
+                                    "Delivery rejected ({reason}); trying the next candidate"
+                                )),
+                                bytes_downloaded: 0,
+                                total_bytes: None,
+                                percent: Some(0.0),
+                                instant_kbps: 0.0,
+                                average_kbps: 0.0,
+                                phase: "started".to_string(),
+                                terminal: false,
+                                phase_timings: None,
+                            });
+                            if let Some(ref j) = journal {
+                                j.fail(&err_msg, true).await;
+                            }
+                            return AttemptOutcome::NextCandidate {
+                                service,
+                                item,
+                                rejection: GateRejection {
+                                    error: err_msg,
+                                    route,
+                                },
+                            };
+                        }
+                        let err_msg =
+                            with_candidates_tried(&err_msg, retry.rejected.len() + 1, false);
+                        tracing::error!(queue_id, "{}", err_msg);
                         self.mark_permanent_failure_with_route(
                             queue_id, "failed", &err_msg, &route,
                         )
@@ -3575,7 +3835,7 @@ impl DownloadWorker {
                         if let Some(ref j) = journal {
                             j.fail(&err_msg, true).await;
                         }
-                        return;
+                        return AttemptOutcome::Finished;
                     }
                 };
 
@@ -3608,7 +3868,7 @@ impl DownloadWorker {
                     if let Some(ref j) = journal {
                         j.fail(message, false).await;
                     }
-                    return;
+                    return AttemptOutcome::Finished;
                 }
 
                 // #872: entregado el lanzamiento original de una pista de compilación,
@@ -3821,7 +4081,7 @@ impl DownloadWorker {
                     if let Some(ref j) = journal {
                         j.fail(&error, true).await;
                     }
-                    return;
+                    return AttemptOutcome::Finished;
                 }
 
                 // #604: un bloqueo de la base de datos (contención con el sync
@@ -3852,7 +4112,7 @@ impl DownloadWorker {
                     if let Some(ref j) = journal {
                         j.fail(&error, false).await;
                     }
-                    return;
+                    return AttemptOutcome::Finished;
                 }
 
                 let is_session_auth_invalid = classify_session_auth_failure(&error);
@@ -4087,6 +4347,7 @@ impl DownloadWorker {
                 );
             }
         }
+        AttemptOutcome::Finished
     }
 
     /// Persist post-download work independently from the successful download state.
@@ -5408,5 +5669,93 @@ mod repeat_delivery_rejection_tests {
             .await
             .unwrap();
         assert!(!delivery_already_rejected_for_item(&pool, 2, 1, "qobuz", "item-a").await);
+    }
+}
+
+#[cfg(test)]
+mod delivery_next_candidate_tests {
+    use super::{
+        gate_rejection_tries_next_candidate, with_candidates_tried, AttemptedRoute, DeliveryRetry,
+        GateRejection, MAX_DELIVERY_CANDIDATES,
+    };
+
+    fn rejection(error: &str) -> GateRejection {
+        GateRejection {
+            error: error.to_string(),
+            route: AttemptedRoute::default(),
+        }
+    }
+
+    /// #939: los veredictos que dicen que ESE fichero no es la pista prueban
+    /// otro candidato; la revisión por identidad y la calidad estricta no.
+    #[test]
+    fn only_wrong_file_verdicts_try_the_next_candidate() {
+        assert!(gate_rejection_tries_next_candidate(
+            "duration out of tolerance: physical 181.8s vs catalog 177.1s (±4.0s)"
+        ));
+        assert!(gate_rejection_tries_next_candidate(
+            "isrc mismatch: delivered item 'USA560790989' vs catalog 'ES64E2403644'"
+        ));
+        assert!(!gate_rejection_tries_next_candidate(
+            "IdentityConflict: delivery needs manual review: title differs"
+        ));
+        assert!(!gate_rejection_tries_next_candidate(
+            "RejectedQuality: requested hires but delivered lossless under strict quality policy"
+        ));
+        assert!(!gate_rejection_tries_next_candidate(
+            "delivery verification task was cancelled"
+        ));
+    }
+
+    /// Cada ítem rechazado se excluye del plan y de la búsqueda, una sola vez,
+    /// y el presupuesto acota los intentos.
+    #[test]
+    fn rejected_items_are_excluded_once_and_the_budget_is_bounded() {
+        let mut retry = DeliveryRetry::default();
+        assert!(retry.can_try_another());
+        retry.record(
+            Some(7),
+            "Qobuz".to_string(),
+            "111".to_string(),
+            rejection("DeliveryVerificationFailed: isrc mismatch"),
+        );
+        retry.record(
+            Some(7),
+            "qobuz".to_string(),
+            "111".to_string(),
+            rejection("DeliveryVerificationFailed: isrc mismatch"),
+        );
+        assert!(retry.was_rejected("QOBUZ", "111"));
+        assert!(!retry.was_rejected("qobuz", "222"));
+        assert_eq!(retry.rejected.len(), 1);
+        assert!(retry.exclusions.excludes_identity(7, "111"));
+        assert_eq!(retry.exclusions.excluded_identities.len(), 1);
+
+        // El intento en curso es el `rejected.len() + 1`: el último que cabe
+        // en el presupuesto ya no pide otro candidato.
+        while retry.can_try_another() {
+            let item = format!("item-{}", retry.rejected.len());
+            retry.record(
+                None,
+                "tidal".to_string(),
+                item,
+                rejection("DeliveryVerificationFailed: duration out of tolerance"),
+            );
+        }
+        assert_eq!(retry.rejected.len() + 1, MAX_DELIVERY_CANDIDATES);
+    }
+
+    #[test]
+    fn the_final_error_says_how_many_candidates_were_tried() {
+        let error = "DeliveryVerificationFailed: isrc mismatch";
+        assert_eq!(with_candidates_tried(error, 1, false), error);
+        assert_eq!(
+            with_candidates_tried(error, 2, false),
+            format!("{error} [2 candidates tried]")
+        );
+        assert_eq!(
+            with_candidates_tried(error, 1, true),
+            format!("{error} [1 candidate tried; no other candidate left]")
+        );
     }
 }
