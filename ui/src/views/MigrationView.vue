@@ -1520,7 +1520,9 @@ const realProgress = computed(() => {
     current: p.current_item,
     total: p.total_items,
     percent,
-    transferred: p.completed_count,
+    // M-16: «completed» del backend junta lo escrito y lo que ya estaba.
+    transferred: p.completed_count - (p.preexisting_count ?? 0),
+    preexisting: p.preexisting_count ?? 0,
     failed: p.failed_count,
     skipped: p.skipped_count,
     currentAction: p.current_action || p.current_track || 'Processing...',
@@ -2266,7 +2268,7 @@ const expandedInfo = ref<number[]>([])
 const infoItems = [
   { title: 'Matching process', content: 'Syncify uses ISRC codes (International Standard Recording Code) for precise track matching. When ISRC is unavailable, we use fuzzy matching on title, artist, and album. Each match is assigned a confidence score from 0-100%.' },
   { title: 'What happens to originals', content: 'Your source service library is never modified. Migration only adds content to your destination services. Original favorites, playlists, and follows remain untouched.' },
-  { title: 'Handling duplicates', content: 'If a track already exists in your destination library, it will be skipped. Playlists will only add tracks that are not already in the playlist.' },
+  { title: 'Handling duplicates', content: 'If a track already exists in your destination library, nothing is written for it and the summary counts it as "Already there". Playlists only add tracks that are not already in the playlist.' },
   { title: 'Sync vs one-time transfer', content: 'One-time transfer migrates your current library state. Scheduled sync continuously monitors your source library and automatically transfers new additions to destinations.' },
 ]
 
