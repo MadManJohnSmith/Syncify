@@ -455,7 +455,7 @@ describe('ArtistDetailView', () => {
         
         await rows[1].find('button').trigger('click');
         await flushPromises();
-        const queue = mockReplaceQueueAndPlay.mock.calls.at(-1)?.[0] as { id: number; artist: string }[];
+        const queue = mockReplaceQueueAndPlay.mock.calls[mockReplaceQueueAndPlay.mock.calls.length - 1]?.[0] as { id: number; artist: string }[];
         expect(queue.map(t => t.id)).toEqual([302]);
         expect(queue[0].artist).toBe('Someone Else');
     });
