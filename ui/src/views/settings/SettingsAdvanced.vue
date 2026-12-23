@@ -213,8 +213,8 @@ async function confirmResetAdvanced() {
 }
 
 onMounted(async () => {
-  if (!advancedSettings.settings.log_level) {
-    await advancedSettings.loadSettings()
-  }
+  // S-01: siempre leer lo guardado; antes nunca cargaba porque log_level
+  // empieza en 'info'.
+  await advancedSettings.loadSettings()
 })
 </script>

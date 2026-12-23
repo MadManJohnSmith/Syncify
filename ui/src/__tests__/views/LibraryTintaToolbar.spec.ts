@@ -123,7 +123,7 @@ describe('LibraryView — barra Tinta', () => {
         const labels = wrapper.findAll('.filter-pill').map((b) => b.text());
 
         expect(labels).toEqual([
-            'All', 'Favorites', 'Hi-Res', 'Lossy', 'In Playlist',
+            'All', 'Favorites', 'Hi-Res', 'Lossless', 'Lossy', 'In Playlist',
             'Queued', 'Downloading', 'Failed', 'Not Downloaded',
         ]);
         wrapper.unmount();

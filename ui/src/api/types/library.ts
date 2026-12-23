@@ -280,6 +280,8 @@ export interface LibraryAlbumRow {
     releaseYear: number | null;
     /** Pistas distintas con pertenencia viva en el filtro. */
     trackCount: number;
+    /** C-16: pistas que declara el servicio (`null` si no consta). */
+    declaredTracks?: number | null;
     downloadedCount: number;
     /** L14 (#109): los otros estados del mismo badge de descarga. */
     queuedCount: number;
@@ -561,6 +563,20 @@ export interface ArtistDetail {
      * con roles duplicados y pistas no vivas) se retiró en #336.
      */
     tracks_total?: number;
+    /** C-01: estado real del favorito del artista. */
+    is_favorite?: boolean;
+    /** C-50: pistas donde el artista aparece en discos de otros (featured o invitado). */
+    appearances?: ArtistAppearanceTrack[];
+}
+
+export interface ArtistAppearanceTrack {
+    id: number;
+    title: string;
+    album: string | null;
+    album_id: number | null;
+    album_artist: string | null;
+    duration_ms: number | null;
+    role: string | null;
 }
 
 export interface ArtistAlbum {
@@ -569,6 +585,10 @@ export interface ArtistAlbum {
     cover_url: string | null;
     release_year: number | null;
     track_count: number;
+    /** C-16: pistas que declara el servicio. */
+    declared_tracks?: number | null;
+    /** C-18: álbum sin lista de pistas expandida. */
+    is_stub?: boolean;
 }
 
 export interface AlbumDetail {
@@ -578,9 +598,13 @@ export interface AlbumDetail {
     release_year: number | null;
     cover_art_url: string | null;
     track_count: number;
+    /** C-16: pistas que declara el servicio. */
+    declared_tracks?: number | null;
     total_duration_ms: number;
     genre: string | null;
     tracks: AlbumTrack[];
+    /** C-01: estado real del favorito del álbum. */
+    is_favorite?: boolean;
 }
 
 export interface AlbumTrack {

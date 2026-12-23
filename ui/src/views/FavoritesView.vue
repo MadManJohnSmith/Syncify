@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
  * FavoritesView.vue — P16 (#147, spec #130): vista de Favoritos.
  *
@@ -287,8 +288,8 @@ async function queueTrack(track: FavoriteTrackItem): Promise<void> {
 
 function formatFavoritedAt(value?: string | null): string {
   if (!value) return '—'
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString()
+  const d = parseSqliteUtc(value)
+  return d ? d.toLocaleDateString() : '—'
 }
 
 // Cabecera (Stitch «Favorites»): sincronizar y descargar favoritos.
@@ -525,10 +526,27 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <AppBadge tone="accent" data-testid="favorites-total">{{ tracksCountLabel }} tracks · {{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists</AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :id="`favorites-tab-${tab.id}`"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              :aria-controls="`favorites-panel-${tab.id}`"
+              :data-testid="`favorites-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="selectTab(tab.id)"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             class="btn btn--compact btn--secondary target-min"
             data-testid="favorites-sync"
+            title="Sync only your favorite tracks, albums and artists from every connected account. Nothing is downloaded."
             :disabled="syncingFavorites"
             @click="syncAllFavorites"
           >
@@ -545,24 +563,6 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           </QualitySplitButton>
         </template>
       </PageHeader>
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Favorites sections" class="view-tabs">
-          <button
-            v-for="tab in tabs"
-            :id="`favorites-tab-${tab.id}`"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === tab.id"
-            :aria-controls="`favorites-panel-${tab.id}`"
-            :data-testid="`favorites-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="selectTab(tab.id)"
-          >
-            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
       <!-- Filtro de servicio + vista: tarjeta redondeada (Stitch 04). -->
       <FilterBar
         v-model="service"
@@ -667,6 +667,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :key="track.id"
               data-testid="favorites-track-row"
               :data-track-id="track.id"
+              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
               class="group px-4 py-2.5 flex items-center gap-3 hover:bg-elevated transition-colors"
             >
               <span class="w-8 text-right text-xs text-ink-3 tabular-nums shrink-0">{{ index + 1 }}</span>

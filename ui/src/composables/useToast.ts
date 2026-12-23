@@ -195,8 +195,16 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         if (existing) {
             clearTimer(existing.id)
             existing.batchCount = (existing.batchCount ?? 1) + 1
-            existing.title = options.title
-            existing.type = options.type
+            // X-25/C-03/X-27: un error en el lote nunca baja a éxito, y el
+            // aviso conserva la duración de su tipo (un error no se cierra solo).
+            const keepError = existing.type === 'error' && options.type !== 'error'
+            if (!keepError) {
+                existing.title = options.title
+                existing.type = options.type
+            }
+            const mergedDuration = keepError ? existing.duration : duration
+            existing.duration = mergedDuration
+            existing.autoDismiss = mergedDuration > 0
             // The AppNotification carries queue_id for the concrete Retry
             // action; the second ServiceNotification does not. Do not replace
             // that richer action with a generic one while merging the popup.
@@ -205,9 +213,9 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
             }
             existing.description = batchDescription(options.description, existing.batchCount)
             existing.createdAt = Date.now()
-            existing.timerRemaining = duration
-            if (duration > 0) {
-                startTimer(id, duration)
+            existing.timerRemaining = mergedDuration
+            if (mergedDuration > 0 && !existing.paused) {
+                startTimer(id, mergedDuration)
             }
         } else {
             const toast: Toast = {
@@ -247,10 +255,7 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         if (history.value.length > MAX_HISTORY) {
             history.value.length = MAX_HISTORY
         }
-        if (toasts.value.length > MAX_VISIBLE_TOASTS) {
-            const oldest = toasts.value[toasts.value.length - 1]
-            evictToast(oldest.id)
-        }
+        pruneToCap()
         return id
     }
 
@@ -291,11 +296,7 @@ function addToast(options: Partial<Toast> & { title: string; type: Toast['type']
         startTimer(id, duration)
     }
 
-    // Prune past the on-screen cap
-    if (toasts.value.length > MAX_VISIBLE_TOASTS) {
-        const oldest = toasts.value[toasts.value.length - 1]
-        evictToast(oldest.id)
-    }
+    pruneToCap()
 
     return id
 }
@@ -318,6 +319,18 @@ function logToHistory(entry: {
     })
     if (history.value.length > MAX_HISTORY) {
         history.value.length = MAX_HISTORY
+    }
+}
+
+// X-26: un aviso normal ya no expulsa un error persistente: sale primero el
+// aviso no-error más antiguo. Solo si todos son errores sale el error más
+// antiguo, para que una ráfaga de errores no tape la pantalla (sigue en el
+// historial).
+function pruneToCap() {
+    while (toasts.value.length > MAX_VISIBLE_TOASTS) {
+        const oldestFirst = [...toasts.value].reverse()
+        const victim = oldestFirst.find(t => t.type !== 'error') ?? oldestFirst[0]
+        evictToast(victim.id)
     }
 }
 

@@ -11,6 +11,7 @@ const mockReplaceQueueAndPlay = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         replaceQueueAndPlay: mockReplaceQueueAndPlay,
+        playFrom: (...args: unknown[]) => mockReplaceQueueAndPlay(...args),
     }),
 }));
 
@@ -108,6 +109,8 @@ describe('ArtistDetailView', () => {
                 trackIds: [101, 102, 103, 104, 105, 106, 107],
                 allowFallback: true,
                 jobKind: 'artist',
+                jobLabel: 'The Beatles',
+                qualityPreference: 'hires',
             },
         });
         // La enumeración completa pagina el MISMO query del detalle y no
@@ -426,5 +429,45 @@ describe('ArtistDetailView', () => {
         expect(attempts).toBe(2);
         expect(wrapper.find('[data-testid="artist-tracks-error"]').exists()).toBe(false);
         expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(3);
+    });
+
+    // C-50: las apariciones que ya manda el backend tienen su pestaña y se reproducen.
+    it('muestra Appears on y reproduce desde la fila elegida', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_artist') return {
+                ...mockArtist,
+                appearances: [
+                    { id: 301, title: 'Guest Song', album: 'Other Album', album_id: 77, album_artist: 'Someone Else', duration_ms: 200000, role: 'featured' },
+                    { id: 302, title: 'Second Guest', album: 'Other Album', album_id: 77, album_artist: 'Someone Else', duration_ms: 190000, role: 'featured' },
+                ],
+            };
+            if (cmd === 'query_library_artist_tracks') return { tracks: [], total: 0, offset: 0, limit: 100, hasMore: false };
+            return null;
+        });
+        const wrapper = mount(ArtistDetailView);
+        await flushPromises();
+
+        const tab = wrapper.find('[data-testid="artist-tab-appears"]');
+        expect(tab.exists()).toBe(true);
+        await tab.trigger('click');
+        const rows = wrapper.findAll('[data-testid="artist-appears-row"]');
+        expect(rows).toHaveLength(2);
+        
+        await rows[1].find('button').trigger('click');
+        await flushPromises();
+        const queue = mockReplaceQueueAndPlay.mock.calls[mockReplaceQueueAndPlay.mock.calls.length - 1]?.[0] as { id: number; artist: string }[];
+        expect(queue.map(t => t.id)).toEqual([302]);
+        expect(queue[0].artist).toBe('Someone Else');
+    });
+
+    it('sin apariciones no hay pestaña Appears on', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_artist') return mockArtist;
+            if (cmd === 'query_library_artist_tracks') return { tracks: [], total: 0, offset: 0, limit: 100, hasMore: false };
+            return null;
+        });
+        const wrapper = mount(ArtistDetailView);
+        await flushPromises();
+        expect(wrapper.find('[data-testid="artist-tab-appears"]').exists()).toBe(false);
     });
 });

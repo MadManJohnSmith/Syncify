@@ -405,7 +405,7 @@ async fn qobuz_token_recorre_los_estados_parciales_de_credenciales() {
         .expect("deactivate account");
     let message = requires_auth_message(downloader.resolve_token(Some(&pool)).await);
     assert!(
-        message.contains("desconectada"),
+        message.contains("disconnected"),
         "cuenta inactiva: {message}"
     );
 

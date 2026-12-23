@@ -398,6 +398,22 @@ const QUALITY_SQL: &str = "(COALESCE(\
     (SELECT ts.format FROM track_sources ts WHERE ts.track_id = t.id AND ts.format IS NOT NULL \
      ORDER BY ts.available DESC, ts.quality_score DESC LIMIT 1)))";
 
+/// L-22: rango numérico de calidad para ordenar: 3 = 24-bit o más de 48 kHz,
+/// 2 = sin pérdida, 1 = con pérdida, 0 = sin datos. Desempata la frecuencia.
+const QUALITY_RANK_SQL: &str = "(COALESCE(\
+    (SELECT CASE \
+        WHEN COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000 THEN 3 \
+        WHEN UPPER(d.file_format) IN ('FLAC', 'ALAC', 'WAV', 'AIFF') THEN 2 \
+        WHEN d.file_format IS NOT NULL THEN 1 ELSE 0 END * 1000000 + COALESCE(d.sample_rate, 0) \
+     FROM downloads d WHERE d.track_id = t.id \
+     ORDER BY COALESCE(d.bit_depth, 0) DESC, COALESCE(d.sample_rate, 0) DESC LIMIT 1), \
+    (SELECT CASE \
+        WHEN COALESCE(ts.bit_depth, 0) >= 24 OR COALESCE(ts.sample_rate, 0) > 48000 THEN 3 \
+        WHEN UPPER(ts.format) IN ('FLAC', 'ALAC', 'WAV', 'AIFF') THEN 2 \
+        ELSE 1 END * 1000000 + COALESCE(ts.sample_rate, 0) \
+     FROM track_sources ts WHERE ts.track_id = t.id AND ts.format IS NOT NULL \
+     ORDER BY ts.available DESC, ts.quality_score DESC LIMIT 1), 0))";
+
 /// Metadata score (0-100), idéntico al de `get_library` pero con subescalas
 /// para no depender de joins externos.
 const METADATA_SCORE_SQL: &str = "(
@@ -957,7 +973,12 @@ fn order_clause(query: &LibraryQuery) -> (String, Vec<String>) {
             "t.duration_ms".to_owned(),
             "t.duration_ms IS NULL".to_owned(),
         ),
-        LibrarySortKey::Quality => (QUALITY_SQL.to_owned(), format!("{QUALITY_SQL} IS NULL")),
+        // L-22: orden por rango numérico (24-bit > CD > con pérdida), no
+        // alfabético por el nombre del formato.
+        LibrarySortKey::Quality => (
+            QUALITY_RANK_SQL.to_owned(),
+            format!("{QUALITY_SQL} IS NULL"),
+        ),
         LibrarySortKey::MetadataScore => (
             METADATA_SCORE_SQL.to_owned(),
             format!("{METADATA_SCORE_SQL} IS NULL"),

@@ -2,6 +2,7 @@
  * Migration Composable - Sprint 6
  * Manages migration state and backend integration
  */
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { ref, reactive, computed, getCurrentInstance, onUnmounted } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
@@ -457,7 +458,7 @@ export function useMigration() {
             : 0;
         return {
             id: job.id,
-            date: new Date(job.created_at).toLocaleString(),
+            date: parseSqliteUtc(job.created_at)?.toLocaleString() ?? job.created_at,
             source: job.source_service,
             dest: job.destination_service,
             source_account_id: job.source_account_id,
@@ -467,7 +468,9 @@ export function useMigration() {
             successCount: job.completed_items,
             totalCount: job.total_items,
             failedCount: job.failed_items,
-            skippedCount: job.skipped_items
+            skippedCount: job.skipped_items,
+            // M-07: el motivo del fallo del trabajo, antes nunca se mostraba.
+            errorMessage: job.error_message ?? null
         };
     }
 

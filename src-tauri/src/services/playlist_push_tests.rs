@@ -117,7 +117,7 @@ async fn enqueue_requires_both_opt_in_levels() {
     let error = enqueue_push(&pool, playlist, account, None)
         .await
         .expect_err("sin opt-in de la fuente no se encola");
-    assert!(error.contains("fuente"), "{error}");
+    assert!(error.contains("source"), "{error}");
 
     set_source_push_mode(&pool, playlist, account, PushMode::Push)
         .await
@@ -149,7 +149,7 @@ async fn provider_wins_is_read_only_and_never_enqueues() {
     let error = enqueue_push(&pool, playlist, account, None)
         .await
         .expect_err("gana_proveedor no escribe");
-    assert!(error.contains("conflicto"), "{error}");
+    assert!(error.contains("conflict"), "{error}");
 
     sqlx::query("UPDATE playlists SET conflict_mode = 'gana_local' WHERE id = ?")
         .bind(playlist)

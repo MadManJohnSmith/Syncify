@@ -103,7 +103,10 @@ const trayNotifications = ref<TraySettings>({
 async function setNotificationPreference(
   key: 'notificationsEnabled' | 'notifyDownloadComplete' | 'notifySyncComplete' | 'notifyErrors' | 'notifyUpdates',
 ) {
-  const next = { ...trayNotifications.value, [key]: !trayNotifications.value[key] }
+  // S-02: se parte de lo guardado ahora, no de la copia del montaje. Esa
+  // copia llevaba un «Start on boot» viejo y el guardado lo revertía.
+  const current = await trayApi.getTraySettings().catch(() => trayNotifications.value)
+  const next = { ...current, [key]: !trayNotifications.value[key] }
   try {
     await trayApi.updateTraySettings(next)
     trayNotifications.value = next

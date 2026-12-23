@@ -200,7 +200,9 @@ async function applyRestore() {
         report.errors[0]
       );
     } else {
-      toast.success(`Restored ${report.total_restored} of ${report.total_candidates} files`, '');
+      // Éxito falso: con 0 restaurados no hay nada que celebrar.
+      if (report.total_restored === 0) toast.info('Nothing restored', `None of the ${report.total_candidates} files needed restoring.`);
+      else toast.success(`Restored ${report.total_restored} of ${report.total_candidates} files`, '');
     }
     await fetchPlan();
   } catch (err) {

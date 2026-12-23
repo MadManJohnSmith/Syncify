@@ -18,7 +18,7 @@
  * `onScrollMeasured`). El mapeo de fila y los adornos por ítem (p. ej. el
  * `absoluteIndex` de la cola) siguen en la vista.
  */
-import { computed, onScopeDispose, ref, toValue } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, toValue, watch } from 'vue'
 import type { MaybeRefOrGetter, Ref } from 'vue'
 
 export interface VirtualWindowOptions {
@@ -199,6 +199,26 @@ export function useVirtualWindow<T>(
             measureTimer = null
         }
     }, true)
+
+    // #11 (pruebas v0.6.6): cuando la lista encoge (una recarga silenciosa
+    // que vuelve a la primera página al volver a la vista), el navegador
+    // recorta el scrollTop del contenedor, pero WebKitGTK no siempre emite
+    // `scroll`. El estado se quedaba con el offset viejo, la ventana caía
+    // pasado el final y la vista se veía en blanco sin poder desplazarse.
+    // Tras cada cambio de alto se relee el contenedor y, si hace falta, se
+    // vuelve a medir para que la carga infinita siga.
+    watch(totalHeight, () => {
+        void nextTick(() => {
+            const el = containerRef.value
+            // Oculto (KeepAlive desactivado): no hay nada que medir.
+            if (!el || !el.clientHeight) return
+            const maxTop = Math.max(0, totalHeight.value - el.clientHeight)
+            if (scrollTop.value <= maxTop && el.scrollTop === scrollTop.value) return
+            applyMeasurements(el)
+            if (scrollTop.value > maxTop) scrollTop.value = Math.min(el.scrollTop, maxTop)
+            if (onScrollMeasured) measure(el)
+        })
+    })
 
     /** Reinicia el scroll a 0 (estado y contenedor). Los watches de la vista deciden cuándo. */
     function reset() {

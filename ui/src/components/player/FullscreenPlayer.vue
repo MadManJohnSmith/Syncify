@@ -11,7 +11,8 @@
         ref="overlayRef"
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
-        class="now-playing fixed inset-0 z-[200] bg-base flex flex-col text-ink select-none overflow-hidden"
+        :data-hero-in-dock="heroInDock"
+        class="now-playing fixed inset-0 z-[var(--z-player)] bg-base flex flex-col text-ink select-none overflow-hidden"
         tabindex="-1"
       >
         <!-- Immersive blurred album backdrop -->
@@ -38,6 +39,25 @@
             <AppIcon :name="ICONS.nav.collapse" size="sm" />
             <span>Back to Library</span>
           </button>
+
+          <!-- #35 (pruebas v0.6.6): la siguiente pista de la cola junto a
+               «Back to Library»; al pulsarla se abre la pestaña de la cola.
+               Sin siguiente, un estado discreto en el mismo sitio (no salta). -->
+          <button
+            v-if="upNext"
+            type="button"
+            data-testid="fullscreen-up-next"
+            class="now-playing-upnext mr-auto flex items-center gap-2 min-w-0 max-w-[18rem] rounded-lg px-2 py-1 hover:bg-elevated text-left"
+            :title="`Up next: ${upNext.title}${upNext.artist ? ` · ${upNext.artist}` : ''}`"
+            @click="activeTab = 'queue'"
+          >
+            <TrackCover :src="upNext.coverUrl" :item-id="upNext.id" :alt="upNext.title" size-class="w-8 h-8" rounded="rounded-md" />
+            <span class="min-w-0">
+              <span class="block text-label-sm uppercase tracking-wide text-ink-3">Up next</span>
+              <span class="block text-xs text-ink truncate">{{ upNext.title }}<span v-if="upNext.artist" class="text-ink-2"> · {{ upNext.artist }}</span></span>
+            </span>
+          </button>
+          <span v-else data-testid="fullscreen-up-next-empty" class="mr-auto text-xs text-ink-3 px-2">End of queue</span>
 
           <!-- Center view selector (Stitch 14 pill tablist) -->
           <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
@@ -145,6 +165,7 @@
           <!-- What is playing: large beside the lyrics; docked at the bottom
                left, next to the controls, on the other views. -->
           <div
+            v-if="!heroInDock"
             data-testid="fullscreen-hero"
             class="now-playing-hero"
           >
@@ -155,13 +176,6 @@
               data-glide
               class="now-playing-hero__cover relative aspect-square rounded-xl overflow-hidden shadow-pop border border-line bg-surface flex items-center justify-center group"
             >
-              <span
-                v-if="!heroDocked && current && metadata?.track_number"
-                data-testid="fullscreen-now-playing-pill"
-                class="absolute left-3 top-3 z-10 rounded-full bg-shell/80 border border-line px-3 py-1 text-label-sm uppercase tracking-wide text-ink-2"
-              >
-                Now playing · Track {{ String(metadata.track_number).padStart(2, '0') }}
-              </span>
               <img
                 v-if="hasAnimatedCover && coverViewMode === 'animated' && !animatedCoverIsVideo"
                 :src="animatedCoverUrl!"
@@ -213,11 +227,21 @@
               </h2>
               <div class="now-playing-hero__credit text-title-md font-medium">
                 <p data-testid="fullscreen-artist" class="min-w-0 text-ink-2">
-                  <span class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
+                  <button
+                    v-if="metadata?.artist_id"
+                    type="button"
+                    data-testid="fullscreen-artist-link"
+                    class="now-playing-link inline-block max-w-full truncate align-top"
+                    data-glide
+                    data-shared-element="now-playing-artist"
+                    :title="`Go to ${current?.artist ?? 'artist'}`"
+                    @click="goToArtist"
+                  >{{ current?.artist ?? '—' }}</button>
+                  <span v-else class="inline-block max-w-full truncate align-top" data-glide data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span>
                 </p>
                 <p v-if="current?.album" data-testid="fullscreen-album" class="min-w-0 text-ink-2">
                   <span class="inline-block max-w-full truncate align-top" data-glide>
-                    <span aria-hidden="true">· </span><span class="font-semibold text-ink">{{ current.album }}</span><template v-if="metadata?.release_year"> · {{ metadata.release_year }}</template>
+                    <span aria-hidden="true">· </span><button v-if="metadata?.album_id" type="button" data-testid="fullscreen-album-link" class="now-playing-link font-semibold text-ink" :title="`Go to ${current.album}`" @click="goToAlbum">{{ current.album }}</button><span v-else class="font-semibold text-ink">{{ current.album }}</span><template v-if="metadata?.release_year"> · {{ metadata.release_year }}</template>
                   </span>
                 </p>
               </div>
@@ -448,15 +472,39 @@
                 <h2 class="text-title-md text-ink truncate">Playback Queue</h2>
                 <AppBadge tone="neutral">{{ queue.length }} pending</AppBadge>
               </div>
-              <button
-                type="button"
-                class="btn btn--ghost btn--icon target-min"
-                title="Close panel"
-                aria-label="Close queue panel"
-                @click="activeTab = 'lyrics'"
-              >
-                <AppIcon :name="ICONS.nav.close" size="md" />
-              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  v-if="queue.length > 0"
+                  type="button"
+                  class="btn btn--ghost btn--compact target-min text-xs"
+                  data-testid="queue-clear"
+                  title="Remove every pending track (the current one keeps playing)"
+                  @click="clearQueueAll"
+                >
+                  Clear queue
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--icon target-min"
+                  title="Close panel"
+                  aria-label="Close queue panel"
+                  @click="activeTab = 'lyrics'"
+                >
+                  <AppIcon :name="ICONS.nav.close" size="md" />
+                </button>
+              </div>
+            </div>
+
+            <!-- #57: barra de selección de la cola -->
+            <div
+              v-if="selectedQueueIds.size > 0"
+              class="px-4 py-2 border-b border-line flex items-center gap-2 text-xs shrink-0"
+              data-testid="queue-selection-bar"
+            >
+              <span class="font-semibold text-ink">{{ selectedQueueIds.size }} selected</span>
+              <button type="button" class="btn btn--secondary btn--compact target-min text-xs" data-testid="queue-selection-next" @click="moveSelectedToTop">Play next</button>
+              <button type="button" class="btn btn--ghost btn--compact target-min text-xs" data-testid="queue-selection-remove" @click="removeSelected">Remove</button>
+              <button type="button" class="btn btn--ghost btn--compact target-min text-xs ml-auto" @click="selectedQueueIds = new Set()">Clear selection</button>
             </div>
 
             <div
@@ -477,7 +525,21 @@
                       :key="row.entry.entryId"
                       data-testid="queue-row"
                       :data-absolute-index="row.absoluteIndex"
-                      class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated rounded-md transition-colors"
+                      :aria-selected="selectedQueueIds.has(row.entry.entryId)"
+                      :title="'Click to play now · Ctrl/Cmd+click or Shift+click to select · drag to reorder · right-click for more'"
+                      draggable="true"
+                      :class="[
+                        'queue-row py-2.5 px-3 flex items-center justify-between gap-3 rounded-md transition-colors cursor-pointer select-none',
+                        selectedQueueIds.has(row.entry.entryId) ? 'bg-accent-soft' : 'hover:bg-elevated',
+                        dragOverIndex === row.absoluteIndex ? 'queue-row--drop' : '',
+                      ]"
+                      @click="onQueueRowClick($event, row.entry.entryId, row.absoluteIndex)"
+                      @contextmenu.prevent="openQueueMenu($event, row.entry)"
+                      @dragstart="onQueueDragStart($event, row.entry.entryId)"
+                      @dragover.prevent="dragOverIndex = row.absoluteIndex"
+                      @dragleave="dragOverIndex === row.absoluteIndex && (dragOverIndex = null)"
+                      @drop.prevent="onQueueDrop(row.absoluteIndex)"
+                      @dragend="dragOverIndex = null"
                       :style="{
                         height: `${QUEUE_ROW_HEIGHT}px`,
                         boxShadow: row.absoluteIndex > 0
@@ -504,7 +566,7 @@
                         class="btn btn--ghost btn--icon target-min shrink-0"
                         title="Remove from queue"
                         aria-label="Remove from queue"
-                        @click="removeEntry(row.entry.entryId)"
+                        @click.stop="removeEntry(row.entry.entryId)"
                       >
                         <AppIcon :name="ICONS.nav.close" size="sm" />
                       </button>
@@ -519,6 +581,17 @@
                 title="No more tracks in the queue"
               />
             </div>
+
+            <!-- #57 + #49: menú contextual central en cada fila de la cola, con
+                 las acciones propias de la cola al principio y al final. -->
+            <ContextMenu
+              :open="!!queueMenu"
+              :x="queueMenu?.x ?? 0"
+              :y="queueMenu?.y ?? 0"
+              :items="queueMenuItems"
+              testid-prefix="queue-context"
+              @close="queueMenu = null"
+            />
           </div>
 
           <!-- Full-width Digital Booklet viewer (PL-05) -->
@@ -603,34 +676,21 @@
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
-            <div class="pb-3 mb-2 border-b border-line flex items-center justify-between gap-2 shrink-0">
-              <div class="flex items-center gap-2 min-w-0">
-                <AppIcon :name="ICONS.nav.lyrics" size="md" class="text-accent shrink-0" />
-                <span class="text-title-md text-ink">Lyrics</span>
-                <AppBadge
-                  v-if="lyricsDocument.quality === 'syllable' || lyricsDocument.quality === 'word' || lyricsDocument.quality === 'line'"
-                  tone="accent"
-                  data-testid="lyrics-sync-badge"
-                  :title="lyricsQualityTitle"
-                >
-                  {{ lyricsQualityLabel }}
-                </AppBadge>
-                <AppBadge v-else-if="lyricsDocument.quality === 'plain'" tone="neutral">
-                  Plain Text
-                </AppBadge>
-                <span
-                  v-if="lyricsSelection?.reason === 'pinned'"
-                  data-testid="lyrics-pinned-badge"
-                  class="inline-flex items-center text-accent"
-                  title="Pinned version: shown regardless of quality"
-                >
-                  <AppIcon :name="ICONS.library.pin" size="sm" active />
-                </span>
-              </div>
-
+            <!-- #37 (pruebas v0.6.6): sin título «Lyrics» ni tipo de
+                 sincronización, que ya se ven; solo la fuente, discreta, el
+                 pin si la versión está fijada y refrescar. -->
+            <div class="pb-2 mb-1 flex items-center justify-end gap-2 shrink-0">
+              <span
+                v-if="lyricsSelection?.reason === 'pinned'"
+                data-testid="lyrics-pinned-badge"
+                class="inline-flex items-center text-accent"
+                title="Pinned version: shown regardless of quality"
+              >
+                <AppIcon :name="ICONS.library.pin" size="sm" active />
+              </span>
               <div class="flex items-center gap-2 shrink-0">
-                <span v-if="lyrics?.source" class="text-label-md text-ink-3">
-                  Source: {{ lyrics.source }}
+                <span v-if="lyrics?.source" data-testid="lyrics-source" class="text-label-md text-ink-3" :title="lyricsQualityTitle">
+                  {{ lyrics.source }}
                 </span>
                 <button
                   type="button"
@@ -677,7 +737,53 @@
 
         <!-- Floating bottom playback dock -->
         <footer class="now-playing-dock fixed z-20 pointer-events-none flex">
-          <div data-glide data-testid="fullscreen-dock" class="now-playing-dock__pill fullscreen-enter-dock pointer-events-auto rounded-full bg-surface/90 backdrop-blur-md border border-line shadow-pop px-6 py-2 flex items-center justify-between gap-4">
+          <div
+            data-glide
+            data-testid="fullscreen-dock"
+            :class="[
+              'now-playing-dock__pill fullscreen-enter-dock pointer-events-auto bg-surface/90 backdrop-blur-md border border-line shadow-pop flex items-center justify-between',
+              heroInDock ? 'now-playing-dock__pill--with-track rounded-2xl px-4 py-3 flex-wrap gap-x-3 gap-y-2' : 'rounded-full px-6 py-2 gap-4',
+            ]"
+          >
+            <!-- Narrow windows: what is playing rides in the dock instead of
+                 covering the stage. Same shared-element names as the hero, so
+                 the cover and title still fly from the sidebar mini player. -->
+            <div
+              v-if="heroInDock"
+              data-testid="fullscreen-dock-track"
+              class="now-playing-dock__track flex items-center gap-3 min-w-0 basis-full"
+            >
+              <div
+                data-testid="fullscreen-cover-container"
+                data-shared-element="now-playing-cover"
+                class="w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-line bg-surface"
+              >
+                <TrackCover
+                  :src="hdCoverUrl || current?.coverUrl"
+                  :item-id="current?.id"
+                  :alt="current?.album ?? current?.title"
+                  size-class="w-full h-full"
+                  rounded="rounded-lg"
+                />
+              </div>
+              <div class="min-w-0 flex-1">
+                <h2 data-testid="fullscreen-title" class="text-title-md text-ink truncate" :title="current?.title">
+                  <span data-shared-element="now-playing-title">{{ current?.title ?? 'Nothing playing' }}</span>
+                </h2>
+                <p data-testid="fullscreen-artist" class="text-xs text-ink-2 truncate">
+                  <button v-if="metadata?.artist_id" type="button" class="now-playing-link" data-shared-element="now-playing-artist" @click="goToArtist">{{ current?.artist ?? '—' }}</button><span v-else data-shared-element="now-playing-artist">{{ current?.artist ?? '—' }}</span><template v-if="current?.album"><span aria-hidden="true"> · </span><button v-if="metadata?.album_id" type="button" data-testid="fullscreen-album" class="now-playing-link font-semibold text-ink" @click="goToAlbum">{{ current.album }}</button><span v-else data-testid="fullscreen-album" class="font-semibold text-ink">{{ current.album }}</span></template>
+                </p>
+              </div>
+              <AppBadge
+                v-if="qualityBadge"
+                :tone="isHiResQuality ? 'gold' : 'ok'"
+                data-testid="audio-quality-badge"
+                class="shrink-0"
+                :title="qualityBadgeTitle"
+              >
+                {{ qualityBadge }}
+              </AppBadge>
+            </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-xs font-mono text-ink-2 tabular-nums w-10">{{ formatClockTime(positionSec) }}</span>
@@ -783,7 +889,9 @@
 </template>
 
 <script setup lang="ts">
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
 import { ensureAnimatedCover, ensureLyrics, useTrackLyricsLookup } from '../../composables/useNowPlayingExtras'
@@ -795,6 +903,9 @@ import { invokeCommand } from '../../api/tauri'
 import { buildLyricsDocument } from '../../utils/lyricsPresentation'
 import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
 import LyricsPane from './LyricsPane.vue'
+import ContextMenu from '../ui/ContextMenu.vue'
+import { trackMenu, type MenuItem } from '../../actions/contextMenu'
+import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
@@ -815,6 +926,10 @@ const repeat = player.repeat ?? ref('off')
 const volume = player.volume ?? ref(1)
 const muted = player.muted ?? ref(false)
 const queue = player.queue ?? ref([])
+const upNext = computed<PlayerTrack | null>(() => {
+  const head = (queue.value as Array<{ track?: PlayerTrack }>)[0]
+  return head?.track ?? null
+})
 
 // #614: la cola se virtualiza con el kernel compartido (ADR-0025). La altura
 // de fila es fija desde siempre (36 px de portada + 20 de padding); el modo
@@ -853,6 +968,104 @@ const setMuted = player.setMuted ?? (() => {})
 const toggleShuffle = player.toggleShuffle ?? (() => {})
 const cycleRepeat = player.cycleRepeat ?? (() => {})
 const removeEntry = player.removeEntry ?? (() => {})
+const moveEntry = player.moveEntry ?? (() => {})
+const clearQueue = player.clearQueue ?? (() => {})
+
+// #57: cola interactiva. Cada cambio pasa por usePlayer (removeEntry,
+// moveEntry, clearQueue), que también lo escribe en la copia del motor.
+const selectedQueueIds = ref<Set<string>>(new Set())
+let lastQueueClickIndex: number | null = null
+const dragOverIndex = ref<number | null>(null)
+let draggedEntryId: string | null = null
+
+function playEntryNow(entryId: string) {
+  moveEntry(entryId, 0)
+  next()
+}
+
+function onQueueRowClick(event: MouseEvent, entryId: string, index: number) {
+  if (event.shiftKey && lastQueueClickIndex !== null) {
+    const [from, to] = [Math.min(lastQueueClickIndex, index), Math.max(lastQueueClickIndex, index)]
+    const ids = new Set(selectedQueueIds.value)
+    queue.value.slice(from, to + 1).forEach(e => ids.add(e.entryId))
+    selectedQueueIds.value = ids
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const ids = new Set(selectedQueueIds.value)
+    if (ids.has(entryId)) ids.delete(entryId)
+    else ids.add(entryId)
+    selectedQueueIds.value = ids
+    lastQueueClickIndex = index
+    return
+  }
+  lastQueueClickIndex = index
+  selectedQueueIds.value = new Set()
+  playEntryNow(entryId)
+}
+
+function onQueueDragStart(event: DragEvent, entryId: string) {
+  draggedEntryId = entryId
+  event.dataTransfer?.setData('text/plain', entryId)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function onQueueDrop(index: number) {
+  dragOverIndex.value = null
+  if (draggedEntryId) moveEntry(draggedEntryId, index)
+  draggedEntryId = null
+}
+
+function moveSelectedToTop() {
+  // De abajo arriba para conservar su orden relativo al subirlas.
+  const ordered = queue.value.filter(e => selectedQueueIds.value.has(e.entryId))
+  ordered.reverse().forEach(e => moveEntry(e.entryId, 0))
+  selectedQueueIds.value = new Set()
+}
+
+function removeSelected() {
+  for (const id of selectedQueueIds.value) removeEntry(id)
+  selectedQueueIds.value = new Set()
+}
+
+function clearQueueAll() {
+  clearQueue()
+  selectedQueueIds.value = new Set()
+}
+
+watch(queue, (entries) => {
+  // Lo que salió de la cola deja de estar seleccionado.
+  const alive = new Set(entries.map(e => e.entryId))
+  const kept = [...selectedQueueIds.value].filter(id => alive.has(id))
+  if (kept.length !== selectedQueueIds.value.size) selectedQueueIds.value = new Set(kept)
+})
+
+type QueueEntryLike = { entryId: string; trackId: number; track?: PlayerTrack | null }
+const queueMenu = ref<{ x: number; y: number; entry: QueueEntryLike } | null>(null)
+const entityActions = useEntityActions()
+
+function openQueueMenu(event: MouseEvent, entry: QueueEntryLike) {
+  queueMenu.value = { x: event.clientX, y: event.clientY, entry }
+}
+
+const queueMenuItems = computed<MenuItem[]>(() => {
+  const entry = queueMenu.value?.entry
+  if (!entry) return []
+  const track = entry.track ?? { id: entry.trackId, title: `Track #${entry.trackId}`, artist: '' }
+  const fromLibrary = entry.trackId > 0
+  const base = fromLibrary ? entityActions.trackHandlers(track, { before: () => closeFullscreen() }) : {}
+  return trackMenu(track, {
+    ...base,
+    // En la cola «Play Now» salta a esa entrada sin duplicarla.
+    playNow: () => playEntryNow(entry.entryId),
+    playNext: () => moveEntry(entry.entryId, 0),
+    addToPlayQueue: undefined,
+    trailing: [
+      { id: 'move-to-end', label: 'Move to end', icon: 'vertical_align_bottom', separatorBefore: true, run: () => moveEntry(entry.entryId, queue.value.length - 1) },
+      { id: 'remove-from-queue', label: 'Remove from queue', icon: 'close', danger: true, run: () => removeEntry(entry.entryId) },
+    ],
+  })
+})
 const isFullscreenOpen = player.isFullscreenOpen ?? ref(false)
 useFocusTrap(overlayRef, isFullscreenOpen)
 const closeFullscreen = player.closeFullscreen ?? (() => {
@@ -882,6 +1095,39 @@ const activeTab = ref<'lyrics' | 'metadata' | 'booklet' | 'queue'>('lyrics')
 // Fuera de la escena de letras, la portada y los datos bajan a la esquina
 // inferior izquierda y los controles les hacen sitio; al volver, suben.
 const heroDocked = computed(() => activeTab.value !== 'lyrics')
+
+// #28 (pruebas v0.6.6): artista y álbum de lo que suena llevan a su vista.
+// Se cierra el reproductor (con el vuelo de vuelta al mini reproductor) y se
+// navega con el router de la app: el Teleport conserva el contexto.
+const router = useRouter()
+function goToArtist() {
+  const id = metadata.value?.artist_id
+  if (!id) return
+  closeFullscreen()
+  void router.push({ name: 'ArtistDetail', params: { id: String(id) } })
+}
+function goToAlbum() {
+  const id = metadata.value?.album_id
+  if (!id) return
+  closeFullscreen()
+  void router.push({ name: 'AlbumDetail', params: { id: String(id) } })
+}
+
+// Ventanas estrechas (< 64rem, el mismo corte que el CSS): la portada grande
+// y los datos taparían casi todo el escenario, así que viajan dentro del dock
+// de controles en todas las vistas.
+const NARROW_QUERY = '(max-width: 63.999rem)'
+const isNarrow = ref(false)
+let narrowQuery: MediaQueryList | null = null
+const onNarrowChange = (event: MediaQueryListEvent) => { isNarrow.value = event.matches }
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  narrowQuery = window.matchMedia(NARROW_QUERY)
+  isNarrow.value = narrowQuery.matches
+  narrowQuery.addEventListener?.('change', onNarrowChange)
+})
+onUnmounted(() => narrowQuery?.removeEventListener?.('change', onNarrowChange))
+const heroInDock = computed(() => isNarrow.value)
 watch(heroDocked, () => {
   const overlay = overlayRef.value
   if (!overlay) return
@@ -937,31 +1183,33 @@ const lyricsQualityTitle = computed(() => {
 // the library row promised. Falls back to the best available source row.
 const streamQuality = player.streamQuality ?? ref(null)
 
+/** C-12: 44.1 kHz no se redondea a «44kHz». */
+function formatKhz(sampleRate: number): string {
+  const khz = sampleRate / 1000
+  return `${Number.isInteger(khz) ? khz.toFixed(0) : khz.toFixed(1)}kHz`
+}
+
+function formatSpec(format: string | null | undefined, bitDepth?: number | null, sampleRate?: number | null): string | null {
+  const parts: string[] = []
+  if (format) parts.push(format)
+  if (bitDepth && sampleRate) parts.push(`${bitDepth}-bit / ${formatKhz(sampleRate)}`)
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+/** PL-27: sin stream, un archivo descargado manda sobre la mejor fuente. */
+const playingLocalFile = computed<boolean>(() => !streamQuality.value && !!metadata.value?.file_format)
+
 const qualityBadge = computed<string | null>(() => {
   const stream = streamQuality.value
   if (stream?.qualityLabel) return stream.qualityLabel
 
-  const src = metadata.value?.sources?.[0]
-  if (src) {
-    const parts: string[] = []
-    if (src.format) parts.push(src.format)
-    if (src.bitDepth && src.sampleRate) {
-      parts.push(`${src.bitDepth}-bit / ${(src.sampleRate / 1000).toFixed(0)}kHz`)
-    }
-    if (parts.length > 0) return parts.join(' · ')
+  if (metadata.value?.file_format) {
+    return formatSpec(metadata.value.file_format, metadata.value.bit_depth, metadata.value.sample_rate)
   }
 
-  // No source rows (e.g. a bare streamed track): use the local file row.
-  if (metadata.value?.file_format) {
-    const bits: string[] = [metadata.value.file_format]
-    if (metadata.value.bit_depth && metadata.value.sample_rate) {
-      bits.push(
-        `${metadata.value.bit_depth}-bit / ${(metadata.value.sample_rate / 1000).toFixed(0)}kHz`,
-      )
-    }
-    return bits.join(' · ')
-  }
-  return null
+  // Sin archivo: la mejor fuente disponible.
+  const src = metadata.value?.sources?.[0]
+  return src ? formatSpec(src.format, src.bitDepth, src.sampleRate) : null
 })
 
 const isHiResQuality = computed<boolean>(() => {
@@ -972,21 +1220,22 @@ const isHiResQuality = computed<boolean>(() => {
 
 const qualityBadgeTitle = computed(() => {
   const stream = streamQuality.value
-  if (!stream) return 'Best available source quality for this track'
+  if (!stream) return playingLocalFile.value ? 'Quality of the downloaded file' : 'Best available source quality for this track'
   const identity =
     stream.matchMethod === 'metadata'
-      ? ' · misma grabación emparejada por título/artista/duración (edición con otro ISRC)'
+      ? ' · same recording, matched by title, artist and length (edition with another ISRC)'
       : stream.matchMethod === 'isrc'
-        ? ' · misma grabación emparejada por ISRC entre proveedores'
+        ? ' · same recording, matched by ISRC across providers'
         : ''
-  return `Streaming desde ${stream.serviceName.toUpperCase()} · calidad obtenida (stream verificado)${identity}`
+  // C-35/PL-30: texto en inglés y nombre de servicio legible (no «APPLE_MUSIC»).
+  return `Streaming from ${formatServiceName(stream.serviceName)} · quality received (verified stream)${identity}`
 })
 
 /** Chip honesto cuando la fuente no venía en la pista sino de la cascada. */
 const qualityMatchNote = computed<string | null>(() => {
   const method = streamQuality.value?.matchMethod
   if (method === 'isrc') return 'ISRC'
-  if (method === 'metadata') return 'por metadatos'
+  if (method === 'metadata') return 'by metadata'
   return null
 })
 
@@ -995,10 +1244,14 @@ const qualitySource = computed<{ service: string; label: string } | null>(() => 
   if (stream) {
     const tier = stream.qualityTier
     const tierLabel = tier === 'hires' ? 'Hi-Res' : tier === 'lossless' ? 'Lossless' : 'Lossy'
-    return { service: stream.serviceName, label: `${stream.serviceName.toUpperCase()} · ${tierLabel}` }
+    return { service: stream.serviceName, label: `${formatServiceName(stream.serviceName)} · ${tierLabel}` }
+  }
+  if (playingLocalFile.value) {
+    const from = metadata.value?.downloaded_from
+    return { service: from || 'local', label: from ? `Local file · from ${formatServiceName(from)}` : 'Local file' }
   }
   const service = metadata.value?.sources?.[0]?.serviceName || metadata.value?.downloaded_from
-  return service ? { service, label: service.toUpperCase() } : null
+  return service ? { service, label: formatServiceName(service) } : null
 })
 
 const coverKindLabel = computed<string>(() => {
@@ -1237,16 +1490,53 @@ async function openBookletExternal() {
   }
 }
 
-function toggleNativeFullscreen() {
-  if (typeof document === 'undefined') return
-  if (!document.fullscreenElement) {
-    document.documentElement.requestFullscreen?.().then(() => {
-      isNativeFullscreen.value = true
-    }).catch(() => {})
-  } else {
-    document.exitFullscreen?.().then(() => {
-      isNativeFullscreen.value = false
-    }).catch(() => {})
+// #32/#33 (pruebas v0.6.6): el botón usaba la API de pantalla completa de HTML
+// (`requestFullscreen`), que en WebKitGTK a veces no responde y en la prueba
+// tumbó la app. Ahora pide la pantalla completa a la ventana de Tauri, lee el
+// estado real después de cada cambio y no acepta un segundo clic mientras el
+// primero está en curso. Fuera de Tauri (tests, navegador) cae a la API HTML.
+let nativeFullscreenBusy = false
+
+async function tauriWindow() {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return null
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    return getCurrentWindow()
+  } catch {
+    return null
+  }
+}
+
+async function syncNativeFullscreen() {
+  const win = await tauriWindow()
+  if (win) {
+    try {
+      isNativeFullscreen.value = await win.isFullscreen()
+      return
+    } catch {
+      /* sin permiso de lectura: se queda el último estado conocido */
+    }
+  }
+  if (typeof document !== 'undefined') isNativeFullscreen.value = !!document.fullscreenElement
+}
+
+async function toggleNativeFullscreen() {
+  if (nativeFullscreenBusy) return
+  nativeFullscreenBusy = true
+  try {
+    const win = await tauriWindow()
+    if (win) {
+      const current = await win.isFullscreen().catch(() => isNativeFullscreen.value)
+      await win.setFullscreen(!current)
+    } else if (typeof document !== 'undefined') {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.()
+      else await document.exitFullscreen?.()
+    }
+  } catch (error) {
+    console.warn('[FullscreenPlayer] window fullscreen toggle failed:', error)
+  } finally {
+    await syncNativeFullscreen()
+    nativeFullscreenBusy = false
   }
 }
 
@@ -1267,6 +1557,7 @@ watch(current, () => {
 watch(isFullscreenOpen, (isOpen) => {
   if (isOpen) {
     void loadCurrentTrackDetails()
+    void syncNativeFullscreen()
     nextTick(() => {
       window.addEventListener('keydown', handleKeydown)
     })
@@ -1307,6 +1598,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* #57: cola interactiva */
+.queue-row--drop {
+  box-shadow: inset 0 2px 0 0 var(--accent) !important;
+}
 /* Immersive blurred album backdrop */
 .fullscreen-backdrop {
   position: fixed;
@@ -1389,6 +1684,11 @@ onUnmounted(() => {
   padding-bottom: 13rem;
 }
 
+/* Ventana estrecha: la pista va dentro del dock (dos filas), no encima. */
+.now-playing[data-hero-in-dock='true'] .now-playing-stage {
+  padding-bottom: 11rem;
+}
+
 .now-playing-panel,
 .now-playing-booklet,
 .now-playing-hero {
@@ -1422,6 +1722,20 @@ onUnmounted(() => {
   font-size: calc(var(--type-headline) * 1.2);
 }
 
+.now-playing-link {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+.now-playing-link:hover,
+.now-playing-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .now-playing-hero__credit {
   display: flex;
   justify-content: center;

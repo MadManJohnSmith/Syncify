@@ -74,7 +74,34 @@ pub async fn finish_run(
     .execute(db)
     .await
     .map_err(|e| format!("sync run persistence error: {}", e))?;
+    discard_orphan_albums_of_run(db, run_id).await;
     Ok(())
+}
+
+/// Beta #42/#43: quita los álbumes vacíos sin identidad que creó esta corrida.
+/// Si otra corrida sigue en marcha no se toca nada, porque podría estar a punto
+/// de colgar una pista de un álbum recién creado. Un fallo solo se registra.
+async fn discard_orphan_albums_of_run(db: &sqlx::SqlitePool, run_id: i64) {
+    let others_running: Result<i64, _> =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE status = 'running' AND id != ?")
+            .bind(run_id)
+            .fetch_one(db)
+            .await;
+    if !matches!(others_running, Ok(0)) {
+        return;
+    }
+    let started_at: Result<Option<String>, _> =
+        sqlx::query_scalar("SELECT started_at FROM sync_runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(db)
+            .await;
+    if let Ok(Some(since)) = started_at {
+        if let Err(e) =
+            crate::services::orphan_albums::discard_orphans_created_since(db, &since).await
+        {
+            tracing::warn!(run_id, error = %e, "could not remove empty albums left by the sync run");
+        }
+    }
 }
 
 /// Cobertura por colección: el eje de cobertura nunca se mezcla con el estado

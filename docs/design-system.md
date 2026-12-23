@@ -174,8 +174,11 @@ prueba de cierre de beta, con su fecha. Las de comportamiento y datos están en
 
 **Calidad y conteos**
 
-- La pastilla de calidad de Library se separa en **Hi-Res** y **Lossless**, con
-  los colores de hoy y más pequeñas y discretas (2026-12-22).
+- El filtro de calidad de Library se separa en **Hi-Res** y **Lossless**
+  (2026-12-22). La insignia de calidad de cada pista, en la columna de calidad
+  de la lista de pistas, es pequeña y discreta y conserva sus colores: 10 px,
+  alto de línea 16 px, sin relleno vertical (el dueño aclaró el 2026-12-23 que
+  la pastilla demasiado grande era esa insignia, no el filtro).
 - Las pistas de un álbum muestran «8 of 12» cuando la biblioteca y el
   lanzamiento no coinciden (2026-12-22).
 - Los duplicados se cuentan por grupos en todas las vistas, y cada grupo se

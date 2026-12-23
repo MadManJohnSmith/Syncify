@@ -277,3 +277,33 @@ async fn un_prefijo_encuentra_al_menos_lo_mismo_que_la_palabra_completa() {
     // Todas las palabras son prefijo, no solo la que se está escribiendo.
     assert_eq!(ids(&pool, text("noth els matt")).await, vec![10]);
 }
+
+// ==========================================================================
+// L-22: ordenar por calidad usa un rango numérico, no el texto del formato
+// ==========================================================================
+
+#[tokio::test]
+async fn ordenar_por_calidad_pone_24_bit_sobre_cd_y_cd_sobre_mp3() {
+    let pool = seed().await;
+    // Alfabéticamente «MP3» quedaba encima de «FLAC» en orden descendente y
+    // 16-bit empataba con 24-bit.
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES \
+         (2, '/m/2.mp3', 'MP3', NULL, 44100), \
+         (3, '/m/3.flac', 'FLAC', 16, 44100), \
+         (4, '/m/4.flac', 'FLAC', 24, 96000), \
+         (5, '/m/5.flac', 'FLAC', 24, 192000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut query = q();
+    query.sort = LibrarySortKey::Quality;
+    query.direction = SortDirection::Desc;
+    let ordered = ids(&pool, query).await;
+    let pos = |id: i64| ordered.iter().position(|x| *x == id).unwrap();
+    assert!(pos(5) < pos(4), "192 kHz antes que 96 kHz: {ordered:?}");
+    assert!(pos(4) < pos(3), "24-bit antes que CD: {ordered:?}");
+    assert!(pos(3) < pos(2), "CD antes que MP3: {ordered:?}");
+}

@@ -4,7 +4,7 @@
       <PageHeader :icon="ICONS.nav.dashboard" eyebrow="Overview" title="Dashboard">
         <template #subtitle>
           Your library, storage, providers and listening at a glance.
-          <span v-if="!loading && !error" class="text-ink-3">Updated {{ lastUpdated }}.</span>
+          <span v-if="!loading && !error" class="text-ink-3" aria-live="polite">{{ isRefreshing ? 'Updating…' : `Updated ${lastUpdated}.` }}</span>
         </template>
         <template #actions>
           <button
@@ -16,10 +16,6 @@
             @click="refresh"
           >
             <span class="material-symbols-outlined" :class="{ 'animate-spin': isRefreshing }">refresh</span>
-          </button>
-          <button type="button" class="btn btn--compact btn--secondary" data-testid="export-report" @click="exportReport">
-            <span class="material-symbols-outlined">download</span>
-            Export Report
           </button>
           <button
             v-if="(duplicateStats ?? 0) > 0"
@@ -66,14 +62,15 @@
       </div>
 
       <!-- Error -->
-      <div v-else-if="error" class="py-16 flex flex-col items-center justify-center text-center" role="alert" data-testid="dashboard-error">
-        <span class="material-symbols-outlined text-[28px] text-error mb-3" aria-hidden="true">error</span>
-        <h2 class="text-base font-semibold text-ink mb-1">Failed to load dashboard</h2>
-        <p class="select-text text-xs text-ink-2 max-w-md mb-4">{{ error }}</p>
-        <button type="button" class="tp-btn-secondary" @click="fetchData">
-          <span class="material-symbols-outlined text-[16px]">refresh</span>
-          Try Again
-        </button>
+      <!-- L-07: el error usa ErrorMessage (texto seleccionable y Copy). -->
+      <div v-else-if="error" class="py-16 flex justify-center" data-testid="dashboard-error">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Failed to load dashboard"
+          :message="error"
+          retry-label="Try Again"
+          @retry="fetchData"
+        />
       </div>
 
       <template v-else>
@@ -130,7 +127,7 @@
               <p class="tp-kpi-value" data-testid="kpi-reviews-value">{{ pendingReviews.total.toLocaleString() }}</p>
               <span v-if="pendingReviews.total > 0" class="text-xs font-medium text-warn truncate">Action</span>
             </div>
-            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} dupes · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags</p>
+            <p class="tp-kpi-foot" data-testid="kpi-reviews-breakdown">{{ pendingReviews.duplicates }} duplicate {{ pendingReviews.duplicates === 1 ? 'group' : 'groups' }} · {{ pendingReviews.identity }} identity · {{ pendingReviews.metadata }} tags<template v-if="pendingReviews.conflicts > 0"> · {{ pendingReviews.conflicts }} playlist</template></p>
           </button>
 
           <!-- Storage -->
@@ -311,11 +308,13 @@
                     </div>
                   </button>
                 </template>
-                <div v-else-if="listeningError" class="tp-empty" role="alert">
-                  <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                  <p class="text-xs text-ink-2">{{ listeningError }}</p>
-                  <button type="button" class="tp-btn-secondary mt-1" @click="loadListening">Retry</button>
-                </div>
+                <ErrorMessage
+                  v-else-if="listeningError"
+                  variant="inline"
+                  :title="listeningError"
+                  retry-label="Retry"
+                  @retry="loadListening"
+                />
                 <div v-else class="tp-empty">
                   <span class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">equalizer</span>
                   <p class="text-sm font-medium text-ink">No plays counted yet</p>
@@ -352,11 +351,13 @@
                     </div>
                   </button>
                 </template>
-                <div v-else-if="listeningError" class="tp-empty" role="alert">
-                  <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                  <p class="text-xs text-ink-2">{{ listeningError }}</p>
-                  <button type="button" class="tp-btn-secondary mt-1" @click="loadListening">Retry</button>
-                </div>
+                <ErrorMessage
+                  v-else-if="listeningError"
+                  variant="inline"
+                  :title="listeningError"
+                  retry-label="Retry"
+                  @retry="loadListening"
+                />
                 <div v-else class="tp-empty">
                   <span class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
                   <p class="text-sm font-medium text-ink">No artists played yet</p>
@@ -398,10 +399,87 @@
               </template>
               <p v-else class="text-xs text-ink-2">No downloaded files yet. Downloads are grouped by format here.</p>
             </section>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)" data-testid="discovery">
+              <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Recently added</h2>
+                  <button type="button" class="text-xs text-accent hover:underline" @click="router.push('/library/albums')">Albums</button>
+                </div>
+                <div v-if="recentAlbums.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="album in recentAlbums"
+                    :key="album.albumId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="recent-album"
+                    @click="openAlbum(album.albumId, $event)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
+                      <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums you add show up here.' }}</p>
+              </section>
+
+              <section aria-label="Rediscover" class="tp-panel flex flex-col gap-3" data-testid="rediscover">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Rediscover</h2>
+                  <span class="text-xs text-ink-3">Not played in 30 days</span>
+                </div>
+                <div v-if="listening && listening.rediscover.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="track in listening.rediscover.slice(0, 3)"
+                    :key="track.track_id"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="rediscover-track"
+                    @click="playListeningTrack(track)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                      <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">Tracks you played a lot and have not heard in a month come back here.</p>
+              </section>
+
+              <section aria-label="Recently played" class="tp-panel flex flex-col gap-3" data-testid="recently-played">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Recently played</h2>
+                  <span class="text-xs text-ink-3">Downloaded tracks</span>
+                </div>
+                <div v-if="listening && listening.recently_played.length > 0" class="grid grid-cols-3 gap-2">
+                  <button
+                    v-for="track in listening.recently_played.slice(0, 3)"
+                    :key="track.track_id"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="recent-track"
+                    @click="playListeningTrack(track)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
+                      <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
+              </section>
+            </div>
+
           </div>
 
-          <!-- Providers -->
-          <aside class="lg:col-span-4 min-w-0" aria-label="Providers">
+          <!-- Right column: Providers, then the random picks. Each column stacks
+               on its own, so a card that grows or shrinks only moves the cards
+               under it in its column and never leaves a gap beside the other. -->
+          <div class="lg:col-span-4 min-w-0 flex flex-col gap-(--tp-gutter)">
+          <aside class="min-w-0" aria-label="Providers">
             <section class="tp-panel flex flex-col gap-2" data-testid="providers-panel">
               <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
                 <div class="flex items-baseline gap-2 min-w-0">
@@ -410,11 +488,13 @@
                 </div>
                 <button type="button" class="text-xs text-accent hover:underline" @click="goToAccounts">Manage</button>
               </div>
-              <div v-if="providersError" class="tp-empty" role="alert">
-                <span class="material-symbols-outlined text-[28px] text-error" aria-hidden="true">error</span>
-                <p class="text-xs text-ink-2">{{ providersError }}</p>
-                <button type="button" class="tp-btn-secondary mt-1" @click="loadProviders">Retry</button>
-              </div>
+              <ErrorMessage
+                v-if="providersError"
+                variant="inline"
+                :title="providersError"
+                retry-label="Retry"
+                @retry="loadProviders"
+              />
               <ul v-else-if="providerGroups.length > 0" class="flex flex-col divide-y divide-line">
                 <li v-for="group in providerGroups" :key="group.key" data-testid="provider-group">
                   <button
@@ -443,7 +523,14 @@
                       >expand_more</span>
                     </span>
                   </button>
-                  <div v-show="expandedProviders.has(group.key)" :id="`provider-panel-${group.key}`" class="pb-2 pl-4">
+                  <div
+                    :id="`provider-panel-${group.key}`"
+                    class="tp-collapse"
+                    :data-open="expandedProviders.has(group.key)"
+                    :aria-hidden="!expandedProviders.has(group.key)"
+                    :inert="!expandedProviders.has(group.key)"
+                  >
+                  <div class="tp-collapse__inner pb-2 pl-4">
                     <ul v-if="group.accounts.length > 0" class="flex flex-col gap-1">
                       <li
                         v-for="account in group.accounts"
@@ -468,6 +555,7 @@
                       <button type="button" class="text-accent hover:underline font-medium" @click="goToAccounts">Connect</button>
                     </div>
                   </div>
+                  </div>
                 </li>
               </ul>
               <div v-else class="tp-empty">
@@ -478,153 +566,77 @@
               </div>
             </section>
           </aside>
-        </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-(--tp-gutter)" data-testid="discovery-random">
+              <section aria-label="Random artists" class="tp-panel flex flex-col gap-3" data-testid="random-artists">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Random artists</h2>
+                  <button
+                    type="button"
+                    class="tp-icon-btn"
+                    aria-label="Shuffle artists"
+                    title="Shuffle artists"
+                    :disabled="artistTotal <= randomArtists.length"
+                    @click="shuffleArtists"
+                  >
+                    <span class="material-symbols-outlined text-[16px]">shuffle</span>
+                  </button>
+                </div>
+                <div v-if="randomArtists.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    v-for="artist in randomArtists"
+                    :key="artist.artistId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="random-artist"
+                    @click="openArtist(artist.artistId, $event)"
+                  >
+                    <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
+                      <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                      <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
+                    <p class="text-xs text-ink-2 truncate text-center">{{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Artists in your library show up here.' }}</p>
+              </section>
 
-        <!-- Discovery -->
-        <div class="flex flex-col gap-(--tp-gutter)" data-testid="discovery">
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)">
-            <section aria-label="Recently added" class="tp-panel flex flex-col gap-3" data-testid="recently-added">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Recently added</h2>
-                <button type="button" class="text-xs text-accent hover:underline" @click="router.push('/library/albums')">Albums</button>
-              </div>
-              <div v-if="recentAlbums.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="album in recentAlbums"
-                  :key="album.albumId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="recent-album"
-                  @click="openAlbum(album.albumId, $event)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
-                    <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums you add show up here.' }}</p>
-            </section>
-
-            <section aria-label="Rediscover" class="tp-panel flex flex-col gap-3" data-testid="rediscover">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Rediscover</h2>
-                <span class="text-xs text-ink-3">Not played in 30 days</span>
-              </div>
-              <div v-if="listening && listening.rediscover.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="track in listening.rediscover.slice(0, 3)"
-                  :key="track.track_id"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="rediscover-track"
-                  @click="playListeningTrack(track)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
-                    <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">Tracks you played a lot and have not heard in a month come back here.</p>
-            </section>
-
-            <section aria-label="Recently played" class="tp-panel flex flex-col gap-3" data-testid="recently-played">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Recently played</h2>
-                <span class="text-xs text-ink-3">Downloaded tracks</span>
-              </div>
-              <div v-if="listening && listening.recently_played.length > 0" class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="track in listening.recently_played.slice(0, 3)"
-                  :key="track.track_id"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="recent-track"
-                  @click="playListeningTrack(track)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated">
-                    <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
-            </section>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-(--tp-gutter)">
-            <section aria-label="Random artists" class="tp-panel flex flex-col gap-3" data-testid="random-artists">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Random artists</h2>
-                <button
-                  type="button"
-                  class="tp-icon-btn"
-                  aria-label="Shuffle artists"
-                  title="Shuffle artists"
-                  :disabled="artistTotal <= randomArtists.length"
-                  @click="shuffleArtists"
-                >
-                  <span class="material-symbols-outlined text-[16px]">shuffle</span>
-                </button>
-              </div>
-              <div v-if="randomArtists.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  v-for="artist in randomArtists"
-                  :key="artist.artistId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="random-artist"
-                  @click="openArtist(artist.artistId, $event)"
-                >
-                  <div class="aspect-square rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
-                    <img v-if="artist.imageUrl" :src="artist.imageUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                    <span v-else class="material-symbols-outlined text-[28px] text-ink-3" aria-hidden="true">person</span>
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate text-center">{{ artist.name }}</p>
-                  <p class="text-xs text-ink-2 truncate text-center">{{ artist.albumCount }} {{ artist.albumCount === 1 ? 'album' : 'albums' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Artists in your library show up here.' }}</p>
-            </section>
-
-            <section aria-label="Random albums" class="tp-panel flex flex-col gap-3" data-testid="random-albums">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="tp-panel-title">Random albums</h2>
-                <button
-                  type="button"
-                  class="tp-icon-btn"
-                  aria-label="Shuffle albums"
-                  title="Shuffle albums"
-                  :disabled="albumTotal <= randomAlbums.length"
-                  @click="shuffleAlbums"
-                >
-                  <span class="material-symbols-outlined text-[16px]">shuffle</span>
-                </button>
-              </div>
-              <div v-if="randomAlbums.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  v-for="album in randomAlbums"
-                  :key="album.albumId"
-                  type="button"
-                  class="tp-tile"
-                  data-testid="random-album"
-                  @click="openAlbum(album.albumId, $event)"
-                >
-                  <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
-                    <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
-                  <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
-                </button>
-              </div>
-              <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums in your library show up here.' }}</p>
-            </section>
+              <section aria-label="Random albums" class="tp-panel flex flex-col gap-3" data-testid="random-albums">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="tp-panel-title">Random albums</h2>
+                  <button
+                    type="button"
+                    class="tp-icon-btn"
+                    aria-label="Shuffle albums"
+                    title="Shuffle albums"
+                    :disabled="albumTotal <= randomAlbums.length"
+                    @click="shuffleAlbums"
+                  >
+                    <span class="material-symbols-outlined text-[16px]">shuffle</span>
+                  </button>
+                </div>
+                <div v-if="randomAlbums.length > 0" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    v-for="album in randomAlbums"
+                    :key="album.albumId"
+                    type="button"
+                    class="tp-tile"
+                    data-testid="random-album"
+                    @click="openAlbum(album.albumId, $event)"
+                  >
+                    <div class="aspect-square rounded-[12px] overflow-hidden bg-elevated" data-shared-cover>
+                      <img v-if="album.coverArtUrl" :src="album.coverArtUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
+                    </div>
+                    <p class="mt-2 text-xs font-medium text-ink truncate">{{ album.title }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ album.artistName || 'Unknown artist' }}</p>
+                  </button>
+                </div>
+                <p v-else class="text-xs text-ink-2">{{ discoveryError ?? 'Albums in your library show up here.' }}</p>
+              </section>
+            </div>
           </div>
         </div>
+
       </template>
     </div>
     </div>
@@ -633,6 +645,7 @@
 </template>
 
 <script setup lang="ts">
+import { listPlaylistConflictReviews } from '@/api/playlists'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
@@ -642,12 +655,8 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watc
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { getVersion } from '@tauri-apps/api/app'
-import { downloadDir } from '@tauri-apps/api/path'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
-import { toolsApi } from '@/api/tools'
 import { libraryApi, getTrackMetadata } from '@/api/library'
 import { queueApi } from '@/api/queue'
 import { accountsApi } from '@/api/accounts'
@@ -655,6 +664,9 @@ import { dashboardApi, type ListeningOverview, type ListeningTrack } from '@/api
 import { getPendingTrackIdentityReviews } from '@/api/trackIdentityReviews'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getStorageStats, type StorageStats } from '@/api/storage'
+import { getTrackMergeProposals, applyTrackMergeProposals } from '@/api/trackDuplicates'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import { invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { usePlayer, projectMetadata, type PlayerTrack } from '@/composables/usePlayer'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
@@ -681,7 +693,6 @@ const player = usePlayer()
 const isPlaying = player.isPlaying
 
 // State
-const appVersion = ref('')
 const isRefreshing = ref(false)
 const lastUpdated = ref('loading...')
 const loading = ref(true)
@@ -703,6 +714,7 @@ const duplicateStats = ref<number | null>(null)
 // Paneles: cada uno muestra su propio vacío o error.
 const identityReviewCount = ref(0)
 const metadataReviewCount = ref(0)
+const conflictReviewCount = ref(0)
 const listening = ref<ListeningOverview | null>(null)
 const listeningError = ref<string | null>(null)
 const accounts = ref<Account[]>([])
@@ -758,16 +770,22 @@ function playsLabel(count: number): string {
 
 const stats = computed(() => {
   const lib = libraryStats.value
-  const downloadedPercent = lib && lib.total_tracks > 0
-    ? Math.round((lib.total_downloads / lib.total_tracks) * 100)
+  // C-13/L-05 (#896): pistas, álbumes, artistas y descargadas con la MISMA
+  // definición que Library (pertenencia viva, fichero presente). El snapshot
+  // contaba tablas crudas; queda solo de respaldo hasta que llegan las cifras.
+  const live = libraryCounts.value
+  const totalTracks = live?.total ?? lib?.total_tracks ?? 0
+  const downloadedTracks = live?.downloaded ?? lib?.total_downloads ?? 0
+  const downloadedPercent = totalTracks > 0
+    ? Math.round((downloadedTracks / totalTracks) * 100)
     : 0
   return {
-    totalTracks: lib?.total_tracks ?? 0,
-    totalAlbums: lib?.total_albums ?? 0,
-    totalArtists: lib?.total_artists ?? 0,
+    totalTracks,
+    totalAlbums: live?.albums ?? lib?.total_albums ?? 0,
+    totalArtists: live?.artists ?? lib?.total_artists ?? 0,
     totalPlaylists: lib?.playlists ?? 0,
-    downloadedTracks: lib?.total_downloads ?? 0,
-    streamingTracks: (lib?.total_tracks ?? 0) - (lib?.total_downloads ?? 0),
+    downloadedTracks,
+    streamingTracks: Math.max(0, totalTracks - downloadedTracks),
     downloadedPercent,
     storageUsed: storageData.value ? formatBytes(storageData.value.used_bytes) : '-- GB',
   }
@@ -791,7 +809,8 @@ const pendingReviews = computed(() => {
   const duplicates = duplicateStats.value ?? 0
   const identity = identityReviewCount.value
   const metadata = metadataReviewCount.value
-  return { duplicates, identity, metadata, total: duplicates + identity + metadata }
+  const conflicts = conflictReviewCount.value
+  return { duplicates, identity, metadata, conflicts, total: duplicates + identity + metadata + conflicts }
 })
 
 // `get_storage_stats` returns total_bytes = 0 when it cannot locate the disk
@@ -1122,12 +1141,15 @@ function randomOffset(total: number, size: number): number {
 }
 
 async function loadReviews() {
-  const [identity, metadata] = await Promise.allSettled([
+  // C-15: las cuatro fuentes de la bandeja de Reviews, también los conflictos de playlist.
+  const [identity, metadata, conflicts] = await Promise.allSettled([
     getPendingTrackIdentityReviews(),
     listMetadataReviews('pending'),
+    listPlaylistConflictReviews(),
   ])
   identityReviewCount.value = identity.status === 'fulfilled' ? identity.value.length : 0
   metadataReviewCount.value = metadata.status === 'fulfilled' ? metadata.value.length : 0
+  conflictReviewCount.value = conflicts.status === 'fulfilled' ? conflicts.value.length : 0
 }
 
 async function loadListening() {
@@ -1143,14 +1165,17 @@ async function loadListening() {
 async function loadProviders() {
   providersError.value = null
   try {
-    const [accountList, serviceList, counts] = await Promise.all([
+    // El recuento por cuenta es la lectura más lenta (#622): las cuentas se
+    // pintan en cuanto llegan y las cifras se rellenan después.
+    const counts = libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null)
+    const [accountList, serviceList] = await Promise.all([
       accountsApi.getAccounts(),
       accountsApi.getServices(),
-      libraryApi.queryLibraryCounts(unfilteredLibraryQuery()).catch(() => null),
     ])
     accounts.value = accountList
     services.value = serviceList
-    libraryCounts.value = counts
+    const fresh = await counts
+    if (fresh) libraryCounts.value = fresh
   } catch (e) {
     providersError.value = `Could not load providers: ${messageOf(e)}`
   }
@@ -1221,30 +1246,66 @@ async function loadDiscovery() {
 
 async function handleAutoResolveDuplicates() {
   if (isAutoResolving.value) return
-
-  const confirmed = await confirm(
-    'Auto-resolve will keep the highest quality version of each duplicate group. Downloaded files are always preserved. This cannot be undone.',
-    { title: 'Auto-resolve Duplicates', variant: 'warning' }
-  )
-
-  if (confirmed !== true) return
-
   isAutoResolving.value = true
   try {
-    const result = await dashboardApi.autoResolveDuplicates()
-    toast.success(`Resolved ${result.groups_resolved} groups, removed ${result.tracks_removed} duplicates`)
+    // L-01/S-62: Auto-resolve ya no usa el motor viejo, que borraba filas sin
+    // deshacer y se llevaba playlists, reproducciones y descargas. Ahora aplica
+    // solo las fusiones seguras por identidad (#779), por el mismo motor que
+    // Duplicates: mueve pertenencias, guarda el registro y se puede deshacer.
+    // Los casos dudosos («misma canción» con otro ISRC) quedan para revisar.
+    const proposals = (await getTrackMergeProposals()).filter(p => p.rule === 'identity')
+    const rows = proposals.reduce((n, p) => n + p.merge.length, 0)
+    if (proposals.length === 0) {
+      toast.info('Nothing to auto-resolve', 'The remaining duplicates need a review. Open Duplicates to compare them.')
+      return
+    }
+    const confirmed = await confirm(
+      `Merge ${rows} duplicate ${rows === 1 ? 'row' : 'rows'} into ${proposals.length} ${proposals.length === 1 ? 'track' : 'tracks'}? `
+        + 'Playlists, favorites, plays and downloads move to the track that stays, audio files are not touched, and you can undo each merge in Duplicates. '
+        + 'Duplicates that may be different versions are left for review.',
+      { title: 'Auto-resolve Duplicates', variant: 'warning' }
+    )
+    if (confirmed !== true) return
+    const folded = await applyTrackMergeProposals(proposals.map(p => ({
+      keepTrackId: p.keep.id,
+      mergeTrackIds: p.merge.map(t => t.id),
+    })))
+    invalidateDuplicatesSnapshot()
+    toast.success(`Merged ${folded} duplicate ${folded === 1 ? 'row' : 'rows'}`, 'You can undo each merge in Duplicates.')
     await fetchData()
   } catch (e) {
     console.error('Failed to auto-resolve duplicates:', e)
-    toast.error('Failed to resolve duplicates', String(e))
+    toast.error('Failed to resolve duplicates', e instanceof Error ? e.message : String(e))
   } finally {
     isAutoResolving.value = false
   }
 }
 
+// Solo la primera carga enseña el esqueleto. Un refresco (botón, evento de
+// biblioteca o de cola) deja las cifras de antes en pantalla y las cambia
+// cuando llegan las nuevas; si tarda más de REFRESH_SKELETON_DELAY_MS sin
+// datos previos, entonces sí aparece el esqueleto.
+const REFRESH_SKELETON_DELAY_MS = 4000
+const hasLoadedOnce = ref(false)
+
+// Los paneles secundarios cargan en paralelo con las cifras principales y
+// cada uno lleva su propio error: ninguno retrasa ni tumba el refresco.
+function loadSecondaryPanels(): Promise<unknown> {
+  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(), resolveHistoryTracks()])
+}
+
 async function fetchData() {
-  loading.value = true
+  const background = hasLoadedOnce.value && !error.value
+  let skeletonTimer: ReturnType<typeof setTimeout> | null = null
+  if (background) {
+    skeletonTimer = setTimeout(() => {
+      if (!hasLoadedOnce.value) loading.value = true
+    }, REFRESH_SKELETON_DELAY_MS)
+  } else {
+    loading.value = true
+  }
   error.value = null
+  const secondary = loadSecondaryPanels()
 
   try {
     // FE-PERF-04 (#51): los recuentos equivalentes del Dashboard van en UNA
@@ -1265,31 +1326,46 @@ async function fetchData() {
     serviceStatuses.value = statuses
     storageData.value = storage
     duplicateStats.value = dupeStats
-
-    // Paneles secundarios: ninguno tumba la página; cada uno lleva su error.
-    await Promise.all([loadReviews(), loadListening(), loadProviders(), loadDiscovery(), resolveHistoryTracks()])
+    hasLoadedOnce.value = true
 
     lastUpdated.value = 'just now'
   } catch (e) {
     console.error('Failed to fetch dashboard data:', e)
-    error.value = e instanceof Error ? e.message : 'Failed to load data'
-    lastUpdated.value = 'error'
+    // Con cifras ya en pantalla, un refresco fallido no las tapa: avisa y sigue.
+    if (background) {
+      toast.error('Could not refresh the dashboard', messageOf(e))
+    } else {
+      error.value = e instanceof Error ? e.message : 'Failed to load data'
+      lastUpdated.value = 'error'
+    }
   } finally {
+    if (skeletonTimer) clearTimeout(skeletonTimer)
     loading.value = false
   }
+  await secondary
 }
 
 async function refresh() {
+  if (isRefreshing.value) return
   isRefreshing.value = true
-  await fetchData()
-  isRefreshing.value = false
+  try {
+    await fetchData()
+  } finally {
+    isRefreshing.value = false
+  }
 }
 
 function goToReviews() {
+  // C-15: siempre la bandeja única de Reviews, en la pestaña de lo pendiente.
   const reviews = pendingReviews.value
-  if (reviews.identity > 0) router.push('/reviews')
-  else if (reviews.duplicates > 0) router.push('/library/duplicates')
-  else if (reviews.metadata > 0) router.push('/metadata')
+  const kinds = [
+    ['identity', reviews.identity],
+    ['conflict', reviews.conflicts],
+    ['duplicate', reviews.duplicates],
+    ['metadata', reviews.metadata],
+  ] as const
+  const pending = kinds.filter(([, count]) => count > 0)
+  if (pending.length === 1) router.push(`/reviews?tab=${pending[0][0]}`)
   else router.push('/reviews')
 }
 
@@ -1304,85 +1380,6 @@ function goToDownloads() {
   else router.push('/downloads')
 }
 
-// #568: la descarga por `<a download>` la guardaba WebKitGTK sin preguntar en
-// el directorio de trabajo del proceso (a menudo `$HOME` o `/`). La ruta la
-// elige el usuario en el diálogo nativo y la escribe el backend.
-async function exportReport() {
-  const report = {
-    exportedAt: new Date().toISOString(),
-    syncifyVersion: appVersion.value || 'unknown',
-    libraryStats: {
-      totalTracks: stats.value.totalTracks,
-      totalAlbums: stats.value.totalAlbums,
-      totalArtists: stats.value.totalArtists,
-      totalPlaylists: stats.value.totalPlaylists,
-      downloadedTracks: stats.value.downloadedTracks,
-      streamingTracks: stats.value.streamingTracks,
-      downloadedPercent: stats.value.downloadedPercent,
-      storageUsed: stats.value.storageUsed,
-      musicbrainzIdentified: identifiedCount.value,
-    },
-    pendingReviews: pendingReviews.value,
-    providers: providerGroups.value.map(g => ({
-      name: g.name,
-      status: g.statusLabel,
-      libraryTracks: g.trackCount,
-      accounts: g.accounts.map(a => ({ label: a.label, libraryTracks: a.trackCount, note: a.note })),
-    })),
-    queueStatus: {
-      queued: queueStats.value?.queued ?? 0,
-      downloading: queueStats.value?.downloading ?? 0,
-      completed: queueStats.value?.completed ?? 0,
-      failed: queueStats.value?.failed ?? 0,
-    },
-    localListening: listening.value
-      ? {
-          totalPlays: listening.value.total_plays,
-          topTracks: listening.value.top_tracks.map(t => ({ title: t.title, artist: t.artist_name, plays: t.play_count })),
-        }
-      : null,
-    rawData: {
-      libraryStats: libraryStats.value,
-      queueStats: queueStats.value,
-      serviceStatuses: serviceStatuses.value,
-    },
-  }
-
-  // Ancla el diálogo en Downloads: con un nombre suelto se abría en el cwd del
-  // proceso (el mismo sitio del que hay que sacar la escritura), que además
-  // suele quedar fuera de los directorios donde `write_text_file` acepta escribir.
-  const fileName = `syncify-dashboard-report-${new Date().toISOString().slice(0, 10)}.json`
-  let defaultPath = fileName
-  try {
-    const dir = await downloadDir()
-    if (dir) defaultPath = `${dir.replace(/\/+$/, '')}/${fileName}`
-  } catch {
-    // Sin plugin de rutas se queda el nombre suelto; el diálogo manda igual.
-  }
-
-  let target: string | null = null
-  try {
-    target = await saveDialog({
-      title: 'Export dashboard report',
-      defaultPath,
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-    })
-  } catch (e) {
-    console.error('Failed to open the save dialog:', e)
-    toast.error('Export failed', 'Could not open the save dialog')
-    return
-  }
-  if (!target) return // User cancelled: nothing is written
-
-  try {
-    const bytes = await toolsApi.writeTextFile(target, JSON.stringify(report, null, 2))
-    toast.success('Report exported', `${bytes} bytes → ${target}`)
-  } catch (e) {
-    console.error('Failed to export the dashboard report:', e)
-    toast.error('Export failed', e instanceof Error ? e.message : String(e))
-  }
-}
-
 // FE-PERF-01: con Dashboard cacheado por <KeepAlive> ya no se relee en cada
 // visita, y sin esto las cifras quedarian congeladas. Un cambio de biblioteca
 // o de cola marca la vista como "stale" y las cifras se releen UNA vez por
@@ -1394,10 +1391,16 @@ const dashboardStale = ref(false)
 let staleRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let dashboardRefreshing = false
 
+// Durante una descarga llegan eventos de progreso sin parar: el refresco
+// silencioso se espacia al menos este tiempo para no releer en bucle.
+const STALE_REFRESH_MIN_GAP_MS = 10_000
+let lastBackgroundRefreshAt = 0
+
 async function refreshDashboardData() {
   if (!isDashboardActive.value || dashboardRefreshing || !dashboardStale.value) return
   dashboardRefreshing = true
   dashboardStale.value = false
+  lastBackgroundRefreshAt = Date.now()
   try {
     await fetchData()
   } finally {
@@ -1409,10 +1412,11 @@ function markDashboardStale() {
   dashboardStale.value = true
   // Purga de cambios mientras la vista esta oculta: se relee al reactivarla.
   if (isDashboardActive.value && !staleRefreshTimer) {
+    const wait = Math.max(1500, lastBackgroundRefreshAt + STALE_REFRESH_MIN_GAP_MS - Date.now())
     staleRefreshTimer = setTimeout(() => {
       staleRefreshTimer = null
       void refreshDashboardData()
-    }, 1500)
+    }, wait)
   }
 }
 
@@ -1449,16 +1453,28 @@ onMounted(async () => {
   // dentro de la misma llamada que trae los agregados.
   await fetchData()
 
-  try {
-    appVersion.value = await getVersion()
-  } catch (e) {
-    console.error('Failed to get app version:', e)
-    appVersion.value = 'unknown'
-  }
 })
 </script>
 
 <style scoped>
+/* Provider rows open and close by height, so the cards under them in the
+   same column slide instead of jumping. 0ms with reduced motion. */
+.tp-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-standard) var(--motion-ease);
+}
+.tp-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+.tp-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tp-collapse { transition: none; }
+}
+
 /* Tinta: medidas de esta vista, tomadas de los tokens de densidad. */
 .tinta-page {
   --tp-gutter: var(--density-gutter);

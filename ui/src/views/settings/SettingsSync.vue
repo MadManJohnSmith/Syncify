@@ -123,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed, onMounted, ref } from 'vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
@@ -184,8 +185,8 @@ function describeError(err: unknown): string {
 
 function formatNextRun(nextRun: string | null): string {
   if (!nextRun) return 'Not scheduled'
-  const date = new Date(nextRun)
-  if (Number.isNaN(date.getTime())) return 'Not scheduled'
+  const date = parseSqliteUtc(nextRun)
+  if (!date) return 'Not scheduled'
   return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 

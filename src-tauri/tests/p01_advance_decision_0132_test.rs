@@ -69,7 +69,7 @@ fn head_of(decision: &AdvanceDecision) -> (String, i64) {
 }
 
 #[tokio::test]
-async fn los_pendientes_mandan_sobre_cualquier_modo_de_repeat() {
+async fn los_pendientes_mandan_salvo_con_repeat_one() {
     let pool = memory_pool().await;
     let a = seed_track(&pool, "A").await;
     let b = seed_track(&pool, "B").await;
@@ -80,14 +80,30 @@ async fn los_pendientes_mandan_sobre_cualquier_modo_de_repeat() {
     perform_set_current(&pool, &ids[0], a)
         .await
         .expect("current A");
-    // Con repeat one el avance NO repite: primero se consume la cola.
-    perform_set_modes(&pool, false, "one").await.expect("modos");
 
+    // Con repeat off o all, primero se consume la cola.
+    for mode in ["off", "all"] {
+        perform_set_modes(&pool, false, mode).await.expect("modos");
+        let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
+        let decision = decide_auto_advance(&snapshot);
+        let (entry_id, track_id) = head_of(&decision);
+        assert_eq!(
+            track_id, b,
+            "con {mode} la cabeza de los pendientes es la siguiente"
+        );
+        assert_eq!(entry_id, ids[1], "conserva la identidad de la entrada");
+    }
+
+    // PL-20: con repeat one se repite la actual aunque haya pendientes.
+    perform_set_modes(&pool, false, "one").await.expect("modos");
     let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
-    let decision = decide_auto_advance(&snapshot);
-    let (entry_id, track_id) = head_of(&decision);
-    assert_eq!(track_id, b, "la cabeza de los pendientes es la siguiente");
-    assert_eq!(entry_id, ids[1], "conserva la identidad de la entrada");
+    assert_eq!(
+        decide_auto_advance(&snapshot),
+        AdvanceDecision::ReplayCurrent {
+            entry_id: ids[0].clone(),
+            track_id: a
+        }
+    );
 }
 
 #[tokio::test]

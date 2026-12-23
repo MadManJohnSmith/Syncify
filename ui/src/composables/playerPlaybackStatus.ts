@@ -37,7 +37,7 @@ export interface PlaybackStatusInput {
  * no puede hacer nada con la pista hasta recuperar la conexión o la cuenta.
  */
 const UNAVAILABLE_PATTERN =
-    /fuente reproducible|sin fuente|no (playable )?source|offline|sin conexi[oó]n|sin red|no network|network is unreachable|connection (refused|reset|timed out)|desconectad/i
+    /NoPlayableSource|fuente reproducible|sin fuente|no (playable )?source|offline|sin conexi[oó]n|sin red|no network|network is unreachable|connection (refused|reset|timed out)|desconectad|disconnected/i
 
 /** `unavailable` (sin fuente o sin conexión) frente a `error` (el resto). */
 export function classifyPlaybackError(message: string): 'error' | 'unavailable' {

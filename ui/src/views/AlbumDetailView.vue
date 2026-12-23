@@ -50,7 +50,17 @@
           <div class="select-text flex-1 flex flex-col justify-center min-w-0">
             <span class="text-xs font-semibold text-accent-ink uppercase tracking-wide mb-1">Album</span>
             <h2 class="select-text text-3xl font-bold text-ink mb-2">{{ album.title }}</h2>
-            <p class="text-lg text-ink-2 mb-4">{{ album.artist_name }}</p>
+            <!-- L-46: el artista lleva a su página. -->
+            <p class="text-lg text-ink-2 mb-4">
+              <button
+                v-if="album.tracks?.length"
+                type="button"
+                class="hover:text-ink hover:underline cursor-pointer text-left"
+                data-testid="album-artist-link"
+                @click="goToArtistOf(album.tracks[0].id)"
+              >{{ album.artist_name }}</button>
+              <span v-else>{{ album.artist_name }}</span>
+            </p>
 
             <div class="flex flex-wrap items-center gap-4 text-sm text-ink-2">
               <span v-if="album.release_year" class="flex items-center gap-1">
@@ -59,7 +69,7 @@
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.media.track" size="sm" />
-                {{ album.track_count }} tracks
+                {{ formatAlbumTrackCount(album.track_count, album.declared_tracks) }}
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.status.scheduled" size="sm" />
@@ -83,7 +93,7 @@
               <button
                 type="button"
                 class="btn btn--secondary target-min flex items-center gap-2"
-                @click="playAlbum"
+                @click="playAlbum()"
               >
                 <AppIcon :name="ICONS.media.play" size="md" />
                 Play Album
@@ -131,12 +141,30 @@
           </div>
 
           <div v-else class="bg-surface rounded-xl border border-line overflow-hidden">
+            <template v-for="(track, index) in album.tracks" :key="track.id">
+            <!-- L-43: cabecera «Disc N» cuando el álbum tiene más de un disco. -->
             <div
-              v-for="(track, index) in album.tracks"
-              :key="track.id"
+              v-if="hasMultipleDiscs && (index === 0 || discOf(album.tracks[index - 1]) !== discOf(track))"
+              class="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-ink-2 bg-elevated border-b border-line"
+              data-testid="album-disc-header"
+            >Disc {{ discOf(track) }}</div>
+            <div
+              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
+              :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
+              data-testid="album-track-row"
               class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
             >
-              <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ index + 1 }}</span>
+              <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
+              <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ track.track_number ?? index + 1 }}</span>
+              <button
+                type="button"
+                class="w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
+                :aria-label="`Play ${track.title}`"
+                data-testid="album-track-play"
+                @click="playFromTrack(index)"
+              >
+                <AppIcon :name="ICONS.media.play" size="md" />
+              </button>
               <!-- All tracks share the album cover. -->
               <TrackCover
                 :src="album.cover_art_url"
@@ -146,7 +174,12 @@
               />
               <div class="flex-1 min-w-0">
                 <p class="font-medium text-ink truncate">{{ track.title }}</p>
-                <p class="text-sm text-ink-2 truncate">{{ track.artist_name }}</p>
+                <button
+                  v-if="track.artist_name"
+                  type="button"
+                  class="block max-w-full text-sm text-ink-2 truncate hover:text-ink hover:underline cursor-pointer text-left"
+                  @click="goToArtistOf(track.id)"
+                >{{ track.artist_name }}</button>
               </div>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
               <button
@@ -168,6 +201,7 @@
                 <AppIcon :name="ICONS.nav.downloads" size="md" />
               </button>
             </div>
+            </template>
           </div>
         </section>
       </div>
@@ -176,10 +210,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, nextTick, watch } from 'vue'
+import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
+import { defaultDownloadQuality } from '@/api/settings'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getAlbum, toggleAlbumFavorite } from '@/api/library'
+import { getAlbum, getTrackMetadata, toggleAlbumFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -201,8 +237,8 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 const isFavorite = ref(false)
 
-// Get album ID from route params
-const albumId = Number(route.params.id)
+// C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
+const albumIdRef = computed(() => Number(route.params.id))
 
 async function downloadAlbum(quality?: JobQuality) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
@@ -213,7 +249,10 @@ async function downloadAlbum(quality?: JobQuality) {
       trackIds,
       allowFallback: true,
       jobKind: 'album',
-      ...(quality ? { qualityPreference: quality } : {}),
+      // C-47: el job lleva el nombre del álbum en Downloads.
+      jobLabel: album.value.title,
+      // P-09/D-30: «Default» pide tu límite de Settings.
+      qualityPreference: quality ?? await defaultDownloadQuality(),
     })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)
@@ -228,13 +267,35 @@ async function downloadAlbum(quality?: JobQuality) {
   }
 }
 
-async function playAlbum() {
+/** L-46: la página del artista de una pista (el detalle no trae su id). */
+async function goToArtistOf(trackId: number) {
+  const meta = await getTrackMetadata(trackId).catch(() => null)
+  if (!meta?.artist_id) {
+    toast.warning('No artist for this track')
+    return
+  }
+  void router.push({ name: 'ArtistDetail', params: { id: String(meta.artist_id) } })
+}
+
+/** L-43: disco de una pista (1 si no consta). */
+function discOf(track: { disc_number?: number | null }): number {
+  return track.disc_number && track.disc_number > 0 ? track.disc_number : 1
+}
+const hasMultipleDiscs = computed(() => new Set((album.value?.tracks ?? []).map(discOf)).size > 1)
+
+/** L-47: reproducir desde una fila, con el resto del álbum detrás. */
+async function playFromTrack(index: number) {
+  await playAlbum(index)
+}
+
+async function playAlbum(startIndex = 0) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
   const cover = album.value.cover_art_url || null
-  const toPlayerTrack = (t: { id: number; title: string }) => ({
+  // L-57: cada pista lleva su propio artista en la cola, no el del álbum.
+  const toPlayerTrack = (t: { id: number; title: string; artist_name?: string | null }) => ({
     id: t.id,
     title: t.title,
-    artist: album.value?.artist_name || 'Unknown Artist',
+    artist: t.artist_name || album.value?.artist_name || 'Unknown Artist',
     album: album.value?.title || null,
     coverUrl: cover,
   })
@@ -242,7 +303,8 @@ async function playAlbum() {
   try {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
-    await player.replaceQueueAndPlay(album.value.tracks.map(toPlayerTrack))
+    // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
+    await player.playFrom(album.value.tracks.slice(startIndex).map(toPlayerTrack))
     toast.success('Playing album', `${album.value.title} · ${album.value.tracks.length} tracks queued`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
@@ -278,16 +340,20 @@ async function handleToggleFavorite() {
   const previousState = isFavorite.value
   isFavorite.value = !previousState
   try {
-    const newState = await toggleAlbumFavorite(albumId)
+    const newState = await toggleAlbumFavorite(albumIdRef.value)
     isFavorite.value = newState
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle album favorite:', err)
+    toast.error('Could not update the favorite', err instanceof Error ? err.message : String(err))
   }
 }
 
 function goBack() {
-  router.back()
+  // X-38: tras un enlace directo o una recarga no hay página anterior en el
+  // historial; entonces Back lleva a la lista correspondiente de Library.
+  if (typeof window !== 'undefined' && window.history.state?.back) router.back()
+  else router.push('/library/albums')
 }
 
 function formatDuration(ms: number | undefined): string {
@@ -311,6 +377,7 @@ function formatTrackDuration(ms: number | null): string {
 }
 
 async function loadAlbum() {
+  const albumId = albumIdRef.value
   isLoading.value = true
   error.value = null
   
@@ -322,8 +389,11 @@ async function loadAlbum() {
 
   try {
     const result = await getAlbum(albumId)
+    // Respuesta de un álbum anterior: se descarta.
+    if (albumId !== albumIdRef.value) return
     if (result) {
       album.value = result
+      isFavorite.value = result.is_favorite === true
     } else {
       error.value = 'Failed to load album'
     }
@@ -344,6 +414,13 @@ watch(album, async (value, previous) => {
 })
 
 const eventBus = useEventBus()
+
+watch(albumIdRef, (next, prev) => {
+  if (next === prev || (route.path && !route.path.startsWith('/album/'))) return
+  album.value = null
+  isFavorite.value = false
+  void loadAlbum()
+})
 
 onMounted(() => {
   loadAlbum()

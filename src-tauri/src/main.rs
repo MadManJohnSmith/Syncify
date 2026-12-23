@@ -898,6 +898,18 @@ fn main() {
             // (#672 B6): una cuenta que aún la use no descifra y se detecta
             // abajo como cualquier otra, con aviso por cuenta.
             // ═══════════════════════════════════════════════════════
+            // Beta #42/#43: limpieza única de álbumes vacíos con copia previa y,
+            // después, barrido de los que dejen las importaciones.
+            let db_for_orphans = db_pool_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                let backup = crate::services::orphan_albums::default_backup_path(&db_for_orphans).await;
+                if let Err(e) =
+                    crate::services::orphan_albums::run_startup_cleanup(&db_for_orphans, backup).await
+                {
+                    tracing::warn!(error = %e, "empty album cleanup did not run; nothing was deleted");
+                }
+            });
+
             let db_for_migration = db_pool_clone.clone();
             tauri::async_runtime::spawn(async move {
                 // ═══════════════════════════════════════════════════════

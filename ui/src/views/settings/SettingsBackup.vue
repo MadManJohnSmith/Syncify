@@ -430,7 +430,8 @@ async function handleExport() {
     const res = await exportLibrary()
     lastExportResult.value = res
     saveStoredJson(STORAGE_EXPORT_KEY, res)
-    toast.success(`Exported ${res.tracks_count} tracks to backup file`)
+    if (res.tracks_count === 0) toast.warning('Backup file has no tracks', 'Your library is empty, so the backup holds settings only.')
+    else toast.success(`Exported ${res.tracks_count} tracks to backup file`)
   } catch (e: any) {
     toast.error(`Export failed: ${e}`)
   } finally {
