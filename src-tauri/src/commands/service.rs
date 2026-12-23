@@ -1352,6 +1352,15 @@ pub async fn enrich_qobuz_album_metadata(
     Ok(result)
 }
 
+/// Foto de una colección de la cuenta tras recorrerla.
+///
+/// - `reported_total`: cuántos elementos dice tener el proveedor.
+/// - `imported_total`: cuántos de esos elementos quedaron registrados, contados
+///   como los cuenta el proveedor. No son filas de la biblioteca: dos ediciones
+///   del proveedor que Syncify reconoce como la misma pista cuentan dos veces
+///   aquí y son una sola fila allí.
+/// - `completeness`: si ESTA colección se recorrió sin huecos (#889).
+///
 /// Persist a provider pagination snapshot without conflating account occurrences with
 /// globally deduplicated library rows. A failed write fails the sync rather than
 /// silently presenting a stale 'complete' snapshot.
@@ -3993,9 +4002,59 @@ pub(crate) struct SyncOutcome {
     pub(crate) album_expansion_metrics: crate::commands::types::AlbumSyncExpansionMetrics,
     pub(crate) errors: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// #889: a qué colección pertenece cada tramo de `errors`: (colección, índice
+    /// del primer error del tramo). La escribe [`SyncOutcome::enter_phase`].
+    phase_marks: Vec<(Option<&'static str>, usize)>,
 }
 
 impl SyncOutcome {
+    /// Los huecos que se registren desde aquí son de `collection` («favorites»,
+    /// «albums», «playlists»), o de una fase sin contador propio (`None`:
+    /// artistas, compras, historial). Los registrados antes de entrar en
+    /// ninguna fase son de la corrida entera.
+    fn enter_phase(&mut self, collection: Option<&'static str>) {
+        self.phase_marks.push((collection, self.errors.len()));
+    }
+
+    /// Huecos que impiden certificar `collection`: los de sus fases y los que no
+    /// se pueden atribuir a ninguna.
+    fn collection_gaps(&self, collection: &str) -> usize {
+        let unattributed = self
+            .phase_marks
+            .first()
+            .map_or(self.errors.len(), |&(_, start)| start);
+        let own: usize = self
+            .phase_marks
+            .iter()
+            .enumerate()
+            .filter(|(_, (phase, _))| *phase == Some(collection))
+            .map(|(i, &(_, start))| {
+                let end = self
+                    .phase_marks
+                    .get(i + 1)
+                    .map_or(self.errors.len(), |&(_, next)| next);
+                end - start
+            })
+            .sum();
+        unattributed + own
+    }
+
+    /// Estado del snapshot de UNA colección (#889): lo que falló en otra no la
+    /// degrada. Mismo criterio que la corrida: con huecos y algo importado,
+    /// `partial`; con huecos y nada, `error`.
+    fn collection_state(&self, collection: &str, imported: u64) -> &'static str {
+        let state = crate::sync::outcome::RunVerdict::classify(
+            self.collection_gaps(collection),
+            false,
+            imported > 0,
+        )
+        .snapshot_state();
+        if state == "complete" && collection == "favorites" && self.favorites_walk_short {
+            return "partial";
+        }
+        state
+    }
+
     /// Política única de metadatos: `Enriched` suma a enriched; cualquier otro
     /// estado suma a partial. Antes repetida quince veces por los brazos.
     fn record_metadata(&mut self, completeness: syncify_metadata_domain::EnrichmentCompleteness) {
@@ -4113,6 +4172,7 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
     // Phase 1: Favorite Tracks — los likes son toda la biblioteca que
     // SoundCloud expone para una cuenta de usuario.
     if prefs.favorite_tracks {
+        arm.enter_phase(Some("favorites"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -4226,6 +4286,7 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
     // playlists; el endpoint existe y el cliente lo pagina igual que
     // los likes (ver `SoundCloudClient::get_playlists`).
     if prefs.playlists {
+        arm.enter_phase(Some("playlists"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -4421,6 +4482,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
 
     // Phase 1: Favorite Tracks
     if prefs.favorite_tracks {
+        arm.enter_phase(Some("favorites"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -4540,6 +4602,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
 
     // Phase 2: Favorite Albums (catalog expansion + favorite marking)
     if prefs.favorite_albums {
+        arm.enter_phase(Some("albums"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -4695,6 +4758,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
 
     // Phase 3: Favorite Artists
     if prefs.favorite_artists {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -4777,6 +4841,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
 
     // Phase 4: Playlists (upsert + full expansion via S187 pagination)
     if prefs.playlists {
+        arm.enter_phase(Some("playlists"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -5030,6 +5095,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
     // Phase 5: Library history — Deezer's public API exposes no listen
     // history endpoint; documented capacity constant, not an error.
     if prefs.library_history {
+        arm.enter_phase(None);
         arm.warnings.push(
             "Deezer: listen history not exposed by the public API (documented capability gap)"
                 .to_string(),
@@ -5075,6 +5141,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
     // Phase 1: Saved (Favorite) Tracks
     if prefs.favorite_tracks {
+        arm.enter_phase(Some("favorites"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -5232,6 +5299,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
     // Phase 2: Favorite Albums
     if prefs.favorite_albums {
+        arm.enter_phase(Some("albums"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -5256,12 +5324,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                     }
                     for saved in &page.items {
                         let album = &saved.album;
-                        arm.favorite_albums_total += 1;
                         arm.albums_seen += 1;
                         let favorite_artist = album.favorite_artist_name();
                         // #887: álbum guardado de esta cuenta con el id de Spotify; la
                         // migración por cuenta lee estas filas de `favorites`.
-                        let _ = crate::db::write_or_log(
+                        let recorded = crate::db::write_or_log(
                             "perform_sync_service_with_emitter_inner",
                             crate::services::favorite_collections::record_favorite_album(
                                 db,
@@ -5277,6 +5344,16 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                             ),
                         )
                         .await;
+                        // #889: único punto que cuenta los álbumes de Spotify. La fase
+                        // 3b recorre los mismos para materializarlos y no suma.
+                        match recorded {
+                            Some(true) => arm.favorite_albums_total += 1,
+                            Some(false) => {}
+                            None => arm.errors.push(format!(
+                                "Spotify saved album {}: could not be recorded",
+                                album.id
+                            )),
+                        }
                         emit(SyncProgressEvent::running(
                             &service_normalized,
                             Some(account_id),
@@ -5421,6 +5498,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
     // Phase 3: Playlists
     if prefs.playlists {
+        arm.enter_phase(Some("playlists"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -5732,6 +5810,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
     // sync_albums=1). Materializes saved albums with spotify_id so the
     // favorite flag and provider identity survive for migration/UI.
     if prefs.favorite_albums {
+        arm.enter_phase(Some("albums"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -5799,7 +5878,6 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                 .bind(album_id)
                                 .bind(artist_id)
                                 .execute(db)).await;
-                            arm.favorite_albums_total += 1;
 
                             if let Ok(tracks_page) = client.get_album_tracks(&album.id, 0, 50).await
                             {
@@ -5892,6 +5970,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
     // (previously only the first 50 followed artists were imported;
     // Spotify's /me/following is cursor-paginated, not offset-based).
     if prefs.favorite_artists {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -6056,6 +6135,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
 
     // Phase 1: Favorite Tracks
     if prefs.favorite_tracks {
+        arm.enter_phase(Some("favorites"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -6283,6 +6363,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
 
     // Phase 2: Favorite Albums
     if prefs.favorite_albums {
+        arm.enter_phase(Some("albums"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -6669,6 +6750,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
 
     // Phase 3: Playlists
     if prefs.playlists {
+        arm.enter_phase(Some("playlists"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -7054,6 +7136,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
 
     // Phase 4: Favorite Artists
     if prefs.favorite_artists {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -7524,6 +7607,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
     // idéntico al del recorrido anterior, vigilado por la caracterización de
     // PR #298 (`qobuz_sync_arm_simulated_provider_test`).
     if prefs.favorite_tracks {
+        arm.enter_phase(Some("favorites"));
         let favorites_source = crate::sync::QobuzLibrarySource::new(&client);
         match sync_qobuz_favorites_phase(
             db,
@@ -7548,6 +7632,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
     }
     // Phase 2: Favorite Albums
     if prefs.favorite_albums {
+        arm.enter_phase(Some("albums"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -7888,6 +7973,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
     // Phase 3: Purchases
     if prefs.purchases {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -8153,6 +8239,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
     // Phase 4: Playlists
     if prefs.playlists {
+        arm.enter_phase(Some("playlists"));
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -8541,6 +8628,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
     // Phase 5: Favorite Artists
     if prefs.favorite_artists {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -8652,6 +8740,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
     // Phase 6: History (if requested in preferences)
     if prefs.library_history {
+        arm.enter_phase(None);
         emit(SyncProgressEvent::running(
             &service_normalized,
             Some(account_id),
@@ -9101,6 +9190,7 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
             arm.album_expansion_metrics.albums_received, err_detail
         );
         if !arm.errors.contains(&partial_msg) {
+            arm.enter_phase(Some("albums"));
             arm.errors.push(partial_msg);
         }
     }
@@ -9109,11 +9199,9 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
     // a complete collection. NULL means no provider total was observed this run.
     // Skipped items with imports on the board are a partial collection, not a
     // hard error: the account card must not claim nothing was imported.
-    // #79: un solo veredicto alimenta el snapshot y `sync_outcome`; antes
-    // cada uno tenía su predicado de «importó algo» y una corrida que solo
-    // trajo playlists quedaba «failed» con su snapshot «partial».
+    // #79: `verdict` es el de la corrida (`sync_outcome`). #889: el snapshot de
+    // cada colección usa la misma clasificación sobre sus propios huecos.
     let verdict = arm.verdict();
-    let snapshot_state = verdict.snapshot_state();
 
     // #654: una corrida fallida (nada importado) no consta como sincronizada.
     if verdict != crate::sync::outcome::RunVerdict::Failed {
@@ -9143,14 +9231,7 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         ("playlists", arm.reported_playlists, arm.playlists_total),
     ] {
         if total.is_some() && swept_collections.contains(&collection) {
-            let state = if collection == "favorites"
-                && snapshot_state == "complete"
-                && arm.favorites_walk_short
-            {
-                "partial"
-            } else {
-                snapshot_state
-            };
+            let state = arm.collection_state(collection, imported);
             record_account_import_count(db, account_id, collection, total, imported as i64, state)
                 .await?;
         }
@@ -9394,6 +9475,39 @@ pub async fn sync_service(
 mod service_tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn el_hueco_de_una_fase_no_degrada_las_demas_colecciones() {
+        let mut arm = SyncOutcome::default();
+        arm.enter_phase(Some("favorites"));
+        arm.enter_phase(Some("albums"));
+        arm.errors.push("página de álbumes".into());
+        arm.enter_phase(Some("playlists"));
+        arm.enter_phase(None);
+        arm.errors.push("página de artistas".into());
+
+        assert_eq!(arm.collection_state("favorites", 10), "complete");
+        assert_eq!(arm.collection_state("albums", 4), "partial");
+        assert_eq!(arm.collection_state("albums", 0), "error");
+        assert_eq!(arm.collection_state("playlists", 139), "complete");
+
+        // Volver a una colección (Spotify 3b, expansión de Qobuz) suma a la suya.
+        arm.enter_phase(Some("playlists"));
+        arm.errors.push("otra página".into());
+        assert_eq!(arm.collection_state("playlists", 139), "partial");
+
+        arm.favorites_walk_short = true;
+        assert_eq!(arm.collection_state("favorites", 10), "partial");
+    }
+
+    #[test]
+    fn un_hueco_sin_fase_impide_certificar_cualquier_coleccion() {
+        let mut arm = SyncOutcome::default();
+        arm.errors.push("Apple Music library: corte".into());
+        arm.enter_phase(Some("favorites"));
+        assert_eq!(arm.collection_state("favorites", 10), "partial");
+        assert_eq!(arm.collection_state("albums", 0), "error");
+    }
 
     #[tokio::test]
     async fn account_count_snapshots_preserve_overlap_remote_total_and_partial_error() {
