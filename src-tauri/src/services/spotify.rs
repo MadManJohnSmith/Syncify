@@ -1287,26 +1287,29 @@ impl SpotifyClient {
                 })?
             };
 
-            // Beta #42/#43: si la pista ya existe con álbum, se queda en él y no
-            // se crea una fila vacía. Mismas claves y orden que get_or_create_track.
-            let lookup_isrc = spotify_lookup_isrc(isrc.as_deref());
-            let existing_album = crate::services::orphan_albums::existing_track_album(
-                db,
-                &spotify_track_keys(&track.id, lookup_isrc.as_deref()),
-            )
-            .await?;
-            let album_id = match existing_album {
-                Some(id) => id,
-                None => {
-                    self.get_or_create_album(db, album, primary_artist_id)
-                        .await?
-                }
-            };
+            // Get or create album
+            let album_id = self
+                .get_or_create_album(db, album, primary_artist_id)
+                .await?;
 
             // Get or create track (by ISRC if available)
             let track_id = self
                 .get_or_create_track(db, track, isrc.as_deref(), Some(album_id))
                 .await?;
+            // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
+            // original; la edición que llegó se liga y no queda vacía.
+            let incoming_is_original = album
+                .album_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("album"))
+                && !album.is_compilation();
+            crate::services::orphan_albums::settle_imported_track_album(
+                db,
+                track_id,
+                album_id,
+                incoming_is_original,
+            )
+            .await?;
 
             // Link ALL artists to track (with retry for busy database)
             for (artist_id, role) in artist_ids {
@@ -2126,37 +2129,4 @@ mod favorite_album_artist_tests {
             "Queen"
         );
     }
-}
-
-/// Claves con las que `SpotifyClient::get_or_create_track` reconoce una pista
-/// existente, en su orden (beta #42/#43).
-pub fn spotify_track_keys<'a>(
-    spotify_track_id: &'a str,
-    isrc: Option<&'a str>,
-) -> Vec<crate::services::orphan_albums::ExistingTrackKey<'a>> {
-    use crate::services::orphan_albums::ExistingTrackKey;
-    let mut keys = vec![
-        ExistingTrackKey::Source {
-            service: "spotify",
-            service_track_id: spotify_track_id,
-        },
-        ExistingTrackKey::SpotifyId(spotify_track_id),
-    ];
-    if let Some(isrc) = isrc {
-        keys.push(ExistingTrackKey::Isrc(isrc));
-    }
-    keys
-}
-
-/// El ISRC tal como lo compara `get_or_create_track`: sin guiones, en
-/// mayúsculas y solo si es válido.
-pub fn spotify_lookup_isrc(isrc: Option<&str>) -> Option<String> {
-    isrc.and_then(|c| {
-        let t = c.trim().replace('-', "").to_uppercase();
-        if syncify_core_domain::metadata::is_valid_isrc(&t) {
-            Some(t)
-        } else {
-            None
-        }
-    })
 }

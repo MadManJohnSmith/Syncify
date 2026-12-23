@@ -1415,21 +1415,7 @@ impl TidalClient {
                 };
 
                 // 2. Album
-                // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
-                // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
-                let existing_album = match track.isrc.as_deref() {
-                    Some(isrc) if !isrc.trim().is_empty() => {
-                        crate::services::orphan_albums::existing_track_album_conn(
-                            &mut *tx,
-                            &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
-                        )
-                        .await?
-                    }
-                    _ => None,
-                };
-                let album_id = if existing_album.is_some() {
-                    existing_album
-                } else if let Some(ref album) = track.album {
+                let album_id = if let Some(ref album) = track.album {
                     let is_comp = album.is_compilation();
                     let effective_album_artist_id = if is_comp {
                         crate::import_cache::get_or_create_canonical_various_artists_conn(&mut tx)
@@ -1543,6 +1529,26 @@ impl TidalClient {
                 .map_err(|e: sqlx::Error| e.to_string())?;
 
                 let track_id = tid.0;
+
+                // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+
+                // edición que llegó se liga (o la pista pasa al disco original).
+
+                if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                    let incoming_is_original = album
+                        .album_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                        && !album.is_compilation();
+
+                    crate::services::orphan_albums::settle_imported_track_album_conn(
+                        &mut *tx,
+                        track_id,
+                        album_db_id,
+                        incoming_is_original,
+                    )
+                    .await?;
+                }
 
                 // 4. Link artist
                 let _ = sqlx::query("INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
@@ -2101,21 +2107,7 @@ impl TidalClient {
                         };
 
                         // 2. Album
-                        // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
-                        // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
-                        let existing_album = match track.isrc.as_deref() {
-                            Some(isrc) if !isrc.trim().is_empty() => {
-                                crate::services::orphan_albums::existing_track_album_conn(
-                                    &mut *tx,
-                                    &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
-                                )
-                                .await?
-                            }
-                            _ => None,
-                        };
-                        let album_id = if existing_album.is_some() {
-                            existing_album
-                        } else if let Some(ref album) = track.album {
+                        let album_id = if let Some(ref album) = track.album {
                             let clean_album_title =
                                 syncify_core_domain::metadata::sanitize_album_title(&album.title);
                             let aid: (i64,) = sqlx::query_as::<sqlx::Sqlite, (i64,)>(
@@ -2198,6 +2190,26 @@ impl TidalClient {
                         .map_err(|e: sqlx::Error| e.to_string())?;
 
                         let track_id = tid.0;
+
+                        // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+
+                        // edición que llegó se liga (o la pista pasa al disco original).
+
+                        if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                            let incoming_is_original = album
+                                .album_type
+                                .as_deref()
+                                .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                                && !album.is_compilation();
+
+                            crate::services::orphan_albums::settle_imported_track_album_conn(
+                                &mut *tx,
+                                track_id,
+                                album_db_id,
+                                incoming_is_original,
+                            )
+                            .await?;
+                        }
 
                         // 4. Link artist
                         let _ = sqlx::query("INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
@@ -2414,21 +2426,7 @@ impl TidalClient {
             };
 
             // 2. Album
-            // Beta #42/#43: si la pista ya existe por ISRC (la clave del UPSERT de
-            // abajo) con álbum, se queda en él y no se crea otra fila de álbum.
-            let existing_album = match track.isrc.as_deref() {
-                Some(isrc) if !isrc.trim().is_empty() => {
-                    crate::services::orphan_albums::existing_track_album_conn(
-                        &mut *tx,
-                        &[crate::services::orphan_albums::ExistingTrackKey::Isrc(isrc)],
-                    )
-                    .await?
-                }
-                _ => None,
-            };
-            let album_id = if existing_album.is_some() {
-                existing_album
-            } else if let Some(ref album) = track.album {
+            let album_id = if let Some(ref album) = track.album {
                 let is_comp = album.is_compilation();
                 let effective_album_artist_id = if is_comp {
                     crate::import_cache::get_or_create_canonical_various_artists_conn(&mut tx)
@@ -2595,6 +2593,22 @@ impl TidalClient {
                 .bind(ext_id)
                 .execute(&mut *tx)).await;
                 report.metadata_updates += 1;
+                // Beta #42/#43 y reglas #44: si la pista ya estaba en otro álbum, la
+                // edición que llegó se liga (o la pista pasa al disco original).
+                if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                    let incoming_is_original = album
+                        .album_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("ALBUM"))
+                        && !album.is_compilation();
+                    crate::services::orphan_albums::settle_imported_track_album_conn(
+                        &mut *tx,
+                        ext_id,
+                        album_db_id,
+                        incoming_is_original,
+                    )
+                    .await?;
+                }
                 ext_id
             } else {
                 report.new_canonical_tracks += 1;

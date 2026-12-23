@@ -385,7 +385,7 @@ async fn album_count(pool: &SqlitePool) -> i64 {
 }
 
 #[tokio::test]
-async fn importar_una_pista_repetida_no_crea_un_album_vacio() {
+async fn importar_una_pista_repetida_no_deja_un_album_vacio() {
     let pool = fresh_pool().await;
     sqlx::query("INSERT INTO accounts (id, service_id, email, is_active) VALUES (1, 1, 'a@x', 1)")
         .execute(&pool)
@@ -438,14 +438,17 @@ async fn importar_una_pista_repetida_no_crea_un_album_vacio() {
         .await
         .unwrap();
 
-    // Solo se creó el álbum de la pista nueva; el sencillo no dejó fila vacía.
-    assert_eq!(album_count(&pool).await, albums_before + 1);
-    let single_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM albums WHERE title = 'White Flag'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(single_rows, 0);
+    // La pista se queda en el disco original; el sencillo que llegó se le liga
+    // (se conserva lo que el usuario guardó) y no queda vacío.
+    assert_eq!(album_count(&pool).await, albums_before + 2);
+    let single_links: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM track_album_links l JOIN albums a ON a.id = l.album_id \
+         WHERE a.title = 'White Flag'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(single_links, 1);
     assert_eq!(tracks_in(&pool, original).await, 1);
     assert_eq!(count_orphan_albums(&pool).await.unwrap(), 0);
     let new_album_tracks: i64 = sqlx::query_scalar(
@@ -455,4 +458,103 @@ async fn importar_una_pista_repetida_no_crea_un_album_vacio() {
     .await
     .unwrap();
     assert_eq!(new_album_tracks, 1);
+}
+
+fn saved(
+    track_id: &str,
+    isrc: &str,
+    album_id: &str,
+    album: &str,
+    album_type: &str,
+) -> SpotifySavedTrack {
+    serde_json::from_value(serde_json::json!({
+        "added_at": "2026-12-11T02:56:38Z",
+        "track": {
+            "id": track_id,
+            "name": "White Flag",
+            "duration_ms": 241000,
+            "external_ids": { "isrc": isrc },
+            "artists": [{ "id": "dido", "name": "Dido" }],
+            "album": { "id": album_id, "name": album, "album_type": album_type, "release_date": "2003-08-28",
+                       "artists": [{ "id": "dido", "name": "Dido" }] }
+        }
+    }))
+    .unwrap()
+}
+
+async fn album_of(pool: &SqlitePool, isrc: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT a.title FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.isrc = ?",
+    )
+    .bind(isrc)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn spotify_pool() -> SqlitePool {
+    let pool = fresh_pool().await;
+    sqlx::query("INSERT INTO accounts (id, service_id, email, is_active) VALUES (1, 1, 'a@x', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn reglas_44_primero_el_disco_y_despues_el_sencillo() {
+    let pool = spotify_pool().await;
+    let client = SpotifyClient::new("token".into(), None, 0);
+    let album = saved("sp-1", "GBARL0300512", "sp-lfr", "Life For Rent", "album");
+    let single = saved("sp-2", "GBARL0300512", "sp-wf", "White Flag", "single");
+    client
+        .process_spotify_import_batch(&pool, 1, &[album])
+        .await
+        .unwrap();
+    client
+        .process_spotify_import_batch(&pool, 1, &[single])
+        .await
+        .unwrap();
+
+    // El sencillo no le quita el disco original; se le liga y no queda vacío.
+    assert_eq!(album_of(&pool, "GBARL0300512").await, "Life For Rent");
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM track_album_links l JOIN albums a ON a.id = l.album_id \
+         WHERE a.title = 'White Flag'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    assert_eq!(count_orphan_albums(&pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn reglas_44_primero_el_sencillo_y_despues_el_disco() {
+    let pool = spotify_pool().await;
+    let client = SpotifyClient::new("token".into(), None, 0);
+    let single = saved("sp-2", "GBARL0300512", "sp-wf", "White Flag", "single");
+    let album = saved("sp-1", "GBARL0300512", "sp-lfr", "Life For Rent", "album");
+    client
+        .process_spotify_import_batch(&pool, 1, &[single])
+        .await
+        .unwrap();
+    assert_eq!(album_of(&pool, "GBARL0300512").await, "White Flag");
+    client
+        .process_spotify_import_batch(&pool, 1, &[album])
+        .await
+        .unwrap();
+
+    // La pista pasa al disco original; el sencillo se queda ligado a ella, sin
+    // quedar vacío, porque el usuario guardó los dos.
+    assert_eq!(album_of(&pool, "GBARL0300512").await, "Life For Rent");
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM track_album_links l JOIN albums a ON a.id = l.album_id \
+         WHERE a.title = 'White Flag'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    assert_eq!(count_orphan_albums(&pool).await.unwrap(), 0);
 }

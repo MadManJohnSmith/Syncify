@@ -308,98 +308,103 @@ pub async fn run_startup_cleanup(
     })
 }
 
-/// Una clave con la que el importador reconoce una pista que ya existe, en el
-/// mismo orden en que la prueba su `get_or_create_track`.
-#[derive(Debug, Clone, Copy)]
-pub enum ExistingTrackKey<'a> {
-    /// `track_sources (service, service_track_id)`.
-    Source {
-        service: &'a str,
-        service_track_id: &'a str,
-    },
-    /// `tracks.spotify_id`.
-    SpotifyId(&'a str),
-    /// `tracks.qobuz_id`.
-    QobuzId(&'a str),
-    /// `tracks.isrc`, comparado tal cual, como los importadores.
-    Isrc(&'a str),
-}
-
-/// Beta #42/#43, corrección de la causa: antes de crear la fila del álbum, el
-/// importador pregunta si la pista ya existe con las mismas claves y en el
-/// mismo orden que su `get_or_create_track`. Si existe y ya tiene álbum,
-/// devuelve ese álbum: la pista se queda en él (reglas #44: el sencillo y la
-/// recopilación se quedan con el disco original) y no se crea una fila vacía.
-/// `None` si la pista es nueva o aún no tiene álbum: entonces sí se crea.
-pub async fn existing_track_album(
+/// Beta #42/#43, corrección de la causa. Se llama justo después de que el
+/// importador resuelve la pista con el álbum que trae el servicio
+/// (`incoming_album_id`). El UPSERT de la pista no la cambia de álbum si ya
+/// tenía uno, y así el álbum recién creado quedaba vacío. Aquí:
+///
+/// - Si la pista ya está en ese álbum, no hay nada que hacer.
+/// - Reglas #44, caso inverso: si llega el disco original
+///   (`incoming_is_original`) y la pista está en su sencillo o en una
+///   recopilación, pasa al original y el anterior se le queda ligado.
+/// - Si no, la pista se queda donde estaba (el sencillo y la recopilación no le
+///   quitan el disco original) y la edición que llegó se le liga con
+///   `track_album_links`: no queda vacía y se conserva la relación con lo que
+///   el usuario guardó.
+pub async fn settle_imported_track_album(
     db: &SqlitePool,
-    keys: &[ExistingTrackKey<'_>],
-) -> Result<Option<i64>, String> {
-    let mut conn = db
-        .acquire()
+    track_id: i64,
+    incoming_album_id: i64,
+    incoming_is_original: bool,
+) -> Result<(), String> {
+    let mut tx = db
+        .begin()
         .await
-        .map_err(|e| format!("existing track lookup error: {e}"))?;
-    existing_track_album_conn(&mut conn, keys).await
+        .map_err(|e| format!("track album settle error: {e}"))?;
+    settle_imported_track_album_conn(&mut tx, track_id, incoming_album_id, incoming_is_original)
+        .await?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("track album settle error: {e}"))
 }
 
 /// Lo mismo dentro de una transacción abierta (importadores de Tidal).
-pub async fn existing_track_album_conn(
+pub async fn settle_imported_track_album_conn(
     conn: &mut sqlx::SqliteConnection,
-    keys: &[ExistingTrackKey<'_>],
-) -> Result<Option<i64>, String> {
-    for key in keys {
-        let row: Option<(i64, Option<i64>)> = match *key {
-            ExistingTrackKey::Source {
-                service,
-                service_track_id,
-            } => {
-                if service_track_id.is_empty() {
-                    continue;
-                }
-                sqlx::query_as(
-                    "SELECT t.id, t.album_id FROM track_sources ts \
-                     JOIN services s ON s.id = ts.service_id \
-                     JOIN tracks t ON t.id = ts.track_id \
-                     WHERE s.name = ? AND ts.service_track_id = ? LIMIT 1",
-                )
-                .bind(service)
-                .bind(service_track_id)
-                .fetch_optional(&mut *conn)
-                .await
-            }
-            ExistingTrackKey::SpotifyId(id) => {
-                if id.is_empty() {
-                    continue;
-                }
-                sqlx::query_as("SELECT id, album_id FROM tracks WHERE spotify_id = ? LIMIT 1")
-                    .bind(id)
-                    .fetch_optional(&mut *conn)
-                    .await
-            }
-            ExistingTrackKey::QobuzId(id) => {
-                if id.is_empty() {
-                    continue;
-                }
-                sqlx::query_as("SELECT id, album_id FROM tracks WHERE qobuz_id = ? LIMIT 1")
-                    .bind(id)
-                    .fetch_optional(&mut *conn)
-                    .await
-            }
-            ExistingTrackKey::Isrc(isrc) => {
-                if isrc.trim().is_empty() {
-                    continue;
-                }
-                sqlx::query_as("SELECT id, album_id FROM tracks WHERE isrc = ? LIMIT 1")
-                    .bind(isrc)
-                    .fetch_optional(&mut *conn)
-                    .await
-            }
-        }
-        .map_err(|e| format!("existing track lookup error: {e}"))?;
-        // La primera clave que encuentra pista decide, igual que en el importador.
-        if let Some((_, album_id)) = row {
-            return Ok(album_id);
-        }
+    track_id: i64,
+    incoming_album_id: i64,
+    incoming_is_original: bool,
+) -> Result<(), String> {
+    let row: Option<(Option<i64>, i64, i64)> = sqlx::query_as(
+        "SELECT t.album_id, \
+                COALESCE(a.is_compilation, 0), \
+                CASE WHEN a.id IS NOT NULL \
+                      AND (SELECT COUNT(*) FROM tracks o WHERE o.album_id = a.id) = 1 \
+                      AND LOWER(TRIM(a.title)) = LOWER(TRIM(t.title)) THEN 1 ELSE 0 END \
+         FROM tracks t LEFT JOIN albums a ON a.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("track album settle error: {e}"))?;
+    let Some((current, is_compilation, is_single)) = row else {
+        return Ok(());
+    };
+    // Una pista sin álbum (Apple Music la crea sin él) se queda en el que llegó.
+    let Some(current) = current else {
+        sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ? AND album_id IS NULL")
+            .bind(incoming_album_id)
+            .bind(track_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("track album settle error: {e}"))?;
+        return Ok(());
+    };
+    if current == incoming_album_id {
+        return Ok(());
     }
-    Ok(None)
+    let link = |album_id: i64| {
+        sqlx::query(
+            "INSERT OR IGNORE INTO track_album_links (track_id, album_id, track_number, disc_number) \
+             SELECT id, ?, track_number, disc_number FROM tracks WHERE id = ?",
+        )
+        .bind(album_id)
+        .bind(track_id)
+    };
+    if incoming_is_original && (is_compilation != 0 || is_single != 0) {
+        link(current)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("track album settle error: {e}"))?;
+        sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ? AND album_id = ?")
+            .bind(incoming_album_id)
+            .bind(track_id)
+            .bind(current)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("track album settle error: {e}"))?;
+        // El original ya tiene la pista: el enlace al original sobra.
+        sqlx::query("DELETE FROM track_album_links WHERE track_id = ? AND album_id = ?")
+            .bind(track_id)
+            .bind(incoming_album_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("track album settle error: {e}"))?;
+    } else {
+        link(incoming_album_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("track album settle error: {e}"))?;
+    }
+    Ok(())
 }
