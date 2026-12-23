@@ -301,13 +301,3 @@
     }
   }
 }
-
-/* Density change (Cozy <-> Compact): a short crossfade of the whole window
-   through the View Transitions API, scoped by the attribute useDensity sets
-   while the change runs. Its duration is --motion-density (0 with reduced
-   motion, where the change is instant and no transition starts). */
-:root[data-density-transition]::view-transition-old(root),
-:root[data-density-transition]::view-transition-new(root) {
-  animation-duration: var(--motion-density);
-  animation-timing-function: var(--motion-ease);
-}
