@@ -271,6 +271,13 @@ no pisa al primero: si los bytes son idénticos se queda una copia, y si no, ent
 con otro nombre. Lo que no se puede mover se deja; solo el audio se borra como
 último recurso.
 
+**Volver a descargar no pierde lo que había (#891).** La promoción escribe encima
+del fichero de la pista y el gate verifica después. Antes de descargar,
+`previous_delivery::PreviousDelivery` guarda en `.staging/previous-<uuid>/` un
+enlace duro (o una copia, si el volumen no los admite) del audio y su `.lrc`, y la
+fila de `downloads`. Si la entrega se rechaza o falla, todo vuelve a su sitio antes
+de recoger los restos; si se acepta, la copia se borra.
+
 La cuarentena se conserva entera mientras el usuario no elija otra cosa: es la
 única copia de esos ficheros. Los límites viven en Ajustes → Folder Structure → «Rejected
 downloads» (`dl_rejected_max_age_days`, `dl_rejected_max_size_gb`; `0` o ausente

@@ -13,11 +13,12 @@ struct Row {
     last_error: Option<String>,
     next_attempt_at: Option<String>,
     decision_reason: Option<String>,
+    failure_class: Option<String>,
 }
 
 async fn row(db: &SqlitePool, id: i64) -> Row {
     sqlx::query_as(
-        "SELECT status, last_error, next_attempt_at, decision_reason FROM download_queue WHERE id = ?",
+        "SELECT status, last_error, next_attempt_at, decision_reason, failure_class FROM download_queue WHERE id = ?",
     )
     .bind(id)
     .fetch_one(db)
@@ -110,6 +111,7 @@ async fn a_download_that_panics_fails_its_row_and_the_queue_goes_on() {
         failed.last_error.as_deref(),
         Some("The download stopped because of an internal error: slice out of range")
     );
+    assert_eq!(failed.failure_class.as_deref(), Some("internal_error"));
     assert_eq!(failed.next_attempt_at, None, "a panic is not retried alone");
     let journal: String =
         sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = 'op-1'")
@@ -169,6 +171,7 @@ async fn a_delivery_the_database_rejects_is_not_reported_as_complete() {
     let failed = row(&db, id).await;
     assert_eq!(failed.status, "failed");
     assert_eq!(failed.last_error, Some(message));
+    assert_eq!(failed.failure_class.as_deref(), Some("database_failed"));
 }
 
 /// F4: lo que faltó queda en el detalle de la fila entregada.

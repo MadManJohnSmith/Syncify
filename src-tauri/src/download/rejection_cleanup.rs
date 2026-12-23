@@ -57,7 +57,8 @@ pub fn quarantine_dir_for(file: &Path, library_root: Option<&Path>) -> PathBuf {
 
 /// Aparta el audio de una entrega rechazada a la cuarentena y recoge sus
 /// restos. Devuelve la ruta en cuarentena, o `None` si el fichero ya no estaba
-/// o no se pudo apartar (y entonces se borró).
+/// o no se pudo apartar (y entonces se borró). `put_back_previous` devuelve lo
+/// que la entrega había reemplazado (`previous_delivery`).
 ///
 /// #891: los restos se recogen siempre. Antes solo si el rename del audio salía
 /// bien, y un audio ya desaparecido o una cuarentena en otro volumen dejaban
@@ -66,6 +67,7 @@ pub fn quarantine_rejected_delivery(
     audio: &Path,
     queue_id: i64,
     library_root: Option<&Path>,
+    put_back_previous: &dyn Fn(),
 ) -> Option<PathBuf> {
     let quarantine = quarantine_dir_for(audio, library_root);
     let target = if audio.exists() {
@@ -73,7 +75,11 @@ pub fn quarantine_rejected_delivery(
     } else {
         None
     };
+    // Antes de recoger: con su audio de vuelta, la carpeta y sus portadas siguen
+    // siendo del usuario. Y otra vez después, para la letra anterior.
+    put_back_previous();
     let tidy = tidy_rejected_delivery(audio, &quarantine, queue_id, library_root);
+    put_back_previous();
     if tidy != TidyReport::default() {
         tracing::info!(
             queue_id,
@@ -534,8 +540,12 @@ mod tests {
         touch(&album.join("cover.jpg"));
         touch(&album.join("01 - Song.lrc"));
 
-        let target =
-            quarantine_rejected_delivery(&album.join("01 - Song.flac"), 4, Some(root.path()));
+        let target = quarantine_rejected_delivery(
+            &album.join("01 - Song.flac"),
+            4,
+            Some(root.path()),
+            &|| {},
+        );
 
         assert_eq!(target, None);
         assert!(!root.path().join("Artist").exists());
@@ -556,7 +566,7 @@ mod tests {
         touch(&album.join("cover.jpg"));
 
         assert_eq!(
-            quarantine_rejected_delivery(&audio, 4, Some(root.path())),
+            quarantine_rejected_delivery(&audio, 4, Some(root.path()), &|| {}),
             None
         );
 
@@ -573,7 +583,7 @@ mod tests {
         let reject = |content: &[u8]| {
             fs::create_dir_all(audio.parent().unwrap()).unwrap();
             fs::write(&audio, content).unwrap();
-            quarantine_rejected_delivery(&audio, 9, Some(root.path())).unwrap()
+            quarantine_rejected_delivery(&audio, 9, Some(root.path()), &|| {}).unwrap()
         };
 
         let first = reject(b"first candidate");
