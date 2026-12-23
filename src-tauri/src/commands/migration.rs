@@ -5893,8 +5893,33 @@ pub async fn save_migration_template(
     description: Option<String>,
     source_service: String,
     destination_service: String,
-    options: MigrationOptions,
+    options: serde_json::Value,
 ) -> Result<i64, String> {
+    perform_save_migration_template(
+        &state.db,
+        &name,
+        description.as_deref(),
+        &source_service,
+        &destination_service,
+        options,
+    )
+    .await
+}
+
+/// M-01/M-02: el preset guarda las opciones tal como las manda la interfaz
+/// (contenido, todos los destinos, cuentas y «Skip not found»). Antes se
+/// deserializaba a `MigrationOptions` y serde tiraba todo lo que no fueran sus
+/// cinco campos. Se exige que traiga esos cinco, para que un job lo pueda usar.
+pub async fn perform_save_migration_template(
+    db: &sqlx::SqlitePool,
+    name: &str,
+    description: Option<&str>,
+    source_service: &str,
+    destination_service: &str,
+    options: serde_json::Value,
+) -> Result<i64, String> {
+    serde_json::from_value::<MigrationOptions>(options.clone())
+        .map_err(|e| format!("Invalid migration template options: {}", e))?;
     let options_json = serde_json::to_string(&options).map_err(|e| e.to_string())?;
 
     let id: i64 = sqlx::query_scalar(
@@ -5908,12 +5933,12 @@ pub async fn save_migration_template(
            updated_at = CURRENT_TIMESTAMP
            RETURNING id"#
     )
-    .bind(&name)
-    .bind(&description)
-    .bind(&source_service)
-    .bind(&destination_service)
+    .bind(name)
+    .bind(description)
+    .bind(source_service)
+    .bind(destination_service)
     .bind(&options_json)
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to save template: {}", e))?;
 

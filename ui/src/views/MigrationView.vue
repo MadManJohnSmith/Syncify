@@ -1077,7 +1077,7 @@
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
-            <button @click="useTemplate(template)" class="btn btn--secondary btn--compact w-full justify-center">
+            <button data-testid="template-apply" @click="useTemplate(template)" class="btn btn--secondary btn--compact w-full justify-center">
               Apply Preset
             </button>
           </div>
@@ -2760,7 +2760,7 @@ function openSaveTemplateModal(): void {
 
 /** Load a real backend template into the wizard. */
 function useTemplate(template: MigrationTemplate): void {
-  let options: Partial<MigrationOptions> & { content?: unknown; destinations?: unknown } = {}
+  let options: Partial<MigrationOptions> & { content?: unknown; destinations?: unknown; source_account_id?: unknown; destination_accounts?: unknown } = {}
   try {
     options = JSON.parse(template.options) || {}
   } catch {
@@ -2771,11 +2771,24 @@ function useTemplate(template: MigrationTemplate): void {
     ? options.destinations.filter((d): d is string => typeof d === 'string').map(d => d.toLowerCase())
     : []
   destinationServices.value = savedDestinations.length > 0 ? savedDestinations : [template.destination_service.toLowerCase()]
-  sourceAccount.value = defaultAccount(sourceService.value)
-  destinationAccounts.value = Object.fromEntries(destinationServices.value.map(d => [d, defaultAccount(d)]))
-  if (destinationServices.value.includes(sourceService.value) && destinationAccounts.value[sourceService.value] === sourceAccount.value) {
+  // M-02: se restauran las cuentas guardadas; si una ya no existe se avisa y
+  // se deja vacía para que el usuario la elija, en vez de cambiarla sin decirlo.
+  const missingAccounts: string[] = []
+  const savedAccount = (service: string, id: unknown): number | null => {
+    if (typeof id !== 'number') return defaultAccount(service)
+    if (accountsForService(service).some(a => a.id === id)) return id
+    missingAccounts.push(getServiceName(service))
+    return null
+  }
+  sourceAccount.value = savedAccount(sourceService.value, options.source_account_id)
+  const savedDestAccounts = (options.destination_accounts && typeof options.destination_accounts === 'object')
+    ? options.destination_accounts as Record<string, unknown>
+    : {}
+  destinationAccounts.value = Object.fromEntries(destinationServices.value.map(d => [d, savedAccount(d, savedDestAccounts[d])]))
+  if (destinationServices.value.includes(sourceService.value) && destinationAccounts.value[sourceService.value] === sourceAccount.value && sourceAccount.value !== null) {
     destinationAccounts.value[sourceService.value] = accountsForService(sourceService.value).find(a => a.id !== sourceAccount.value)?.id ?? null
   }
+  if (typeof options.skip_unmatched === 'boolean') skipNotFound.value = options.skip_unmatched
   const savedContent = Array.isArray(options.content)
     ? options.content.filter((c): c is string => typeof c === 'string')
     : []
@@ -2786,7 +2799,11 @@ function useTemplate(template: MigrationTemplate): void {
   // Templates store a transfer-wizard selection: show that mode.
   assistantMode.value = 'transfer'
   currentStep.value = 0
-  toast.info('Template loaded', `"${template.name}" applied to the wizard`)
+  if (missingAccounts.length > 0) {
+    toast.warning('Template loaded with missing accounts', `The saved ${missingAccounts.join(', ')} account is no longer connected. Choose an account before continuing.`)
+  } else {
+    toast.info('Template loaded', `"${template.name}" applied to the wizard`)
+  }
 }
 
 /** Edit: load the template into the wizard and pre-fill the save dialog (same name updates it). */
@@ -2810,10 +2827,15 @@ async function saveTemplate(): Promise<void> {
     {
       ...migration.defaultOptions,
       create_playlists: selectedContent.value.includes('playlists'),
+      // M-02: el «Skip not found» que el usuario eligió, no el valor por defecto.
+      skip_unmatched: skipNotFound.value,
       // Pruebas v0.6.6: el preset guarda la selección entera (qué contenido
       // y todos los destinos), no solo «con o sin playlists» y el primero.
       content: [...selectedContent.value],
       destinations: [...destinationServices.value],
+      // M-02: las cuentas, para que un preset Qobuz → Qobuz no se invierta.
+      source_account_id: sourceAccount.value,
+      destination_accounts: { ...destinationAccounts.value },
     } as MigrationOptions
   )
   isSavingTemplate.value = false
