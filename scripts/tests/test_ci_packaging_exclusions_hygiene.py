@@ -106,7 +106,6 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
             "auth_bridge.py",
             "conversion_bridge.py",
             "fingerprint_bridge.py",
-            "lyrics_bridge.py",
             "metadata_bridge.py",
             "organizer_bridge.py",
             "playlist_bridge.py",

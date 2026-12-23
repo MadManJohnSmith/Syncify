@@ -7,6 +7,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- The lyrics sources dialog offers "Test" on Spotify and Musixmatch; the button could never appear (#188).
+
+### Removed
+- The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).
+
 ## [0.6.6] - 2026-12-21
 
 The redesigned interface plus the fixes from the first desktop test of it. Brings migrations `0152`–`0153`.

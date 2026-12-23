@@ -55,7 +55,7 @@ decisiones en `docs/adr/0017-motor-de-letras-v2.md` y
 - `src-tauri/src/services/lyrics_negative_cache.rs` — caché negativa persistente
   sobre `lyrics_resolution_failures`.
 - `src-tauri/src/commands/settings.rs` — ajustes de Fuentes y configuración
-  global; incluye el `test_lyrics_provider` legacy.
+  global; incluye `test_lyrics_provider`, que delega en la sonda del motor.
 - `src-tauri/src/settings_defaults.rs` — defaults únicos de la configuración de
   letras y reset que invalida la caché negativa.
 - `src-tauri/migrations/0013_lyrics_provider_settings.sql`,
@@ -397,15 +397,14 @@ Dos tablas y una capa de comandos:
 
 Estado real de las credenciales y las sondas de Fuente:
 
-- Las 12 Fuentes Rust **no** tienen credencial configurable en ajustes. La
-  cookie `sp_dc` de Spotify solo se lee de la variable de entorno
-  `SPOTIFY_SP_DC` (`crates/syncify-lyrics-engine/src/sources/spotify.rs`).
-- `test_lyrics_provider` sigue siendo el puente Python legacy: rechaza
-  explícitamente cualquier `provider_id` del catálogo Rust y solo prueba ids
-  legacy (`scripts/lyrics_bridge.py`, `scripts/services/lyrics_service.py`).
-  `get_lyrics_providers` marca `test_supported` para que la UI no ofrezca
-  «Test» en las Fuentes Rust (#564). La sonda Rust por Fuente es #185,
-  pendiente.
+- Spotify (`sp_dc`) y Musixmatch (`usertoken`, opcional) tienen credencial en
+  ajustes (`SettingsLyricsCredentials.vue`, #419), con la variable de entorno de
+  respaldo. Las demás Fuentes no la necesitan.
+- La prueba de una Fuente es la sonda Rust del motor
+  (`crates/syncify-lyrics-engine/src/probe.rs`). La usan `test_lyrics_source`
+  (Ajustes) y `test_lyrics_provider` (diálogo de Fuentes de Lyrics).
+  `get_lyrics_providers` marca `test_supported` solo en las Fuentes que declaran
+  sonda (#564). El puente Python de letras se retiró en #188.
 - Los tres ajustes que antes solo se guardaban tienen efecto desde #761:
   - `storage_format` decide qué se escribe en los ficheros. En los pipelines de
     descarga y en la resolución on-demand con fichero de audio, `lrc` escribe el
@@ -482,7 +481,6 @@ la UI no la anuncia. El re-enriquecimiento de ficheros no consulta Tidal.
 - **Tests offline que cubren este documento**:
   `src-tauri/tests/lyrics_pipeline_test.rs`,
   `src-tauri/tests/lyrics_negative_cache_test.rs`,
-  `src-tauri/tests/lyrics_bridge_test_command_test.rs`,
   `src-tauri/tests/batch_cache_optimization_and_parity_test.rs`, los tests del
   crate `syncify-lyrics-domain`, y en la UI
   `ui/src/__tests__/views/LyricsView.spec.ts` y
@@ -506,10 +504,8 @@ comportamiento actual:
 | Ticket | Qué falta hoy en el árbol |
 | :--- | :--- |
 | #182 (LY13) | Verificación del endpoint nativo de Tidal con una cuenta real: la petición está cableada (#762) pero solo probada con fixtures; sigue en `ready-for-human`. |
-| #185 (LY04) | Credenciales por Fuente en ajustes (sp_dc, usertoken Musixmatch) y sondas Rust por Fuente; hoy solo hay variable de entorno y puente Python. |
 | #186 (LY06) | Cancelación del lote: la base vive en el lote con progreso; las rutas batch restantes, la carrera antes de arranque y el estado terminal se cierran en #378. |
 | #187 (LY08) | Almacén de versiones por (pista, Fuente, idioma, formato), lectura en unión y regla de versión activa. Esquema en 0121 (#404); unión, regla y consumidores en #411. La UI de cada versión y el Pin como acción de usuario llegaron en #439. |
-| #188 (LY05) | Retirada del puente Python de letras (`scripts/lyrics_bridge.py`, `scripts/services/lyrics_service.py`) y sus tests. |
 | #190 (LY11) | Auto-fetch de letras al importar pistas; el ajuste existe pero no tiene consumidor. |
 | #191 (LY12) | Barrido de reintentos al arrancar según la frecuencia configurada; no hay worker. |
 | #193 (LY15) | Copy sin Genius en el reproductor y `lyrics_type` real en la ruta de `metadata.rs`. |

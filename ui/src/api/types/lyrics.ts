@@ -101,8 +101,8 @@ export interface LyricsProviderSetting {
     enabled: boolean;
     priority: number;
     sync_level: string;
-    /** `test_lyrics_provider` only probes legacy providers; the Rust engine
-     * catalog reports false (#564). */
+    /** Only the sources that declare a probe in the lyrics engine (Spotify and
+     * Musixmatch) can be tested (#564). */
     test_supported: boolean;
 }
 
