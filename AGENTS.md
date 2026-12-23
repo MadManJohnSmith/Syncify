@@ -156,7 +156,8 @@ fallos que rompen un recorrido de la salida de beta (ADR-0002, enmienda
   de beta, en `docs/adr/0027-decisiones-del-dueno-cierre-beta.md`), reglas
   visuales en `docs/design-system.md` y el relevo en `docs/historico/`.
 - Un arreglo repara lo roto; no quita funciones (ADR-0027, sección 9).
-- Nada se fusiona a `main` sin el sí explícito del dueño.
+- Los PR se fusionan a `main` en cuanto su CI está en verde y no hay conflictos,
+  sin preguntar cada vez: el dueño los prueba desde `main` (ADR-0027, sección 9).
 
 ## Puertas que no se relajan
 
