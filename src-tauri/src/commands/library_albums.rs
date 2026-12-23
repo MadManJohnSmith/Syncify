@@ -133,7 +133,7 @@ pub struct LibraryAlbumRow {
     /// Pistas distintas con pertenencia viva en el filtro actual.
     pub track_count: i64,
     /// C-16 (decisión 3 del usuario, 22 dic): pistas que declara el servicio
-    /// (`albums.total_tracks`). La UI muestra «8 of 12» cuando difiere.
+    /// (`albums.declared_total_tracks`, 0088). La UI muestra «8 of 12».
     #[serde(default)]
     pub declared_tracks: Option<i64>,
     /// De esas pistas, las que tienen descarga con fichero.
@@ -218,7 +218,7 @@ fn album_rows_cte(track_where: &str) -> String {
                      MAX(m.release_year) \
                  ) AS release_year, \
                  COUNT(DISTINCT m.track_id) AS track_count, \
-                 NULLIF(al.total_tracks, 0) AS declared_tracks, \
+                 NULLIF(al.declared_total_tracks, 0) AS declared_tracks, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'downloaded' THEN m.track_id END) AS downloaded_count, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'queued' THEN m.track_id END) AS queued_count, \
                  COUNT(DISTINCT CASE WHEN m.download_status = 'downloading' THEN m.track_id END) AS downloading_count, \

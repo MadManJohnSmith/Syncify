@@ -1001,7 +1001,7 @@ mod tests {
         let cases: &[(&str, Result<ArtistaDeEdicion, &str>)] = &[
             ("", Ok(ArtistaDeEdicion::SinCambios)),
             ("   ", Ok(ArtistaDeEdicion::SinCambios)),
-            ("Unknown Artist", Err("«Unknown Artist»")),
+            ("Unknown Artist", Err("\"Unknown Artist\"")),
             ("Unknown", Err("Unknown")),
         ];
         for (input, expected) in cases {

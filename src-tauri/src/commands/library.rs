@@ -1065,7 +1065,7 @@ pub async fn fetch_artist(
                 AND NOT EXISTS (SELECT 1 FROM track_merges tm
                                 WHERE tm.source_track_id = t.id AND tm.status = 'applied'))
             + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count,
-            NULLIF(al.total_tracks, 0) as declared_tracks,
+            NULLIF(al.declared_total_tracks, 0) as declared_tracks,
             COALESCE(al.is_stub, 0) != 0 as is_stub
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id
@@ -1237,6 +1237,16 @@ pub async fn fetch_album(
         .await
         .map_err(|e| format!("Database error fetching album tracks: {}", e))?;
 
+    // C-16: el total que declaró el servicio (0088), no el derivado de las pistas.
+    let declared_tracks: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT NULLIF(COALESCE(declared_total_tracks, 0), 0) FROM albums WHERE id = ?",
+    )
+    .bind(album_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Database error fetching album totals: {}", e))?
+    .flatten();
+
     let is_favorite: bool =
         sqlx::query_scalar::<_, i64>("SELECT COALESCE(is_favorite, 0) FROM albums WHERE id = ?")
             .bind(album_id)
@@ -1253,7 +1263,7 @@ pub async fn fetch_album(
         release_year: album.3,
         cover_art_url: album.4,
         track_count: tracks.len() as i64,
-        declared_tracks: album.6.filter(|n| *n > 0),
+        declared_tracks,
         total_duration_ms: tracks.iter().filter_map(|t| t.duration_ms).sum(),
         genre,
         tracks,
