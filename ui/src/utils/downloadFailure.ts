@@ -193,6 +193,33 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
             actions: ['retry'],
         }),
     },
+    database_failed: {
+        cause: 'disk',
+        describe: () => ({
+            title: 'The library could not save it',
+            what: 'Syncify could not write this download to its database. The technical detail has the cause.',
+            todo: 'Check that the disk has free space, then retry.',
+            actions: ['retry'],
+        }),
+    },
+    internal_error: {
+        cause: 'other',
+        describe: () => ({
+            title: 'Syncify stopped this download',
+            what: 'An internal error interrupted it. The technical detail has the cause.',
+            todo: 'Retry. If it happens again, copy the report and send it.',
+            actions: ['retry'],
+        }),
+    },
+    malformed_provider_payload: {
+        cause: 'verification',
+        describe: ({ service }) => ({
+            title: `${service} sent something unreadable`,
+            what: 'The answer from the service was not a valid audio file or description.',
+            todo: 'Retry. If it happens again, look for another edition.',
+            actions: ['retry', 'search'],
+        }),
+    },
     audio_validation_failed: {
         cause: 'verification',
         describe: () => ({

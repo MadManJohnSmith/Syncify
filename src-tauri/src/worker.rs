@@ -874,6 +874,8 @@ pub struct DownloadWorker {
     state: DownloadWorkerState,
     app_handle: Option<tauri::AppHandle>,
     breaker: crate::download::breaker::ProviderBreaker,
+    /// #891: solo lo lleva el clon que procesa un intento de descarga.
+    previous: Option<Arc<crate::download::previous_delivery::PreviousDelivery>>,
 }
 
 /// #609: qué pasó al promocionar una entrega verificada. El bloqueo de SQLite
@@ -908,6 +910,7 @@ impl DownloadWorker {
             state,
             app_handle: None,
             breaker: Default::default(),
+            previous: None,
         }
     }
 
@@ -1403,6 +1406,9 @@ impl DownloadWorker {
                 let quarantined = self
                     .discard_rejected_delivery(queue_id, &res.file_path)
                     .await;
+                if let Some(previous) = &self.previous {
+                    previous.restore_ledger(&self.db).await;
+                }
                 match quarantined {
                     Some(path) => Err(format!(
                         "{reason} (rejected file quarantined at {})",
@@ -1531,12 +1537,18 @@ impl DownloadWorker {
     async fn quarantine_rejected_file(&self, queue_id: i64, file_path: &str) -> Option<PathBuf> {
         let source = PathBuf::from(file_path);
         let library_root = PathBuf::from(self.resolve_download_output_dir().await);
+        let previous = self.previous.clone();
         // #586: mover, comparar y podar carpetas es IO síncrona.
         tokio::task::spawn_blocking(move || {
             crate::download::rejection_cleanup::quarantine_rejected_delivery(
                 &source,
                 queue_id,
                 Some(&library_root),
+                &|| {
+                    if let Some(previous) = &previous {
+                        previous.restore_files_blocking();
+                    }
+                },
             )
         })
         .await
@@ -1899,7 +1911,7 @@ impl DownloadWorker {
                 let message = format!(
                     "The file was downloaded but could not be recorded in the library: {e}"
                 );
-                self.mark_permanent_failure(queue_id, "failed", &message)
+                self.mark_local_failure(queue_id, &message, "database_failed")
                     .await;
                 return CompletionOutcome::Unrecorded(message);
             }
@@ -2441,6 +2453,19 @@ impl DownloadWorker {
             reason,
             &Default::default(),
             Some("account_unavailable"),
+        )
+        .await;
+    }
+
+    /// Un fallo de la app, no del proveedor (#660): la clase no se deduce del
+    /// texto, que acabaría culpando a la red o al servicio.
+    async fn mark_local_failure(&self, queue_id: i64, reason: &str, class: &'static str) {
+        self.persist_permanent_failure(
+            queue_id,
+            "failed",
+            reason,
+            &Default::default(),
+            Some(class),
         )
         .await;
     }
@@ -3489,6 +3514,19 @@ impl DownloadWorker {
             j.checkpoint_transfer(Some("transfer started")).await;
         }
 
+        // #891: volver a descargar una pista escribe encima de su fichero; si la
+        // entrega nueva no vale, el anterior vuelve a su sitio.
+        let this = Self {
+            previous: crate::download::previous_delivery::PreviousDelivery::protect(
+                &self.db,
+                std::path::Path::new(&output_dir),
+                track_id,
+            )
+            .await
+            .map(Arc::new),
+            ..self.clone()
+        };
+
         // A multi-candidate failure cannot identify its rejecting account.
         let attributable_account_id = resolution_plan.as_ref().and_then(|plan| {
             if plan.candidates.len() == 1 {
@@ -3782,7 +3820,7 @@ impl DownloadWorker {
                 } else {
                     expected_delivery
                 };
-                let delivery_gate = self
+                let delivery_gate = this
                     .verify_then_complete(
                         queue_id,
                         &download_result,
@@ -4106,6 +4144,9 @@ impl DownloadWorker {
                 }
             }
             Err(error) => {
+                if let Some(previous) = this.previous.clone() {
+                    previous.restore(&self.db).await;
+                }
                 // Ensure staging artifact is cleaned up upon error. The path comes from
                 // the journal helper so the reconciler and this cleanup always agree.
                 let staging_file = std::path::PathBuf::from(
@@ -4711,7 +4752,7 @@ impl DownloadWorker {
     ) {
         let message = format!("The download stopped because of an internal error: {cause}");
         tracing::error!(queue_id, track_id, "{message}");
-        self.mark_permanent_failure(queue_id, "failed", &message)
+        self.mark_local_failure(queue_id, &message, "internal_error")
             .await;
         // Si ya estaba entregada o cancelada, la fila conserva su estado.
         let closed_here: Result<bool, sqlx::Error> = sqlx::query_scalar(

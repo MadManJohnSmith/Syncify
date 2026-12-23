@@ -28,6 +28,7 @@ pub mod lyrics;
 pub mod orchestrator;
 pub mod progress;
 // #891: promoción staging → biblioteca (rename o copia verificada en streaming).
+pub mod previous_delivery;
 pub mod promotion;
 pub mod providers;
 pub mod quality_reconcile;

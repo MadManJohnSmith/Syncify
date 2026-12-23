@@ -60,6 +60,12 @@ pub fn move_verified_blocking(from: &Path, to: &Path) -> Result<()> {
     std::fs::remove_file(from).with_context(|| format!("copied to {to:?} but {from:?} remains"))
 }
 
+/// Copia verificada desde un hilo de blocking, sin cancelación.
+pub fn copy_verified_uncancelled(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_verified_blocking(from, to, &AtomicBool::new(false))
+        .map_err(|error| std::io::Error::other(format!("{error:#}")))
+}
+
 /// ¿Tienen los dos ficheros los mismos bytes? Un error de lectura cuenta como
 /// que no.
 pub fn same_content_blocking(a: &Path, b: &Path) -> bool {
