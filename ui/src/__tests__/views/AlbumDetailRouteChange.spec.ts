@@ -45,3 +45,29 @@ describe('AlbumDetailView — cambio de id (C-04)', () => {
         wrapper.unmount()
     })
 })
+
+describe('AlbumDetailView — números de pista y discos (L-43)', () => {
+    it('muestra el número de pista real y una cabecera por disco', async () => {
+        route.params.id = '3'
+        route.path = '/album/3'
+        mockInvoke((cmd) => {
+            if (cmd === 'get_album') {
+                return {
+                    ...album(3, 'Double'),
+                    track_count: 3,
+                    tracks: [
+                        { id: 31, title: 'A', artist_name: 'X', duration_ms: 1000, track_number: 1, disc_number: 1 },
+                        { id: 32, title: 'B', artist_name: 'Y', duration_ms: 1000, track_number: 7, disc_number: 1 },
+                        { id: 33, title: 'C', artist_name: 'X', duration_ms: 1000, track_number: 1, disc_number: 2 },
+                    ],
+                }
+            }
+            return null
+        })
+        const wrapper = mount(AlbumDetailView)
+        await flushPromises()
+        expect(wrapper.findAll('[data-testid="album-track-number"]').map(n => n.text())).toEqual(['1', '7', '1'])
+        expect(wrapper.findAll('[data-testid="album-disc-header"]').map(n => n.text())).toEqual(['Disc 1', 'Disc 2'])
+        wrapper.unmount()
+    })
+})

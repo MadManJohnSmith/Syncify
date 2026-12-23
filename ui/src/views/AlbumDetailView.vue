@@ -83,7 +83,7 @@
               <button
                 type="button"
                 class="btn btn--secondary target-min flex items-center gap-2"
-                @click="playAlbum"
+                @click="playAlbum()"
               >
                 <AppIcon :name="ICONS.media.play" size="md" />
                 Play Album
@@ -131,14 +131,30 @@
           </div>
 
           <div v-else class="bg-surface rounded-xl border border-line overflow-hidden">
+            <template v-for="(track, index) in album.tracks" :key="track.id">
+            <!-- L-43: cabecera «Disc N» cuando el álbum tiene más de un disco. -->
             <div
-              v-for="(track, index) in album.tracks"
-              :key="track.id"
+              v-if="hasMultipleDiscs && (index === 0 || discOf(album.tracks[index - 1]) !== discOf(track))"
+              class="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-ink-2 bg-elevated border-b border-line"
+              data-testid="album-disc-header"
+            >Disc {{ discOf(track) }}</div>
+            <div
               :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
               :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
+              data-testid="album-track-row"
               class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
             >
-              <span class="w-8 text-center text-sm text-ink-2 tabular-nums">{{ index + 1 }}</span>
+              <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
+              <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ track.track_number ?? index + 1 }}</span>
+              <button
+                type="button"
+                class="w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
+                :aria-label="`Play ${track.title}`"
+                data-testid="album-track-play"
+                @click="playFromTrack(index)"
+              >
+                <AppIcon :name="ICONS.media.play" size="md" />
+              </button>
               <!-- All tracks share the album cover. -->
               <TrackCover
                 :src="album.cover_art_url"
@@ -170,6 +186,7 @@
                 <AppIcon :name="ICONS.nav.downloads" size="md" />
               </button>
             </div>
+            </template>
           </div>
         </section>
       </div>
@@ -233,13 +250,25 @@ async function downloadAlbum(quality?: JobQuality) {
   }
 }
 
-async function playAlbum() {
+/** L-43: disco de una pista (1 si no consta). */
+function discOf(track: { disc_number?: number | null }): number {
+  return track.disc_number && track.disc_number > 0 ? track.disc_number : 1
+}
+const hasMultipleDiscs = computed(() => new Set((album.value?.tracks ?? []).map(discOf)).size > 1)
+
+/** L-47: reproducir desde una fila, con el resto del álbum detrás. */
+async function playFromTrack(index: number) {
+  await playAlbum(index)
+}
+
+async function playAlbum(startIndex = 0) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
   const cover = album.value.cover_art_url || null
-  const toPlayerTrack = (t: { id: number; title: string }) => ({
+  // L-57: cada pista lleva su propio artista en la cola, no el del álbum.
+  const toPlayerTrack = (t: { id: number; title: string; artist_name?: string | null }) => ({
     id: t.id,
     title: t.title,
-    artist: album.value?.artist_name || 'Unknown Artist',
+    artist: t.artist_name || album.value?.artist_name || 'Unknown Artist',
     album: album.value?.title || null,
     coverUrl: cover,
   })
@@ -248,7 +277,7 @@ async function playAlbum() {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
     // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
-    await player.playFrom(album.value.tracks.map(toPlayerTrack))
+    await player.playFrom(album.value.tracks.slice(startIndex).map(toPlayerTrack))
     toast.success('Playing album', `${album.value.title} · ${album.value.tracks.length} tracks queued`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
