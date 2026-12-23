@@ -54,6 +54,24 @@ pub async fn count_orphan_albums(db: &SqlitePool) -> Result<i64, String> {
 /// toca filas anteriores: esas esperan la limpieza única con copia previa.
 /// Devuelve cuántos quitó.
 pub async fn discard_orphans_created_since(db: &SqlitePool, since: &str) -> Result<u64, String> {
+    // Decisión del usuario (23 dic): el barrido corre en cada arranque y al
+    // cerrar cada importación, sin copia. Un número anormal lo detiene.
+    let pending: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM albums a WHERE a.created_at >= ? AND {ORPHAN_ALBUM_SQL}"
+    ))
+    .bind(since)
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("orphan albums count error: {e}"))?;
+    if pending > SWEEP_MAX {
+        tracing::warn!(
+            pending,
+            max = SWEEP_MAX,
+            since,
+            "empty album sweep skipped: abnormal number of new empty albums; nothing deleted"
+        );
+        return Ok(0);
+    }
     let result = sqlx::query(&format!(
         "DELETE FROM albums WHERE id IN ( \
              SELECT a.id FROM albums a WHERE a.created_at >= ? AND {ORPHAN_ALBUM_SQL})"
@@ -63,13 +81,11 @@ pub async fn discard_orphans_created_since(db: &SqlitePool, since: &str) -> Resu
     .await
     .map_err(|e| format!("orphan albums cleanup error: {e}"))?;
     let removed = result.rows_affected();
-    if removed > 0 {
-        tracing::info!(
-            removed,
-            since,
-            "import left empty album rows without identity; removed the ones it created"
-        );
-    }
+    tracing::info!(
+        removed,
+        since,
+        "empty album sweep: removed new empty albums without tracks, UPC, service id or favorite"
+    );
     Ok(removed)
 }
 
@@ -95,6 +111,10 @@ pub async fn discard_after_import(db: &SqlitePool, since: &str) {
         tracing::warn!(error = %e, "could not remove empty albums left by the import");
     }
 }
+
+/// Tope del barrido de cada arranque y de cada importación: más de esto en una
+/// sola ventana no es lo normal de una importación y no se borra nada.
+pub const SWEEP_MAX: i64 = 1_000;
 
 /// Marca de la limpieza única (beta #42/#43, sí del usuario el 22 dic).
 pub const ONE_TIME_CLEANUP_KEY: &str = "orphan_albums_cleanup_v1";

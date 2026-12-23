@@ -345,3 +345,27 @@ async fn con_muchos_mas_de_lo_revisado_no_borra_y_lo_avisa() {
         .unwrap();
     assert_eq!(left, ONE_TIME_CLEANUP_MAX + 1);
 }
+
+#[tokio::test]
+async fn el_barrido_se_detiene_ante_un_numero_anormal() {
+    use syncify_tauri_lib::services::orphan_albums::SWEEP_MAX;
+    let pool = fresh_pool().await;
+    let since = db_now(&pool).await.unwrap();
+    sqlx::query(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {}) \
+         INSERT INTO albums (title) SELECT 'New empty ' || i FROM n",
+        SWEEP_MAX + 1
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        discard_orphans_created_since(&pool, &since).await.unwrap(),
+        0
+    );
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, SWEEP_MAX + 1);
+}
