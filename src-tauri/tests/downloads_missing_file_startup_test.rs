@@ -2,8 +2,9 @@
 //! app se reconcilian al arrancar, sin borrar nada.
 //!
 //! La recuperación de arranque marca `missing_since` solo cuando la ausencia
-//! es demostrable: la carpeta que contenía el fichero existe y no está vacía.
-//! Un disco desmontado (carpeta inexistente o punto de montaje vacío) no es un
+//! es demostrable: la raíz de descargas está montada y tiene contenido (#897) o,
+//! fuera de ella, la carpeta que contenía el fichero existe y no está vacía.
+//! Un disco desmontado (raíz inexistente o punto de montaje vacío) no es un
 //! borrado: esas filas no se tocan. Ninguna fila se borra y ningún fichero de
 //! música se toca. Si el fichero vuelve, la marca se quita; una entrega nueva
 //! (re-descarga) también la quita.
@@ -197,4 +198,58 @@ async fn la_marca_se_quita_si_el_fichero_vuelve_o_llega_una_entrega_nueva() {
         .unwrap();
     assert!(missing_ids(&f.pool).await.is_empty());
     assert_eq!(downloaded_ids(&f.pool).await, vec![1, 2, 3, 4]);
+}
+
+async fn point_download(f: &Fixture, track_id: i64, path: &Path) {
+    sqlx::query("UPDATE downloads SET file_path = ? WHERE track_id = ?")
+        .bind(path.to_string_lossy().to_string())
+        .bind(track_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// #897: con la raíz montada, borrar la carpeta del álbum o del artista es un
+/// borrado, no un disco desmontado.
+#[tokio::test]
+async fn borrar_la_carpeta_entera_del_album_marca_sus_descargas() {
+    let f = seed().await;
+    let library = f._temp.path().join("library");
+    let album = library.join("Artist").join("Album").join("01 Gone.flac");
+    write(&album);
+    point_download(&f, 3, &album).await;
+    let artist = library.join("Other").join("Album").join("01 Gone.flac");
+    write(&artist);
+    point_download(&f, 4, &artist).await;
+    reconcile_downloads_on_startup(&f.pool).await;
+    assert_eq!(missing_ids(&f.pool).await, vec![2]);
+
+    std::fs::remove_dir_all(library.join("Artist").join("Album")).unwrap();
+    std::fs::remove_dir_all(library.join("Other")).unwrap();
+    reconcile_downloads_on_startup(&f.pool).await;
+
+    assert_eq!(missing_ids(&f.pool).await, vec![2, 3, 4]);
+    assert_eq!(downloaded_ids(&f.pool).await, vec![1]);
+
+    write(&album);
+    reconcile_downloads_on_startup(&f.pool).await;
+    assert_eq!(missing_ids(&f.pool).await, vec![2, 4], "la carpeta volvió");
+}
+
+/// Un disco desmontado deja el punto de montaje vacío o solo con el `.staging`
+/// que crea la app: nada de lo que había dentro se da por borrado.
+#[tokio::test]
+async fn una_raiz_desmontada_no_marca_nada() {
+    let f = seed().await;
+    let library = f._temp.path().join("library");
+    std::fs::remove_dir_all(&library).unwrap();
+    reconcile_downloads_on_startup(&f.pool).await;
+    assert!(missing_ids(&f.pool).await.is_empty(), "sin la raíz");
+
+    std::fs::create_dir_all(library.join(".staging")).unwrap();
+    reconcile_downloads_on_startup(&f.pool).await;
+    assert!(
+        missing_ids(&f.pool).await.is_empty(),
+        "la raíz solo tiene carpetas de la app"
+    );
 }
