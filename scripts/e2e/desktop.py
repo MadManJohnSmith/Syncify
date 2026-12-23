@@ -37,6 +37,8 @@ WATCHER_NAME = "org.kde.StatusNotifierWatcher"
 WATCHER_PATH = "/StatusNotifierWatcher"
 ITEM_IFACE = "org.kde.StatusNotifierItem"
 DBUSMENU = "com.canonical.dbusmenu"
+# Error de libdbusmenu al pulsar un id de un menú que ya se rehízo.
+STALE_MENU_ID = "does not refer to a menu item we have"
 
 
 def _require_jeepney() -> None:
@@ -138,14 +140,29 @@ class Tray:
         walk(layout)
         return items
 
-    def click(self, label: str) -> dict:
+    def click(self, label: str, attempts: int = 5) -> dict:
+        """Pulsa una entrada por su etiqueta.
+
+        La app rehace el menú cuando cambia su estado (`tray::update_tray_menu`),
+        y los ids son nuevos cada vez. Si eso pasa entre leer el menú y pulsar,
+        el id leído ya no existe y el clic no llega: se vuelve a leer, lo mismo
+        que hace un escritorio al recibir `LayoutUpdated`.
+        """
         menu_path = self.prop("Menu")
-        for item in self.menu():
-            if item["label"] == label or label in item["label"]:
+        for attempt in range(1, attempts + 1):
+            items = self.menu()
+            item = next((i for i in items if label in i["label"]), None)
+            if item is None:
+                raise AssertionError(f"no hay entrada «{label}» en el menú de la bandeja: {[i['label'] for i in items]}")
+            try:
                 self.bus.call(self.name, menu_path, DBUSMENU, "Event", "isvu",
                               (item["id"], "clicked", ("s", ""), int(time.time()) & 0xFFFFFFFF))
                 return item
-        raise AssertionError(f"no hay entrada «{label}» en el menú de la bandeja: {[i['label'] for i in self.menu()]}")
+            except RuntimeError as err:
+                if STALE_MENU_ID not in str(err) or attempt == attempts:
+                    raise
+                time.sleep(0.1)
+        raise AssertionError("sin intentos")
 
 
 def wait_registration(path: Path, timeout: float = 15.0) -> dict:
