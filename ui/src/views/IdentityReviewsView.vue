@@ -24,8 +24,8 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { listPlaylistConflictReviews } from '@/api/playlists'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
@@ -52,7 +52,14 @@ interface QueueItem {
   title: string
   detail: string
 }
-const kind = ref<ReviewKind>('all')
+// C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
+const route = useRoute()
+const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'conflict', 'duplicate', 'metadata']
+function kindFromQuery(value: unknown): ReviewKind {
+  return typeof value === 'string' && (REVIEW_KINDS as readonly string[]).includes(value) ? value as ReviewKind : 'all'
+}
+const kind = ref<ReviewKind>(kindFromQuery(route?.query?.tab))
+watch(() => route?.query?.tab, (tab) => { kind.value = kindFromQuery(tab) })
 const queueItems = ref<QueueItem[]>([])
 const identityFailed = ref(false)
 const queueSources = ref({ conflict: true, duplicate: true, metadata: true })
@@ -318,6 +325,20 @@ onMounted(load)
           <AppBadge tone="warn" data-testid="identity-reviews-pending">{{ totalPending }} pending</AppBadge>
         </template>
         <template #actions>
+          <div role="tablist" aria-label="Review types" class="view-tabs">
+            <button
+              v-for="tab in tabs"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              :aria-selected="kind === tab.id"
+              :data-testid="`reviews-tab-${tab.id}`"
+              class="view-tab target-min"
+              @click="kind = tab.id"
+            >
+              {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
+            </button>
+          </div>
           <button
             type="button"
             data-testid="identity-reviews-refresh"
@@ -330,23 +351,6 @@ onMounted(load)
           </button>
         </template>
       </PageHeader>
-
-      <div class="page-tabs">
-        <div role="tablist" aria-label="Review types" class="view-tabs">
-          <button
-            v-for="tab in tabs"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :aria-selected="kind === tab.id"
-            :data-testid="`reviews-tab-${tab.id}`"
-            class="view-tab target-min"
-            @click="kind = tab.id"
-          >
-            {{ tab.label }} <span class="view-tab__count">({{ tab.count }})</span>
-          </button>
-        </div>
-      </div>
     </div>
 
     <div class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar">

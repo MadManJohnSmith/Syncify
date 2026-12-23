@@ -238,8 +238,9 @@
 </template>
 
 <script setup lang="ts">
+import { serviceConnectionLabel } from '@/utils/serviceConnection'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { confirm as askConfirm } from '@/composables/useToast'
+import { confirm as askConfirm, useToast } from '@/composables/useToast'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useSyncSettings } from '@/composables/useSyncSettings'
@@ -272,6 +273,7 @@ const syncSettings = useSyncSettings()
 // ── Login en app por cuenta (issue #84) ────────────────────────────────────
 // El webview reporta el desenlace del intento por eventos; la cuenta guardada
 // llega por `auth-state-updated`. Los listeners viven mientras la vista viva.
+const toast = useToast()
 type LoginOutcome = 'completed' | 'failed' | 'cancelled'
 let loginOutcomeUnlisteners: UnlistenFn[] = []
 
@@ -324,6 +326,7 @@ async function cancelActiveLogin() {
     await cancelAccountLogin(attempt.profileKey)
   } catch (err) {
     console.error('Failed to cancel the login:', err)
+    toast.error('Could not cancel the sign-in', String(err))
   }
 }
 
@@ -420,6 +423,7 @@ async function handlePreferredAccountChange(serviceName: string, event: Event) {
     else delete preferredAccounts.value[key]
   } catch (err) {
     console.error(`Failed to save preferred account for ${key}:`, err)
+    toast.error('Could not save the preferred account', String(err))
     // Restore the select to the last persisted value.
     ;(event.target as HTMLSelectElement).value = preferredAccountValue(key)
   }
@@ -446,12 +450,10 @@ function isServiceConnected(serviceName: string): boolean {
 function getServiceStatusText(serviceName: string): string {
   const norm = resolveServiceName(serviceName)
   const status = getServiceStatus(norm)
-  if (status?.credentials_invalid) return 'Token Expired / Re-auth Required'
-  if (status?.connected) return 'Connected'
+  // C-28: el vocabulario común (Connected / Reconnect required / Not connected).
+  if (status) return serviceConnectionLabel(status)
   const acct = getCurrentAccount(norm)
-  if (acct?.credentials_invalid) return 'Token Expired / Re-auth Required'
-  if (acct?.is_active) return 'Connected'
-  return 'Not Connected'
+  return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid } : null)
 }
 
 function getServiceStatusType(serviceName: string): 'success' | 'warning' | 'error' {
@@ -579,12 +581,14 @@ async function handleConnect(serviceIdOrName?: string | number) {
       // La importación de favoritos la lanza el backend al completar el login,
       // según «Auto-import library»; conectar no cambia ese ajuste (#782).
       await loadServicesAndAccounts()
-    } else {
-      showServiceModal.value = true
+    } else if (outcome === 'failed') {
+      // S-31/S-15: un fallo se avisa; cancelar no hace nada. Antes abría el
+      // modal viejo «Connect New Service», que usa otro camino de login.
+      toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, 'The sign-in window reported an error. Try again.')
     }
   } catch (err) {
     console.error(`Failed to connect ${name}:`, err)
-    showServiceModal.value = true
+    toast.error(`Could not sign in to ${getServiceConfig(name).displayName}`, String(err))
   }
 }
 
@@ -610,6 +614,7 @@ async function handleDisconnect(serviceIdOrName?: string | number, accountId?: n
     await loadServicesAndAccounts()
   } catch (err) {
     console.error(`Failed to disconnect ${name}:`, err)
+    toast.error(`Could not disconnect ${getServiceConfig(name).displayName}`, String(err))
   }
 }
 
@@ -619,6 +624,7 @@ async function activateAccount(accountId: number) {
     await loadServicesAndAccounts()
   } catch (err) {
     console.error('Failed to activate account:', err)
+    toast.error('Could not switch to this account', String(err))
   }
 }
 
@@ -634,6 +640,7 @@ async function deleteAccount(accountId: number) {
     await loadServicesAndAccounts()
   } catch (err) {
     console.error('Failed to delete account:', err)
+    toast.error('Could not remove the account', String(err))
   }
 }
 
@@ -646,12 +653,12 @@ async function handleReauth(serviceIdOrName?: string | number) {
     const outcome = await runLogin(name)
     if (outcome === 'completed') {
       await loadServicesAndAccounts()
-    } else {
-      showServiceModal.value = true
+    } else if (outcome === 'failed') {
+      toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, 'The sign-in window reported an error. Try again.')
     }
   } catch (err) {
     console.error(`Failed to re-authenticate ${name}:`, err)
-    showServiceModal.value = true
+    toast.error(`Could not sign in to ${getServiceConfig(name).displayName} again`, String(err))
   }
 }
 
@@ -667,6 +674,7 @@ async function handleToggleEnabled(serviceIdOrName: string | number, enabled: bo
     await loadServicesAndAccounts()
   } catch (err) {
     console.error(`Failed to toggle account active for ${name}:`, err)
+    toast.error(`Could not ${enabled ? 'enable' : 'disable'} ${getServiceConfig(name).displayName}`, String(err))
   }
 }
 
@@ -685,6 +693,7 @@ async function handleToggleAutoImport(serviceIdOrName: string | number, enabled:
     await syncSettings.updateAutoImport(name, enabled)
   } catch (err) {
     console.error(`Failed to toggle auto import for ${name}:`, err)
+    toast.error('Could not save auto-import', String(err))
   }
 }
 

@@ -91,6 +91,8 @@
 </template>
 
 <script setup lang="ts">
+import { qualityTierLabel } from '@/utils/downloadQuality'
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed } from 'vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -183,7 +185,9 @@ function jobEtaSeconds(job: DownloadJob): number | null {
   const finished = jobCounts.completed + jobCounts.failed + jobCounts.skipped
   const remaining = jobCounts.requested - finished
   if (finished <= 0 || remaining <= 0 || !job.startedAt) return null
-  const startedMs = Date.parse(job.startedAt)
+  // D-21: started_at es UTC de SQLite sin zona; leído como local, el ETA se
+  // desviaba 6 h en México.
+  const startedMs = parseSqliteUtc(job.startedAt)?.getTime() ?? NaN
   if (!Number.isFinite(startedMs)) return null
   const elapsed = (Date.now() - startedMs) / 1000
   if (elapsed <= 0) return null
@@ -211,12 +215,8 @@ function accountLabel(job: DownloadJob): string {
 }
 
 function qualityLabel(quality: string | null | undefined): string {
-  if (!quality) return 'Default'
-  if (quality === 'hires') return 'Hi-Res lossless'
-  if (quality === 'lossless') return 'Lossless'
-  if (quality === 'high') return 'High (lossy)'
-  if (quality === 'any') return 'Any'
-  return quality
+  // C-11: nombres de la tabla única de niveles.
+  return qualityTierLabel(quality)
 }
 
 function serviceLabel(service: string | null | undefined): string {

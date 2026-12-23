@@ -81,40 +81,39 @@ describe('SidebarPlayerDock', () => {
     expect(wrapper.find('[data-testid="sidebar-player-seek"]').exists()).toBe(false)
   })
 
-  it('raises the synced lyrics above the player on hover and folds them on leave', async () => {
+  // Pruebas v0.6.6: las letras ya no se abren al pasar el cursor; las abre y
+  // cierra el botón de letras y se quedan aunque el cursor salga.
+  it('hovering only prefetches the lyrics; it does not open them', async () => {
     const wrapper = mountDock()
     const dock = wrapper.find('[data-testid="sidebar-player-dock"]')
     await dock.trigger('pointerenter', { pointerType: 'mouse' })
     expect(getLyrics).toHaveBeenCalledWith(7)
-    await vi.advanceTimersByTimeAsync(200)
-    await flushPromises()
-    const peek = wrapper.find('[data-testid="sidebar-lyrics-peek"]')
-    expect(peek.exists()).toBe(true)
-    expect(peek.find('[data-testid="lyrics-pane"]').classes()).toContain('lyrics-pane--compact')
-    expect(peek.find('[data-testid="lyric-line-1"]').attributes('data-state')).toBe('active')
-
-    await dock.trigger('pointerleave')
-    await vi.advanceTimersByTimeAsync(400)
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
-  })
-
-  it('a quick pass of the pointer does not open the lyrics', async () => {
-    const wrapper = mountDock()
-    const dock = wrapper.find('[data-testid="sidebar-player-dock"]')
-    await dock.trigger('pointerenter', { pointerType: 'mouse' })
-    await vi.advanceTimersByTimeAsync(50)
-    await dock.trigger('pointerleave')
     await vi.advanceTimersByTimeAsync(500)
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
   })
 
-  it('opens the lyrics for keyboard users when focus enters the player', async () => {
+  it('the lyrics button raises the synced lyrics and keeps them pinned until pressed again', async () => {
     const wrapper = mountDock()
-    await wrapper.find('[data-testid="sidebar-player-toggle"]').trigger('focusin')
+    const dock = wrapper.find('[data-testid="sidebar-player-dock"]')
+    const button = wrapper.find('[data-testid="sidebar-player-lyrics"]')
+    await button.trigger('click')
+    await flushPromises()
+    const peek = wrapper.find('[data-testid="sidebar-lyrics-peek"]')
+    expect(peek.exists()).toBe(true)
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(peek.find('[data-testid="lyrics-pane"]').classes()).toContain('lyrics-pane--compact')
+    expect(peek.find('[data-testid="lyric-line-1"]').attributes('data-state')).toBe('active')
+
+    await dock.trigger('pointerleave')
+    await vi.advanceTimersByTimeAsync(500)
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(true)
+
+    await button.trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
   })
 
   it('stays closed when the track has no lyrics', async () => {
@@ -137,7 +136,7 @@ describe('SidebarPlayerDock', () => {
 
   it('pressing a lyric line seeks the song', async () => {
     const wrapper = mountDock()
-    await wrapper.find('[data-testid="sidebar-player-toggle"]').trigger('focusin')
+    await wrapper.find('[data-testid="sidebar-player-lyrics"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-testid="lyric-line-2"]').trigger('click')
     expect(seek).toHaveBeenCalledWith(50)

@@ -38,3 +38,9 @@ button .font-mono,
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* C-08: la pista que suena se marca igual en todas las listas (Library,
+   Album, Artist, Playlist, Favorites): barra de acento a la izquierda. */
+.is-now-playing {
+  box-shadow: inset 3px 0 0 var(--accent);
+}

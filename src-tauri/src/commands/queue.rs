@@ -3102,7 +3102,7 @@ async fn missing_completed_download_ids(db: &crate::DbPool) -> Result<Vec<i64>, 
             Ok(_) => Ok(Some(id)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(id)),
             Err(error) => Err(format!(
-                "No se pudo comprobar el fichero descargado '{path}': {error}"
+                "Could not check the downloaded file '{path}': {error}"
             )),
         }
     }))

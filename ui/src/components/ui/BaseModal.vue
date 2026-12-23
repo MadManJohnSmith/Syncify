@@ -224,7 +224,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 .modal-close:hover { background: var(--surface-2); color: var(--text-1); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.modal-body { flex: 1; min-height: 0; overflow: auto; padding: var(--modal-pad); font-size: 12px; line-height: 1.5; }
+.modal-body { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; padding: var(--modal-pad); font-size: 12px; line-height: 1.5; }
+/* Pruebas v0.6.6: ningún modal se desplaza en horizontal; el contenido se
+   parte en filas dentro del ancho del modal. */
+.modal-body > * { min-width: 0; max-width: 100%; }
 .modal-body.is-flush { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 .modal-footer {
   display: flex;

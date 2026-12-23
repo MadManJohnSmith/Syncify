@@ -1296,6 +1296,20 @@ impl SpotifyClient {
             let track_id = self
                 .get_or_create_track(db, track, isrc.as_deref(), Some(album_id))
                 .await?;
+            // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
+            // original; la edición que llegó se liga y no queda vacía.
+            let incoming_is_original = album
+                .album_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("album"))
+                && !album.is_compilation();
+            crate::services::orphan_albums::settle_imported_track_album(
+                db,
+                track_id,
+                album_id,
+                incoming_is_original,
+            )
+            .await?;
 
             // Link ALL artists to track (with retry for busy database)
             for (artist_id, role) in artist_ids {

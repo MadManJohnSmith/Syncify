@@ -18,8 +18,8 @@ describe('useToast pauseToast & resumeToast', () => {
   })
 
   it('keeps history unread when auto-evicted past MAX_VISIBLE_TOASTS and marks read on explicit dismiss', () => {
-    const { error, info, toasts, history, dismiss } = useToast()
-    const firstId = error('Download failed', 'Timeout')
+    const { info, toasts, history, dismiss } = useToast()
+    const firstId = info('Synced')
     for (let i = 0; i < MAX_VISIBLE_TOASTS; i++) {
       info(`Info ${i + 1}`)
     }
@@ -31,6 +31,23 @@ describe('useToast pauseToast & resumeToast', () => {
     const visibleId = toasts.value[0].id
     dismiss(visibleId)
     expect(history.value.find(h => h.id === visibleId)?.read).toBe(true)
+  })
+
+  it('X-26: normal toasts never evict a persistent error', () => {
+    const { error, info, toasts } = useToast()
+    const errorId = error('Download failed', 'Timeout')
+    for (let i = 0; i < MAX_VISIBLE_TOASTS + 2; i++) info(`Info ${i + 1}`)
+    expect(toasts.value.length).toBe(MAX_VISIBLE_TOASTS)
+    expect(toasts.value.some(t => t.id === errorId)).toBe(true)
+  })
+
+  it('X-25: a batch that had an error stays an error and stays open', () => {
+    const { toasts, notify } = useToast()
+    notify({ type: 'error', title: 'Track failed', batchKey: 'dl', category: 'download', critical: true })
+    notify({ type: 'success', title: 'Track done', batchKey: 'dl', category: 'download', critical: true })
+    expect(toasts.value[0].type).toBe('error')
+    expect(toasts.value[0].title).toBe('Track failed')
+    expect(toasts.value[0].autoDismiss).toBe(false)
   })
 
   it('pauses auto-dismiss timer and freezes remaining time', () => {

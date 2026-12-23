@@ -1101,6 +1101,15 @@ function canonicalizeGlobalMaxQuality(raw: unknown): GlobalMaxQuality {
 }
 
 /**
+ * Calidad que pide una descarga con «Default · Follow Settings»: el techo
+ * global del usuario; el worker la recorta por servicio (S203). Única fuente
+ * para todas las vistas (P-09, D-30): ninguna fija `hires` a mano.
+ */
+export async function defaultDownloadQuality(): Promise<string> {
+    return downloadQualityLabelForCaps(await getGlobalMaxQuality());
+}
+
+/**
  * Read the global download-quality ceiling.
  * Primary path is the dedicated IPC command; falls back to the generic KV row
  * (same key) on builds where that command is not registered yet.

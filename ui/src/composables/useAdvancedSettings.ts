@@ -10,6 +10,9 @@ export function useAdvancedSettings() {
     const isLoading = ref(false)
     const isSaving = ref(false)
     const error = ref<string | null>(null)
+    // S-01: hasta leer lo guardado, el estado tiene valores de fábrica; guardar
+    // antes de eso pisaba los ajustes reales.
+    const loaded = ref(false)
 
     // Settings state
     const settings = reactive<AdvancedSettings>({
@@ -53,6 +56,7 @@ export function useAdvancedSettings() {
         try {
             const data = await settingsApi.getAdvancedSettings()
             Object.assign(settings, data)
+            loaded.value = true
         } catch (e) {
             error.value = e instanceof Error ? e.message : 'Failed to load settings'
             console.error('Failed to load advanced settings:', e)
@@ -63,6 +67,10 @@ export function useAdvancedSettings() {
 
     // Save settings to backend
     async function saveSettings() {
+        if (!loaded.value) {
+            await loadSettings()
+            if (!loaded.value) return
+        }
         isSaving.value = true
         error.value = null
         try {
@@ -81,6 +89,10 @@ export function useAdvancedSettings() {
         field: K,
         value: AdvancedSettings[K]
     ) {
+        if (!loaded.value) {
+            await loadSettings()
+            if (!loaded.value) return
+        }
         (settings as any)[field] = value
         await saveSettings()
     }
@@ -142,6 +154,7 @@ export function useAdvancedSettings() {
     return {
         // State
         isLoading,
+        loaded,
         isSaving,
         error,
         settings,

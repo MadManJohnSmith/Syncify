@@ -4,8 +4,12 @@
  * "Online"). One look across screens; the tone carries the meaning, an
  * optional icon or dot never carries it alone.
  */
+import { inject } from 'vue'
 import AppIcon from './AppIcon.vue'
 import type { IconName } from '@/design/icons'
+import { PLAIN_COUNTS_KEY } from './plainCounts'
+
+const plain = inject(PLAIN_COUNTS_KEY, false)
 
 withDefaults(
   defineProps<{
@@ -19,7 +23,7 @@ withDefaults(
 </script>
 
 <template>
-  <span class="app-badge" :class="`app-badge--${tone}`">
+  <span class="app-badge" :class="[`app-badge--${tone}`, { 'app-badge--plain': plain }]">
     <span v-if="live" class="app-badge__dot" aria-hidden="true" />
     <AppIcon v-if="icon" :name="icon" size="xs" />
     <slot />
@@ -56,6 +60,17 @@ withDefaults(
   background: currentColor;
   animation: app-badge-pulse 2s ease-in-out infinite;
 }
+.app-badge--plain {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+.app-badge--plain.app-badge--ok,
+.app-badge--plain.app-badge--warn,
+.app-badge--plain.app-badge--error { color: var(--badge-fg); }
 @keyframes app-badge-pulse { 50% { opacity: 0.4; } }
 @media (prefers-reduced-motion: reduce) { .app-badge__dot { animation: none; } }
 </style>

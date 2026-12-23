@@ -46,8 +46,8 @@ async fn test_rejected_paths_explain_why() {
     let download_dir = secondary_allowed_write_dir();
     let doc_dir = resolve_writable_documents_test_dir();
 
-    let sandbox_errors: &[&str] = &["sandbox violation", "Acceso denegado"];
-    let relative_errors: &[&str] = &["absoluta"];
+    let sandbox_errors: &[&str] = &["sandbox violation", "Acceso denegado", "Access denied"];
+    let relative_errors: &[&str] = &["absoluta", "absolute"];
     // (ruta, contenido, mensajes de error aceptables)
     let cases: Vec<(String, &str, &[&str])> = vec![
         // Traversal usando componentes .. hacia objetivos sensibles
@@ -168,6 +168,9 @@ async fn test_dangerous_extensions_rejected_in_allowed_directories() {
         assert!(
             err.contains("extensión")
                 || err.contains("ocultos")
+                || err.contains("aren't allowed")
+                || err.contains("allowed extension")
+                || err.contains("hidden")
                 || err.contains("sandbox violation"),
             "Error must identify forbidden extension or hidden file for {}, got: {}",
             path_str,
@@ -182,14 +185,14 @@ async fn test_empty_path_or_content_rejected() {
         write_text_file("".to_string(), "hello".to_string())
             .await
             .unwrap_err(),
-        "La ruta de destino está vacía",
+        "The destination path is empty",
         "Empty path must be rejected"
     );
     assert_eq!(
         write_text_file("   ".to_string(), "hello".to_string())
             .await
             .unwrap_err(),
-        "La ruta de destino está vacía",
+        "The destination path is empty",
         "Whitespace-only path must be rejected"
     );
 
@@ -199,7 +202,7 @@ async fn test_empty_path_or_content_rejected() {
         write_text_file(valid_path, "".to_string())
             .await
             .unwrap_err(),
-        "Contenido vacío: nada que exportar",
+        "Nothing to export: the content is empty",
         "Empty content must be rejected"
     );
 }
@@ -266,7 +269,9 @@ async fn test_symlink_overwriting_prevented() {
         );
         let err = validation_res.unwrap_err();
         assert!(
-            err.contains("enlaces simbólicos") || err.contains("sandbox violation"),
+            err.contains("enlaces simbólicos")
+                || err.contains("symbolic links")
+                || err.contains("sandbox violation"),
             "Error message must specify symlink protection, got: {}",
             err
         );

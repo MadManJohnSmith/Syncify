@@ -19,7 +19,7 @@
       <div v-if="track?.id">
         <EdicionesDePista :track-id="track.id" />
       </div>
-      <form @submit.prevent="saveMetadata" class="space-y-4">
+      <form id="metadata-edit-form" @submit.prevent="saveMetadata" class="space-y-4">
 
         <!-- Title & Artist -->
         <div class="grid grid-cols-1 gap-4">
@@ -125,7 +125,8 @@
         Cancel
       </button>
       <button 
-        @click="saveMetadata"
+        type="submit"
+        form="metadata-edit-form"
         :disabled="isSaving"
         class="btn btn--primary"
       >
@@ -144,6 +145,7 @@ import { ICONS } from '@/design/icons';
 import EdicionesDePista from './EdicionesDePista.vue'
 import { ref, watch } from 'vue';
 import { metadataApi } from '@/api/metadata';
+import { libraryApi } from '@/api/library';
 import type { LibraryTrack } from '@/api/types';
 
 // Define a more flexible track input type that works with both LibraryTrack and MetadataTrack
@@ -153,6 +155,12 @@ interface TrackInput {
   artist_name?: string | null;
   album_name?: string | null;
   release_year?: number | null;
+  // PL-03 (#58): Metadata pasa su propia forma (artist, album, year,
+  // musicalKey); Library pasa la de la biblioteca. Se aceptan las dos.
+  artist?: string | null;
+  album?: string | null;
+  year?: number | null;
+  musicalKey?: string | null;
   genre?: string | null;
   isrc?: string | null;
   bpm?: number | null;
@@ -191,13 +199,13 @@ watch(() => props.track, (newTrack) => {
   if (newTrack) {
     form.value = {
       title: newTrack.title || '',
-      artist: newTrack.artist_name || '',
-      album: newTrack.album_name || '',
-      year: newTrack.release_year || null,
+      artist: newTrack.artist_name || newTrack.artist || '',
+      album: newTrack.album_name || newTrack.album || '',
+      year: newTrack.release_year || newTrack.year || null,
       genre: newTrack.genre || '',
       isrc: newTrack.isrc || '',
       bpm: newTrack.bpm || null,
-      musicalKey: newTrack.musical_key || '',
+      musicalKey: newTrack.musical_key || newTrack.musicalKey || '',
       explicit: newTrack.explicit || false,
     };
   }
@@ -219,19 +227,29 @@ async function saveMetadata() {
   error.value = null;
   
   try {
-    const updatedTrack = await metadataApi.updateTrackMetadata(props.track.id, {
+    // PL-01/02/03 (#58): artista, álbum y tonalidad solo viajan si cambian y
+    // no están vacíos: enviarlos siempre movía la pista de álbum o borraba la
+    // tonalidad.
+    const t = props.track
+    const prevArtist = t.artist_name || t.artist || ''
+    const prevAlbum = t.album_name || t.album || ''
+    const prevKey = t.musical_key || t.musicalKey || ''
+    const changed = (next: string, prev: string) => next.trim() !== '' && next.trim() !== prev.trim()
+    const updatedTrack = await metadataApi.updateTrackMetadata(t.id, {
       title: form.value.title,
-      artistName: form.value.artist,
-      albumName: form.value.album,
+      artistName: changed(form.value.artist, prevArtist) ? form.value.artist : undefined,
+      albumName: changed(form.value.album, prevAlbum) ? form.value.album : undefined,
       year: form.value.year || undefined,
-      genre: form.value.genre,
-      isrc: form.value.isrc,
+      genre: form.value.genre || undefined,
+      isrc: form.value.isrc || undefined,
       bpm: form.value.bpm || undefined,
-      musicalKey: form.value.musicalKey,
+      musicalKey: changed(form.value.musicalKey, prevKey) ? form.value.musicalKey : undefined,
       explicit: form.value.explicit,
     });
-    
-    emit('saved', updatedTrack);
+    // PL-10: la respuesta no trae archivo ni descarga; se relee la fila canónica.
+    const fresh = await libraryApi.getTrackDetail(t.id).then(d => d.track as unknown as LibraryTrack).catch(() => null);
+
+    emit('saved', fresh ?? updatedTrack);
     handleClose();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to save metadata';

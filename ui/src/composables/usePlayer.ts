@@ -709,6 +709,12 @@ function bindEngineEvents(): void {
         isBuffering.value = false;
         isLoadingSource.value = false;
         setMediaSessionPlaybackState('paused');
+        // #48: el backend decide el avance con SU copia de la cola. Si una
+        // escritura no llegó (fallo de persistencia, o una pista añadida justo
+        // al terminar la anterior), dice «fin de cola» con pistas aún visibles
+        // aquí y la música se paraba. La cola de la UI manda: se repone en el
+        // backend y se sigue con la siguiente.
+        if (queue.value.length > 0) void recoverLostBackendQueue();
     }).catch((err: unknown) => {
         console.warn(`[player] could not subscribe to player:queue-ended: ${messageOf(err)}`);
     });
@@ -1081,6 +1087,42 @@ async function advanceTrack(): Promise<void> {
     flushSkippedNotice();
     if (result !== 'empty') return;
     await handleExhausted(transition);
+}
+
+let recoveringLostQueue = false;
+
+/**
+ * #48: el backend terminó la cola pero la UI aún tiene pendientes. Vuelve a
+ * escribir los pendientes de biblioteca en el backend (con sus identidades
+ * nuevas, para que el siguiente avance automático los vea) y avanza desde la
+ * UI. Una cola con entradas efímeras de proveedor no se reescribe: se avanza
+ * sin tocarla.
+ */
+async function recoverLostBackendQueue(): Promise<void> {
+    if (recoveringLostQueue) return;
+    recoveringLostQueue = true;
+    try {
+        console.warn(`[player] backend ended the queue with ${queue.value.length} pending in the UI; continuing from the UI queue`);
+        const pending = queue.value;
+        if (pending.length > 0 && !pending.some(isProviderEntry)) {
+            try {
+                await playbackQueueClear();
+                const ids = await playbackQueueEnqueue(pending.map(e => e.trackId), false);
+                const renamed = new Map<string, string>();
+                pending.forEach((entry, i) => { if (ids[i]) renamed.set(entry.entryId, ids[i]); });
+                queue.value = queue.value.map(entry => {
+                    const id = renamed.get(entry.entryId);
+                    return id ? { ...entry, entryId: id } : entry;
+                });
+                baseOrder = baseOrder.map(id => renamed.get(id) ?? id);
+            } catch (err) {
+                console.warn(`[player] could not restore the queue in the backend: ${messageOf(err)}`);
+            }
+        }
+        if (queue.value.length > 0) await advanceTrack();
+    } finally {
+        recoveringLostQueue = false;
+    }
 }
 
 /**

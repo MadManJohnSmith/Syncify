@@ -162,4 +162,24 @@ describe('FullscreenPlayer — cola virtualizada con 30k pendientes (#614)', { t
 
     wrapper.unmount();
   });
+
+  it('#57: Ctrl+clic selecciona y la barra quita las seleccionadas; vaciar deja la cola en cero', async () => {
+    const { player, wrapper } = await mountQueuePanel(entries(20));
+
+    rowAt(2)!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    rowAt(5)!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    await paint();
+    expect(document.querySelector('[data-testid="queue-selection-bar"]')?.textContent).toContain('2 selected');
+
+    document.querySelector<HTMLElement>('[data-testid="queue-selection-remove"]')!.click();
+    await paint();
+    expect(player.queue.value).toHaveLength(18);
+    expect(player.queue.value.some(e => e.entryId === 'entry-00002' || e.entryId === 'entry-00005')).toBe(false);
+
+    document.querySelector<HTMLElement>('[data-testid="queue-clear"]')!.click();
+    await paint();
+    expect(player.queue.value).toHaveLength(0);
+
+    wrapper.unmount();
+  });
 });

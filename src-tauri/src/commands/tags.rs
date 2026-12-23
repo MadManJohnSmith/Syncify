@@ -39,10 +39,7 @@ async fn resolve_track_audio_path(
 
     match row {
         Some((path, format)) => Ok((path, format.unwrap_or_else(|| "FLAC".to_string()))),
-        None => Err(format!(
-            "El track {} no tiene archivo local descargado",
-            track_id
-        )),
+        None => Err(format!("Track {} has no downloaded file", track_id)),
     }
 }
 
@@ -118,18 +115,18 @@ async fn read_tags_via_ffprobe(
         ])
         .output()
         .await
-        .map_err(|e| format!("No se pudo ejecutar ffprobe: {}", e))?;
+        .map_err(|e| format!("Could not run ffprobe: {}", e))?;
 
     if !output.status.success() {
         return Err(format!(
-            "ffprobe no pudo leer el archivo {}: {}",
+            "ffprobe could not read {}: {}",
             file_path,
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("ffprobe JSON inválido: {}", e))?;
+        .map_err(|e| format!("ffprobe returned invalid JSON: {}", e))?;
 
     let mut all_tags = BTreeMap::new();
     if let Some(tags) = parsed.pointer("/format/tags").and_then(|t| t.as_object()) {
@@ -450,7 +447,7 @@ async fn run_country_tag_repair(
     let (file_path, file_format) = resolve_track_audio_path(state, track_id).await?;
     if !file_path.to_lowercase().ends_with(".flac") {
         return Err(format!(
-            "La reparación de país/región solo admite FLAC (archivo: {})",
+            "Country/region repair only supports FLAC (file: {})",
             file_format
         ));
     }

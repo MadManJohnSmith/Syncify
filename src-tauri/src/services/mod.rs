@@ -49,6 +49,7 @@ pub mod playlist_migration;
 pub mod playlist_push;
 // El unico consumidor es MPRIS, que solo existe en Linux: fuera de Linux sus
 // funciones quedarian sin uso y `-D warnings` rompe el binario.
+pub mod orphan_albums;
 #[cfg(target_os = "linux")]
 pub mod player_control;
 pub mod qobuz;

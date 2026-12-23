@@ -1,3 +1,4 @@
+import { formatServiceName } from '@/composables/useGlobalTasks';
 import { ref, onUnmounted, getCurrentInstance } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
@@ -25,7 +26,7 @@ interface WorkerRestartedPayload {
 export function describeStaleCredentialAccounts(accounts: StaleCredentialAccount[]): string {
     return accounts
         .map((a) => {
-            const service = a.service ? a.service.charAt(0).toUpperCase() + a.service.slice(1) : 'Service';
+            const service = a.service ? formatServiceName(a.service) : 'Service';
             return a.label ? `${service} (${a.label})` : service;
         })
         .join(', ');
@@ -132,7 +133,9 @@ export function planDownloadNotification(
         return {
             category: 'download',
             critical: true,
-            batchKey: 'download:failed',
+            // X-24: la excepción acordada de /downloads deja pasar los errores
+            // de autenticación por la clave `download:auth`.
+            batchKey: status === 'requires_auth' ? 'download:auth' : 'download:failed',
             actions
         };
     }
@@ -160,7 +163,9 @@ export function planDownloadNotification(
     return {
         category: 'download',
         critical: false,
-        batchKey: isShortfall || isFallback ? 'download:shortfall' : 'download:completed',
+        // Completadas y completadas con menos calidad van en el MISMO aviso
+        // contado (#12): una descarga produce un solo aviso discreto.
+        batchKey: 'download:completed',
         actions
     };
 }
@@ -246,15 +251,20 @@ export function planCredentialNotification(): NoticePlan {
 }
 
 /** Sync (favorites / Sync All from tray.rs:766-791). */
-export function planSyncNotification(): NoticePlan {
+export function planSyncNotification(type: NoticeType = 'success', message = ''): NoticePlan {
+    // X-28: un sync correcto va al historial (la preferencia `sync` está
+    // apagada), pero un fallo o una advertencia siempre se muestran. Si pide
+    // reconectar, lleva a Accounts. La clave lleva el tipo para que un éxito
+    // no se fusione con un error (X-25).
+    const failed = type === 'error' || type === 'warning';
+    const needsReconnect = /reconnect|re-?auth|expired|sign in again|log in again/i.test(message);
     return {
-        // Not critical: the taxonomy puts a successful favorite sync in Logs,
-        // and the download category preference does not gate it — it is simply
-        // not worth a popup unless something failed.
         category: 'sync',
-        critical: false,
-        batchKey: 'sync:completed',
-        actions: [{ label: 'Go to playlists', route: '/playlists', kind: 'navigate' }]
+        critical: failed,
+        batchKey: `sync:${failed ? type : 'completed'}`,
+        actions: needsReconnect
+            ? [{ label: 'Go to accounts', route: '/accounts', kind: 'navigate' }]
+            : [{ label: 'Go to playlists', route: '/playlists', kind: 'navigate' }]
     };
 }
 
@@ -302,6 +312,23 @@ export function planBackgroundNotification(category: NoticeCategory, kind: Notic
  * "App.vue hook" note in the report.
  */
 export const NAVIGATE_EVENT = 'syncify:navigate';
+
+function currentPath(): string {
+    return typeof window === 'undefined' ? '' : window.location?.pathname ?? '';
+}
+
+/**
+ * #12 (pruebas v0.6.6): en Downloads el progreso y los fallos ya se ven en la
+ * propia lista, así que los avisos de descarga van solo al historial y no
+ * tapan contenido. La excepción es reconectar una cuenta, que se arregla en
+ * otra vista. Fuera de Downloads siguen el batch normal: un solo aviso
+ * contado para lo completado y el de fallos, que se queda fijo.
+ */
+export function downloadPopupAllowed(plan: NoticePlan, path: string): boolean {
+    if (plan.category !== 'download') return true;
+    if (!path.startsWith('/downloads')) return true;
+    return plan.batchKey === 'download:auth';
+}
 
 export function emitNavigate(route: string): void {
     if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
@@ -357,7 +384,8 @@ export function useNotificationListener() {
             category: plan.category,
             batchKey: plan.batchKey,
             critical: plan.critical,
-            actions: actionsFor(plan)
+            actions: actionsFor(plan),
+            popup: downloadPopupAllowed(plan, currentPath())
         });
     }
 
@@ -389,7 +417,7 @@ export function useNotificationListener() {
                 if (notif.category === 'download') {
                     pushNotice(planDownloadNotification(type, notif.metadata), type, notif.title, notif.message);
                 } else if (notif.category === 'sync') {
-                    pushNotice(planSyncNotification(), type, notif.title, notif.message);
+                    pushNotice(planSyncNotification(type, `${notif.title ?? ''} ${notif.message ?? ''}`), type, notif.title, notif.message);
                 } else if (notif.category === 'enrichment' || notif.category === 'backup') {
                     pushNotice(planBackgroundNotification(notif.category, type), type, notif.title, notif.message);
                 } else {
@@ -419,7 +447,7 @@ export function useNotificationListener() {
             register(await listen<FavoritesSyncCompletedPayload>(TauriEvents.FAVORITES_SYNC_COMPLETED, (event) => {
                 const p = event.payload;
                 if (!p) return;
-                const service = p.service ? p.service.charAt(0).toUpperCase() + p.service.slice(1) : 'favorites';
+                const service = p.service ? formatServiceName(p.service) : 'favorites';
                 pushNotice(
                     planSyncNotification(),
                     'success',
@@ -432,7 +460,7 @@ export function useNotificationListener() {
             register(await listen<ServiceNotificationPayload>(TauriEvents.SERVICE_NOTIFICATION, (event) => {
                 const p = event.payload;
                 if (!p) return;
-                const title = `${p.service ? p.service.charAt(0).toUpperCase() + p.service.slice(1) : 'Service'} ${p.operation || ''}`.trim();
+                const title = `${p.service ? formatServiceName(p.service) : 'Service'} ${p.operation || ''}`.trim();
                 // The worker already emits the same failed track on the
                 // AppNotification channel with queue_id/status and an actionable
                 // destination. Keep the structured Rust event for other
