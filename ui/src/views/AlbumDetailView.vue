@@ -323,7 +323,10 @@ async function handleToggleFavorite() {
 }
 
 function goBack() {
-  router.back()
+  // X-38: tras un enlace directo o una recarga no hay página anterior en el
+  // historial; entonces Back lleva a la lista correspondiente de Library.
+  if (typeof window !== 'undefined' && window.history.state?.back) router.back()
+  else router.push('/library/albums')
 }
 
 function formatDuration(ms: number | undefined): string {
