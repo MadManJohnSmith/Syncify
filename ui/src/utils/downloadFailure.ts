@@ -194,7 +194,7 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
         }),
     },
     database_failed: {
-        cause: 'disk',
+        cause: 'other',
         describe: () => ({
             title: 'The library could not save it',
             what: 'Syncify could not write this download to its database. The technical detail has the cause.',
