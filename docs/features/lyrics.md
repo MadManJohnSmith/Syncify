@@ -162,8 +162,10 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
 - El orden de elección (`CandidateScore`) es: de confianza, calidad entregada,
   coincidencia exacta (90 % o más), texto **sin censura** (explícito, neutro,
   censurado) y, al final, la **prioridad del usuario**. Nunca manda el orden de
-  sondeo. Una Fuente solo se salta cuando ni en el mejor caso ganaría
-  (`QualitySelection::can_improve`): el atajo no cambia el resultado.
+  sondeo. Una Fuente se salta cuando no puede ganar por calidad, coincidencia,
+  censura ni prioridad (`QualitySelection::can_improve`). Un texto neutro (sin
+  palabras tapadas ni explícitas) no obliga a seguir buscando uno explícito: casi
+  siempre es que la canción no las lleva.
 - Dentro de una Fuente que devuelve varios resultados se elige el que mejor
   coincide, no el primero.
 - Solo se detiene antes de agotar la lista al obtener **sílaba** de la canción
