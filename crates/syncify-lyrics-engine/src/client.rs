@@ -306,6 +306,7 @@ impl LyricsClient {
             artist: &query.artist,
             title: &query.title,
             duration_sec: if karaoke { 0.0 } else { duration_sec },
+            karaoke_sec: karaoke.then_some(duration_sec),
         };
         let mut results: Vec<LyricsResponse> = Vec::new();
         for source in self.ordered_sources() {
@@ -328,6 +329,10 @@ impl LyricsClient {
             }
             lyrics.lines.sort_by_key(|line| line.start_time_ms);
             lyrics.refine(target.artist, target.title);
+            // Antes de la política: prestada sin tiempos es letra plana.
+            if let Some(karaoke_sec) = target.karaoke_sec {
+                lyrics.lend_to_karaoke(karaoke_sec);
+            }
             if self.policy_accepts(&lyrics, target.title) {
                 results.push(lyrics);
             }
@@ -341,9 +346,6 @@ impl LyricsClient {
                 .map(|(_, text)| text.as_str())
                 .collect();
             lyrics.restore_censored(&others);
-            if karaoke {
-                lyrics.lend_to_karaoke(duration_sec);
-            }
         }
         results
     }
@@ -399,6 +401,7 @@ impl LyricsClient {
             artist: &query.artist,
             title: &query.title,
             duration_sec,
+            karaoke_sec: (query.kind == RecordingKind::Karaoke).then_some(duration_sec),
         };
         match query.kind {
             RecordingKind::Song => self.probe_sources(target, album, skip).await,
@@ -417,9 +420,6 @@ impl LyricsClient {
                         ..target
                     };
                     report = self.probe_sources(any_length, None, skip).await;
-                }
-                if let Some(lyrics) = report.response.as_mut() {
-                    lyrics.lend_to_karaoke(duration_sec);
                 }
                 report
             }
@@ -506,6 +506,11 @@ impl LyricsClient {
                 }
                 lyrics.lines.sort_by_key(|line| line.start_time_ms);
                 lyrics.refine(target.artist, target.title);
+                // Antes de puntuar: una por sílaba que no dura lo mismo presta
+                // solo el texto, y no debe ganar a una por línea que sí encaja.
+                if let Some(karaoke_sec) = target.karaoke_sec {
+                    lyrics.lend_to_karaoke(karaoke_sec);
+                }
                 if !Self::content_matches_policy(&lyrics, target.title, config) {
                     reject("lyrics rejected by the configured content policy".to_string());
                     return;

@@ -79,6 +79,7 @@ pub(crate) fn select_kugou_candidate<'a>(
         artist,
         title: track,
         duration_sec,
+        karaoke_sec: None,
     };
     best_match(fits, kugou_matched, &target)
 }
@@ -113,8 +114,10 @@ pub(crate) fn parse_krc_to_elrc(krc_text: &str) -> (Vec<LyricsLine>, String, boo
                 let text = syl_cap.get(3).map_or("", |m| m.as_str());
                 let word_ms = start_ms + off;
                 let word_dur: i64 = syl_cap[2].parse().unwrap_or(0);
-                if !text.trim().is_empty() && word_dur > 0 {
-                    end_ms = Some(word_ms + word_dur);
+                if !text.trim().is_empty() {
+                    // Sin duración no se sabe cuándo acaba: no vale el fin de
+                    // la palabra anterior.
+                    end_ms = (word_dur > 0).then_some(word_ms + word_dur);
                 }
 
                 let w_mins = word_ms / 60000;
