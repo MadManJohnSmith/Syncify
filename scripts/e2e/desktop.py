@@ -138,13 +138,24 @@ class Tray:
         walk(layout)
         return items
 
-    def click(self, label: str) -> dict:
+    def click(self, label: str, attempts: int = 5) -> dict:
+        """Pulsa la entrada `label`. La app reconstruye el menú cuando cambia su
+        estado (p. ej. al ocultar la ventana): entre `GetLayout` y `Event` los ids
+        pueden caducar. Ante un id caducado se relee el menú y se vuelve a pulsar,
+        como haría un usuario con el menú ya redibujado."""
         menu_path = self.prop("Menu")
-        for item in self.menu():
-            if item["label"] == label or label in item["label"]:
+        for attempt in range(attempts):
+            item = next((i for i in self.menu() if i["label"] == label or label in i["label"]), None)
+            if item is None:
+                break
+            try:
                 self.bus.call(self.name, menu_path, DBUSMENU, "Event", "isvu",
                               (item["id"], "clicked", ("s", ""), int(time.time()) & 0xFFFFFFFF))
                 return item
+            except RuntimeError as error:
+                if "does not refer to a menu item" not in str(error) or attempt == attempts - 1:
+                    raise
+                time.sleep(0.2)
         raise AssertionError(f"no hay entrada «{label}» en el menú de la bandeja: {[i['label'] for i in self.menu()]}")
 
 
