@@ -332,6 +332,7 @@
         :job-label="selected.jobLabel"
         @action="runAction($event, selected.row)"
         @remove="removeQueueItem(selected.row.id)"
+        @cancel="cancelActiveItem(selected.row.id)"
         @folder="showInFolder(selected.row.trackId)"
         @copy="copyReport"
         @close="selectedId = null"
@@ -708,6 +709,16 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
 
 async function handleCancelJob(jobId: number) {
   if (jobActionBusy.value) return
+  // D-10: confirmar con lo que queda por bajar antes de cancelar la cola del trabajo.
+  const job = downloadJobs.value.find(j => j.id === jobId)
+  const pending = job ? Math.max(0, job.requestedCount - job.completedCount - job.failedCount - job.skippedCount) : 0
+  const confirmed = await confirm(
+    pending > 0
+      ? `Cancel the ${pending.toLocaleString()} tracks of this job that have not downloaded yet? The track downloading now will finish.`
+      : 'Cancel the tracks of this job that have not downloaded yet? The track downloading now will finish.',
+    { title: 'Cancel pending downloads', variant: 'warning', confirmLabel: 'Cancel pending' }
+  )
+  if (confirmed !== true) return
   jobActionBusy.value = true
   try {
     const job = await cancelDownloadJob(jobId)
@@ -1922,6 +1933,29 @@ async function removeQueueItem(id: number) {
     lastProgressTimestamps.delete(id)
   } catch (e) {
     toast.error('Could not remove the track from the queue', String(e))
+  } finally {
+    isProcessing.value = false
+  }
+}
+
+/** D-08: cancela una descarga en curso; la fila queda Cancelled y se puede reencolar. */
+async function cancelActiveItem(id: number) {
+  const confirmed = await confirm('Cancel this download? The transfer stops and the track is marked Cancelled.', {
+    title: 'Cancel Download',
+    variant: 'warning',
+    confirmLabel: 'Cancel download',
+  })
+  if (confirmed !== true) return
+  isProcessing.value = true
+  try {
+    await queueApi.cancelItem(id)
+    const item = rawQueueItems.value.find(q => q.id === id)
+    if (item) item.status = 'cancelled'
+    lastProgressTimestamps.delete(id)
+    requestRefresh('stats')
+    scheduleProgressFlush(true)
+  } catch (e) {
+    toast.error('Could not cancel the download', String(e))
   } finally {
     isProcessing.value = false
   }
