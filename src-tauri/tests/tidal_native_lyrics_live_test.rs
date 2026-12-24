@@ -13,7 +13,7 @@
 //! SYNCIFY_TIDAL_ACCESS_TOKEN='...' \
 //! SYNCIFY_TIDAL_TRACK_ID=24167 \
 //! SYNCIFY_TIDAL_COUNTRY_CODE=MX \
-//! cargo test --locked --test tidal_native_lyrics_live_test -- --ignored --nocapture
+//! cargo test --locked --test live tidal_native_lyrics_live_test:: -- --ignored --nocapture
 //! ```
 //!
 //! Variables: `SYNCIFY_TIDAL_ACCESS_TOKEN` y `SYNCIFY_TIDAL_TRACK_ID` son

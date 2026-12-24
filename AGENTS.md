@@ -35,7 +35,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basen
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-cargo nextest run --workspace --locked --no-fail-fast   # 408 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast   # 40 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 247 ficheros de test UI
@@ -44,6 +44,11 @@ ruff check scripts                                                        # ruff
 .venv/bin/python -m unittest discover -s scripts/tests                    # 333 tests (2 skipped)
 
 ```
+
+Los ficheros de `src-tauri/tests/` no son binarios sueltos: son módulos de las
+suites de `src-tauri/tests/suites/`. Un fichero nuevo se declara en una; para
+correr uno solo: `cargo nextest run -p syncify-tauri -E 'test(/^mi_test::/)'`
+(`src-tauri/tests/README.md`).
 
 Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
 No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:
