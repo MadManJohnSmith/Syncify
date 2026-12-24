@@ -2234,15 +2234,25 @@ impl UndoGateway for DestinationUndoGateway {
 /// its real client. Guards run before any destination write: an unknown,
 /// unfinished or account-less job never builds a gateway.
 async fn run_migration_undo(db: &sqlx::SqlitePool, job_id: &str) -> Result<UndoReport, String> {
-    let job: Option<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT destination_service, destination_account_id FROM migration_jobs WHERE id = ?",
+    // M-11: Undo solo sobre un job terminado y con el cerrojo del ejecutor, para
+    // no competir con un escritor que sigue añadiendo filas al diario.
+    let lock = migration_runner_lock(job_id);
+    let _guard = lock.lock().await;
+    let job: Option<(String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT destination_service, destination_account_id, status FROM migration_jobs WHERE id = ?",
     )
     .bind(job_id)
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
-    let (destination_service, account_id) =
+    let (destination_service, account_id, status) =
         job.ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    if !is_terminal_migration_status(&status) {
+        return Err(format!(
+            "Migration job {} is still {}; wait for it to finish or cancel it before undoing",
+            job_id, status
+        ));
+    }
     let account_id = account_id.ok_or_else(|| {
         format!(
             "Migration job {} has no destination account; its journal cannot be undone",
@@ -5438,6 +5448,31 @@ async fn resume_migration_job_locked<
     let result = resume_migration_job_inner(db, app, job_id, gateway).await;
     if let Err(error) = &result {
         fail_migration_job(db, job_id, error).await;
+        // M-08: sin un evento terminal la interfaz se quedaba en «Transferring…».
+        let counts: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT total_items, completed_items, failed_items, skipped_items FROM migration_jobs WHERE id = ?",
+        )
+        .bind(job_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        let (total, completed, failed, skipped) = counts.unwrap_or((0, 0, 0, 0));
+        let _ = app.emit(
+            "migration-progress",
+            build_migration_progress(
+                0.0,
+                job_id,
+                completed + failed + skipped,
+                total,
+                error.clone(),
+                format!("Failed: {error}"),
+                "failed",
+                completed,
+                failed,
+                skipped,
+            ),
+        );
     }
     result
 }
@@ -5626,11 +5661,34 @@ pub async fn cancel_migration(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<String, String> {
-    sqlx::query("UPDATE migration_jobs SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'")
-        .bind(&job_id)
-        .execute(&state.db)
+    perform_cancel_migration(&state.db, &job_id).await
+}
+
+/// M-08: cancelar un job que ya no está en marcha no es un éxito; se dice por qué.
+pub async fn perform_cancel_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<String, String> {
+    let result = sqlx::query("UPDATE migration_jobs SET status = 'cancelled', completed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'")
+        .bind(job_id)
+        .execute(db)
         .await
         .map_err(|e| format!("Failed to cancel migration: {}", e))?;
+    if result.rows_affected() == 0 {
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+        return Err(match status {
+            Some(status) => format!(
+                "Migration job {} is not running (it is {}); nothing was cancelled",
+                job_id, status
+            ),
+            None => format!("Migration job {} not found; nothing was cancelled", job_id),
+        });
+    }
     Ok("Migration cancelled".to_string())
 }
 
@@ -5763,19 +5821,57 @@ pub async fn undo_migration(
     run_migration_undo(&state.db, &job_id).await
 }
 
+/// Estados en los que un job ya no tiene ejecutor: se puede borrar o deshacer.
+fn is_terminal_migration_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
 /// Delete a migration job
 #[tauri::command]
 pub async fn delete_migration(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<String, String> {
-    // Items are deleted via CASCADE
+    perform_delete_migration(&state.db, &job_id).await
+}
+
+/// M-10: un job pendiente o en marcha no se borra (su ejecutor seguiría
+/// escribiendo sin diario). Al borrar uno terminado, CASCADE se lleva sus
+/// filas, su diario (y con él Undo) y sus emparejamientos manuales; la
+/// confirmación de la interfaz lo dice antes.
+pub async fn perform_delete_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<String, String> {
+    let lock = migration_runner_lock(job_id);
+    let _guard = lock.lock().await;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM migration_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+    let status = status.ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    if !is_terminal_migration_status(&status) {
+        return Err(format!(
+            "Migration job {} is still {}; cancel it before deleting it",
+            job_id, status
+        ));
+    }
     sqlx::query("DELETE FROM migration_jobs WHERE id = ?")
-        .bind(&job_id)
-        .execute(&state.db)
+        .bind(job_id)
+        .execute(db)
         .await
         .map_err(|e| format!("Failed to delete migration: {}", e))?;
     Ok("Migration deleted".to_string())
+}
+
+/// Prueba: undo de un job por id (mismo camino que el comando).
+pub async fn perform_undo_migration(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+) -> Result<UndoReport, String> {
+    run_migration_undo(db, job_id).await
 }
 
 /// Get all migration templates
@@ -5797,8 +5893,33 @@ pub async fn save_migration_template(
     description: Option<String>,
     source_service: String,
     destination_service: String,
-    options: MigrationOptions,
+    options: serde_json::Value,
 ) -> Result<i64, String> {
+    perform_save_migration_template(
+        &state.db,
+        &name,
+        description.as_deref(),
+        &source_service,
+        &destination_service,
+        options,
+    )
+    .await
+}
+
+/// M-01/M-02: el preset guarda las opciones tal como las manda la interfaz
+/// (contenido, todos los destinos, cuentas y «Skip not found»). Antes se
+/// deserializaba a `MigrationOptions` y serde tiraba todo lo que no fueran sus
+/// cinco campos. Se exige que traiga esos cinco, para que un job lo pueda usar.
+pub async fn perform_save_migration_template(
+    db: &sqlx::SqlitePool,
+    name: &str,
+    description: Option<&str>,
+    source_service: &str,
+    destination_service: &str,
+    options: serde_json::Value,
+) -> Result<i64, String> {
+    serde_json::from_value::<MigrationOptions>(options.clone())
+        .map_err(|e| format!("Invalid migration template options: {}", e))?;
     let options_json = serde_json::to_string(&options).map_err(|e| e.to_string())?;
 
     let id: i64 = sqlx::query_scalar(
@@ -5812,12 +5933,12 @@ pub async fn save_migration_template(
            updated_at = CURRENT_TIMESTAMP
            RETURNING id"#
     )
-    .bind(&name)
-    .bind(&description)
-    .bind(&source_service)
-    .bind(&destination_service)
+    .bind(name)
+    .bind(description)
+    .bind(source_service)
+    .bind(destination_service)
     .bind(&options_json)
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to save template: {}", e))?;
 
