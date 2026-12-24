@@ -565,6 +565,21 @@ impl ImportPreferences {
         }
     }
 
+    /// Mixes de Tidal pedidos por id y si además hay que recorrer el listado
+    /// de playlists de la cuenta, donde los mixes nunca aparecen.
+    pub fn requested_tidal_mixes(&self) -> (Vec<String>, bool) {
+        let Some(ids) = &self.only_playlist_ids else {
+            return (Vec::new(), true);
+        };
+        let mixes: Vec<String> = ids
+            .iter()
+            .filter_map(|id| crate::services::tidal_mix::mix_id_of(id))
+            .map(str::to_string)
+            .collect();
+        let wants_account_playlists = mixes.len() < ids.len();
+        (mixes, wants_account_playlists)
+    }
+
     /// Colecciones de `account_import_counts` que esta corrida recorre
     /// enteras. Solo esas pueden degradarse a parcial al empezar y
     /// certificarse al terminar: una corrida de alcance parcial no toca la

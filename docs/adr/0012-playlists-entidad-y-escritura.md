@@ -52,6 +52,11 @@ update, remove ni reorder. La canonicalización y los modos de conflicto están 
 8. **El pull ocurre en el sync de cuenta y en el refresco manual.** Sin watcher
    periódico.
 
+9. **Un mix de Tidal es una playlist de solo lectura** (enmienda, 2026-12-24).
+   Entra por URL a petición del dueño. Importarlo otra vez pone al día la misma
+   playlist, y solo cambia cuando el usuario lo pide. Detalle en
+   `docs/features/playlist-system.md`, «Mixes de Tidal».
+
 ## Consecuencias
 
 - La migración reconstruye `playlists` y `playlist_tracks`; no se edita ninguna

@@ -853,6 +853,7 @@
           data-autofocus
         >
         <p class="form-hint">Imports playlists from the Spotify, Qobuz, Tidal, or Deezer account identified by the URL.</p>
+        <p class="form-hint">A Tidal mix link imports only that mix. Import it again to update it.</p>
       </div>
       <template #footer="{ close }">
         <button type="button" class="btn btn--secondary" :disabled="isImporting" @click="close">Cancel</button>
@@ -1018,7 +1019,7 @@ import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composab
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
-import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -2181,7 +2182,7 @@ function serviceFromPlaylistUrl(rawUrl: string): string | null {
     const host = new URL(withProto).hostname.toLowerCase().replace(/^www\./, '')
     if (host === 'open.spotify.com' || host.endsWith('.spotify.com')) return 'spotify'
     if (host === 'play.qobuz.com' || host.endsWith('.qobuz.com')) return 'qobuz'
-    if (host === 'listen.tidal.com' || host.endsWith('.tidal.com')) return 'tidal'
+    if (host === 'tidal.com' || host.endsWith('.tidal.com')) return 'tidal'
     if (host === 'deezer.com' || host.endsWith('.deezer.com')) return 'deezer'
   } catch {
     return null
@@ -2189,7 +2190,29 @@ function serviceFromPlaylistUrl(rawUrl: string): string | null {
   return null
 }
 
+async function importMix(url: string) {
+  isImporting.value = true
+  try {
+    const mix = await importTidalMix(url)
+    const count = `${mix.track_count} track${mix.track_count === 1 ? '' : 's'}`
+    if (mix.problems.length > 0) toast.error(`Some items in “${mix.name}” were not imported`, mix.problems.join('; '))
+    else if (!mix.already_imported) toast.success(`Imported “${mix.name}” (${count})`)
+    else if (mix.changed) toast.success(`Updated “${mix.name}” (${count})`)
+    else toast.info('Mix already up to date', `“${mix.name}” has no changes.`)
+    showImportModal.value = false
+    importUrl.value = ''
+    await loadPlaylists()
+    const imported = playlists.value.find(playlist => playlist.id === mix.playlist_id)
+    if (imported) await selectPlaylist(imported)
+  } catch (error) {
+    toast.error('Failed to import the Tidal mix', String(error))
+  } finally {
+    isImporting.value = false
+  }
+}
+
 async function importPlaylist() {
+  if (isTidalMixUrl(importUrl.value)) return importMix(importUrl.value.trim())
   const service = serviceFromPlaylistUrl(importUrl.value)
   if (!service) {
     toast.error('Unsupported playlist URL', 'Use a Spotify, Qobuz, Tidal, or Deezer URL.')

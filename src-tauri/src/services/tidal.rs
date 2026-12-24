@@ -794,6 +794,24 @@ impl TidalClient {
         }
     }
 
+    /// GET a JSON resource of the v1 API for the account's country, with the
+    /// `Retry-After` handling of `send_get_with_429_retry`.
+    pub(super) async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        flow: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
+        let url = format!("{}/{}", self.base_url, path);
+        let mut full_query = vec![("countryCode", self.country_code.as_str())];
+        full_query.extend_from_slice(query);
+        self.send_get_with_429_retry(flow, &url, &full_query)
+            .await?
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Tidal {}: {}", flow, e))
+    }
+
     /// Get user's favorite tracks (paginated)
     pub async fn get_favorites(&self, offset: i32, limit: i32) -> Result<TidalPaginated, String> {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
