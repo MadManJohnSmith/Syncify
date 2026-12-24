@@ -335,6 +335,9 @@ struct GateRejection {
 struct DeliveryRetry {
     exclusions: crate::download::ResolutionExclusions,
     rejected: Vec<(String, String)>,
+    /// Intentos rechazados: un intento puede excluir dos ítems (el pedido y el
+    /// reemplazo que el adaptador bajó en su lugar), así que no es `rejected`.
+    tried: usize,
     last: Option<GateRejection>,
 }
 
@@ -347,9 +350,10 @@ impl DeliveryRetry {
 
     /// ¿Queda presupuesto para otro candidato después del intento en curso?
     fn can_try_another(&self) -> bool {
-        self.rejected.len() + 1 < MAX_DELIVERY_CANDIDATES
+        self.tried + 1 < MAX_DELIVERY_CANDIDATES
     }
 
+    #[cfg(test)]
     fn record(
         &mut self,
         service_id: Option<i64>,
@@ -357,17 +361,52 @@ impl DeliveryRetry {
         item: String,
         rejection: GateRejection,
     ) {
-        if let Some(service_id) = service_id {
-            let identity = (service_id, item.clone());
-            if !self.exclusions.excluded_identities.contains(&identity) {
-                self.exclusions.excluded_identities.push(identity);
+        self.record_attempt(vec![(service_id, service, item)], rejection);
+    }
+
+    /// Un intento rechazado y los ítems que deja excluidos (servicio, nombre de
+    /// servicio, ítem).
+    fn record_attempt(
+        &mut self,
+        items: Vec<(Option<i64>, String, String)>,
+        rejection: GateRejection,
+    ) {
+        for (service_id, service, item) in items {
+            if let Some(service_id) = service_id {
+                let identity = (service_id, item.clone());
+                if !self.exclusions.excluded_identities.contains(&identity) {
+                    self.exclusions.excluded_identities.push(identity);
+                }
+            }
+            if !self.was_rejected(&service, &item) {
+                self.rejected.push((service, item));
             }
         }
-        if !self.was_rejected(&service, &item) {
-            self.rejected.push((service, item));
-        }
+        self.tried += 1;
         self.last = Some(rejection);
     }
+}
+
+/// #939: los ítems que excluye un rechazo del gate. El entregado (lo que el
+/// adaptador bajó de verdad) y, si es otro, el pedido por el enrutado: un ítem
+/// fijado que el adaptador sustituyó volvería a resolver al mismo reemplazo.
+/// Sin ítem entregado conocido manda el enrutado, como antes.
+fn rejected_items(
+    service: Option<&str>,
+    routed_item: Option<&str>,
+    delivered_item: Option<&str>,
+) -> Vec<(String, String)> {
+    let Some(service) = service.filter(|s| !s.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(String, String)> = Vec::new();
+    for item in [delivered_item, routed_item].into_iter().flatten() {
+        let item = item.trim();
+        if !item.is_empty() && !items.iter().any(|(_, known)| known == item) {
+            items.push((service.to_string(), item.to_string()));
+        }
+    }
+    items
 }
 
 /// Resultado de un intento de descarga de una fila.
@@ -377,8 +416,8 @@ enum AttemptOutcome {
     Finished,
     /// El gate rechazó la entrega y hay otro candidato que probar.
     NextCandidate {
-        service: String,
-        item: String,
+        /// Ítems a excluir (nombre de servicio, ítem), el entregado primero.
+        items: Vec<(String, String)>,
         rejection: GateRejection,
     },
 }
@@ -1340,7 +1379,7 @@ impl DownloadWorker {
         let Some(last) = retry.last.as_ref() else {
             return;
         };
-        let err_msg = with_candidates_tried(&last.error, retry.rejected.len(), true);
+        let err_msg = with_candidates_tried(&last.error, retry.tried, true);
         tracing::error!(queue_id, "{}", err_msg);
         self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &last.route)
             .await;
@@ -2834,13 +2873,13 @@ impl DownloadWorker {
                     .await;
             match outcome {
                 AttemptOutcome::Finished => return,
-                AttemptOutcome::NextCandidate {
-                    service,
-                    item,
-                    rejection,
-                } => {
-                    let service_id = service_id_by_name(&self.db, &service).await;
-                    retry.record(service_id, service, item, rejection);
+                AttemptOutcome::NextCandidate { items, rejection } => {
+                    let mut excluded = Vec::with_capacity(items.len());
+                    for (service, item) in items {
+                        let service_id = service_id_by_name(&self.db, &service).await;
+                        excluded.push((service_id, service, item));
+                    }
+                    retry.record_attempt(excluded, rejection);
                 }
             }
         }
@@ -3232,19 +3271,28 @@ impl DownloadWorker {
                     // por metadatos) y, si encuentra una fuente, se vuelve a
                     // resolver el plan. Sin coincidencia verificada no se
                     // inventa nada: el fallo sigue siendo el del resolver.
-                    let live_resolution = if should_live_resolve_missing_source(
-                        &resolution_error,
-                        track_meta.as_ref().is_some_and(|meta| {
-                            meta.isrc
-                                .as_deref()
-                                .is_some_and(|isrc| !isrc.trim().is_empty())
-                                || (meta.artist_name.is_some() && meta.duration_ms.is_some())
-                        }),
-                        // Sin proveedor pedido, buscar la fuente no es un
-                        // fallback: no hay nada que sustituir.
-                        is_allowed_fallback || resolver_intent.requested_service.is_none(),
-                        is_smart_studio,
-                    ) {
+                    // #939: tras un rechazo del gate, una fila con un ítem fijado
+                    // y el fallback apagado no sustituye ese ítem por búsqueda,
+                    // tampoco desde Smart Studio: la fila falla con el veredicto.
+                    let pinned_item_after_rejection = retry.last.is_some()
+                        && !is_allowed_fallback
+                        && s_track_id
+                            .as_deref()
+                            .is_some_and(|id| !id.trim().is_empty());
+                    let live_resolution = if !pinned_item_after_rejection
+                        && should_live_resolve_missing_source(
+                            &resolution_error,
+                            track_meta.as_ref().is_some_and(|meta| {
+                                meta.isrc
+                                    .as_deref()
+                                    .is_some_and(|isrc| !isrc.trim().is_empty())
+                                    || (meta.artist_name.is_some() && meta.duration_ms.is_some())
+                            }),
+                            // Sin proveedor pedido, buscar la fuente no es un
+                            // fallback: no hay nada que sustituir.
+                            is_allowed_fallback || resolver_intent.requested_service.is_none(),
+                            is_smart_studio,
+                        ) {
                         match track_meta.as_ref() {
                             Some(meta) => {
                                 resolve_plan_with_catalog_source(
@@ -3838,20 +3886,22 @@ impl DownloadWorker {
                         // #939 (punto 1): si el veredicto dice que ESTE fichero
                         // no es la pista y queda presupuesto, se excluye el ítem
                         // y se prueba el siguiente candidato antes de fallar.
-                        let next_candidate = route
-                            .effective_service
-                            .clone()
-                            .zip(route.effective_service_track_id.clone())
-                            .filter(|(service, item)| {
-                                gate_rejection_tries_next_candidate(&reason)
-                                    && retry.can_try_another()
-                                    && !retry.was_rejected(service, item)
-                            });
-                        if let Some((service, item)) = next_candidate {
+                        let items = rejected_items(
+                            route.effective_service.as_deref(),
+                            route.effective_service_track_id.as_deref(),
+                            download_result.item_service_track_id.as_deref(),
+                        );
+                        // El entregado (primero de la lista) ya rechazado en
+                        // otro intento: el mismo fichero, sin nada nuevo que probar.
+                        let next_candidate = items.first().is_some_and(|(service, item)| {
+                            gate_rejection_tries_next_candidate(&reason)
+                                && retry.can_try_another()
+                                && !retry.was_rejected(service, item)
+                        });
+                        if next_candidate {
                             tracing::warn!(
                                 queue_id,
-                                service = %service,
-                                service_track_id = %item,
+                                excluded = ?items,
                                 "[939] {}; trying the next candidate",
                                 err_msg
                             );
@@ -3878,16 +3928,14 @@ impl DownloadWorker {
                                 j.fail(&err_msg, true).await;
                             }
                             return AttemptOutcome::NextCandidate {
-                                service,
-                                item,
+                                items,
                                 rejection: GateRejection {
                                     error: err_msg,
                                     route,
                                 },
                             };
                         }
-                        let err_msg =
-                            with_candidates_tried(&err_msg, retry.rejected.len() + 1, false);
+                        let err_msg = with_candidates_tried(&err_msg, retry.tried + 1, false);
                         tracing::error!(queue_id, "{}", err_msg);
                         self.mark_permanent_failure_with_route(
                             queue_id, "failed", &err_msg, &route,
@@ -5823,9 +5871,45 @@ mod repeat_delivery_rejection_tests {
 #[cfg(test)]
 mod delivery_next_candidate_tests {
     use super::{
-        gate_rejection_tries_next_candidate, with_candidates_tried, AttemptedRoute, DeliveryRetry,
-        GateRejection, MAX_DELIVERY_CANDIDATES,
+        gate_rejection_tries_next_candidate, rejected_items, with_candidates_tried, AttemptedRoute,
+        DeliveryRetry, GateRejection, MAX_DELIVERY_CANDIDATES,
     };
+
+    /// #939 (revisión): si el adaptador bajó un reemplazo del ítem fijado, el
+    /// rechazo excluye el entregado (primero) y también el pedido, en un solo
+    /// intento; sin entregado conocido manda el enrutado.
+    #[test]
+    fn a_rejected_replacement_excludes_the_delivered_and_the_routed_item() {
+        assert_eq!(
+            rejected_items(Some("qobuz"), Some("111"), Some("999")),
+            vec![
+                ("qobuz".to_string(), "999".to_string()),
+                ("qobuz".to_string(), "111".to_string())
+            ]
+        );
+        assert_eq!(
+            rejected_items(Some("qobuz"), Some("111"), Some("111")),
+            vec![("qobuz".to_string(), "111".to_string())]
+        );
+        assert_eq!(
+            rejected_items(Some("tidal"), Some("111"), None),
+            vec![("tidal".to_string(), "111".to_string())]
+        );
+        assert!(rejected_items(None, Some("111"), Some("999")).is_empty());
+
+        let mut retry = DeliveryRetry::default();
+        retry.record_attempt(
+            vec![
+                (Some(7), "qobuz".to_string(), "999".to_string()),
+                (Some(7), "qobuz".to_string(), "111".to_string()),
+            ],
+            rejection("DeliveryVerificationFailed: isrc mismatch"),
+        );
+        assert!(retry.exclusions.excludes_identity(7, "999"));
+        assert!(retry.exclusions.excludes_identity(7, "111"));
+        assert_eq!(retry.tried, 1, "dos ítems, un solo intento del presupuesto");
+        assert!(retry.can_try_another());
+    }
 
     fn rejection(error: &str) -> GateRejection {
         GateRejection {
@@ -5879,8 +5963,8 @@ mod delivery_next_candidate_tests {
         assert!(retry.exclusions.excludes_identity(7, "111"));
         assert_eq!(retry.exclusions.excluded_identities.len(), 1);
 
-        // El intento en curso es el `rejected.len() + 1`: el último que cabe
-        // en el presupuesto ya no pide otro candidato.
+        // El intento en curso es el `tried + 1`: el último que cabe en el
+        // presupuesto ya no pide otro candidato.
         while retry.can_try_another() {
             let item = format!("item-{}", retry.rejected.len());
             retry.record(
@@ -5890,7 +5974,7 @@ mod delivery_next_candidate_tests {
                 rejection("DeliveryVerificationFailed: duration out of tolerance"),
             );
         }
-        assert_eq!(retry.rejected.len() + 1, MAX_DELIVERY_CANDIDATES);
+        assert_eq!(retry.tried + 1, MAX_DELIVERY_CANDIDATES);
     }
 
     #[test]
