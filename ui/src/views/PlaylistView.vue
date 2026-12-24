@@ -1182,6 +1182,8 @@ const tracksError = ref<string | null>(null)
 /** A later-page failure keeps the rows already loaded and can be retried. */
 const tracksLoadMoreError = ref<string | null>(null)
 const PLAYLIST_PAGE_SIZE = 100
+/** Tope de página del backend; para releer lo ya cargado en menos viajes. */
+const PLAYLIST_COMPARE_SIZE = 500
 const PLAYLIST_ARTWORK_PAGE_SIZE = 4
 const PLAYLIST_OVERSCAN = 6
 const PLAYLIST_LOAD_MORE_THRESHOLD_PX = 280
@@ -1396,6 +1398,7 @@ async function fetchPlaylistPage(playlistId: number, offset: number, limit: numb
 
 async function selectPlaylist(playlist: any) {
   const seq = ++playlistLoadSeq
+  refreshAfterLoad = false
   cancelPendingPlaylistPlayback()
   selectedPlaylist.value = playlist
   selectedTracks.value = []
@@ -1437,7 +1440,14 @@ async function selectPlaylist(playlist: any) {
   } finally {
     if (seq === playlistLoadSeq) isLoading.value = false
   }
+  if (seq === playlistLoadSeq && refreshAfterLoad) {
+    refreshAfterLoad = false
+    await refreshOpenSmartPlaylist()
+  }
 }
+
+/** Un sync cerró mientras cargaba la playlist abierta: hay que releerla al terminar. */
+let refreshAfterLoad = false
 
 /**
  * Un sync recalcula las smart playlists en el backend. Relee la lista y, si la
@@ -1445,16 +1455,28 @@ async function selectPlaylist(playlist: any) {
  * scroll ni la selección cuando el sync no le afecta.
  */
 async function reloadAfterSync() {
+  if (isLoading.value) refreshAfterLoad = true
   await loadPlaylists()
+  if (!isLoading.value) await refreshOpenSmartPlaylist()
+}
+
+/** Compara todo lo cargado, no solo la primera página: el cambio puede estar más abajo. */
+async function refreshOpenSmartPlaylist() {
   const open = selectedPlaylist.value
-  if (!open?.is_smart || typeof open.id !== 'number' || isLoading.value) return
+  if (!open?.is_smart || typeof open.id !== 'number') return
   const seq = playlistLoadSeq
   try {
-    const page = await fetchPlaylistPage(open.id, 0, PLAYLIST_PAGE_SIZE)
-    if (seq !== playlistLoadSeq) return
-    const same = page.total === playlistTotal.value
-      && page.tracks.every((track, index) => playlistTracks.value[index]?.id === track.id)
-    if (!same) await selectPlaylist(open)
+    let offset = 0
+    do {
+      const page = await fetchPlaylistPage(open.id, offset, PLAYLIST_COMPARE_SIZE)
+      if (seq !== playlistLoadSeq) return
+      const loaded = playlistTracks.value.slice(offset, offset + page.tracks.length)
+      const same = page.total === playlistTotal.value
+        && loaded.every((track, index) => track.id === page.tracks[index]?.id)
+      if (!same) return void await selectPlaylist(open)
+      if (page.tracks.length === 0) return
+      offset += page.tracks.length
+    } while (offset < playlistTracks.value.length)
   } catch (error) {
     // Lo que se ve sigue siendo válido; abrir la playlist lo reintenta.
     console.error('Failed to refresh the open smart playlist:', error)

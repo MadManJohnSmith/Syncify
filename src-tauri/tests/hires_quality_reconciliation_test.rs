@@ -113,8 +113,8 @@ fn test_enforce_post_download_quality_gate_behavior() {
     assert_eq!(tier_24_44, "hires");
 }
 
-#[test]
-fn test_orchestrator_reconciliation_and_post_download_gate() {
+#[tokio::test]
+async fn test_orchestrator_reconciliation_and_post_download_gate() {
     let temp_dir = TempDir::new().unwrap();
     let flac_16_path = temp_dir.path().join("shortfall_16.flac");
     let flac_24_path = temp_dir.path().join("exact_24.flac");
@@ -151,6 +151,7 @@ fn test_orchestrator_reconciliation_and_post_download_gate() {
         channels: Some(2),
         bitrate: None,
         account_id: None,
+        unsaved_files: Vec::new(),
         physical_audio: None,
     };
 
@@ -165,7 +166,7 @@ fn test_orchestrator_reconciliation_and_post_download_gate() {
         ..Default::default()
     };
 
-    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res_16, &req_hires);
+    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res_16, &req_hires).await;
     assert_eq!(res_16.bit_depth, 16);
     assert_eq!(res_16.sample_rate, 44100);
     assert!(res_16.quality_decision.is_some());
@@ -208,10 +209,11 @@ fn test_orchestrator_reconciliation_and_post_download_gate() {
         channels: Some(2),
         bitrate: None,
         account_id: None,
+        unsaved_files: Vec::new(),
         physical_audio: None,
     };
 
-    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res_24, &req_hires);
+    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res_24, &req_hires).await;
     assert_eq!(res_24.bit_depth, 24);
     assert_eq!(res_24.sample_rate, 96000);
     assert!(res_24.quality_decision.is_some());

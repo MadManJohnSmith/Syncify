@@ -85,13 +85,12 @@ function toLyricWords(segments: RawSegment[], lineStartSec: number): LyricWord[]
 
   for (const segment of segments) {
     const text = normalizeSegmentText(segment.text);
-    if (text === '') {
-      const last = words[words.length - 1];
-      if (segment === segments[segments.length - 1] && last && segment.startSec !== null && segment.startSec > last.startSec) {
-        last.endSec = segment.startSec;
-      }
+    const last = words[words.length - 1];
+    if (text.trim() === '' && segment === segments[segments.length - 1] && last) {
+      if (segment.startSec !== null && segment.startSec > last.startSec) last.endSec = segment.startSec;
       continue;
     }
+    if (text === '') continue;
 
     if (text.trim() === '' && words.length > 0) {
       words[words.length - 1].text += text;

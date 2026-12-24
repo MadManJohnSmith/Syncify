@@ -39,9 +39,10 @@ const capabilities = ['qobuz', 'soundcloud', 'spotify'].map(service => ({
 
 type InvokeCalls = Array<{ cmd: string; args?: Record<string, unknown> }>
 
-function backend(calls: InvokeCalls): void {
+function backend(calls: InvokeCalls, opts: { previewFails?: boolean } = {}): void {
   mockInvoke((cmd, args) => {
     calls.push({ cmd, args })
+    if (cmd === 'preview_migration' && opts.previewFails) throw new Error('Preview failed: destination rate limited')
     if (cmd === 'get_service_statuses') return statuses
     if (cmd === 'get_migration_destinations') return ['qobuz', 'soundcloud', 'spotify']
     if (cmd === 'get_migration_capabilities') return capabilities
@@ -145,6 +146,13 @@ describe('#873 default collections', () => {
     await clickNext(wrapper) // -> review (preview runs)
     await clickNext(wrapper) // -> transfer step
 
+    // M-03: sin confirmar la cuenta de destino no se escribe nada.
+    expect(wrapper.find('[data-testid="start-transfer-btn"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
+    expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
+
+    await wrapper.find('[data-testid="svc-confirm-transfer"]').setValue(true)
     await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
     await flushPromises()
 
@@ -153,6 +161,24 @@ describe('#873 default collections', () => {
     const args = call!.args as { collections?: string[]; options?: { create_playlists?: boolean } }
     expect(args.collections).toEqual(['tracks', 'albums', 'artists', 'playlists'])
     expect(args.options?.create_playlists).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('M-03: con la vista previa fallida el modo servicio no avanza a escribir', async () => {
+    const calls: InvokeCalls = []
+    backend(calls, { previewFails: true })
+    const wrapper = await mountView()
+    await wrapper.find('[data-testid="mode-service-to-service"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await clickNext(wrapper)
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await flushPromises()
+    await clickNext(wrapper) // -> review; the preview fails
+    await clickNext(wrapper) // stays on review
+    expect(wrapper.find('[data-testid="svc-preview-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="svc-safety-review"]').exists()).toBe(false)
+    expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
     wrapper.unmount()
   })
 

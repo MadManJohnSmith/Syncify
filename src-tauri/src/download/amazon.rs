@@ -7,7 +7,7 @@
 //! file can declare format/bit depth/sample rate, the delivery fails: the
 //! adapter never assumes 24-bit/48 kHz.
 
-use crate::download::audio_inspector::{inspect_physical_audio_file, PhysicalAudioMetadata};
+use crate::download::audio_inspector::PhysicalAudioMetadata;
 use crate::download::http_client::{create_http_client, get_user_agent, AMAZON_LIMITER};
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
@@ -473,7 +473,7 @@ impl AmazonDownloader {
             .download_from_url(amazon_url, &output_path, item_id, cancel_token)
             .await?;
 
-        let physical = inspect_physical_audio_file(&output_path);
+        let physical = crate::download::file_io::inspect_audio(&output_path).await;
         let effective =
             match effective_quality(completion.declared_quality.as_ref(), physical.as_ref()) {
                 Ok(quality) => quality,

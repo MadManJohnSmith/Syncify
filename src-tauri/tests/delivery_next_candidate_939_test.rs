@@ -518,6 +518,10 @@ async fn seed(pool: &SqlitePool, output_dir: &TempDir) -> (i64, i64) {
     (track_id, queue_id)
 }
 
+const PREVIOUS_AUDIO: &[u8] = b"the good file of the library";
+const PREVIOUS_LYRICS: &[u8] = b"[00:01.00]its lyrics";
+const PREVIOUS_COVER: &[u8] = b"its cover";
+
 static PROCESS_STATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn reset_qobuz_env() {
@@ -533,9 +537,33 @@ struct Row {
 }
 
 async fn run_row(search_has_good: bool) -> (SqlitePool, TempDir, MockServer, i64, Row) {
+    run_row_with_previous(search_has_good, None).await
+}
+
+/// `previous`: ruta, relativa a la biblioteca, del fichero que la pista ya tenía.
+async fn run_row_with_previous(
+    search_has_good: bool,
+    previous: Option<&std::path::Path>,
+) -> (SqlitePool, TempDir, MockServer, i64, Row) {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     let output_dir = TempDir::new().expect("output dir");
     let (track_id, queue_id) = seed(&pool, &output_dir).await;
+    if let Some(previous) = previous {
+        let audio = output_dir.path().join(previous);
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, PREVIOUS_AUDIO).unwrap();
+        std::fs::write(audio.with_extension("lrc"), PREVIOUS_LYRICS).unwrap();
+        std::fs::write(audio.with_file_name("cover.jpg"), PREVIOUS_COVER).unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (id, track_id, file_path, file_format, bit_depth) \
+             VALUES (77, ?, ?, 'FLAC', 24)",
+        )
+        .bind(track_id)
+        .bind(audio.to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .expect("previous download");
+    }
     let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
     let mock = spawn_mock(build_flac(total_samples), build_jpeg(), search_has_good).await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
@@ -578,7 +606,7 @@ async fn a_gate_rejection_downloads_the_next_candidate_before_failing() {
     let _ = crypto::init_crypto([42u8; 32]);
     reset_qobuz_env();
 
-    let (pool, _output_dir, mock, track_id, row) = run_row(true).await;
+    let (pool, output_dir, mock, track_id, row) = run_row(true).await;
 
     assert_eq!(row.status, "complete", "{:?}", row.error);
     let streamed = streams(&mock);
@@ -620,6 +648,30 @@ async fn a_gate_rejection_downloads_the_next_candidate_before_failing() {
         "la fila registra la ruta del ítem entregado"
     );
 
+    // #891: la fila declara el `.part` que escribió y no deja restos en staging.
+    let (queue_id, staging_path): (i64, Option<String>) =
+        sqlx::query_as("SELECT id, staging_path FROM download_queue WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .expect("queue row");
+    let staging = output_dir.path().join(".staging");
+    assert_eq!(
+        staging_path,
+        Some(
+            staging
+                .join(format!("{queue_id}.part"))
+                .display()
+                .to_string()
+        )
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&staging)
+        .expect("staging dir")
+        .map(|entry| entry.expect("staging entry").file_name())
+        .filter(|name| name != ".nomedia")
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }
 
@@ -658,4 +710,66 @@ async fn without_another_candidate_the_row_fails_with_the_gate_verdict() {
     assert_eq!(ledger, 0, "nada rechazado queda en el ledger");
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// #891: volver a descargar una pista escribe encima de su fichero. Si la
+/// entrega nueva se rechaza, el fichero bueno, su letra, la portada y la fila
+/// del ledger siguen como estaban.
+#[tokio::test]
+async fn a_rejected_redownload_keeps_the_previous_file() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    // Una primera pasada dice en qué ruta cae el fichero rechazado.
+    let (_, library, _mock, _, _) = run_row(false).await;
+    let quarantine = library.path().join(".syncify-quarantine");
+    let rejected = find_flac(&quarantine).expect("a quarantined file");
+    let relative = rejected.strip_prefix(&quarantine).unwrap();
+    let name = relative.file_name().unwrap().to_str().unwrap();
+    let previous = relative.with_file_name(format!(
+        "{}.flac",
+        name.split(".rejected-q").next().unwrap()
+    ));
+
+    let (pool, library, _mock, track_id, row) = run_row_with_previous(false, Some(&previous)).await;
+
+    assert_eq!(row.status, "failed", "{:?}", row.error);
+    assert!(
+        find_flac(&library.path().join(".syncify-quarantine")).is_some(),
+        "the new file was promoted over the previous one and then rejected"
+    );
+    let audio = library.path().join(&previous);
+    let read = |path: &std::path::Path| std::fs::read(path).ok();
+    assert_eq!(read(&audio).as_deref(), Some(PREVIOUS_AUDIO));
+    assert_eq!(
+        read(&audio.with_extension("lrc")).as_deref(),
+        Some(PREVIOUS_LYRICS)
+    );
+    assert_eq!(
+        read(&audio.with_file_name("cover.jpg")).as_deref(),
+        Some(PREVIOUS_COVER)
+    );
+    let ledger: (i64, String, i64) =
+        sqlx::query_as("SELECT id, file_path, bit_depth FROM downloads WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the ledger row of the previous file");
+    assert_eq!(ledger, (77, audio.display().to_string(), 24));
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+fn find_flac(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find_flac(&path)
+        } else {
+            path.extension()
+                .is_some_and(|ext| ext == "flac")
+                .then_some(path)
+        }
+    })
 }

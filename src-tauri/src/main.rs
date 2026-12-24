@@ -1041,6 +1041,14 @@ fn main() {
                     tracing::warn!("Startup staging cleanup and queue recovery encountered an error: {}", e);
                 }
                 crate::services::operation_recovery::cleanup_orphan_silencetrim_tmp(&db_for_recovery).await;
+                // #891: lo que versiones anteriores dejaron en el temporal del sistema.
+                let _ = tokio::task::spawn_blocking(|| {
+                    let removed = crate::download::staging::sweep_legacy_staging(&std::env::temp_dir());
+                    if removed > 0 {
+                        tracing::info!(removed, "Abandoned download staging directories removed");
+                    }
+                })
+                .await;
                 match crate::services::operation_recovery::recover_interrupted_migrations(&db_for_recovery).await {
                     Ok(job_ids) => {
                         for job_id in job_ids {
@@ -1054,6 +1062,18 @@ fn main() {
                         }
                     }
                     Err(e) => tracing::warn!("Failed to list interrupted migration jobs: {}", e),
+                }
+            });
+
+            // #891: límites de la cuarentena de rechazos. Sin límite elegido por
+            // el usuario no borra nada.
+            let db_for_retention = db_pool_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if let Err(error) = crate::download::rejection_retention::enforce(&db_for_retention).await {
+                        tracing::warn!(%error, "Rejected downloads limits could not be applied");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
                 }
             });
 
@@ -1672,6 +1692,9 @@ fn main() {
             commands::apply_musicbrainz_match,
             commands::reconcile_musicbrainz_tags,
             commands::get_storage_stats,
+            commands::get_rejected_downloads_status,
+            commands::save_rejected_downloads_limits,
+            commands::delete_rejected_downloads,
             commands::get_top_artists,
             commands::get_top_genres,
             commands::get_listening_overview,

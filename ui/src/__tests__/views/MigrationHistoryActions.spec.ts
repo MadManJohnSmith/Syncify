@@ -1,0 +1,101 @@
+/**
+ * M-06 / M-09 / M-10 / M-11: el historial de Migrate muestra los estados reales
+ * y no deja reintentar, borrar ni deshacer un trabajo que sigue en marcha.
+ * Reintentar pide confirmar nombrando la cuenta de destino y muestra el error real.
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+
+const confirmMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean>>())
+const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
+vi.mock('@/composables/useToast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/composables/useToast')>()
+  return { ...actual, confirm: confirmMock, useToast: () => toastMocks }
+})
+
+import MigrationView from '@/views/MigrationView.vue'
+import { mockInvoke, resetMocks } from '../setup'
+
+const statuses = ['spotify', 'qobuz'].map(name => ({
+  name, connected: true, account_email: null, library_count: 3,
+  favorites_count: 3, playlists_count: 0, last_synced: null, credentials_invalid: false,
+}))
+
+function job(id: string, status: string, completed: number, failed: number, total = 4) {
+  return {
+    id, source_service: 'spotify', destination_service: 'qobuz',
+    source_account_id: 1, destination_account_id: 2, source_playlist_ids: null,
+    collections: null, options: '{}', status, total_items: total,
+    completed_items: completed, failed_items: failed, skipped_items: 0,
+    started_at: null, completed_at: null, error_message: null, created_at: '2026-01-01T00:00:00Z',
+  }
+}
+
+const jobs = [
+  job('job-running', 'running', 1, 0),
+  job('job-partial', 'completed', 3, 1),
+  job('job-allfail', 'completed', 0, 4),
+  job('job-cancelled', 'cancelled', 1, 0),
+]
+
+async function setup(opts: { retryError?: string } = {}) {
+  const calls: string[] = []
+  mockInvoke((cmd) => {
+    calls.push(cmd)
+    if (cmd === 'get_service_statuses') return statuses
+    if (cmd === 'get_accounts') return []
+    if (cmd === 'get_migration_destinations') return ['qobuz']
+    if (cmd === 'get_migration_capabilities') return []
+    if (cmd === 'get_migration_history') return jobs
+    if (cmd === 'get_migration_templates') return []
+    if (cmd === 'retry_failed_items') {
+      if (opts.retryError) throw new Error(opts.retryError)
+      return 1
+    }
+    return []
+  })
+  const wrapper = mount(MigrationView, { global: { stubs: { transition: true, teleport: true } } })
+  await flushPromises()
+  return { wrapper, calls }
+}
+
+describe('historial de Migrate', () => {
+  beforeEach(() => {
+    resetMocks()
+    vi.clearAllMocks()
+    confirmMock.mockReset()
+  })
+
+  it('muestra Running, Partial, Failed y Cancelled según el estado y los conteos', async () => {
+    const { wrapper } = await setup()
+    const chips = wrapper.findAll('[data-testid="migration-status"]').map(c => c.text())
+    expect(chips).toEqual(['Running', 'Partial', 'Failed', 'Cancelled'])
+  })
+
+  it('un trabajo en marcha no se puede reintentar ni borrar', async () => {
+    const { wrapper } = await setup()
+    const retry = wrapper.findAll('[data-testid="migration-retry"]')
+    const del = wrapper.findAll('[data-testid="migration-delete"]')
+    expect(retry[0].attributes('disabled')).toBeDefined()
+    expect(del[0].attributes('disabled')).toBeDefined()
+    expect(retry[1].attributes('disabled')).toBeUndefined()
+    expect(del[1].attributes('disabled')).toBeUndefined()
+  })
+
+  it('reintentar confirma nombrando la cuenta de destino y no escribe si se cancela', async () => {
+    const { wrapper, calls } = await setup()
+    confirmMock.mockResolvedValueOnce(false)
+    await wrapper.findAll('[data-testid="migration-retry"]')[1].trigger('click')
+    await flushPromises()
+    expect(String(confirmMock.mock.calls[0][0])).toMatch(/account 2/)
+    expect(calls.includes('retry_failed_items')).toBe(false)
+  })
+
+  it('un reintento que falla muestra el motivo real', async () => {
+    const { wrapper } = await setup({ retryError: 'Destination account 2 for qobuz is unavailable' })
+    confirmMock.mockResolvedValueOnce(true)
+    await wrapper.findAll('[data-testid="migration-retry"]')[1].trigger('click')
+    await flushPromises()
+    expect(toastMocks.error).toHaveBeenCalledWith('Could not retry the migration', 'Destination account 2 for qobuz is unavailable')
+  })
+})

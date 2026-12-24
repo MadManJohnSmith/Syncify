@@ -215,6 +215,8 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_skip_cover_when_embedded",
     "dl_allow_downgrade",
     "dl_analyze_bpm_on_download",
+    "dl_rejected_max_age_days",
+    "dl_rejected_max_size_gb",
     "preferred_quality",
     "global_max_quality",
     "player_eq_bands",

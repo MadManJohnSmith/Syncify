@@ -107,11 +107,13 @@ const pairs = computed<Pair[]>(() => {
   return selected.value
     .map(key => ({ key, account: sourceAccounts.value.find(a => sourceKey(a) === key) }))
     .filter((p): p is { key: string; account: Account } => !!p.account && !isDestination(p.account))
-    .map(p => ({
-      key: p.key,
-      account: p.account,
-      collections: CONTENT.filter(c => contentFor(p.key).includes(c.id) && supported.has(c.collection)).map(c => c.collection),
-    }))
+    .map(p => {
+      const collections = CONTENT.filter(c => contentFor(p.key).includes(c.id) && supported.has(c.collection)).map(c => c.collection)
+      // M-13: las playlists se rellenan con las pistas transferidas; como en el
+      // asistente, pedir Playlists sin Favorites también lleva las pistas.
+      if (collections.includes('playlists') && !collections.includes('tracks') && supported.has('tracks')) collections.unshift('tracks')
+      return { key: p.key, account: p.account, collections }
+    })
 })
 const emptyPairs = computed(() => pairs.value.filter(p => p.collections.length === 0))
 
@@ -242,6 +244,7 @@ async function runLiveTransfer(): Promise<void> {
   jobIds.value = []
   for (const pair of pairs.value) runStates[pair.key] = 'queued'
   const failed: string[] = []
+  const reasons: string[] = []
   for (const pair of pairs.value) {
     runStates[pair.key] = 'running'
     const jobId = await props.migration.start(
@@ -259,10 +262,14 @@ async function runLiveTransfer(): Promise<void> {
     } else {
       runStates[pair.key] = 'failed'
       failed.push(formatAccountLabel(pair.account))
+      if (props.migration.startError?.value) reasons.push(`${formatAccountLabel(pair.account)}: ${props.migration.startError.value}`)
     }
   }
   running.value = false
-  if (failed.length > 0) runError.value = `Could not migrate: ${failed.join(', ')}. The other sources were migrated.`
+  if (failed.length > 0) {
+    runError.value = `Could not migrate: ${failed.join(', ')}. The other sources were migrated.`
+    if (reasons.length > 0) runError.value += ` ${reasons.join(' · ')}`
+  }
   if (jobIds.value.length > 0) emit('completed', jobIds.value)
 }
 
