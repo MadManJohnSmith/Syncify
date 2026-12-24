@@ -1297,6 +1297,7 @@ fn main() {
             // Granularidad del sync manual (issue #78, ADR-0006 decisión 25)
             commands::sync_account_scope,
             commands::refresh_playlist,
+            commands::import_tidal_mix,
             commands::get_sync_profile,
             commands::update_sync_profile,
             // Scheduler de auto-sync (#464): estado, pausa y reanudación.

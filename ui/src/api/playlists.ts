@@ -497,6 +497,28 @@ export async function importPlaylists(service: string): Promise<ImportResult> {
     return normalizeImportResult(raw);
 }
 
+export interface TidalMixImport {
+    playlist_id: number;
+    name: string;
+    track_count: number;
+    /** El mix ya estaba importado: se puso al día su playlist. */
+    already_imported: boolean;
+    changed: boolean;
+    problems: string[];
+}
+
+/** ¿Es la URL de un mix de Tidal (`tidal.com/mix/…` o `tidal.com/browse/mix/…`)? */
+export function isTidalMixUrl(rawUrl: string): boolean {
+    return /^(https?:\/\/)?([\w-]+\.)*tidal\.com\/(browse\/)?mix\/[^/?#]+/i.test(rawUrl.trim());
+}
+
+/** Importa como playlist un mix de Tidal; el mismo mix no crea otra copia. */
+export async function importTidalMix(url: string): Promise<TidalMixImport> {
+    const result = await invokeCommand<TidalMixImport>('import_tidal_mix', { url });
+    invalidateLibraryPages('playlist');
+    return result;
+}
+
 /**
  * Export playlist to a service
  */
@@ -881,6 +903,7 @@ export const playlistsApi = {
     removeTracksFromPlaylist,
     reorderPlaylistTracks,
     importPlaylists,
+    importTidalMix,
     exportPlaylist,
     exportPlaylistM3u,
     writePlaylistM3u8,

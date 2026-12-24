@@ -137,7 +137,15 @@ async fn run_or_queue<E: SyncProgressEmitter>(
         service,
         Some(account_id),
         emitter,
-        perform_sync_service_with_emitter(db, service, Some(account_id), Some(prefs), emitter),
+        // En el montón: el futuro del sync no cabe con holgura en la pila de
+        // 2 MiB de un hilo de tokio.
+        Box::pin(perform_sync_service_with_emitter(
+            db,
+            service,
+            Some(account_id),
+            Some(prefs),
+            emitter,
+        )),
     )
     .await
 }
@@ -417,6 +425,111 @@ pub async fn perform_refresh_playlist<E: SyncProgressEmitter + Sync>(
         scope: PLAYLIST_SCOPE.to_string(),
         sources,
     })
+}
+
+/// Resultado de importar un mix de Tidal por URL.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TidalMixImport {
+    pub playlist_id: i64,
+    pub name: String,
+    pub track_count: i64,
+    /// La playlist ya existía: se puso al día en vez de crear otra.
+    pub already_imported: bool,
+    /// La lista de pistas cambió con esta importación.
+    pub changed: bool,
+    /// Pistas que no entraron y avisos, con su motivo.
+    pub problems: Vec<String>,
+}
+
+/// Cuenta con la que se lee el mix: la que ya lo importó, si sigue activa, o
+/// la cuenta activa de Tidal.
+async fn tidal_mix_account(
+    db: &sqlx::SqlitePool,
+    service_playlist_id: &str,
+) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "SELECT a.id FROM accounts a
+         JOIN services s ON s.id = a.service_id
+         WHERE LOWER(s.name) = 'tidal' AND a.is_active = 1
+         ORDER BY EXISTS (SELECT 1 FROM playlist_sources ps
+                          WHERE ps.account_id = a.id AND ps.service_playlist_id = ?) DESC,
+                  a.id DESC
+         LIMIT 1",
+    )
+    .bind(service_playlist_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Account lookup error: {}", e))?
+    .ok_or_else(|| "Connect a Tidal account in Accounts to import this mix.".to_string())
+}
+
+async fn live_playlist_by_source(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    service_playlist_id: &str,
+) -> Result<Option<(i64, String)>, String> {
+    sqlx::query_as(
+        "SELECT p.id, p.name FROM playlists p
+         JOIN playlist_sources ps ON ps.playlist_id = p.id
+         WHERE ps.account_id = ? AND ps.service_playlist_id = ? AND p.deleted_at IS NULL",
+    )
+    .bind(account_id)
+    .bind(service_playlist_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Playlist lookup error: {}", e))
+}
+
+/// Importa un mix de Tidal como playlist. Importar otra vez el mismo mix pone
+/// al día su playlist según el modo de conflicto; no crea una copia.
+pub async fn perform_import_tidal_mix<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    url: &str,
+    emitter: Option<&E>,
+) -> Result<TidalMixImport, String> {
+    use crate::services::playlist_canonical::read_playlist_track_ids;
+
+    let mix_id = crate::services::tidal_mix::parse_mix_url(url)?;
+    let source_id = crate::services::tidal_mix::mix_playlist_id(&mix_id);
+    let account_id = tidal_mix_account(db, &source_id).await?;
+    let before = match live_playlist_by_source(db, account_id, &source_id).await? {
+        Some((id, _)) => Some(read_playlist_track_ids(db, id).await?),
+        None => None,
+    };
+
+    let base = perform_get_service_import_preferences(db, "tidal").await?;
+    let prefs = playlist_preferences(base, vec![source_id.clone()]);
+    let result = run_or_queue(db, "tidal", account_id, prefs, emitter).await?;
+
+    let imported = live_playlist_by_source(db, account_id, &source_id).await?;
+    let (Some((playlist_id, name)), true) = (imported, result.playlists_total > 0) else {
+        return Err(if result.errors.is_empty() {
+            result.message
+        } else {
+            result.errors.join("; ")
+        });
+    };
+    let after = read_playlist_track_ids(db, playlist_id).await?;
+    let mut problems = result.errors;
+    problems.extend(result.warnings);
+    Ok(TidalMixImport {
+        playlist_id,
+        name,
+        track_count: after.len() as i64,
+        already_imported: before.is_some(),
+        changed: before.as_ref() != Some(&after),
+        problems,
+    })
+}
+
+/// Importa un mix de Tidal desde su URL.
+#[tauri::command]
+pub async fn import_tidal_mix(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<TidalMixImport, String> {
+    perform_import_tidal_mix(&state.db, &url, Some(&app)).await
 }
 
 /// «Sync ahora» de una cuenta con alcance: `account`, `favorites`,

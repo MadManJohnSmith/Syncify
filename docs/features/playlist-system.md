@@ -227,6 +227,41 @@ Para el barrido completo de una cuenta, `sync_quarantine::reconcile_playlists`
 ya calcula el conjunto de fuentes ausentes; el pull expone las mismas funciones
 de marcar/retirar para que cualquier llamador use una sola definición.
 
+## Mixes de Tidal
+
+El dueño pidió importar por URL los mixes personales y de radio de Tidal
+(2026-12-24). **Playlists → Import** reconoce `tidal.com/mix/<id>` y
+`tidal.com/browse/mix/<id>` (en cualquier subdominio) y llama a
+`import_tidal_mix`; las demás URL siguen importando todas las playlists de la
+cuenta. El código está en `src-tauri/src/services/tidal_mix.rs`.
+
+El mix entra por el brazo de Tidal del sync, con `only_playlist_ids =
+["mix:<id>"]`: comparte sesión, renovación tras un 401, espera ante un 429,
+enriquecimiento y modos de conflicto con cualquier playlist importada.
+
+| Caso | Comportamiento |
+|---|---|
+| Identidad | `service_playlist_id = mix:<id>`; el prefijo lo separa del UUID de una playlist |
+| Mismo mix otra vez, o Refresh en su ficha | Pone al día la misma playlist con lo que Tidal devuelve hoy; no crea copia. Con «gana local» se queda como está. Las pistas que salen del mix siguen en la biblioteca |
+| Sync de cuenta | No lo toca: Tidal no lista los mixes entre las playlists |
+| Mix caducado, ajeno o vacío (404, 403 o sin pistas) | Error con el motivo; la playlist importada se conserva, no queda huérfana y la cuenta no se invalida |
+| Fallo a mitad de lectura | No se escribe nada: el mix se lee entero antes de tocar la base |
+| Playlist borrada a mano | Pegar otra vez la URL la reabre: el tombstone frena al sync, no al usuario |
+| Vídeos | Se omiten y se avisa de cuántos |
+| Push | Rechazado: un mix es de solo lectura |
+
+**Contrato del proveedor.** Tidal no lo documenta. Lo usan así tidalapi 0.9.0,
+music-assistant y minim (consultados el 2026-12-24):
+
+- `GET /v1/pages/mix?mixId=…&deviceType=BROWSER` trae el módulo `MIX_HEADER`
+  (título, subtítulo, `mixType`) y el `TRACK_LIST` con sus pistas.
+- `GET /v1/mixes/{id}/items` trae las pistas envueltas como los ítems de una
+  playlist. Solo se pide si la lista de la página está incompleta o sin ISRC.
+
+Sin verificar con una cuenta real: las pruebas
+(`src-tauri/tests/tidal_mix_import_test.rs`) usan un Tidal simulado con esa
+forma.
+
 ## Casi duplicados (#75, ADR-0006 decisión 34)
 
 `services::playlist_canonical` fusiona sola las copias con el mismo nombre

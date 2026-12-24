@@ -195,18 +195,22 @@ pub async fn set_playlist_source_push_mode_core(
         );
     }
 
-    let source_exists: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM playlist_sources WHERE playlist_id = ? AND account_id = ?",
+    let remote_id: Option<String> = sqlx::query_scalar(
+        "SELECT service_playlist_id FROM playlist_sources
+         WHERE playlist_id = ? AND account_id = ?",
     )
     .bind(playlist_id)
     .bind(account_id)
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Failed to read playlist push source: {e}"))?;
-    if source_exists.is_none() {
+    let Some(remote_id) = remote_id else {
         return Err(format!(
             "la playlist {playlist_id} no tiene fuente en la cuenta {account_id}"
         ));
+    };
+    if parsed.is_push() && crate::services::tidal_mix::mix_id_of(&remote_id).is_some() {
+        return Err("Tidal mixes are read-only, so changes cannot be sent back.".to_string());
     }
 
     let updated =
