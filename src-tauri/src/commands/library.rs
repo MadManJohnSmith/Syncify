@@ -11,10 +11,16 @@ use sqlx::Row;
 /// tipo del Nivel de sincronía de la Versión activa, leída de la unión de
 /// `lyrics_versions` y `lyrics`. Sin JOIN por formato: el tipo ya no depende de
 /// qué fila histórica acompañe a la pista.
-fn with_active_lyrics_type(sql: &str) -> String {
+/// Rellena las columnas calculadas que comparten las proyecciones de pista: el
+/// tipo de letra activo y la puntuación de metadatos con los pesos guardados.
+async fn with_computed_columns(db: &sqlx::SqlitePool, sql: &str) -> String {
     sql.replace(
         "{lyrics_type}",
         &crate::services::lyrics_versions::active_lyrics_type_sql("t.id"),
+    )
+    .replace(
+        "{metadata_score}",
+        &crate::services::metadata_score::joined_score_sql(db).await,
     )
 }
 
@@ -524,7 +530,8 @@ async fn get_library_inner(
     .await
     .map_err(|e| format!("Count error: {}", e))?;
 
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -573,16 +580,7 @@ async fn get_library_inner(
                 ELSE 'not_downloaded'
             END as download_status,
             -- Metadata score: 100 points total
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             -- Lyrics type based on sync level
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
@@ -615,7 +613,8 @@ async fn get_library_inner(
         GROUP BY t.id
         ORDER BY t.title ASC
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(limit)
         .bind(offset)
@@ -1454,6 +1453,17 @@ pub async fn get_playlist_tracks(
         limit
     );
 
+    // Abrir una smart playlist la recalcula. Solo en la primera página: a mitad
+    // del recorrido, mover las posiciones repetiría o saltaría pistas. Si las
+    // reglas no se pueden evaluar se sirve lo último materializado.
+    if offset <= 0 {
+        if let Err(error) =
+            crate::commands::playlists::refresh_smart_playlist_core(&state.db, playlist_id).await
+        {
+            tracing::warn!(playlist_id, %error, "[smart-playlists] no se pudo recalcular al abrir");
+        }
+    }
+
     // Get total count first
     let total: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
@@ -1497,7 +1507,8 @@ pub async fn fetch_local_playlist_tracks_page(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<LibraryTrack>, String> {
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -1536,16 +1547,7 @@ pub async fn fetch_local_playlist_tracks_page(
                 WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
                 ELSE 'not_downloaded'
             END as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
@@ -1575,7 +1577,8 @@ pub async fn fetch_local_playlist_tracks_page(
         ORDER BY pt.position ASC
         LIMIT ? OFFSET ?
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(playlist_id)
         .bind(limit)
@@ -2123,7 +2126,8 @@ async fn search_tracks_inner(
     .await
     .unwrap_or((0,));
 
-    let sql = with_active_lyrics_type(
+    let sql = with_computed_columns(
+        db,
         r#"
         SELECT
             t.id,
@@ -2172,16 +2176,7 @@ async fn search_tracks_inner(
                 ELSE 'not_downloaded'
             END as download_status,
             -- Metadata score: 100 points total
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             -- Lyrics type based on sync level
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
@@ -2215,7 +2210,8 @@ async fn search_tracks_inner(
         ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
         LIMIT ? OFFSET ?
         "#,
-    );
+    )
+    .await;
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(&fts_query)
         .bind(&fts_query)
@@ -2644,6 +2640,7 @@ pub(crate) async fn query_favorite_tracks(
     .map_err(|e| format!("Count error: {}", e))?;
 
     let lyrics_type = crate::services::lyrics_versions::active_lyrics_type_sql("t.id");
+    let metadata_score = crate::services::metadata_score::joined_score_sql(db).await;
     let favorites_query = format!(
         r#"{FAVORITE_ROWS_CTE}
         SELECT
@@ -2692,16 +2689,7 @@ pub(crate) async fn query_favorite_tracks(
                 WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
                 ELSE 'not_downloaded'
             END as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
@@ -6680,9 +6668,12 @@ fn scan_local_audio_files_with_weights(
     }
     // #370: la cuarentena de rechazos es hermana del audio que la biblioteca
     // indexa. No se recorre: sus ficheros no pertenecen a la biblioteca.
-    let entries = walker
-        .into_iter()
-        .filter_entry(|entry| !syncify_core_domain::layout::is_rejection_quarantine(entry.path()));
+    let entries = walker.into_iter().filter_entry(|entry| {
+        !syncify_core_domain::layout::is_rejection_quarantine(entry.path())
+                // #891: una descarga a medias en `.staging` no es de la biblioteca.
+                && (entry.depth() == 0
+                    || entry.file_name() != crate::download::staging::STAGING_DIR_NAME)
+    });
     scan_local_audio_entries(entries, weights)
 }
 
@@ -7942,6 +7933,28 @@ mod local_library_tests {
             "the rejection quarantine must not be scanned: {paths:?}"
         );
         assert!(paths[0].ends_with("kept.flac"), "got: {paths:?}");
+    }
+
+    /// #891: Tidal descarga en `.staging/tidal-<uuid>/<id>.flac`; un escaneo a
+    /// la vez no debe importar el fichero a medias.
+    #[test]
+    fn test_scan_local_audio_files_skips_downloads_in_progress() {
+        let temp_dir = TempDir::new().unwrap();
+        create_dummy_flac_with_tags(
+            &temp_dir.path().join("kept.flac"),
+            "Kept",
+            "Artist",
+            "Album",
+            None,
+        );
+        let staging = temp_dir.path().join(".staging/tidal-1");
+        std::fs::create_dir_all(&staging).unwrap();
+        create_dummy_flac_with_tags(&staging.join("42.flac"), "Partial", "Artist", "Album", None);
+
+        let scanned = scan_local_audio_files(temp_dir.path(), true).unwrap();
+
+        assert_eq!(scanned.len(), 1);
+        assert!(scanned[0].file_path.ends_with("kept.flac"));
     }
 
     /// #370: la reproducción del bug de reimport. Una entrega rechazada que el

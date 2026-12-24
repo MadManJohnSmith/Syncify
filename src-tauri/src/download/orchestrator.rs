@@ -440,8 +440,11 @@ impl DownloadOrchestrator {
     /// evaluates the canonical quality policy. Delegates to
     /// `quality_reconcile::reconcile_physical_audio_quality` so provider
     /// adapters apply the same logic.
-    pub fn reconcile_physical_audio_quality(res: &mut DownloadResult, request: &DownloadRequest) {
-        crate::download::quality_reconcile::reconcile_physical_audio_quality(res, request);
+    pub async fn reconcile_physical_audio_quality(
+        res: &mut DownloadResult,
+        request: &DownloadRequest,
+    ) {
+        crate::download::quality_reconcile::reconcile_physical_audio_quality(res, request).await;
     }
 
     /// Post-download quality gate: derives verified physical audio quality tier ("hires", "lossless", "lossy")
@@ -1747,7 +1750,7 @@ impl DownloadOrchestrator {
                     res.fallback_reason = None;
                     res.match_method = Some("exact_locked_source".to_string());
                     res.match_confidence = Some(1.0);
-                    Self::reconcile_physical_audio_quality(&mut res, request);
+                    Self::reconcile_physical_audio_quality(&mut res, request).await;
                     info!(
                         "[Orchestrator] Download complete via exact Qobuz source: {}",
                         res.file_path
@@ -2223,7 +2226,7 @@ impl DownloadOrchestrator {
                                 )
                                 .await;
                             }
-                            Self::reconcile_physical_audio_quality(&mut res, request);
+                            Self::reconcile_physical_audio_quality(&mut res, request).await;
                             info!(
                                 "[Orchestrator] Download complete via refreshed Qobuz source: {} (id {} -> {})",
                                 res.file_path,
@@ -2382,7 +2385,8 @@ impl DownloadOrchestrator {
                                     tidal_res.match_method = Some(fallback_match.match_method);
                                     tidal_res.match_confidence =
                                         Some(fallback_match.match_confidence);
-                                    Self::reconcile_physical_audio_quality(&mut tidal_res, request);
+                                    Self::reconcile_physical_audio_quality(&mut tidal_res, request)
+                                        .await;
                                     info!(
                                             "[Orchestrator] Download complete via Tidal fallback: {} (was Qobuz ID {:?}, now Tidal ID {})",
                                             tidal_res.file_path,
@@ -2473,7 +2477,8 @@ impl DownloadOrchestrator {
                                 );
                                 qobuz_res.match_method = Some("exact_locked_source".to_string());
                                 qobuz_res.match_confidence = Some(1.0);
-                                Self::reconcile_physical_audio_quality(&mut qobuz_res, request);
+                                Self::reconcile_physical_audio_quality(&mut qobuz_res, request)
+                                    .await;
                                 PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                 return Ok(qobuz_res);
                             }
@@ -2555,7 +2560,7 @@ impl DownloadOrchestrator {
                         ));
                         tidal_res.match_method = Some(fallback_match.match_method);
                         tidal_res.match_confidence = Some(fallback_match.match_confidence);
-                        Self::reconcile_physical_audio_quality(&mut tidal_res, request);
+                        Self::reconcile_physical_audio_quality(&mut tidal_res, request).await;
                         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                         Ok(tidal_res)
                     }
@@ -2614,7 +2619,8 @@ impl DownloadOrchestrator {
                                 );
                                 qobuz_res.match_method = Some("exact_locked_source".to_string());
                                 qobuz_res.match_confidence = Some(1.0);
-                                Self::reconcile_physical_audio_quality(&mut qobuz_res, request);
+                                Self::reconcile_physical_audio_quality(&mut qobuz_res, request)
+                                    .await;
                                 PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                 return Ok(qobuz_res);
                             }
@@ -2853,7 +2859,7 @@ impl DownloadOrchestrator {
                     ));
                     res.match_method = Some("plan_re_resolution".to_string());
                     res.match_confidence = Some(0.95);
-                    Self::reconcile_physical_audio_quality(&mut res, request);
+                    Self::reconcile_physical_audio_quality(&mut res, request).await;
                     return Ok(res);
                 }
                 Err(retry_err) => {
@@ -2940,7 +2946,7 @@ impl DownloadOrchestrator {
                     res.fallback_reason = None;
                     res.match_method = Some("exact_locked_source".to_string());
                     res.match_confidence = Some(1.0);
-                    Self::reconcile_physical_audio_quality(&mut res, request);
+                    Self::reconcile_physical_audio_quality(&mut res, request).await;
                     PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                     Ok(res)
                 }
@@ -3076,7 +3082,7 @@ impl DownloadOrchestrator {
                                 Some(format!("Tidal unavailable ({}) -> Qobuz fallback", err_msg));
                             qobuz_res.match_method = Some(fallback_match.match_method);
                             qobuz_res.match_confidence = Some(fallback_match.match_confidence);
-                            Self::reconcile_physical_audio_quality(&mut qobuz_res, request);
+                            Self::reconcile_physical_audio_quality(&mut qobuz_res, request).await;
                             PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                             return Ok(qobuz_res);
                         }
@@ -3124,7 +3130,7 @@ impl DownloadOrchestrator {
                         tidal_res.fallback_reason = Some(
                             "No service had lossless; degraded to 320 kbps on Tidal".to_string(),
                         );
-                        Self::reconcile_physical_audio_quality(&mut tidal_res, request);
+                        Self::reconcile_physical_audio_quality(&mut tidal_res, request).await;
                         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                         return Ok(tidal_res);
                     }
@@ -3173,7 +3179,7 @@ impl DownloadOrchestrator {
                         Some("No service had lossless; degraded to 320 kbps on Qobuz".to_string());
                     qobuz_res.match_method = Some(fallback_match.match_method);
                     qobuz_res.match_confidence = Some(fallback_match.match_confidence);
-                    Self::reconcile_physical_audio_quality(&mut qobuz_res, request);
+                    Self::reconcile_physical_audio_quality(&mut qobuz_res, request).await;
                     PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                     Ok(qobuz_res)
                 }
@@ -3212,7 +3218,8 @@ impl DownloadOrchestrator {
                                 tidal_res.effective_service = Some("tidal".to_string());
                                 tidal_res.fallback_reason =
                                     Some("Degraded to 320 kbps on Tidal".to_string());
-                                Self::reconcile_physical_audio_quality(&mut tidal_res, request);
+                                Self::reconcile_physical_audio_quality(&mut tidal_res, request)
+                                    .await;
                                 PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                 return Ok(tidal_res);
                             }
@@ -3347,7 +3354,8 @@ impl DownloadOrchestrator {
                                         Ok(mut res) => {
                                             Self::reconcile_physical_audio_quality(
                                                 &mut res, request,
-                                            );
+                                            )
+                                            .await;
                                             PROGRESS_TRACKER
                                                 .update(DownloadProgress::complete(item_id));
                                             return Ok(res);
@@ -3423,7 +3431,8 @@ impl DownloadOrchestrator {
                                         .map(|delivery| delivery.result)
                                         .map_err(anyhow::Error::new);
                                     if let Ok(mut res) = amazon_result {
-                                        Self::reconcile_physical_audio_quality(&mut res, request);
+                                        Self::reconcile_physical_audio_quality(&mut res, request)
+                                            .await;
                                         PROGRESS_TRACKER
                                             .update(DownloadProgress::complete(item_id));
                                         return Ok(res);
@@ -3475,7 +3484,7 @@ impl DownloadOrchestrator {
                                     .await
                                     .map(|delivery| delivery.result)
                                     .map_err(anyhow::Error::new)?;
-                                Self::reconcile_physical_audio_quality(&mut res, request);
+                                Self::reconcile_physical_audio_quality(&mut res, request).await;
                                 PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
                                 return Ok(res);
                             }
@@ -3673,7 +3682,7 @@ impl DownloadOrchestrator {
         tidal_res.fallback_reason = Some("SongLink cross-platform match".to_string());
         tidal_res.match_method = Some("songlink_cross_platform".to_string());
         tidal_res.match_confidence = Some(1.0);
-        Self::reconcile_physical_audio_quality(&mut tidal_res, request);
+        Self::reconcile_physical_audio_quality(&mut tidal_res, request).await;
         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
         Ok(tidal_res)
     }
@@ -3728,7 +3737,7 @@ impl DownloadOrchestrator {
         qobuz_res.fallback_reason = Some("SongLink cross-platform match".to_string());
         qobuz_res.match_method = Some("songlink_cross_platform".to_string());
         qobuz_res.match_confidence = Some(1.0);
-        Self::reconcile_physical_audio_quality(&mut qobuz_res, request);
+        Self::reconcile_physical_audio_quality(&mut qobuz_res, request).await;
         PROGRESS_TRACKER.update(DownloadProgress::complete(item_id));
         Ok(qobuz_res)
     }
@@ -4894,7 +4903,8 @@ mod tests {
                         ..Default::default()
                     },
                     request.account_id,
-                ))
+                )
+                .await)
             })
         }
     }

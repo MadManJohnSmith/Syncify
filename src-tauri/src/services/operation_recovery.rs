@@ -112,8 +112,8 @@ pub struct MissingFileSweep {
     pub marked: u64,
     /// Filas cuya marca se quitó porque el fichero volvió.
     pub restored: u64,
-    /// Ficheros ausentes cuya carpeta no se pudo comprobar (disco desmontado,
-    /// carpeta inexistente o vacía, error de E/S): se dejan como estaban.
+    /// Ficheros ausentes sin prueba de que su disco esté montado (raíz de
+    /// descargas inexistente o vacía, error de E/S): se dejan como estaban.
     pub unverifiable: u64,
 }
 
@@ -121,22 +121,54 @@ pub struct MissingFileSweep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownloadFileState {
     Present,
-    /// Ausente con la carpeta que lo contenía montada: borrado de verdad.
+    /// Ausente con su disco montado: borrado de verdad.
     ProvenMissing,
     /// No se puede afirmar nada: no se toca la fila.
     Unverifiable,
 }
 
-/// La ausencia solo cuenta si la carpeta del fichero existe y tiene algo
-/// dentro. Un disco externo desmontado deja la carpeta inexistente o un punto
-/// de montaje vacío, y eso no es un borrado.
+/// Raíz de descargas tal como está configurada y, si difiere, su forma
+/// canónica: `downloads.file_path` puede guardar cualquiera de las dos.
+///
+/// Devuelve vacío si la raíz no existe o no tiene nada visible dentro. Lo que
+/// empieza por punto no cuenta: `.staging` lo crea la propia app y puede
+/// quedar en el punto de montaje de un disco que ya no está.
+fn mounted_library_roots(root: &Path) -> Vec<PathBuf> {
+    let populated = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        })
+        .unwrap_or(false);
+    if !populated {
+        return Vec::new();
+    }
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(canonical) = std::fs::canonicalize(root) {
+        if canonical != root {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+/// La ausencia solo cuenta si hay prueba de que el disco sigue ahí: la raíz de
+/// descargas que contiene el fichero está montada y tiene contenido (#897:
+/// falta el álbum o el artista entero) o, fuera de ella, la carpeta del
+/// fichero existe y tiene algo dentro. Un disco externo desmontado deja la
+/// raíz inexistente o un punto de montaje vacío, y eso no es un borrado.
 fn download_file_state(
     path: &Path,
+    mounted_roots: &[PathBuf],
     populated_dirs: &mut std::collections::HashMap<PathBuf, bool>,
 ) -> DownloadFileState {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => DownloadFileState::Present,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if mounted_roots.iter().any(|root| path.starts_with(root)) {
+                return DownloadFileState::ProvenMissing;
+            }
             let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
                 return DownloadFileState::Unverifiable;
             };
@@ -171,12 +203,23 @@ pub async fn sweep_missing_download_files(
     )
     .fetch_all(db)
     .await?;
+    let library_root = match crate::commands::resolve_effective_download_paths(db).await {
+        Ok(paths) if !paths.library_root.trim().is_empty() => {
+            Some(PathBuf::from(paths.library_root))
+        }
+        _ => None,
+    };
 
     let classified = tokio::task::spawn_blocking(move || {
+        let mounted_roots = library_root
+            .as_deref()
+            .map(mounted_library_roots)
+            .unwrap_or_default();
         let mut populated_dirs = std::collections::HashMap::new();
         rows.into_iter()
             .map(|(id, file_path, marked)| {
-                let state = download_file_state(Path::new(&file_path), &mut populated_dirs);
+                let state =
+                    download_file_state(Path::new(&file_path), &mounted_roots, &mut populated_dirs);
                 (id, marked, state)
             })
             .collect::<Vec<_>>()
@@ -255,7 +298,7 @@ fn remove_staging_file_blocking(path: &Path, staging_root: Option<&Path>) -> boo
 /// Igual que [`remove_staging_file_blocking`], pero el `canonicalize` + stat +
 /// borrado corren en el pool de blocking: un disco que responde tarde no debe
 /// quedarse con un hilo del runtime.
-async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+pub(crate) async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
     let path = path.to_path_buf();
     let staging_root = staging_root.map(Path::to_path_buf);
     tokio::task::spawn_blocking(move || {
@@ -352,7 +395,9 @@ fn purge_abandoned_staging(
 
             // Defensa contra path traversal: el fichero debe quedar estrictamente dentro del staging canónico
             if let Ok(canonical_file) = std::fs::canonicalize(p) {
-                if is_active_claim_file(&canonical_file, protected_ids, protected_paths) {
+                if is_active_claim_file(&canonical_file, protected_ids, protected_paths)
+                    || crate::download::staging::is_live(&canonical_file)
+                {
                     continue;
                 }
                 if canonical_file != canonical_staging
@@ -373,7 +418,7 @@ fn purge_abandoned_staging(
         .filter_map(|e| e.ok())
     {
         let p = entry.path();
-        if p.is_dir() && p != canonical_staging {
+        if p.is_dir() && p != canonical_staging && !crate::download::staging::is_live(p) {
             let _ = std::fs::remove_dir(p);
         }
     }
@@ -498,6 +543,31 @@ pub async fn commit_operation(
     .map_err(|e| format!("Failed to commit operation {}: {}", operation_id, e))?;
 
     Ok(())
+}
+
+/// Cierra lo que una descarga dejó abierto en el journal al morir sin poder
+/// hacerlo ella misma (#660).
+pub async fn close_open_download_operations(
+    db: &SqlitePool,
+    queue_id: i64,
+    track_id: i64,
+    reason: &str,
+) {
+    let _ = crate::db::write_or_log(
+        "close_open_download_operations",
+        sqlx::query(
+            "UPDATE operation_journal SET status = ?, result_summary = ?, \
+             checkpoint_at = CURRENT_TIMESTAMP \
+             WHERE entity_id = ? AND track_id = ? \
+             AND status IN ('started', 'checkpointed', 'persisting', 'recovering')",
+        )
+        .bind(OperationStatus::FailedTerminal.as_str())
+        .bind(reason)
+        .bind(queue_id.to_string())
+        .bind(track_id)
+        .execute(db),
+    )
+    .await;
 }
 
 /// Mark an operation as failed or interrupted.
@@ -2259,9 +2329,12 @@ pub async fn reconcile_canonical_download_records(
         }
 
         let curr_p = PathBuf::from(&current_path_str);
-        if !curr_p.exists() {
+        if !tokio::fs::try_exists(&curr_p).await.unwrap_or(false) {
             // If the file already exists at the canonical path, just update DB
-            if canonical_path.exists() {
+            if tokio::fs::try_exists(&canonical_path)
+                .await
+                .unwrap_or(false)
+            {
                 if !dry_run {
                     let _ = crate::db::write_or_log(
                         "reconcile_canonical_download_records",
@@ -2279,7 +2352,7 @@ pub async fn reconcile_canonical_download_records(
 
         if !dry_run {
             if let Some(parent) = canonical_path.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Err(e) = tokio::fs::create_dir_all(parent).await {
                     report.errors.push(format!(
                         "Failed to create parent dir for {}: {}",
                         canonical_path_str, e
@@ -2288,7 +2361,7 @@ pub async fn reconcile_canonical_download_records(
                 }
             }
 
-            if let Err(e) = std::fs::rename(&curr_p, &canonical_path) {
+            if let Err(e) = tokio::fs::rename(&curr_p, &canonical_path).await {
                 report.errors.push(format!(
                     "Failed to move file from {} to {}: {}",
                     current_path_str, canonical_path_str, e
@@ -2326,7 +2399,8 @@ pub async fn reconcile_canonical_download_records(
 
 #[cfg(test)]
 mod staging_guard_tests {
-    use super::{is_staging_file, remove_staging_file};
+    use super::{is_staging_file, purge_abandoned_staging, remove_staging_file};
+    use std::collections::HashSet;
 
     #[test]
     fn only_files_under_a_staging_dir_or_root_count_as_staging() {
@@ -2350,6 +2424,28 @@ mod staging_guard_tests {
         ));
         assert!(is_staging_file(&configured, Some(temp.as_path())));
         assert!(!is_staging_file(&temp, Some(temp.as_path())));
+    }
+
+    /// #891: el staging de Tidal que dejó un proceso muerto se purga al
+    /// arrancar; el de una descarga viva de este proceso, no.
+    #[tokio::test]
+    async fn the_purge_takes_an_abandoned_tidal_staging_and_leaves_the_live_one() {
+        let library = tempfile::tempdir().unwrap();
+        let live = crate::download::staging::StagingDir::create(library.path(), "tidal")
+            .await
+            .unwrap();
+        let abandoned = library.path().join(".staging/tidal-crashed");
+        std::fs::create_dir(&abandoned).unwrap();
+        for dir in [live.path(), &abandoned] {
+            std::fs::write(dir.join("42.flac"), b"fLaC partial").unwrap();
+        }
+        let root = std::fs::canonicalize(library.path().join(".staging")).unwrap();
+
+        let purged = purge_abandoned_staging(&root, &HashSet::new(), &HashSet::new());
+
+        assert_eq!(purged.len(), 1);
+        assert!(!abandoned.exists());
+        assert!(live.path().join("42.flac").exists());
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ import time
 from e2e.client import App, StepFailure
 
 TAGS = {"smoke"}
-PLATFORMS = {"linux"}
+PLATFORMS = {"linux"}  # user agent y emergentes de WebKitGTK
 
 
 def _windows(app):

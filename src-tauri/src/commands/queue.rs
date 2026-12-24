@@ -1942,19 +1942,24 @@ fn title_with_version(title: &str, version: Option<&str>) -> String {
 
 /// Provider hits that may be locked for `expected`, best first, through the
 /// shared identity and edition gate (#664). Logs why none can.
-fn rank_catalog_hits(
+/// Ranks catalogue hits through the identity and edition gate. A text query
+/// with a known `catalog_isrc` then puts the hits with that ISRC first (#939
+/// point 2): album title and track position never outrank the ISRC.
+fn rank_catalog_hits<'a>(
     provider: &str,
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
     editions: &[crate::download::edition_gate::CatalogEdition],
     coverage: crate::download::resolver::DiscoveryCoverage,
+    catalog_isrc: Option<&str>,
+    hit_isrc: impl Fn(usize) -> Option<&'a str>,
 ) -> Vec<usize> {
-    use crate::download::edition_gate::{rank_editions, CatalogProof};
+    use crate::download::edition_gate::{prefer_catalog_isrc, rank_editions, CatalogProof};
     let proof = match query {
         CatalogQuery::Isrc(_) => CatalogProof::Isrc,
         CatalogQuery::Metadata => CatalogProof::Text,
     };
-    rank_editions(expected, proof, editions, coverage).unwrap_or_else(|reason| {
+    let ranked = rank_editions(expected, proof, editions, coverage).unwrap_or_else(|reason| {
         if !editions.is_empty() {
             tracing::warn!(
                 "[S197] {} returned {} catalogue hit(s) for '{}' ({} ms); none can be locked: {:?}",
@@ -1966,7 +1971,11 @@ fn rank_catalog_hits(
             );
         }
         Vec::new()
-    })
+    });
+    match query {
+        CatalogQuery::Metadata => prefer_catalog_isrc(ranked, catalog_isrc, hit_isrc),
+        CatalogQuery::Isrc(_) => ranked,
+    }
 }
 
 /// Whether the choice of `top` depends on knowing if its release is a
@@ -1994,6 +2003,7 @@ async fn search_tidal_catalog(
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
     classify_releases: bool,
+    catalog_isrc: Option<&str>,
 ) -> Result<Vec<CatalogSource>, String> {
     use crate::download::edition_gate::{coverage_of, CatalogEdition};
     use crate::download::resolver::ReleaseKind;
@@ -2042,7 +2052,15 @@ async fn search_tidal_catalog(
         })
         .collect();
 
-    let mut ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
+    let mut ranked = rank_catalog_hits(
+        "Tidal",
+        query,
+        expected,
+        &editions,
+        coverage,
+        catalog_isrc,
+        |i| candidates[i].isrc.as_deref(),
+    );
     // Track listings usually omit what kind of release a copy is on.
     let mut asked = std::collections::HashSet::new();
     while let Some(&top) = ranked.first() {
@@ -2072,7 +2090,15 @@ async fn search_tidal_catalog(
                 edition.release_kind = kind;
             }
         }
-        ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
+        ranked = rank_catalog_hits(
+            "Tidal",
+            query,
+            expected,
+            &editions,
+            coverage,
+            catalog_isrc,
+            |i| candidates[i].isrc.as_deref(),
+        );
     }
 
     // #830: choosing the original release needs every copy's kind, not only the
@@ -2105,7 +2131,15 @@ async fn search_tidal_catalog(
                 }
             }
         }
-        ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
+        ranked = rank_catalog_hits(
+            "Tidal",
+            query,
+            expected,
+            &editions,
+            coverage,
+            catalog_isrc,
+            |i| candidates[i].isrc.as_deref(),
+        );
     }
 
     Ok(ranked
@@ -2134,6 +2168,7 @@ async fn search_qobuz_catalog(
     db: &crate::DbPool,
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
+    catalog_isrc: Option<&str>,
 ) -> Result<Vec<CatalogSource>, String> {
     use crate::download::edition_gate::{coverage_of, CatalogEdition};
     // Client acquisition copied verbatim from import_qobuz_library / sync paths:
@@ -2183,29 +2218,35 @@ async fn search_qobuz_catalog(
         })
         .collect();
 
-    Ok(
-        rank_catalog_hits("Qobuz", query, expected, &editions, coverage)
-            .into_iter()
-            .map(|i| {
-                let hit = &candidates[i];
-                let (bit_depth, sample_rate, quality_score) =
-                    s197_qobuz_quality_fields(hit.bit_depth, hit.sample_rate);
-                CatalogSource {
-                    service_id: 0,
-                    service_name: "qobuz".to_string(),
-                    service_track_id: hit.track_id.clone(),
-                    bit_depth,
-                    sample_rate,
-                    quality_score: Some(quality_score),
-                    borrowed: false,
-                    release_kind: editions[i].release_kind,
-                    duration_ms: hit.duration_ms,
-                    title: editions[i].identity.title.clone(),
-                    release_title: editions[i].identity.album.clone(),
-                }
-            })
-            .collect(),
+    Ok(rank_catalog_hits(
+        "Qobuz",
+        query,
+        expected,
+        &editions,
+        coverage,
+        catalog_isrc,
+        |i| candidates[i].isrc.as_deref(),
     )
+    .into_iter()
+    .map(|i| {
+        let hit = &candidates[i];
+        let (bit_depth, sample_rate, quality_score) =
+            s197_qobuz_quality_fields(hit.bit_depth, hit.sample_rate);
+        CatalogSource {
+            service_id: 0,
+            service_name: "qobuz".to_string(),
+            service_track_id: hit.track_id.clone(),
+            bit_depth,
+            sample_rate,
+            quality_score: Some(quality_score),
+            borrowed: false,
+            release_kind: editions[i].release_kind,
+            duration_ms: hit.duration_ms,
+            title: editions[i].identity.title.clone(),
+            release_title: editions[i].identity.album.clone(),
+        }
+    })
+    .collect())
 }
 
 /// S197 core (#739): find a downloadable source for a track that has none.
@@ -2226,6 +2267,20 @@ pub(crate) async fn resolve_catalog_source(
     isrc: Option<&str>,
     expected: &crate::download::identity::IdentityCandidate,
     only_service: Option<&str>,
+) -> Option<CatalogSource> {
+    resolve_catalog_source_skipping(db, track_id, isrc, expected, only_service, &[]).await
+}
+
+/// [`resolve_catalog_source`] that never returns a `(service, item)` listed in
+/// `skip`: the items the delivery gate already rejected for this track (#939
+/// point 1), so the search lands on another edition or another service.
+pub(crate) async fn resolve_catalog_source_skipping(
+    db: &crate::DbPool,
+    track_id: i64,
+    isrc: Option<&str>,
+    expected: &crate::download::identity::IdentityCandidate,
+    only_service: Option<&str>,
+    skip: &[(String, String)],
 ) -> Option<CatalogSource> {
     let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
     let text_searchable = !expected.title.trim().is_empty()
@@ -2262,8 +2317,8 @@ pub(crate) async fn resolve_catalog_source(
         }
         for query in &queries {
             let hits = match service_name.as_str() {
-                "qobuz" => search_qobuz_catalog(db, *query, expected).await,
-                _ => search_tidal_catalog(db, *query, expected, false).await,
+                "qobuz" => search_qobuz_catalog(db, *query, expected, isrc).await,
+                _ => search_tidal_catalog(db, *query, expected, false, isrc).await,
             };
             let hits = match hits {
                 Ok(hits) => hits,
@@ -2277,6 +2332,17 @@ pub(crate) async fn resolve_catalog_source(
                 }
             };
             for mut hit in hits {
+                if skip.iter().any(|(service, item)| {
+                    service.eq_ignore_ascii_case(&hit.service_name) && *item == hit.service_track_id
+                }) {
+                    tracing::debug!(
+                        track_id,
+                        service = %hit.service_name,
+                        service_track_id = %hit.service_track_id,
+                        "[939] Catalogue hit already rejected by the delivery gate; skipped"
+                    );
+                    continue;
+                }
                 hit.service_id = service_id;
                 match claim_catalog_source(db, track_id, &mut hit).await {
                     Ok(true) => {
@@ -2361,8 +2427,8 @@ pub(crate) async fn resolve_original_release_source(
             ..expected.clone()
         };
         let hits = match service_name.as_str() {
-            "qobuz" => search_qobuz_catalog(db, *query, &search_expected).await,
-            _ => search_tidal_catalog(db, *query, &search_expected, true).await,
+            "qobuz" => search_qobuz_catalog(db, *query, &search_expected, isrc).await,
+            _ => search_tidal_catalog(db, *query, &search_expected, true, isrc).await,
         };
         let hits = match hits {
             Ok(hits) => hits,
@@ -2930,21 +2996,31 @@ pub async fn update_queue_priority(
 /// Cancel a download (canonical command with staging cleanup)
 #[tauri::command]
 pub async fn cancel_download(queue_id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let staging: Option<(Option<String>,)> =
-        sqlx::query_as("SELECT staging_path FROM download_queue WHERE id = ?")
-            .bind(queue_id)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
+    let db = state.db.clone();
+    // Primero se corta la transferencia; borrar antes su staging la dejaría
+    // escribiendo en un fichero suelto.
+    cancel_queue_item(queue_id, state).await?;
+    remove_cancelled_staging(&db, queue_id).await
+}
 
-    if let Some((Some(path),)) = staging {
-        let p = std::path::PathBuf::from(path);
-        if p.exists() {
-            let _ = tokio::fs::remove_file(p).await;
-        }
+/// Borra el staging de una fila ya cancelada. Solo ficheros de staging: la ruta
+/// sale de la BD.
+async fn remove_cancelled_staging(db: &crate::DbPool, queue_id: i64) -> Result<(), String> {
+    let staging: Option<String> = sqlx::query_scalar(
+        "SELECT staging_path FROM download_queue \
+         WHERE id = ? AND status = 'cancelled' AND staging_path IS NOT NULL",
+    )
+    .bind(queue_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| {
+        format!("Download cancelled, but its temporary file could not be looked up: {e}")
+    })?;
+    if let Some(path) = staging {
+        crate::services::operation_recovery::remove_staging_file(std::path::Path::new(&path), None)
+            .await;
     }
-
-    cancel_queue_item(queue_id, state).await
+    Ok(())
 }
 
 /// Cancel a queued or downloading item
@@ -3628,4 +3704,56 @@ pub async fn perform_audit_download_queue(db: &crate::DbPool) -> Result<QueueAud
 #[tauri::command]
 pub async fn audit_download_queue(state: State<'_, AppState>) -> Result<QueueAuditReport, String> {
     perform_audit_download_queue(&state.db).await
+}
+
+#[cfg(test)]
+mod catalog_isrc_tests {
+    use super::{rank_catalog_hits, CatalogQuery};
+    use crate::download::edition_gate::CatalogEdition;
+    use crate::download::identity::IdentityCandidate;
+    use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
+
+    fn copy(id: &str, album: &str, track_number: i32) -> CatalogEdition {
+        CatalogEdition {
+            service_track_id: id.to_string(),
+            identity: IdentityCandidate::new("Mr. Sandman", "The Chordettes", 150_000)
+                .with_release(Some(album.to_string()), Some(track_number)),
+            release_kind: ReleaseKind::Unknown,
+        }
+    }
+
+    /// #939 (punto 2): en la búsqueda por texto del catálogo, el hit con el
+    /// ISRC de la pista va antes que el que solo coincide por álbum y posición.
+    #[test]
+    fn text_catalog_hits_put_the_catalog_isrc_first() {
+        let expected = IdentityCandidate::new("Mr. Sandman", "The Chordettes", 150_000)
+            .with_release(Some("Golden Memories".to_string()), Some(7));
+        let editions = [
+            copy("same-album", "Golden Memories", 7),
+            copy("same-isrc", "Oldies Collection", 3),
+        ];
+        let isrcs = [Some("USA560790989"), Some("ES64E2403644")];
+
+        let without_isrc = rank_catalog_hits(
+            "Tidal",
+            CatalogQuery::Metadata,
+            &expected,
+            &editions,
+            DiscoveryCoverage::Complete,
+            None,
+            |i| isrcs[i],
+        );
+        assert_eq!(without_isrc.first(), Some(&0), "sin ISRC manda el álbum");
+
+        let with_isrc = rank_catalog_hits(
+            "Tidal",
+            CatalogQuery::Metadata,
+            &expected,
+            &editions,
+            DiscoveryCoverage::Complete,
+            Some("ES64E2403644"),
+            |i| isrcs[i],
+        );
+        assert_eq!(with_isrc, vec![1, 0], "el ISRC del catálogo va primero");
+    }
 }

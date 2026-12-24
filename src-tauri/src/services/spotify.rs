@@ -10,6 +10,10 @@ use sqlx::SqlitePool;
 /// tests de regresión la sustituyen con [`SpotifyClient::with_api_base`].
 pub const SPOTIFY_API_BASE: &str = "https://api.spotify.com/v1";
 
+/// Base alternativa para los tests del brazo de sincronización, que construye su
+/// propio cliente (mismo molde que `SYNCIFY_QOBUZ_API_BASE`).
+pub const SPOTIFY_API_BASE_ENV: &str = "SYNCIFY_SPOTIFY_API_BASE";
+
 /// Helper to deserialize null as empty Vec (Spotify sometimes returns null for arrays)
 fn deserialize_null_as_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -497,7 +501,11 @@ impl SpotifyClient {
             config: SpotifyConfig::from_env().ok(),
             rate_limiter: Arc::new(RateLimiter::new()),
             retry_policy: Arc::new(HttpRetryPolicy::configured()),
-            api_base: SPOTIFY_API_BASE.to_string(),
+            api_base: std::env::var(SPOTIFY_API_BASE_ENV)
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_string())
+                .filter(|base| !base.is_empty())
+                .unwrap_or_else(|| SPOTIFY_API_BASE.to_string()),
         }
     }
 
@@ -782,7 +790,8 @@ impl SpotifyClient {
         limit: i32,
     ) -> Result<SpotifyPaginated<SpotifyTrack>, String> {
         let url = format!(
-            "https://api.spotify.com/v1/albums/{}/tracks?offset={}&limit={}",
+            "{}/albums/{}/tracks?offset={}&limit={}",
+            self.api_base,
             urlencoding::encode(album_id),
             offset,
             limit

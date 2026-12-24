@@ -78,6 +78,9 @@ export function splitPlainStanzas(text: string): string[][] {
 /** Un silencio de esta duración o más se pinta como pausa instrumental. */
 export const INSTRUMENTAL_MIN_SEC = 5;
 
+/** Línea con la que el motor marca el inicio de una pausa; no es un verso. */
+const PAUSE_TEXT = '…';
+
 export interface LyricsLineItem {
     kind: 'line';
     /** Índice de la línea en `LyricsDocument.lines`. */
@@ -103,10 +106,10 @@ export function lineEndSec(line: ParsedLyricLine): number | null {
 /**
  * Líneas visibles más las pausas instrumentales entre ellas.
  *
- * Una pausa es el hueco entre el fin conocido de una línea (TTML) o una línea
- * LRC vacía (la convención para marcar silencio) y el inicio de la siguiente
- * con texto, si dura `minBreakSec` o más. El silencio antes de la primera línea
- * es la intro. Las líneas vacías nunca se pintan.
+ * Una pausa es el hueco entre el fin conocido de una línea, o una línea LRC
+ * vacía o con solo «…» (las convenciones para marcar silencio), y el inicio de la
+ * siguiente con texto, si dura `minBreakSec` o más. El silencio antes de la
+ * primera línea es la intro. Las líneas de silencio nunca se pintan.
  */
 export function buildLyricsItems(
     lines: readonly ParsedLyricLine[],
@@ -121,7 +124,7 @@ export function buildLyricsItems(
     };
 
     lines.forEach((line, index) => {
-        if (line.text === '') {
+        if (line.text === '' || line.text === PAUSE_TEXT) {
             blankMarker = blankMarker ?? line.timeSec;
             return;
         }

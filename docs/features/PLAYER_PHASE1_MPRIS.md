@@ -92,6 +92,16 @@ La fuente de verdad del estado de reproducción en la UI sigue siendo
 reproducción de audio en sesión gráfica y la prueba D-Bus del panel MPRIS
 (README §"Verification and limitations").
 
+## Windows: sin teclas multimedia ni SMTC
+
+`MprisService` es un stub fuera de Linux (`src-tauri/src/services/mpris.rs`): no
+publica nada ni recibe órdenes. `navigator.mediaSession` tampoco lo cubre: el
+audio sale del motor nativo (`rodio`) y no de un elemento `<audio>` de la vista
+web, así que WebView2 no tiene una sesión multimedia que enseñar a Windows. En
+Windows las teclas multimedia y los controles del sistema (SMTC) no manejan la
+app; la reproducción se controla desde la ventana (#892). Añadirlo pide una
+integración propia con `SystemMediaTransportControls`.
+
 ## Spike MPRIS (Linux): qué se comprobó y qué no
 
 **Actualización 2026-10-25:** la hipótesis WebKitGTK→D-Bus quedó superada: hay

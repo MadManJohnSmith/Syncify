@@ -1652,6 +1652,7 @@
 </template>
 
 <script setup lang="ts">
+import { playFailureToast } from '@/utils/playFailure';
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'LibraryView' })
@@ -3186,22 +3187,9 @@ async function handleAddToPlayQueue(track: Track) {
  * without it, a toast.
  */
 function surfacePlayFailure(track: Track, error: unknown) {
-  // L-01: the failure was silenced whenever something was playing, so the user
-  // did not know why the track did not change. Now it always shows the real
-  // cause and the next step.
-  const message = String((error as { message?: string })?.message || error || 'Unknown error');
-  const hasLocalFile = !!track.filePath;
-  // La cascada de fuentes (ISRC + metadatos) es la misma para reproducir y
-  // para descargar: si no encontró fuente, descargar falla igual. Decir sólo
-  // "no está descargada" mandaba al usuario a un botón que repite el fallo.
-  // C-35: se decide por el código estable; la frase antigua sigue valiendo.
-  const noReproducibleSource = message.includes('NoPlayableSource') || message.includes('No se pudo resolver ninguna fuente reproducible');
-  const hint = hasLocalFile
-    ? ''
-    : noReproducibleSource
-      ? ' No provider carries this recording, so downloading it would fail the same way.'
-      : ' This track is not downloaded: local playback requires the file on disk.';
-  toast.error(`Could not play "${track.title}"`, message + hint);
+  // L-01 / C-44: siempre la causa real y el siguiente paso, con el texto común.
+  const { title, detail } = playFailureToast(track.title, error, !!track.filePath || track.downloadStatus === 'downloaded');
+  toast.error(title, detail);
 }
 
 // La tecla Q encola la descarga igual que D. El menú contextual tenía además

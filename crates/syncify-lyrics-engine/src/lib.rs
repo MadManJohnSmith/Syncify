@@ -14,6 +14,7 @@ pub mod native;
 pub mod pipeline;
 pub mod probe;
 pub mod quality;
+mod refine;
 pub mod sources;
 pub mod types;
 
@@ -38,7 +39,9 @@ pub use probe::{
     lyrics_source_probe_spec, resolve_probe_credential, LyricsProbeEndpoints, LyricsSourceProbe,
     LyricsSourceProbeSpec, LyricsSourceProbeStatus, LYRICS_SOURCE_PROBES,
 };
-pub use quality::{delivered_quality, plan_probe_order, source_best_quality, SyncQuality};
+pub use quality::{
+    delivered_quality, plan_probe_order, source_best_quality, CandidateScore, SyncQuality,
+};
 pub use sources::lrclib::LRCLibResponse;
 pub use types::{LyricsLine, LyricsResponse};
 

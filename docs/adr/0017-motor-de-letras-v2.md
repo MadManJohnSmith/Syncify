@@ -66,8 +66,7 @@ el motor. Las colas batch no son cancelables: cerrar el diálogo no detiene el b
   Marcas de borrado en las cuatro rutas (#180), karaoke por palabra en pantalla
   completa (#181), cola batch cancelable (#186, follow-up #378) y candidato
   nativo de Tidal caracterizado (#192).
-- **Pendiente, y por eso este ADR sigue `propuesto`:** credenciales por Fuente y
-  sondas Rust (#185), retirada del puente Python (#188), auto-fetch y barrido
+- **Pendiente, y por eso este ADR sigue `propuesto`:** auto-fetch y barrido
   de reintentos (#190, #191) y spike del endpoint nativo de Tidal (#182).
 
 ## Alternativas descartadas
@@ -88,3 +87,15 @@ que la explícita), quitar cabeceras también de las sincronizadas, descensurar
 sin adivinar, insertar «…» en pausas de 5 s o más, instrumentales y karaoke, y
 los tres estados de línea están en
 `docs/adr/0027-decisiones-del-dueno-cierre-beta.md`, secciones 3 y 4.
+
+Implementado en el motor el 2026-12-23 (#852). El comportamiento vigente está en
+`docs/features/lyrics.md`, §2.3, §2.8 y §2.9. Decisiones de implementación:
+
+- El orden es confianza (70 % de coincidencia), calidad, coincidencia exacta
+  (90 %), texto sin censura y prioridad del usuario. Una letra por sílaba de una
+  canción dudosa no gana a una por línea de la canción exacta.
+- Karaoke y original comparten tiempos con el mismo margen de 2 s con el que la
+  app une grabaciones.
+- Las letras guardadas no se reescriben. Las que se guardaron antes desde LRCLIB
+  Plain, Musixmatch Plain o Tekstowo pueden llevar tiempos inventados cada 3 s y
+  constar como sincronizadas; se corrigen al volver a buscarlas.

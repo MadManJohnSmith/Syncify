@@ -7,12 +7,17 @@
 //! 1. el plan sondea primero las Fuentes que pueden entregar más calidad y,
 //!    dentro de un mismo nivel, por prioridad de usuario;
 //! 2. una Fuente se salta cuando ya no puede mejorar lo que se tiene: ni su
-//!    nivel máximo supera al mejor candidato, ni empata con mejor prioridad;
-//! 3. entre candidatos del mismo nivel gana la mejor prioridad de usuario.
+//!    nivel máximo supera al mejor candidato, ni empata con algo a su favor;
+//! 3. entre candidatos del mismo nivel gana la mejor coincidencia con la pista;
+//!    después la explícita sobre la censurada; al final, la prioridad de usuario
+//!    (ADR-0027 §4.1). Una coincidencia dudosa pierde contra cualquier fiable,
+//!    aunque tenga mejor sincronía: es probable que sea otra canción.
 //!
 //! El módulo es puro: no hace E/S ni conoce HTTP.
 
-use syncify_lyrics_domain::SyncLevel;
+use std::cmp::Reverse;
+
+use syncify_lyrics_domain::{SyncLevel, Wording, EXACT_MATCH_PERCENT, TRUSTED_MATCH_PERCENT};
 
 use crate::config::LyricsSourceSetting;
 
@@ -110,22 +115,58 @@ pub fn plan_probe_order(mut sources: Vec<LyricsSourceSetting>) -> Vec<LyricsSour
     sources
 }
 
-/// Mejor candidato visto: calidad primero, prioridad de usuario como desempate.
-#[derive(Debug)]
-pub struct QualitySelection<T> {
-    best: Option<Ranked<T>>,
+/// Todo lo que decide entre dos candidatos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateScore {
+    pub quality: SyncQuality,
+    /// Coincidencia con la pista pedida; `None` si la Fuente no dice qué encontró,
+    /// y entonces no cuenta en contra.
+    pub match_percent: Option<u8>,
+    pub wording: Wording,
+    /// Prioridad de usuario: menor gana.
+    pub priority: i64,
 }
 
+impl CandidateScore {
+    fn matches_at_least(&self, percent: u8) -> bool {
+        self.match_percent.is_none_or(|found| found >= percent)
+    }
+
+    /// Es la canción pedida con seguridad suficiente para no buscar otra.
+    pub fn is_trusted(&self) -> bool {
+        self.matches_at_least(TRUSTED_MATCH_PERCENT)
+    }
+
+    /// Dos coincidencias exactas empatan aunque difieran en un par de puntos: si
+    /// no, una errata en el título pesaría más que la censura o la prioridad.
+    pub fn is_exact(&self) -> bool {
+        self.matches_at_least(EXACT_MATCH_PERCENT)
+    }
+
+    fn rank(&self) -> (bool, SyncQuality, bool, Wording, Reverse<i64>) {
+        (
+            self.is_trusted(),
+            self.quality,
+            self.is_exact(),
+            self.wording,
+            Reverse(self.priority),
+        )
+    }
+}
+
+/// Candidatos vistos, con el mejor siempre localizado. Guarda también los demás:
+/// si la elegida trae palabras tapadas, son las que pueden decirlas.
 #[derive(Debug)]
-struct Ranked<T> {
-    quality: SyncQuality,
-    priority: i64,
-    value: T,
+pub struct QualitySelection<T> {
+    /// Ordenados del mejor al peor; a igualdad total, por orden de llegada.
+    candidates: Vec<(CandidateScore, T)>,
 }
 
 impl<T> Default for QualitySelection<T> {
     fn default() -> Self {
-        Self { best: None }
+        Self {
+            candidates: Vec::new(),
+        }
     }
 }
 
@@ -134,42 +175,38 @@ impl<T> QualitySelection<T> {
         Self::default()
     }
 
-    /// Ofrece el candidato de una Fuente; solo reemplaza al actual si es de
-    /// mejor calidad o, a igual calidad, de mejor prioridad (número menor).
-    pub fn offer(&mut self, quality: SyncQuality, priority: i64, value: T) {
-        let replaces = match &self.best {
-            None => true,
-            Some(best) => {
-                quality > best.quality || (quality == best.quality && priority < best.priority)
-            }
-        };
-        if replaces {
-            self.best = Some(Ranked {
-                quality,
-                priority,
-                value,
-            });
-        }
+    pub fn offer(&mut self, score: CandidateScore, value: T) {
+        let at = self
+            .candidates
+            .partition_point(|(other, _)| other.rank() >= score.rank());
+        self.candidates.insert(at, (score, value));
     }
 
     /// Si una Fuente con ese nivel máximo y prioridad aún podría desplazar al
-    /// mejor candidato. Sin candidato, toda Fuente puede aportar.
+    /// mejor candidato. Sin candidato, o con uno dudoso, toda Fuente puede.
     pub fn can_improve(&self, source_best: SyncQuality, priority: i64) -> bool {
-        match &self.best {
-            None => true,
-            Some(best) => {
-                source_best > best.quality
-                    || (source_best == best.quality && priority < best.priority)
-            }
-        }
+        self.best_score().is_none_or(|best| {
+            !best.is_trusted()
+                || source_best > best.quality
+                || (source_best == best.quality
+                    && (!best.is_exact()
+                        || best.wording == Wording::Censored
+                        || priority < best.priority))
+        })
     }
 
-    pub fn best_quality(&self) -> Option<SyncQuality> {
-        self.best.as_ref().map(|best| best.quality)
+    pub fn best_score(&self) -> Option<CandidateScore> {
+        self.candidates.first().map(|(score, _)| *score)
+    }
+
+    /// El mejor candidato y los demás, del mejor al peor.
+    pub fn best_and_rest(&self) -> Option<(&T, impl Iterator<Item = &T>)> {
+        let (best, rest) = self.candidates.split_first()?;
+        Some((&best.1, rest.iter().map(|(_, value)| value)))
     }
 
     pub fn finish(self) -> Option<T> {
-        self.best.map(|best| best.value)
+        self.candidates.into_iter().next().map(|(_, value)| value)
     }
 }
 
@@ -181,6 +218,15 @@ mod tests {
         LyricsSourceSetting {
             provider_id: provider_id.to_string(),
             enabled: true,
+            priority,
+        }
+    }
+
+    fn score(quality: SyncQuality, priority: i64) -> CandidateScore {
+        CandidateScore {
+            quality,
+            match_percent: Some(100),
+            wording: Wording::Neutral,
             priority,
         }
     }
@@ -314,18 +360,21 @@ mod tests {
     #[test]
     fn a_higher_priority_line_never_beats_a_lower_priority_syllable() {
         let mut selection = QualitySelection::new();
-        selection.offer(SyncQuality::Line, 1, "lrclib");
-        selection.offer(SyncQuality::Syllable, 99, "ultrastar");
-        assert_eq!(selection.best_quality(), Some(SyncQuality::Syllable));
+        selection.offer(score(SyncQuality::Line, 1), "lrclib");
+        selection.offer(score(SyncQuality::Syllable, 99), "ultrastar");
+        assert_eq!(
+            selection.best_score().map(|best| best.quality),
+            Some(SyncQuality::Syllable)
+        );
         assert_eq!(selection.finish(), Some("ultrastar"));
     }
 
     #[test]
     fn equal_quality_goes_to_the_better_user_priority_regardless_of_offer_order() {
         let mut selection = QualitySelection::new();
-        selection.offer(SyncQuality::Line, 3, "netease");
-        selection.offer(SyncQuality::Line, 2, "lrclib");
-        selection.offer(SyncQuality::Line, 9, "qq");
+        selection.offer(score(SyncQuality::Line, 3), "netease");
+        selection.offer(score(SyncQuality::Line, 2), "lrclib");
+        selection.offer(score(SyncQuality::Line, 9), "qq");
         assert_eq!(selection.finish(), Some("lrclib"));
     }
 
@@ -334,7 +383,7 @@ mod tests {
         let mut selection = QualitySelection::new();
         assert!(selection.can_improve(SyncQuality::Plain, 100));
 
-        selection.offer(SyncQuality::Word, 8, "kugou");
+        selection.offer(score(SyncQuality::Word, 8), "kugou");
         // Mismo nivel y peor prioridad: solo empataría y perdería.
         assert!(!selection.can_improve(SyncQuality::Word, 9));
         assert!(!selection.can_improve(SyncQuality::Word, 8));
@@ -349,10 +398,134 @@ mod tests {
     #[test]
     fn nothing_improves_a_syllable_found_from_the_best_ranked_syllable_source() {
         let mut selection = QualitySelection::new();
-        selection.offer(SyncQuality::Syllable, 5, "spotify");
+        selection.offer(score(SyncQuality::Syllable, 5), "spotify");
         // Las Fuentes de sílaba restantes van detrás en el plan: peor prioridad.
         assert!(!selection.can_improve(SyncQuality::Syllable, 7));
         assert!(!selection.can_improve(SyncQuality::Word, 1));
         assert!(!selection.can_improve(SyncQuality::Line, 1));
+    }
+
+    /// Elige entre candidatos ofrecidos en los dos órdenes: el resultado no puede
+    /// depender de quién respondió antes.
+    fn winner(
+        a: (CandidateScore, &'static str),
+        b: (CandidateScore, &'static str),
+    ) -> &'static str {
+        let pick = |first: (CandidateScore, &'static str),
+                    second: (CandidateScore, &'static str)| {
+            let mut selection = QualitySelection::new();
+            selection.offer(first.0, first.1);
+            selection.offer(second.0, second.1);
+            selection.finish().unwrap()
+        };
+        let forward = pick(a, b);
+        assert_eq!(forward, pick(b, a));
+        forward
+    }
+
+    #[test]
+    fn quality_then_match_then_wording_then_priority() {
+        use SyncQuality::*;
+        let base = score(Line, 5);
+
+        // Calidad por encima de coincidencia exacta y de explícita.
+        let finer = CandidateScore {
+            quality: Syllable,
+            match_percent: Some(75),
+            wording: Wording::Censored,
+            priority: 9,
+        };
+        let explicit = CandidateScore {
+            wording: Wording::Explicit,
+            priority: 1,
+            ..base
+        };
+        assert_eq!(winner((finer, "fina"), (explicit, "explicita")), "fina");
+
+        // A igual calidad, la que mejor coincide aunque la otra sea explícita.
+        let loose = CandidateScore {
+            match_percent: Some(80),
+            ..explicit
+        };
+        assert_eq!(winner((base, "exacta"), (loose, "explicita")), "exacta");
+
+        // A igual calidad y coincidencia, la explícita aunque tenga peor prioridad.
+        let explicit_last = CandidateScore {
+            match_percent: Some(92),
+            wording: Wording::Explicit,
+            priority: 9,
+            ..base
+        };
+        assert_eq!(
+            winner((base, "neutra"), (explicit_last, "explicita")),
+            "explicita"
+        );
+        let censored = CandidateScore {
+            wording: Wording::Censored,
+            priority: 1,
+            ..base
+        };
+        assert_eq!(winner((censored, "tapada"), (base, "neutra")), "neutra");
+
+        // Y al final, la prioridad.
+        assert_eq!(
+            winner((base, "quinta"), (score(Line, 2), "segunda")),
+            "segunda"
+        );
+    }
+
+    #[test]
+    fn a_doubtful_match_loses_to_any_trusted_one() {
+        let doubtful = CandidateScore {
+            match_percent: Some(60),
+            ..score(SyncQuality::Syllable, 1)
+        };
+        let trusted = CandidateScore {
+            match_percent: Some(95),
+            ..score(SyncQuality::Plain, 9)
+        };
+        assert_eq!(
+            winner((doubtful, "otra"), (trusted, "la misma")),
+            "la misma"
+        );
+
+        let mut selection = QualitySelection::new();
+        selection.offer(doubtful, "otra");
+        assert!(selection.can_improve(SyncQuality::Plain, 99));
+        assert_eq!(selection.finish(), Some("otra"), "peor es no tener ninguna");
+    }
+
+    #[test]
+    fn an_unknown_match_does_not_count_against_the_source() {
+        let unknown = CandidateScore {
+            match_percent: None,
+            ..score(SyncQuality::Syllable, 1)
+        };
+        assert_eq!(
+            winner(
+                (unknown, "sin datos"),
+                (score(SyncQuality::Syllable, 2), "exacta")
+            ),
+            "sin datos"
+        );
+    }
+
+    #[test]
+    fn a_censored_or_loose_best_keeps_equal_sources_in_play() {
+        for best in [
+            CandidateScore {
+                wording: Wording::Censored,
+                ..score(SyncQuality::Word, 1)
+            },
+            CandidateScore {
+                match_percent: Some(80),
+                ..score(SyncQuality::Word, 1)
+            },
+        ] {
+            let mut selection = QualitySelection::new();
+            selection.offer(best, "x");
+            assert!(selection.can_improve(SyncQuality::Word, 9));
+            assert!(!selection.can_improve(SyncQuality::Line, 1));
+        }
     }
 }

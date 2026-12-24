@@ -70,7 +70,7 @@ impl RecordingProvider {
         self.last_routing.lock().unwrap().clone()
     }
 
-    fn deliver(&self, request: &ProviderRequest) -> Result<ProviderDelivery, ProviderError> {
+    async fn deliver(&self, request: &ProviderRequest) -> Result<ProviderDelivery, ProviderError> {
         let path = Path::new(&request.request.output_dir).join(format!("{}.flac", self.name));
         write_synthetic_flac(&path);
         let result = DownloadResult {
@@ -83,7 +83,7 @@ impl RecordingProvider {
             album: request.request.album_name.clone(),
             ..Default::default()
         };
-        Ok(ProviderDelivery::from_result(result, request.account_id))
+        Ok(ProviderDelivery::from_result(result, request.account_id).await)
     }
 }
 
@@ -112,14 +112,14 @@ impl DownloadProvider for RecordingProvider {
                 }
             }
             match self.behavior {
-                Behavior::Deliver => self.deliver(request),
+                Behavior::Deliver => self.deliver(request).await,
                 Behavior::AuthRejected => Err(ProviderError::classify(
                     self.name,
                     "RequiresAuth: invalid credentials for this account",
                 )),
                 Behavior::RejectLosslessThenDeliver => {
                     if request.request.quality == "HIGH" {
-                        self.deliver(request)
+                        self.deliver(request).await
                     } else {
                         Err(ProviderError::classify(
                             self.name,

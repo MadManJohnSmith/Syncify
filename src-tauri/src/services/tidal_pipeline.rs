@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, error, info, warn};
 
 use crate::crypto;
-use crate::download::lyrics::{
-    validate_and_embed_flac_lyrics, LyricsResolution, LyricsSyncType, ResolutionStatus,
-};
+use crate::download::file_io;
+use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{DownloadPhase, DownloadPhaseTimings, DownloadPhaseTracker};
 use crate::download::resolver::ReleaseKind;
+use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
@@ -174,6 +174,9 @@ pub struct TidalSingleTrackResponse {
     /// rebuilt from the database or the request.
     #[serde(default)]
     pub item_track_number: Option<i32>,
+    /// `DownloadResult::unsaved_files` (#660).
+    #[serde(default)]
+    pub unsaved_files: Vec<String>,
     pub manifest_entry: TrackManifestEntry,
     #[serde(default)]
     pub phase_timings: Option<DownloadPhaseTimings>,
@@ -184,23 +187,10 @@ pub fn has_sufficient_alphanumeric(s: &str) -> bool {
     s.chars().any(|c| c.is_alphanumeric())
 }
 
-/// Sanitize filename component for OS compatibility and path traversal safety
+/// Sanitize filename component for OS compatibility and path traversal safety.
+/// Same rules as the library layout, so both agree on what Windows accepts (#892).
 pub fn sanitize_filename_component(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return "Unknown".to_string();
-    }
-    let invalid_chars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    let sanitized: String = trimmed
-        .chars()
-        .map(|c| if invalid_chars.contains(&c) { '_' } else { c })
-        .collect();
-    let res = sanitized.trim().to_string();
-    if res.is_empty() || res == "." || res == ".." {
-        "Unknown".to_string()
-    } else {
-        res
-    }
+    syncify_core_domain::layout::sanitize_filename(name)
 }
 
 /// Extract and sanitize a clean semantic textual title suitable for a physical file name.
@@ -909,6 +899,19 @@ pub fn validate_tidal_codec(
         ));
     }
     Ok(())
+}
+
+/// Primeros bytes de un fichero, suficientes para los validadores de cabecera
+/// (magic, STREAMINFO en los 42 primeros).
+async fn read_file_header(path: &Path) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut header = Vec::with_capacity(64);
+    tokio::fs::File::open(path)
+        .await?
+        .take(64)
+        .read_to_end(&mut header)
+        .await?;
+    Ok(header)
 }
 
 /// Intentos del fetch de portada estática del FLAC (#608): un reintento
@@ -1851,11 +1854,18 @@ where
             .with_resolved_track(resolved_info.clone()),
     );
 
-    let temp_staging_dir =
-        std::env::temp_dir().join(format!("syncify_staging_{}", uuid::Uuid::new_v4()));
-    tokio::fs::create_dir_all(&temp_staging_dir)
+    // Resolve library_root & layout: request override → folder_settings → OS default
+    let layout =
+        resolve_pipeline_library_layout(db, request.output_dir.as_deref().map(Path::new), None)
+            .await;
+    let base_dir = layout.base_dir.clone();
+
+    // #891: en el mismo volumen que la biblioteca (la promoción es un rename) y
+    // con borrado al soltarlo: ni un error ni una cancelación dejan restos.
+    let staging = crate::download::staging::StagingDir::create(&base_dir, "tidal")
         .await
         .map_err(|e| format!("Failed to create temporary staging directory: {}", e))?;
+    let temp_staging_dir = staging.path().to_path_buf();
 
     let staged_file_path = temp_staging_dir.join(format!("{}.{}", tidal_id, stream_res.extension));
 
@@ -1964,15 +1974,17 @@ where
         .await;
     }
 
-    let payload_bytes = tokio::fs::read(&staged_file_path)
+    // #891: la validación solo mira la cabecera; leer el fichero entero metía
+    // en RAM cada pista Hi-Res de cada hilo.
+    let payload_header = read_file_header(&staged_file_path)
         .await
         .map_err(|e| format!("Failed to read staged audio file: {}", e))?;
 
     let is_valid = match stream_res.codec.as_str() {
-        "FLAC" => AudioByteValidator::is_flac_magic(&payload_bytes),
-        "MP3" => AudioByteValidator::is_mp3_magic(&payload_bytes),
-        "AAC" => payload_bytes.get(4..8) == Some(&b"ftyp"[..]),
-        _ => !payload_bytes.is_empty(),
+        "FLAC" => AudioByteValidator::is_flac_magic(&payload_header),
+        "MP3" => AudioByteValidator::is_mp3_magic(&payload_header),
+        "AAC" => payload_header.get(4..8) == Some(&b"ftyp"[..]),
+        _ => !payload_header.is_empty(),
     };
 
     if !is_valid {
@@ -1989,7 +2001,7 @@ where
     // DLX-03: STREAMINFO ya está en los bytes validados. Etiquetado y rename no
     // lo modifican, así que las métricas post-promoción no necesitan otra lectura.
     let validated_streaminfo = if stream_res.codec == "FLAC" {
-        AudioByteValidator::parse_flac_streaminfo(&payload_bytes)
+        AudioByteValidator::parse_flac_streaminfo(&payload_header)
             .map(|s| (s.bits_per_sample as i32, s.sample_rate as f64))
     } else {
         None
@@ -2013,6 +2025,7 @@ where
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
     // #761: lyric to record when `storage_format` asks for no `.lrc`.
     let mut db_only_lyrics: Option<(LyricsResolution, bool)> = None;
+    let mut unsaved = UnsavedSidecars::default();
     // #760: lo que la verificación de etiquetas confirmó incrustado en el
     // audio; decide si el .lrc y cover.jpg aparte sobran.
     let mut lyrics_embedded_in_tags = false;
@@ -2242,7 +2255,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )
@@ -2538,7 +2551,7 @@ where
         );
         crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
         let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-        match apply_and_verify_flac_tags_with_options(&staged_file_path, &flac_meta, &tag_opts) {
+        match file_io::tag_flac(&staged_file_path, flac_meta, tag_opts).await {
             Ok(verified) => {
                 tagging_result_str = "Success (metaflac Verified)".to_string();
                 info!(
@@ -2555,9 +2568,10 @@ where
                 if let Some(ref res) = resolved_lyrics_res {
                     if res.sync_type == LyricsSyncType::Plain {
                         if let Err(lyrics_err) =
-                            validate_and_embed_flac_lyrics(&staged_file_path, res)
+                            file_io::embed_flac_lyrics(&staged_file_path, res).await
                         {
                             warn!(error = %lyrics_err, "[Pipeline §6] Failed to validate and embed unsynced FLAC lyrics");
+                            unsaved.record_lyrics(lyrics_err);
                         }
                     }
                 }
@@ -2590,7 +2604,7 @@ where
                 .with_message("Final FLAC verification".to_string()),
         );
 
-        match audit_flac_stage("post_tagging", &staged_file_path) {
+        match file_io::audit_flac("post_tagging", &staged_file_path).await {
             Ok(report) => {
                 info!(
                     picture_count = report.picture_count,
@@ -2756,7 +2770,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )
@@ -3005,7 +3019,7 @@ where
         let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
         apply_mp4_label_policy(&mut mp4_meta, &tag_prefs);
 
-        match apply_and_verify_mp4_tags(&staged_file_path, &mp4_meta) {
+        match file_io::tag_mp4(&staged_file_path, mp4_meta).await {
             Ok(report) => {
                 tagging_result_str = "Success (mp4ameta Verified)".to_string();
                 info!(
@@ -3049,12 +3063,6 @@ where
         PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::Staging)
             .with_resolved_track(resolved_info.clone()),
     );
-
-    // Resolve library_root & layout: request override → folder_settings → OS default
-    let layout =
-        resolve_pipeline_library_layout(db, request.output_dir.as_deref().map(Path::new), None)
-            .await;
-    let base_dir = layout.base_dir.clone();
 
     info!(
         staging_root = %temp_staging_dir.display(),
@@ -3228,131 +3236,51 @@ where
     }
 
     let move_result: Result<(), String> = async {
-        // Move primary audio file
-        match tokio::fs::rename(&staged_file_path, &final_path).await {
-            Ok(()) => {
-                info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Primary audio atomic rename succeeded");
-            }
-            Err(rename_err) => {
-                info!(error = %rename_err, "[Pipeline §8] Atomic rename failed (cross-volume); falling back to verified copy+delete");
-                let staged_bytes = tokio::fs::read(&staged_file_path).await
-                    .map_err(|e| format!("Failed to read staged file {:?}: {}", staged_file_path, e))?;
-                let staged_sha256 = crate::services::repair_guardrail::compute_bytes_sha256(&staged_bytes);
-                let staged_size = staged_bytes.len() as u64;
-
-                tokio::fs::write(&final_path, &staged_bytes).await
-                    .map_err(|e| format!("Failed to write audio file to library {:?}: {}", final_path, e))?;
-
-                let dest_metadata = tokio::fs::metadata(&final_path).await
-                    .map_err(|e| format!("Failed to read metadata of promoted file {:?}: {}", final_path, e))?;
-                let dest_size = dest_metadata.len();
-
-                let dest_bytes = tokio::fs::read(&final_path).await
-                    .map_err(|e| format!("Failed to reread promoted file {:?}: {}", final_path, e))?;
-                let dest_sha256 = crate::services::repair_guardrail::compute_bytes_sha256(&dest_bytes);
-
-                if dest_size != staged_size || dest_sha256 != staged_sha256 {
-                    if let Err(rm_err) = tokio::fs::remove_file(&final_path).await {
-                        warn!(path = %final_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove corrupted promoted file");
-                    }
-                    return Err(format!(
-                        "IntegrityMismatch: Promoted file verification failed (size: {} vs {}, sha256: {} vs {})",
-                        dest_size, staged_size, dest_sha256, staged_sha256
-                    ));
-                }
-
-                if let Err(rm_err) = tokio::fs::remove_file(&staged_file_path).await {
-                    warn!(path = %staged_file_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove staged file after promotion");
-                }
-                info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Verified copy+delete fallback succeeded");
-            }
-        }
+        // Move primary audio file: rename, o copia verificada entre volúmenes.
+        // Un fallo deja intacto el fichero que ya ocupara `final_path` (#891).
+        crate::download::promotion::promote_file(&staged_file_path, &final_path)
+            .await
+            .map_err(|e| format!("Failed to write audio file to library {:?}: {:#}", final_path, e))?;
+        info!(src = %staged_file_path.display(), dest = %final_path.display(), "[Pipeline §8] Primary audio promoted");
 
         // Copy/Move sidecar files from temp_staging_dir to target_dir
-        if let Ok(mut dir_entries) = tokio::fs::read_dir(&temp_staging_dir).await {
-            while let Ok(Some(entry)) = dir_entries.next_entry().await {
-                let entry_path = entry.path();
-                if entry_path.is_file() {
+        match tokio::fs::read_dir(&temp_staging_dir).await {
+            Ok(mut entries) => {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let staged = entry.path();
                     let file_name = entry.file_name();
-                    let file_name_str = file_name.to_string_lossy();
-                    if !artifact_policy.permits_sidecar(&file_name_str) {
+                    let name = file_name.to_string_lossy();
+                    if !staged.is_file() || !artifact_policy.permits_sidecar(&name) {
                         continue;
                     }
-                    if file_name_str.ends_with(".lrc") {
-                        let dest_lrc = final_path.with_extension("lrc");
-                        let is_valid = dest_lrc.exists() && dest_lrc.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                        if !is_valid {
-                            if let Err(c_err) = tokio::fs::copy(&entry_path, &dest_lrc).await {
-                                warn!(from = %entry_path.display(), to = %dest_lrc.display(), error = %c_err, "[Pipeline §8] Failed to copy .lrc to library folder");
-                            } else {
-                                debug!(from = %entry_path.display(), to = %dest_lrc.display(), "[Pipeline §8] Canonical synced lyrics sidecar promoted to library folder");
+                    if name.ends_with(".lrc") {
+                        unsaved
+                            .copy(&staged, &final_path.with_extension("lrc"), is_non_empty_file)
+                            .await;
+                    } else {
+                        let copies: &[&str] = if name == "cover.webp" {
+                            &["cover.webp", "folder.webp", "animated.webp"]
+                        } else {
+                            &[&*name]
+                        };
+                        // En un álbum de varios discos la raíz también lleva portada.
+                        for folder in
+                            std::iter::once(&*target_dir).chain(album_root_of_disc(&target_dir))
+                        {
+                            for copy in copies {
+                                unsaved
+                                    .copy(&staged, &folder.join(copy), is_non_empty_file)
+                                    .await;
                             }
-                        }
-                        if let Err(rm_err) = tokio::fs::remove_file(&entry_path).await {
-                            warn!(path = %entry_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove staged .lrc");
-                        }
-                    } else if file_name_str == "cover.jpg"
-                        || file_name_str == "cover.webp"
-                        || file_name_str == "cover.animated.webp"
-                        || file_name_str == "folder.webp"
-                        || file_name_str == "animated.webp"
-                        || file_name_str == "booklet.pdf"
-                        || file_name_str == "artist.nfo"
-                        || file_name_str == "biography.txt"
-                        || file_name_str == "fanart.jpg"
-                        || file_name_str == "artist.jpg"
-                    {
-                        let dest_sidecar = target_dir.join(&file_name);
-                        let is_valid = dest_sidecar.exists() && dest_sidecar.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                        if !is_valid {
-                            if let Err(c_err) = tokio::fs::copy(&entry_path, &dest_sidecar).await {
-                                warn!(from = %entry_path.display(), to = %dest_sidecar.display(), error = %c_err, "[Pipeline §8] Failed to copy sidecar to library folder");
-                            } else {
-                                debug!(from = %entry_path.display(), to = %dest_sidecar.display(), "[Pipeline §8] Sidecar copied to library folder");
-                            }
-                        }
-                        // If file is cover.webp, also ensure folder.webp and animated.webp exist in target_dir if target_dir is a library folder
-                        if file_name_str == "cover.webp" {
-                            for derivative in &["folder.webp", "animated.webp"] {
-                                let deriv_dest = target_dir.join(derivative);
-                                let deriv_valid = deriv_dest.exists() && deriv_dest.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                                if !deriv_valid {
-                                    if let Err(c_err) = tokio::fs::copy(&entry_path, &deriv_dest).await {
-                                        warn!(from = %entry_path.display(), to = %deriv_dest.display(), error = %c_err, "[Pipeline §8] Failed to copy derivative cover.webp");
-                                    }
-                                }
-                            }
-                        }
-                        // If target_dir is a Disc subdirectory (e.g. "Disc 1"), also ensure album root has the cover
-                        if let Some(parent) = target_dir.parent() {
-                            let dir_name = target_dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                            if dir_name.starts_with("Disc") || dir_name.starts_with("CD") {
-                                let album_root_sidecar = parent.join(&file_name);
-                                let root_is_valid = album_root_sidecar.exists() && album_root_sidecar.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                                if !root_is_valid {
-                                    if let Err(c_err) = tokio::fs::copy(&entry_path, &album_root_sidecar).await {
-                                        warn!(from = %entry_path.display(), to = %album_root_sidecar.display(), error = %c_err, "[Pipeline §8] Failed to copy sidecar to album root");
-                                    }
-                                }
-                                if file_name_str == "cover.webp" {
-                                    for derivative in &["folder.webp", "animated.webp"] {
-                                        let root_deriv = parent.join(derivative);
-                                        let root_deriv_valid = root_deriv.exists() && root_deriv.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                                        if !root_deriv_valid {
-                                            if let Err(c_err) = tokio::fs::copy(&entry_path, &root_deriv).await {
-                                                warn!(from = %entry_path.display(), to = %root_deriv.display(), error = %c_err, "[Pipeline §8] Failed to copy root derivative cover.webp");
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // Remove from staging after copying to maintain 0 residual files in staging
-                        if let Err(rm_err) = tokio::fs::remove_file(&entry_path).await {
-                            warn!(path = %entry_path.display(), error = %rm_err, "[Pipeline §8] Failed to remove staged sidecar");
                         }
                     }
+                    if let Err(rm_err) = tokio::fs::remove_file(&staged).await {
+                        warn!(path = %staged.display(), error = %rm_err, "[Pipeline §8] Failed to remove staged sidecar");
+                    }
                 }
+            }
+            Err(error) => {
+                warn!(dir = %temp_staging_dir.display(), %error, "[Pipeline §8] Staged sidecars could not be listed");
             }
         }
 
@@ -3360,7 +3288,7 @@ where
     }.await;
 
     if let Err(move_err) = move_result {
-        error!(error = %move_err, "[Pipeline §8] File promotion failed — staged file preserved for diagnosis");
+        error!(error = %move_err, "[Pipeline §8] File promotion failed");
         on_prog_arc(
             PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::RecoverableError)
                 .with_resolved_track(resolved_info.clone())
@@ -3437,11 +3365,13 @@ where
         .unwrap_or(false)
     {
         if artifact_policy.cover_art {
-            if let Ok(repaired) =
-                crate::services::flac_picture::ensure_flac_sidecars_intact(&final_path, &target_dir)
-            {
-                if !repaired.is_empty() {
+            match file_io::restore_flac_sidecars(&final_path, &target_dir).await {
+                Ok(repaired) if repaired.is_empty() => {}
+                Ok(repaired) => {
                     info!(count = repaired.len(), "[Pipeline §8] ✓ Regenerated {} truncated/missing sidecar(s) from FLAC PICTURE block", repaired.len());
+                }
+                Err(error) => {
+                    warn!(dir = %target_dir.display(), %error, "[Pipeline §8] Cover files could not be checked against the embedded cover");
                 }
             }
         }
@@ -3452,11 +3382,13 @@ where
             .map(|e| e.eq_ignore_ascii_case("m4a") || e.eq_ignore_ascii_case("aac"))
             .unwrap_or(false)
     {
-        if let Ok(repaired) =
-            crate::services::mp4_writer::ensure_m4a_sidecars_intact(&final_path, &target_dir)
-        {
-            if !repaired.is_empty() {
+        match file_io::restore_m4a_sidecars(&final_path, &target_dir).await {
+            Ok(repaired) if repaired.is_empty() => {}
+            Ok(repaired) => {
                 info!(count = repaired.len(), "[Pipeline §8] ✓ Regenerated {} truncated/missing sidecar(s) from M4A covr atom", repaired.len());
+            }
+            Err(error) => {
+                warn!(dir = %target_dir.display(), %error, "[Pipeline §8] Cover files could not be checked against the embedded cover");
             }
         }
         // Additional fallback: If target_dir still lacks any cover and we have cover_url, download directly
@@ -3969,6 +3901,9 @@ where
             if !c.trim().is_empty() {
                 if let Err(w_err) = tokio::fs::write(&final_lrc_path, c).await {
                     warn!(path = %final_lrc_path.display(), error = %w_err, "[Pipeline §9] Failed to write missing .lrc sidecar");
+                    // Best-effort: una letra a medias pasaría por buena.
+                    let _ = tokio::fs::remove_file(&final_lrc_path).await;
+                    unsaved.record(&final_lrc_path, w_err);
                 } else {
                     debug!(path = %final_lrc_path.display(), "[Pipeline §9] Materialized missing .lrc sidecar upon physical promotion");
                 }
@@ -4061,9 +3996,7 @@ where
             .with_resolved_track(resolved_info.clone()),
     );
 
-    if let Err(clean_err) = tokio::fs::remove_dir_all(&temp_staging_dir).await {
-        warn!(path = %temp_staging_dir.display(), error = %clean_err, "[Pipeline §9] Failed to clean up temp staging directory");
-    }
+    staging.close().await;
 
     // Verify final file exists and get size
     let final_file_size = tokio::fs::metadata(&final_path)
@@ -4171,6 +4104,7 @@ where
         item_release_id,
         item_release_kind,
         item_track_number,
+        unsaved_files: unsaved.into_messages(),
         success: true,
         track_id: tidal_id,
         title: track.title,
