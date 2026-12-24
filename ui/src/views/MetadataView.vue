@@ -1428,6 +1428,7 @@ import type { BrowserSourcePage } from '@/composables/useTrackBrowser'
 import { libraryApi } from '@/api/library'
 import { lyricsApi, type AnimatedCoverSweepResult } from '@/api/lyrics'
 import { metadataApi } from '@/api/metadata'
+import { startLibraryEnrichment } from '@/api/enrichment'
 import type { CountryTagRepairReport, TagVerification, TrackTagsSnapshot } from '@/api/metadata'
 import {
   listMetadataReviews,
@@ -2991,31 +2992,16 @@ async function runMusicBrainzEnrichment() {
 
   try {
     let result: { total: number; enriched: number; failed: number }
+    let firstError: string | undefined
+    let cancelled = false
 
     if (selectedTracks.value.length > 0) {
-      // Selection-scoped: run the single-track enrichment for each chosen track.
-      const ids = [...selectedTracks.value]
-      result = { total: ids.length, enriched: 0, failed: 0 }
-      let done = 0
-      for (const trackId of ids) {
-        done++
-        try {
-          await metadataApi.enrichMetadata(trackId)
-          result.enriched++
-          enrichProgress.value = {
-            kind: 'musicbrainz',
-            status: 'processing',
-            total: ids.length,
-            current: done,
-            enriched: done,
-            failed: result.failed,
-            currentTrack: `Track ${trackId}`,
-          }
-        } catch (err) {
-          console.warn(`Enrichment failed for track ${trackId}:`, err)
-          result.failed++
-        }
-      }
+      // Selection-scoped: el mismo trabajo nativo que Settings. Guarda lo que
+      // encuentra, respeta lo editado a mano y devuelve cada fallo.
+      const summary = await startLibraryEnrichment('selection', [...selectedTracks.value])
+      cancelled = summary.status === 'cancelled'
+      result = { total: summary.totalTracks, enriched: summary.modifiedTracks, failed: summary.failedTracks }
+      firstError = summary.items.find((item) => item.error)?.error ?? undefined
     } else {
       // Global sweep: backend batches ISRC → MBID lookups with progress events.
       result = await metadataApi.enrichMetadataMusicBrainz()
@@ -3024,7 +3010,16 @@ async function runMusicBrainzEnrichment() {
     console.log(`Enriched ${result.enriched}/${result.total} tracks (${result.failed} failed)`)
 
     // Show toast
-    showToast(`Enriched ${result.enriched} tracks successfully`, 'success')
+    const enriched = `Enriched ${result.enriched} of ${result.total} ${result.total === 1 ? 'track' : 'tracks'}`
+    if (cancelled) {
+      showToast(`${enriched} before it was cancelled`, 'info')
+    } else if (result.failed > 0) {
+      toast.error(`${enriched}, ${result.failed} failed`, firstError)
+    } else if (result.enriched === 0) {
+      showToast('No new metadata found', 'info')
+    } else {
+      showToast(enriched, 'success')
+    }
 
     // Reload tracks to show updated scores
     if (result.enriched > 0 || result.failed > 0) {
