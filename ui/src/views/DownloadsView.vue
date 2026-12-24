@@ -1130,15 +1130,20 @@ const etaSeconds = computed<number | null>(() => {
   if (activeCount === 0 && pendingCount === 0) return 0
   if (isPaused.value) return null
 
-  const avgTrackBytes = 25 * 1024 * 1024 // ~25MB FLAC
-  const remainingActivePercent = activeDownloads.value.reduce((acc, item) => acc + (100 - (item.progress_percent || 0)), 0)
-  const totalRemainingBytes = (pendingCount * avgTrackBytes) + ((remainingActivePercent / 100) * avgTrackBytes)
-
-  const currentSpeedBytesPerSec = throughputKbps.value > 0 
-    ? throughputKbps.value * 1024 
-    : (activeCount > 0 ? 1.5 * 1024 * 1024 : 0)
-
+  // D-06: sin velocidad real no hay estimación (antes suponía 1.5 MB/s). El
+  // tamaño por pista sale de las filas activas que lo conocen; 25 MB solo si
+  // ninguna lo sabe todavía.
+  const currentSpeedBytesPerSec = throughputKbps.value * 1024
   if (currentSpeedBytesPerSec <= 0) return null
+  const knownSizes = activeDownloads.value.map(item => item.total_bytes ?? 0).filter(bytes => bytes > 0)
+  const avgTrackBytes = knownSizes.length > 0
+    ? knownSizes.reduce((sum, bytes) => sum + bytes, 0) / knownSizes.length
+    : 25 * 1024 * 1024
+  const activeRemainingBytes = activeDownloads.value.reduce((acc, item) => {
+    if (item.total_bytes && item.total_bytes > 0) return acc + Math.max(0, item.total_bytes - (item.bytes_downloaded ?? 0))
+    return acc + ((100 - (item.progress_percent || 0)) / 100) * avgTrackBytes
+  }, 0)
+  const totalRemainingBytes = (pendingCount * avgTrackBytes) + activeRemainingBytes
 
   const est = Math.ceil(totalRemainingBytes / currentSpeedBytesPerSec)
   return Math.max(1, est)
@@ -1147,7 +1152,7 @@ const etaSeconds = computed<number | null>(() => {
 const formattedEta = computed<string>(() => {
   const s = etaSeconds.value
   if (s === 0) return 'Completed'
-  if (s === null) return activeDownloads.value.length > 0 ? 'Calculating...' : '--'
+  if (s === null) return isPaused.value ? 'Paused' : '—'
   if (s < 60) return `${s}s`
   const mins = Math.floor(s / 60)
   const secs = s % 60
