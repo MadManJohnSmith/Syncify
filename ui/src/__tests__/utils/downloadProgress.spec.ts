@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { formatEta, trackEtaSeconds, toDownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'
-import { CAUSE_GUIDE, FAILURE_CAUSES } from '@/utils/downloadFailure'
+import { CAUSE_GUIDE, describeFailure, FAILURE_CAUSES } from '@/utils/downloadFailure'
 import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
 
 const item = (extra: Partial<EnrichedQueueItem> = {}): EnrichedQueueItem => ({
@@ -95,5 +95,18 @@ describe('serviceBadges (compartidas con Biblioteca)', () => {
     expect(getQualityStyle('FLAC 24-bit / 96.0kHz')).toContain('quality-gold')
     expect(getQualityStyle('FLAC 16-bit / 44.1kHz')).toContain('quality-silver')
     expect(getQualityStyle('AAC 320 kbps')).toContain('warn')
+  })
+})
+
+describe('clases de fallo del backend', () => {
+  // Las que persiste worker.rs. Una sin texto propio cae en «Unexpected error».
+  it.each([
+    'auth_invalid', 'auth_refreshable', 'entitlement_denied', 'rejected_quality', 'region_restricted',
+    'unavailable_from_provider', 'rate_limited', 'temporary_network_failure', 'network_exhausted', 'timeout',
+    'malformed_provider_payload', 'qobuz_preview_payload', 'identity_conflict', 'metadata_resolution_failed',
+    'audio_validation_failed', 'delivery_verification_failed', 'file_verification_failed', 'tagging_failed',
+    'filesystem_failed', 'database_failed', 'internal_error', 'no_downloadable_source', 'account_unavailable',
+  ])('%s tiene su texto', (failureClass) => {
+    expect(describeFailure(failureClass, { service: 'Tidal', requested: 'Lossless' }).title).not.toMatch(/^Unexpected error/)
   })
 })

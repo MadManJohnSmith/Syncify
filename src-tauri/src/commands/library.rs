@@ -6671,9 +6671,12 @@ fn scan_local_audio_files_with_weights(
     }
     // #370: la cuarentena de rechazos es hermana del audio que la biblioteca
     // indexa. No se recorre: sus ficheros no pertenecen a la biblioteca.
-    let entries = walker
-        .into_iter()
-        .filter_entry(|entry| !syncify_core_domain::layout::is_rejection_quarantine(entry.path()));
+    let entries = walker.into_iter().filter_entry(|entry| {
+        !syncify_core_domain::layout::is_rejection_quarantine(entry.path())
+                // #891: una descarga a medias en `.staging` no es de la biblioteca.
+                && (entry.depth() == 0
+                    || entry.file_name() != crate::download::staging::STAGING_DIR_NAME)
+    });
     scan_local_audio_entries(entries, weights)
 }
 
@@ -7933,6 +7936,28 @@ mod local_library_tests {
             "the rejection quarantine must not be scanned: {paths:?}"
         );
         assert!(paths[0].ends_with("kept.flac"), "got: {paths:?}");
+    }
+
+    /// #891: Tidal descarga en `.staging/tidal-<uuid>/<id>.flac`; un escaneo a
+    /// la vez no debe importar el fichero a medias.
+    #[test]
+    fn test_scan_local_audio_files_skips_downloads_in_progress() {
+        let temp_dir = TempDir::new().unwrap();
+        create_dummy_flac_with_tags(
+            &temp_dir.path().join("kept.flac"),
+            "Kept",
+            "Artist",
+            "Album",
+            None,
+        );
+        let staging = temp_dir.path().join(".staging/tidal-1");
+        std::fs::create_dir_all(&staging).unwrap();
+        create_dummy_flac_with_tags(&staging.join("42.flac"), "Partial", "Artist", "Album", None);
+
+        let scanned = scan_local_audio_files(temp_dir.path(), true).unwrap();
+
+        assert_eq!(scanned.len(), 1);
+        assert!(scanned[0].file_path.ends_with("kept.flac"));
     }
 
     /// #370: la reproducción del bug de reimport. Una entrega rechazada que el

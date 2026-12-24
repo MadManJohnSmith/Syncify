@@ -66,6 +66,22 @@ fn unreachable_endpoints() -> LyricsProbeEndpoints {
 }
 
 #[tokio::test]
+async fn a_transport_error_never_shows_the_musixmatch_usertoken() {
+    let probe = test_client()
+        .probe_source_with_credential(
+            "musixmatch_plain",
+            Some("s3cret/token+value"),
+            &unreachable_endpoints(),
+        )
+        .await
+        .expect("declared probe");
+    assert_eq!(probe.status, LyricsSourceProbeStatus::SourceUnavailable);
+    let detail = probe.detail.expect("transport detail");
+    assert!(detail.contains("transport error"), "{detail}");
+    assert!(!detail.contains("s3cret"), "{detail}");
+}
+
+#[tokio::test]
 async fn spotify_without_credential_is_missing_credential_not_source_down() {
     let probe = test_client()
         .probe_source_with_credential("spotify_color", None, &unreachable_endpoints())
