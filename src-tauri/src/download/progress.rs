@@ -331,6 +331,12 @@ pub struct DownloadResult {
     pub item_release_id: Option<String>,
     #[serde(default)]
     pub item_release_kind: crate::download::resolver::ReleaseKind,
+    /// Provider item the adapter actually fetched, when it knows it (#939).
+    /// It can differ from `effective_service_track_id`, which carries the
+    /// routed request: an adapter may swap a locked item for a verified
+    /// replacement. `None` means the adapter did not say.
+    #[serde(default)]
+    pub item_service_track_id: Option<String>,
     pub service: String,
     #[serde(default)]
     pub origin_service: Option<String>,
@@ -991,6 +997,7 @@ impl Default for DownloadResult {
             item_duration_secs: None,
             item_release_id: None,
             item_release_kind: Default::default(),
+            item_service_track_id: None,
             service: String::new(),
             origin_service: None,
             origin_service_track_id: None,
