@@ -1527,7 +1527,11 @@ fn main() {
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,
             commands::set_playlist_source_push_mode,
-            commands::retry_playlist_push,
+            // #888: envío a una cuenta, siempre vista previa y confirmación.
+            commands::list_playlist_send_accounts,
+            commands::preview_playlist_send,
+            commands::cancel_playlist_send_preview,
+            commands::confirm_playlist_send,
             // Dependency Management
             commands::check_dependencies,
             commands::install_dependency,

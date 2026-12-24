@@ -88,7 +88,9 @@ pub use manifest_writer::ManifestWriter;
 pub use musicbrainz::MusicBrainzClient;
 pub use qobuz::QobuzClient;
 pub use soundcloud::SoundCloudClient;
-pub use spotify::{ImportResult, SpotifyClient, SpotifyConfig, SPOTIFY_SCOPES};
+pub use spotify::{
+    spotify_can_write_playlists, ImportResult, SpotifyClient, SpotifyConfig, SPOTIFY_SCOPES,
+};
 pub use tidal::TidalClient;
 
 pub mod catalog_search;

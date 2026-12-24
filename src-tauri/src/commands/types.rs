@@ -435,6 +435,11 @@ pub struct Playlist {
     #[sqlx(default)]
     #[serde(default)]
     pub rules_json: Option<String>,
+    /// Pistas que declara el servicio, solo si Syncify tiene menos porque la
+    /// importación quedó incompleta.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub provider_track_total: Option<i64>,
 }
 
 /// Per-account provider collection snapshot. Counts include overlaps across accounts.

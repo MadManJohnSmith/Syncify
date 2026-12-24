@@ -13,11 +13,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
+- Send a playlist to your Spotify, Qobuz or Tidal account from its page or its menu. A preview shows what will be added, what is already there and which tracks the service doesn't have, and nothing is written until you confirm it. New playlists are created private, and tracks are never removed from the service. Spotify accounts connected before this version must be reconnected once to grant the permission (#888).
+- Imported playlists that the service could not deliver whole show "Incomplete (N of M)" (#888).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
+- "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 
 ### Fixed
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
@@ -41,6 +44,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
+- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
+- Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
 
 ### Removed
 - The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).

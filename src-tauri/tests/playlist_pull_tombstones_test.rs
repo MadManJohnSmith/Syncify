@@ -300,9 +300,10 @@ async fn una_fuente_desaparecida_deja_la_playlist_huerfana_y_se_restaura() {
         state.sources[0].orphaned,
         "la ficha ve la fuente como huérfana"
     );
-    assert!(
-        !state.sources[0].can_retry,
-        "reintentar el push no resucita una fuente que ya no está"
+    assert_eq!(
+        state.sources[0].last_error.as_deref(),
+        Some("qobuz no longer lists this playlist"),
+        "la ficha enseña el motivo sin la marca interna"
     );
 
     // El proveedor vuelve a listar la playlist: el pull retira la marca.

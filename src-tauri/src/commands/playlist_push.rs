@@ -1,36 +1,44 @@
-//! IPC del push opt-in de playlists (#422), sobre el servicio de #420/#421.
+//! IPC de los cambios de playlists sin enviar (#422, #888).
 //!
-//! La persistencia, la cola y el ejecutor viven en
-//! `services::playlist_push` y `sync::playlist_write`; este módulo solo expone
-//! a la ficha el modo vigente de la playlist y de cada fuente, el estado
-//! visible (`pending`, `in_progress`, `error`, `synced`) y el reintento manual.
+//! Expone a la ficha a qué cuentas está enlazada o enviada una playlist, si
+//! tiene cambios que esa cuenta aún no tiene y cómo acabó el último envío.
+//! Ninguna llamada de aquí escribe en un servicio: los interruptores solo
+//! deciden si Syncify avisa de los cambios sin enviar, y enviar es de
+//! `commands::playlist_send`, con vista previa y confirmación.
 //!
 //! `gana_proveedor` es solo lectura: la ficha lo dice con `read_only` y los
-//! setters rechazan activar el push en ese modo. Ninguna llamada de aquí
-//! empuja por sí misma: activar solo persiste el opt-in y el guardado local
-//! encola; reintentar vuelve a poner el trabajo pendiente al frente.
+//! setters rechazan activar el aviso en ese modo.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
 use crate::services::playlist_canonical::PlaylistConflictMode;
-use crate::services::playlist_push::{is_orphan_error, PushMode, PushStatus};
+use crate::services::playlist_push::{is_orphan_error, PushMode, PushStatus, ORPHAN_ERROR_PREFIX};
 
-/// Estado visible de una fuente remota de la playlist.
+/// Error del último envío tal como se enseña: sin el prefijo interno que marca
+/// una playlist que ya no existe en el servicio (eso lo dice `orphaned`).
+pub(crate) fn visible_push_error(error: &str) -> String {
+    error
+        .strip_prefix(ORPHAN_ERROR_PREFIX)
+        .unwrap_or(error)
+        .to_string()
+}
+
+/// Estado visible de una cuenta a la que la playlist está enlazada o enviada.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaylistPushSourceState {
     pub account_id: i64,
     pub service_name: String,
     pub account_label: String,
+    /// Falso en una copia enviada a otra cuenta: no es fuente de la playlist, el
+    /// sync no la lee y no tiene interruptor propio.
+    pub linked: bool,
     pub push_mode: String,
     pub status: String,
     pub last_synced_at: Option<String>,
     pub last_error: Option<String>,
-    pub attempts: i64,
-    pub next_attempt_at: Option<String>,
-    /// El proveedor ya no tiene la playlist: reintentar no la resucita.
+    /// El servicio ya no tiene la playlist; enviarla crea una nueva.
     pub orphaned: bool,
-    pub can_retry: bool,
 }
 
 /// Ficha de push de una playlist para la UI.
@@ -51,12 +59,11 @@ struct PushSourceRow {
     account_id: i64,
     service_name: String,
     account_label: Option<String>,
+    linked: bool,
     push_mode: String,
     status: Option<String>,
     last_synced_at: Option<String>,
     last_error: Option<String>,
-    attempts: Option<i64>,
-    next_attempt_at: Option<String>,
 }
 
 fn parse_push_mode(raw: &str) -> Result<PushMode, String> {
@@ -82,8 +89,8 @@ async fn load_playlist_modes(
     .ok_or_else(|| format!("Playlist {playlist_id} not found"))
 }
 
-/// Modo y estado de la playlist y de cada una de sus fuentes. Una playlist
-/// local no tiene fuentes: `is_remote` es falso y la ficha no ofrece push.
+/// Modo y estado de la playlist y de cada cuenta donde está. Una playlist local
+/// que no se ha enviado no tiene ninguna: `is_remote` es falso.
 pub async fn get_playlist_push_state_core(
     db: &SqlitePool,
     playlist_id: i64,
@@ -91,26 +98,30 @@ pub async fn get_playlist_push_state_core(
     let (playlist_mode, conflict_mode) = load_playlist_modes(db, playlist_id).await?;
 
     let rows: Vec<PushSourceRow> = sqlx::query_as(
-        "SELECT ps.account_id,
+        "SELECT target.account_id,
                 s.name AS service_name,
                 -- Nunca se expone el email de la cuenta (ADR-0007 decisión 7):
                 -- sin nombre visible, la cuenta se etiqueta por su id.
                 COALESCE(NULLIF(TRIM(a.display_name), ''), 'Account ' || a.id) AS account_label,
-                ps.push_mode,
+                target.linked,
+                target.push_mode,
                 st.status,
                 st.last_synced_at,
-                st.last_error,
-                q.attempts,
-                q.next_attempt_at
-         FROM playlist_sources ps
-         JOIN accounts a ON a.id = ps.account_id
-         JOIN services s ON s.id = ps.service_id
+                st.last_error
+         FROM (SELECT account_id, 1 AS linked, push_mode
+               FROM playlist_sources WHERE playlist_id = ?1
+               UNION ALL
+               SELECT account_id, 0, 'off'
+               FROM playlist_sends
+               WHERE playlist_id = ?1
+                 AND account_id NOT IN (
+                     SELECT account_id FROM playlist_sources WHERE playlist_id = ?1)
+              ) AS target
+         JOIN accounts a ON a.id = target.account_id
+         JOIN services s ON s.id = a.service_id
          LEFT JOIN playlist_push_state st
-                ON st.playlist_id = ps.playlist_id AND st.account_id = ps.account_id
-         LEFT JOIN playlist_push_queue q
-                ON q.playlist_id = ps.playlist_id AND q.account_id = ps.account_id
-         WHERE ps.playlist_id = ?
-         ORDER BY s.name ASC, ps.account_id ASC",
+                ON st.playlist_id = ?1 AND st.account_id = target.account_id
+         ORDER BY target.linked DESC, s.name ASC, target.account_id ASC",
     )
     .bind(playlist_id)
     .fetch_all(db)
@@ -129,18 +140,16 @@ pub async fn get_playlist_push_state_core(
                 service_name: row.service_name,
                 account_label: row.account_label.unwrap_or_default(),
                 push_mode: row.push_mode,
-                can_retry: status == PushStatus::Error.as_str() && !orphaned,
+                linked: row.linked,
                 orphaned,
                 status,
                 last_synced_at: row.last_synced_at,
-                last_error: row.last_error,
-                attempts: row.attempts.unwrap_or(0),
-                next_attempt_at: row.next_attempt_at,
+                last_error: row.last_error.as_deref().map(visible_push_error),
             }
         })
         .collect();
 
-    let is_remote = !sources.is_empty();
+    let is_remote = sources.iter().any(|source| source.linked);
     Ok(PlaylistPushState {
         playlist_id,
         read_only: is_remote && read_only_for(&conflict_mode),
@@ -162,8 +171,7 @@ pub async fn set_playlist_push_mode_core(
     let (_, conflict_mode) = load_playlist_modes(db, playlist_id).await?;
     if parsed.is_push() && read_only_for(&conflict_mode) {
         return Err(
-            "el modo de conflicto «gana el proveedor» es de solo lectura; cambia el modo de \
-             conflicto antes de activar el push"
+            "Provider wins is read-only: change Conflict mode to Editable or Local wins first"
                 .to_string(),
         );
     }
@@ -189,8 +197,7 @@ pub async fn set_playlist_source_push_mode_core(
     let (_, conflict_mode) = load_playlist_modes(db, playlist_id).await?;
     if parsed.is_push() && read_only_for(&conflict_mode) {
         return Err(
-            "el modo de conflicto «gana el proveedor» es de solo lectura; cambia el modo de \
-             conflicto antes de activar el push"
+            "Provider wins is read-only: change Conflict mode to Editable or Local wins first"
                 .to_string(),
         );
     }
@@ -206,7 +213,7 @@ pub async fn set_playlist_source_push_mode_core(
     .map_err(|e| format!("Failed to read playlist push source: {e}"))?;
     let Some(remote_id) = remote_id else {
         return Err(format!(
-            "la playlist {playlist_id} no tiene fuente en la cuenta {account_id}"
+            "Playlist {playlist_id} has no source in account {account_id}"
         ));
     };
     if parsed.is_push() && crate::services::tidal_mix::mix_id_of(&remote_id).is_some() {
@@ -218,21 +225,9 @@ pub async fn set_playlist_source_push_mode_core(
             .await?;
     if !updated {
         return Err(format!(
-            "la playlist {playlist_id} no tiene fuente en la cuenta {account_id}"
+            "Playlist {playlist_id} has no source in account {account_id}"
         ));
     }
-    get_playlist_push_state_core(db, playlist_id).await
-}
-
-/// Reintento manual: vuelve a encolar el trabajo con el backoff reseteado y lo
-/// deja `pending` para que el gateway lo reclame. Rechaza lo que no es
-/// empujable (falta un opt-in, modo de conflicto de solo lectura u huérfana).
-pub async fn retry_playlist_push_core(
-    db: &SqlitePool,
-    playlist_id: i64,
-    account_id: i64,
-) -> Result<PlaylistPushState, String> {
-    crate::services::playlist_push::retry_push(db, playlist_id, account_id).await?;
     get_playlist_push_state_core(db, playlist_id).await
 }
 
@@ -264,14 +259,4 @@ pub async fn set_playlist_source_push_mode(
     mode: String,
 ) -> Result<PlaylistPushState, String> {
     set_playlist_source_push_mode_core(&state.db, playlist_id, account_id, &mode).await
-}
-
-/// Reintenta el push fallido de una fuente desde la ficha.
-#[tauri::command]
-pub async fn retry_playlist_push(
-    state: tauri::State<'_, crate::AppState>,
-    playlist_id: i64,
-    account_id: i64,
-) -> Result<PlaylistPushState, String> {
-    retry_playlist_push_core(&state.db, playlist_id, account_id).await
 }

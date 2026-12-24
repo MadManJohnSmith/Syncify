@@ -1510,12 +1510,12 @@ fn verified_isrc_hit(
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
 /// `start_migration` used to build inline.
-struct DestinationClients {
+pub(crate) struct DestinationClients {
     // Resolved account, including when the caller chose the active default.
     account_id: Option<i64>,
-    qobuz: Option<crate::services::QobuzClient>,
-    tidal: Option<crate::services::TidalClient>,
-    spotify: Option<crate::services::SpotifyClient>,
+    pub(crate) qobuz: Option<crate::services::QobuzClient>,
+    pub(crate) tidal: Option<crate::services::TidalClient>,
+    pub(crate) spotify: Option<crate::services::SpotifyClient>,
     deezer: Option<crate::services::DeezerClient>,
     soundcloud: Option<crate::services::SoundCloudClient>,
     apple_music: Option<crate::services::AppleMusicClient>,
@@ -1535,7 +1535,7 @@ impl DestinationClients {
     /// An explicitly chosen account may be inactive: credentials, not is_active,
     /// determine whether the migration can use it. Keep all tokens and identity
     /// fields from one row (in particular Tidal's token and user_id).
-    async fn for_destination(
+    pub(crate) async fn for_destination(
         db: &sqlx::SqlitePool,
         destination_service: &str,
         destination_account_id: Option<i64>,
@@ -1780,7 +1780,7 @@ impl DestinationClients {
     ///
     /// Returns `(confidence, method, destination_track_id, error)` exactly as
     /// the matching arms of start_migration used to produce them.
-    async fn search_match(
+    pub(crate) async fn search_match(
         &self,
         isrc: Option<&str>,
         title: &str,
@@ -2047,7 +2047,9 @@ impl DestinationClients {
                 )
                 .await
         } else if let Some(ref client) = self.tidal {
-            client.add_playlist_tracks(playlist_id, track_ids).await
+            client
+                .add_playlist_tracks(playlist_id, track_ids, false)
+                .await
         } else {
             Err(
                 "Destination service client unavailable; remote playlists cannot be filled"

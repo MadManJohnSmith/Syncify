@@ -1,34 +1,35 @@
-//! Estado y cola del push opt-in de playlists (PL07a, issue #420; ADR-0012
-//! decisiones 4 y 5).
+//! Cambios de playlists sin enviar (PL07a, issue #420; ADR-0012, decisiones 4
+//! y 5, y su enmienda del 2026-12-23).
 //!
-//! Este módulo es la única puerta de la tabla `playlist_push_state` y de la
-//! cola `playlist_push_queue` (migración 0123). Persiste QUÉ se va a empujar,
-//! cuándo y con qué resultado; **no** habla con Qobuz ni con Tidal: decidir el
-//! contenido del push y ejecutarlo es del gateway (PL07b).
+//! Este módulo es la única puerta de la tabla `playlist_push_state` y de
+//! `playlist_push_queue` (migración 0123). Recuerda QUÉ playlists tienen cambios
+//! que la cuenta aún no tiene y cómo acabó el último envío; **no** escribe en
+//! ningún servicio ni programa nada. Enviar es de `sync::playlist_send`, y solo
+//! ocurre después de una vista previa confirmada (#888).
 //!
-//! Reglas de habilitación, todas comprobadas aquí aunque la fila ya esté en la
-//! cola:
+//! Una fuente avisa de cambios sin enviar cuando:
 //!
 //! ```text
-//! playlists.push_mode            = 'push'   (opt-in de la playlist)
-//! playlist_sources.push_mode     = 'push'   (opt-in de esa fuente)
+//! playlists.push_mode            = 'push'   (aviso de la playlist)
+//! playlist_sources.push_mode     = 'push'   (aviso de esa fuente)
 //! playlists.conflict_mode        ∈ {'editable', 'gana_local'}
 //! playlists.deleted_at           IS NULL
 //! ```
 //!
-//! `gana_proveedor` es solo lectura: no encola y, si el modo cambia después de
-//! encolar, el reclamo ignora la fila. Apagar cualquiera de los dos niveles
-//! retira el trabajo pendiente de su ámbito; el historial (`last_synced_at`)
-//! se conserva.
+//! `gana_proveedor` es solo lectura: no hay nada propio que enviar. Apagar
+//! cualquiera de los dos niveles retira el aviso pendiente de su ámbito; el
+//! historial (`last_synced_at`) se conserva.
 //!
 //! ```text
 //! estado         significado
-//! idle           nunca empujó o el modo se apagó
-//! pending        hay trabajo encolado
-//! in_progress    el gateway lo reclamó
-//! error          el último intento falló; la cola conserva intentos y espera
-//! synced         el último push terminó; `last_synced_at` lo fecha
+//! idle           nunca se envió o el aviso se apagó
+//! pending        hay cambios sin enviar
+//! error          el último envío falló, con su causa
+//! synced         el último envío terminó; `last_synced_at` lo fecha
 //! ```
+//!
+//! `in_progress` existe en el esquema pero ya nadie lo escribe: el envío es una
+//! acción en primer plano y su progreso está en pantalla.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -39,28 +40,10 @@ pub const PUSH_MODE_OFF: &str = "off";
 pub const PUSH_MODE_PUSH: &str = "push";
 
 /// Prefijo del error visible cuando el proveedor ya no tiene la playlist.
-/// PL07b lo usa como marca durable de huérfana: el esquema no dedica una
-/// columna al caso y las migraciones son de otro ticket. Repetir el push no
-/// limpia la marca; apagar y volver a activar el modo del push sí (el `off`
-/// borra `last_error`).
+/// Es la marca durable de huérfana: el esquema no dedica una columna al caso.
+/// Se limpia cuando el proveedor vuelve a listarla, cuando un envío termina
+/// bien o al apagar el aviso (el `off` borra `last_error`).
 pub const ORPHAN_ERROR_PREFIX: &str = "huérfana: ";
-
-/// Reintentos automáticos antes de rendirse con el último error visible.
-pub const PUSH_MAX_ATTEMPTS: i64 = 5;
-
-/// Backoff exponencial desde 30 s, con techo de una hora. `attempts` es el
-/// número de intento que acaba de fallar (1 = primer fallo).
-pub const PUSH_BACKOFF_BASE_SECONDS: i64 = 30;
-pub const PUSH_BACKOFF_MAX_SECONDS: i64 = 3600;
-
-/// `None` cuando ya no queda presupuesto de reintentos.
-pub fn retry_delay_seconds(attempts: i64) -> Option<i64> {
-    if attempts < 1 || attempts >= PUSH_MAX_ATTEMPTS {
-        return None;
-    }
-    let exponent = (attempts - 1) as u32;
-    Some((PUSH_BACKOFF_BASE_SECONDS << exponent).min(PUSH_BACKOFF_MAX_SECONDS))
-}
 
 /// Una fila huérfana se conserva y no se empuja. La marca vive en
 /// `playlist_push_state.last_error` porque el esquema fijado por PL07a no
@@ -394,8 +377,7 @@ pub async fn enqueue_push(
         .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
     {
         return Err(
-            "the provider no longer has this playlist; turn pushing back on and confirm \
-             before queueing it again"
+            "the provider no longer has this playlist; review and send it again to create a new one"
                 .to_string(),
         );
     }
@@ -438,162 +420,57 @@ pub async fn enqueue_push(
     Ok(())
 }
 
-/// Reintento manual desde la ficha (#422): devuelve el trabajo al frente con
-/// el presupuesto de intentos intacto. No empuja desde aquí; el gateway lo
-/// reclama como cualquier otro pendiente. Mantiene `last_synced_at` como
-/// historial y rechaza el push huérfano igual que [`enqueue_push`].
-pub async fn retry_push(db: &SqlitePool, playlist_id: i64, account_id: i64) -> Result<(), String> {
-    let eligibility = push_eligibility(db, playlist_id, account_id)
-        .await?
-        .ok_or_else(|| {
-            format!("no push source for playlist {playlist_id} and account {account_id}")
-        })?;
-
-    if !eligibility.playlist_mode.is_push() {
-        return Err("pushing changes is off for this playlist".to_string());
-    }
-    if !eligibility.source_mode.is_push() {
-        return Err("pushing changes is off for this playlist source".to_string());
-    }
-    if !eligibility.allows_push() {
-        return Err("the conflict mode doesn't allow writing to the provider".to_string());
-    }
-
-    let state = get_push_state(db, playlist_id, account_id).await?;
-    if state
-        .as_ref()
-        .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
-    {
-        return Err(
-            "la playlist está huérfana: el proveedor ya no la tiene; apagar y reactivar el \
-             push antes de reintentar"
-                .to_string(),
-        );
-    }
-
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to open push retry transaction: {e}"))?;
-
-    sqlx::query(
-        "INSERT INTO playlist_push_queue (playlist_id, account_id, attempts, next_attempt_at)
-         VALUES (?, ?, 0, CURRENT_TIMESTAMP)
-         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
-             attempts = 0,
-             next_attempt_at = CURRENT_TIMESTAMP,
-             last_error = NULL,
-             updated_at = CURRENT_TIMESTAMP",
+/// Apunta que una playlist tiene cambios sin enviar, para que la ficha lo diga.
+/// Lo llama el guardado local después de confirmar su transacción. No escribe
+/// en ningún servicio: enviar pide siempre vista previa y confirmación (#888).
+///
+/// Una fuente enlazada solo se apunta con el aviso activado en sus dos niveles
+/// y un modo de conflicto que admita escribir; una copia enviada a otra cuenta
+/// no tiene interruptores y se apunta siempre.
+pub async fn enqueue_after_local_save(
+    db: &SqlitePool,
+    playlist_id: i64,
+    next_attempt_at: Option<&str>,
+) -> Result<Vec<i64>, String> {
+    let account_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT account_id FROM playlist_sources WHERE playlist_id = ? ORDER BY account_id",
     )
     .bind(playlist_id)
-    .bind(account_id)
-    .execute(&mut *tx)
+    .fetch_all(db)
     .await
-    .map_err(|e| format!("Failed to requeue push: {e}"))?;
+    .map_err(|e| format!("Failed to list playlist push sources: {e}"))?;
 
-    sqlx::query(
-        "INSERT INTO playlist_push_state (playlist_id, account_id, status)
-         VALUES (?, ?, 'pending')
-         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
-             status = 'pending',
-             last_error = NULL,
-             updated_at = CURRENT_TIMESTAMP",
-    )
-    .bind(playlist_id)
-    .bind(account_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to mark push pending after retry: {e}"))?;
-
-    tx.commit()
-        .await
-        .map_err(|e| format!("Failed to commit push retry: {e}"))?;
-    Ok(())
-}
-
-/// Reclama el próximo push vencido (`next_attempt_at <= now`) que siga siendo
-/// elegible y lo marca `in_progress`. Las filas cuya playlist perdió el opt-in
-/// o pasó a `gana_proveedor` se ignoran sin borrarse. Un trabajo en curso no se
-/// vuelve a reclamar durante 15 minutos; pasado ese plazo se considera huérfano
-/// (el gateway pudo caerse antes de registrar el resultado) y vuelve a estar
-/// disponible.
-pub async fn claim_next_push(db: &SqlitePool, now: &str) -> Result<Option<PushQueueEntry>, String> {
-    claim_next_push_filtered(db, now, None).await
-}
-
-/// Igual que [`claim_next_push`], limitado a una cuenta. PL07b empuja con un
-/// cliente por cuenta y no debe reclamar trabajo que su proveedor no puede
-/// ejecutar.
-pub async fn claim_next_push_for_account(
-    db: &SqlitePool,
-    account_id: i64,
-    now: &str,
-) -> Result<Option<PushQueueEntry>, String> {
-    claim_next_push_filtered(db, now, Some(account_id)).await
-}
-
-async fn claim_next_push_filtered(
-    db: &SqlitePool,
-    now: &str,
-    account_id: Option<i64>,
-) -> Result<Option<PushQueueEntry>, String> {
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to open push claim transaction: {e}"))?;
-
-    let entry = sqlx::query_as::<_, PushQueueEntry>(
-        "SELECT q.id, q.playlist_id, q.account_id, q.attempts, q.next_attempt_at,
-                q.last_error, q.created_at, q.updated_at
-         FROM playlist_push_queue q
-         JOIN playlists p ON p.id = q.playlist_id
-         JOIN playlist_sources ps
-              ON ps.playlist_id = q.playlist_id AND ps.account_id = q.account_id
-         WHERE q.next_attempt_at <= ?1
-           AND (?2 IS NULL OR q.account_id = ?2)
-           AND p.push_mode = 'push'
-           AND ps.push_mode = 'push'
-           AND p.conflict_mode IN ('editable', 'gana_local')
-           AND p.deleted_at IS NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM playlist_push_state orphan
-               WHERE orphan.playlist_id = q.playlist_id
-                 AND orphan.account_id = q.account_id
-                 AND orphan.last_error LIKE 'huérfana:%')
-           AND NOT EXISTS (
-               SELECT 1 FROM playlist_push_state s
-               WHERE s.playlist_id = q.playlist_id
-                 AND s.account_id = q.account_id
-                 AND s.status = 'in_progress'
-                 AND s.updated_at > datetime(?1, '-15 minutes'))
-         ORDER BY q.next_attempt_at, q.id
-         LIMIT 1",
-    )
-    .bind(now)
-    .bind(account_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to claim due push: {e}"))?;
-
-    if let Some(entry) = &entry {
-        sqlx::query(
-            "INSERT INTO playlist_push_state (playlist_id, account_id, status)
-             VALUES (?, ?, 'in_progress')
-             ON CONFLICT(playlist_id, account_id) DO UPDATE SET
-                 status = 'in_progress',
-                 updated_at = CURRENT_TIMESTAMP",
-        )
-        .bind(entry.playlist_id)
-        .bind(entry.account_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("Failed to mark push in progress: {e}"))?;
+    let mut enqueued = Vec::new();
+    for account_id in account_ids {
+        let Some(eligibility) = push_eligibility(db, playlist_id, account_id).await? else {
+            continue;
+        };
+        if !eligibility.allows_push() {
+            continue;
+        }
+        let state = get_push_state(db, playlist_id, account_id).await?;
+        if state
+            .as_ref()
+            .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
+        {
+            continue;
+        }
+        enqueue_push(db, playlist_id, account_id, next_attempt_at).await?;
+        enqueued.push(account_id);
     }
 
-    tx.commit()
-        .await
-        .map_err(|e| format!("Failed to commit push claim: {e}"))?;
-    Ok(entry)
+    sqlx::query(
+        "UPDATE playlist_push_state
+         SET status = 'pending', updated_at = CURRENT_TIMESTAMP
+         WHERE playlist_id = ?1 AND status = 'synced'
+           AND account_id IN (SELECT account_id FROM playlist_sends WHERE playlist_id = ?1)
+           AND account_id NOT IN (SELECT account_id FROM playlist_sources WHERE playlist_id = ?1)",
+    )
+    .bind(playlist_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to mark sent copies as outdated: {e}"))?;
+    Ok(enqueued)
 }
 
 /// El push terminó: retira la fila de la cola y deja el estado `synced` con la
@@ -640,62 +517,8 @@ pub async fn mark_push_succeeded(
     Ok(())
 }
 
-/// El push falló: suma un intento, fija el próximo intento y conserva el
-/// último error. La fila se crea si el trabajo ya no estaba en la cola, para
-/// que un fallo nunca se pierda.
-pub async fn mark_push_failed(
-    db: &SqlitePool,
-    playlist_id: i64,
-    account_id: i64,
-    error: &str,
-    next_attempt_at: &str,
-) -> Result<(), String> {
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to open push failure transaction: {e}"))?;
-
-    sqlx::query(
-        "INSERT INTO playlist_push_queue
-             (playlist_id, account_id, attempts, next_attempt_at, last_error)
-         VALUES (?, ?, 1, ?, ?)
-         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
-             attempts = playlist_push_queue.attempts + 1,
-             next_attempt_at = excluded.next_attempt_at,
-             last_error = excluded.last_error,
-             updated_at = CURRENT_TIMESTAMP",
-    )
-    .bind(playlist_id)
-    .bind(account_id)
-    .bind(next_attempt_at)
-    .bind(error)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to record push failure: {e}"))?;
-
-    sqlx::query(
-        "INSERT INTO playlist_push_state (playlist_id, account_id, status, last_error)
-         VALUES (?, ?, 'error', ?)
-         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
-             status = 'error',
-             last_error = excluded.last_error,
-             updated_at = CURRENT_TIMESTAMP",
-    )
-    .bind(playlist_id)
-    .bind(account_id)
-    .bind(error)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to mark push error: {e}"))?;
-
-    tx.commit()
-        .await
-        .map_err(|e| format!("Failed to commit push failure: {e}"))?;
-    Ok(())
-}
-
-/// El push no se reintenta: retira la fila de la cola y deja el error visible
-/// para que la ficha muestre por qué no se va a volver a intentar solo.
+/// El envío falló: retira la fila de la cola y deja el error visible. Nada se
+/// reintenta solo; el usuario vuelve a revisar y enviar.
 pub async fn mark_push_given_up(
     db: &SqlitePool,
     playlist_id: i64,
@@ -773,42 +596,6 @@ pub async fn clear_push_orphan(
     Ok(())
 }
 
-/// Un trabajo reclamado dejó de ser elegible antes de escribir (modo apagado,
-/// playlist borrada o paso a `gana_proveedor`): se retira sin retry.
-pub async fn release_push_claim(
-    db: &SqlitePool,
-    playlist_id: i64,
-    account_id: i64,
-) -> Result<(), String> {
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to open push release transaction: {e}"))?;
-
-    sqlx::query("DELETE FROM playlist_push_queue WHERE playlist_id = ? AND account_id = ?")
-        .bind(playlist_id)
-        .bind(account_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("Failed to release claimed push: {e}"))?;
-
-    sqlx::query(
-        "UPDATE playlist_push_state
-         SET status = 'idle', last_error = NULL, updated_at = CURRENT_TIMESTAMP
-         WHERE playlist_id = ? AND account_id = ?",
-    )
-    .bind(playlist_id)
-    .bind(account_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to reset released push state: {e}"))?;
-
-    tx.commit()
-        .await
-        .map_err(|e| format!("Failed to commit push release: {e}"))?;
-    Ok(())
-}
-
 /// Estado de push de una playlist y cuenta, si ya existe una fila.
 pub async fn get_push_state(
     db: &SqlitePool,
@@ -825,23 +612,6 @@ pub async fn get_push_state(
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Failed to read push state: {e}"))
-}
-
-/// Estados de todas las cuentas de una playlist, para la ficha.
-pub async fn list_push_states(
-    db: &SqlitePool,
-    playlist_id: i64,
-) -> Result<Vec<PlaylistPushState>, String> {
-    sqlx::query_as::<_, PlaylistPushState>(
-        "SELECT playlist_id, account_id, status, last_synced_at, last_error, updated_at
-         FROM playlist_push_state
-         WHERE playlist_id = ?
-         ORDER BY account_id",
-    )
-    .bind(playlist_id)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Failed to list push states: {e}"))
 }
 
 /// Fila de la cola de una playlist y cuenta, si hay trabajo pendiente.
