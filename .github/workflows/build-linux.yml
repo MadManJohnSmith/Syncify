@@ -1,260 +1,44 @@
 name: Build Linux (AppImage & DEB)
-
+# Rama desechable: mide LTO y sccache en el mismo tipo de runner que la release.
 on:
   workflow_dispatch:
-    inputs:
-      create_release:
-        description: '¿Publicar automáticamente como Release en GitHub?'
-        required: false
-        type: boolean
-        default: false
-      release_tag:
-        description: 'Tag de la release (ej: v0.1.0)'
-        required: false
-        type: string
-        default: 'v0.1.0'
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  # No se compila ni se publica nada hasta confirmar que este commit tiene
-  # CI verde y que el tag no se esta moviendo.
-  #
-  # Es un paso `run:` normal, no un reusable workflow (`uses:`). Invocar un
-  # reusable desde un workflow_dispatch no arranca: el run moria en
-  # startup_failure antes del primer paso. Se comprobó que no era el
-  # contenido de la puerta, sustituyéndola por un reusable minimo de un solo
-  # `run: echo ok` y viendo que el fallo se repetia. Toda la logica vive en
-  # scripts/ci/release_gate.py, que tambien se puede ejecutar en local con
-  # `gh` autenticado para probar la puerta sin gastar ~90 minutos de runner.
-  gate:
-    name: Verificar CI verde y tag publicable
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Checkout del repositorio
-        if: ${{ inputs.create_release }}
-        uses: actions/checkout@v4
-
-      # Las tres reglas de la puerta (formato vX.Y.Z -> CI verde para el SHA
-      # exacto -> tag no movible) y sus diagnosticos viven en el script.
-      - name: Puerta de publicación
-        if: ${{ inputs.create_release }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/release_gate.py --tag "$RELEASE_TAG" --sha "$GITHUB_SHA"
-
-  build-linux:
-    needs: gate
-    name: Compilar Syncify para Linux
+  sccache:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
-
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        modo: [sin, con, basedirs]
     steps:
-      - name: Checkout del repositorio
-        uses: actions/checkout@v4
-
-      # La lista de paquetes es la union del build de release y del job Rust
-      # de CI; vive en scripts/install_native_deps.sh (reintentos incluidos),
-      # que tambien consume ci.yml. La cache se invalida con el hash del
-      # script y el prefijo la separa de la de CI (runner.os no distingue
-      # ubuntu-latest de ubuntu-22.04). actions/cache corre como `runner`:
-      # los pasos de permisos ceden el arbol antes de restaurar y antes del
-      # post-save, o el tar de guardado falla con Permission denied.
-      - name: Preparar permisos de la caché apt (restore)
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /var/cache/apt/archives
-          sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-
-      - name: Cache de paquetes apt descargados
-        uses: actions/cache@v4
-        with:
-          path: /var/cache/apt/archives
-          key: apt-v1-build-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
-
-      - name: Instalar dependencias del sistema (GTK, WebKit2GTK, dev tools)
-        run: bash scripts/install_native_deps.sh
-
-      - name: Configurar Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-
-      - name: Configurar toolchain Rust 1.98.1
-        uses: dtolnay/rust-toolchain@1.98.1
-
-      - name: Cache de artefactos Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      # Binarios estáticos que viajan dentro del DEB/AppImage (bundle.externalBin):
-      # el usuario no instala ni configura ffmpeg/fpcalc. La URL y el SHA-256 de
-      # cada herramienta viven en la tabla única del proveedor
-      # (scripts/dependency_manager.py): un repin es un commit allí, no aquí.
-      # Descarga, verificación y colocación con triple es lo que hace el módulo.
-      - name: Descargar y colocar binarios externos (ffmpeg, ffprobe, fpcalc)
-        run: |
-          set -euo pipefail
-          python3 scripts/dependency_manager.py place-external --triple x86_64-unknown-linux-gnu
-          ls -la src-tauri/binaries/
-
-      # Mirror de Windows (runtime autónomo + requirements + smoke): un CPython
-      # reubicable con las dependencias ya instaladas viaja dentro de cada
-      # artefacto Linux, de modo que la app funcione tras instalar sin pedirle
-      # Python ni pip al usuario. Descarga (python-build-standalone 20240415),
-      # verificación SHA-256, requirements y smoke canónico de 10 imports viven
-      # en la tabla de pines y el módulo del proveedor
-      # (scripts/dependency_manager.py): un repin es un commit allí, no aquí.
-      # Produce bundle/python, el árbol que consumen la inyección en el
-      # AppImage/DEB, el tarball crudo y los smokes del final.
-      - name: Preparar Python autónomo con dependencias
-        run: |
-          set -euo pipefail
-          python3 scripts/dependency_manager.py install-runtime
-          du -sh bundle/python
-
-      - name: Instalar dependencias de UI
+      - uses: actions/checkout@v4
+      - run: bash scripts/install_native_deps.sh
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: taiki-e/install-action@v2
+        with: { tool: sccache }
+      - run: npm ci && npm run build
         working-directory: ui
-        run: npm ci
-
-      - name: Compilar Frontend (Vue 3 / Vite)
-        working-directory: ui
-        run: npm run build
-
-      - name: Compilar con Tauri v2 (DEB y AppImage)
-        run: npx --prefix ui tauri build
-
-      # WebKitGTK delega la reproducción HTML5 a GStreamer. El AppImage
-      # empaqueta las librerías (linuxdeploy las arrastra por dependencia de
-      # webkit2gtk) pero NINGÚN plugin: sin /usr/lib/gstreamer-1.0 no existe
-      # autoaudiosink y la reproducción falla con
-      # "GStreamer element autoaudiosink not found. Please install it".
-      # Se añaden los plugins mínimos de audio y vídeo al AppImage.
-      # autoaudiosink/autovideosink viven en gst-plugins-good, que NO viene
-      # instalado en los runners: sin él el paso siguiente no encuentra nada
-      # que copiar (primera iteración empaquetó 13 plugins y ninguno de sink).
-      # La comprobacion de los sinks (por capacidad de gst-inspect, no por
-      # nombre de fichero) vive en scripts/ci/package_appimage.sh, junto al
-      # codigo que localiza y copia las librerias.
-      - name: Instalar plugins de GStreamer
+      - run: cargo fetch --locked
+      - name: Medir sccache entre dos worktrees
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad \
-            gstreamer1.0-tools \
-            gstreamer1.0-alsa \
-            gstreamer1.0-pulseaudio
-
-      # La cadena completa del AppImage — extract, inyecciones (GStreamer +
-      # Python + recursos), borrado con guarda de libwayland/xdg-open y
-      # repack — vive en el script: UN ciclo extract->repack por corrida
-      # (los dos pasos anteriores extraian y reempaquetaban dos veces) y
-      # appimagetool pineado con checksum, descargado una sola vez. Los
-      # comentarios-leccion (EGL poisoning de las libwayland, #212 xdg-open,
-      # localizacion por capacidad y no por nombre de fichero) viven junto al
-      # codigo que protegen, en el script.
-      - name: Empaquetar el AppImage (extract una vez, inyectar, repack una vez)
-        run: |
-          set -euo pipefail
-          bash scripts/ci/package_appimage.sh
-
-      - name: Organizar artefactos de compilación Linux
-        run: |
-          set -euo pipefail
-          mkdir -p dist/linux
-          # Copiar paquetes DEB
-          if ls target/release/bundle/deb/*.deb 1> /dev/null 2>&1; then
-            cp target/release/bundle/deb/*.deb dist/linux/
-            echo "Paquete DEB copiado con éxito."
-          else
-            echo "Aviso: No se encontraron paquetes DEB generados."
-          fi
-
-          # Copiar paquetes AppImage
-          if ls target/release/bundle/appimage/*.AppImage 1> /dev/null 2>&1; then
-            cp target/release/bundle/appimage/*.AppImage dist/linux/
-            echo "Paquete AppImage copiado con éxito."
-          else
-            echo "Aviso: No se encontraron paquetes AppImage generados."
-          fi
-
-          # Tarball crudo (#244): binario + bin/ + scripts/ + python/
-          # autónomo y el .tar.gz. Las exclusiones de seguridad SEC-011 no
-          # se escriben aquí: las consume scripts/ci/exclusions.txt, fuente
-          # única compartida con el portable de Windows (desde que la fuente
-          # es común, Linux gana *.pyc). Diagnósticos y tarball en el script.
-          bash scripts/ci/assemble_raw.sh
-
-          # Inyección del Python montado en el DEB (#244): localiza
-          # _up_/scripts por el marcador, monta python/ hermano, regenera
-          # md5sums y reempaqueta con --root-owner-group. Todo en el script,
-          # probado contra fixtures con dpkg-deb falso.
-          if ls dist/linux/*.deb 1> /dev/null 2>&1; then
-            DEB=$(ls dist/linux/*.deb | head -1)
-            bash scripts/ci/package_deb.sh "$DEB" bundle/python
-          fi
-
-      # Smokes de los tres artefactos finales (#245): la lista canónica de
-      # imports con el env de Python limpio (la app borra PYTHONHOME y
-      # PYTHONPATH al arrancar) y el arranque real del AppRun extraído bajo
-      # xvfb, con el abort de EGL, los procesos auxiliares de WebKit y el
-      # código 124 como condiciones de fallo explícitas. Todo vive en el
-      # script, probado contra fixtures en
-      # scripts/tests/test_ci_smoke_artifacts.py; aquí solo la llamada fina.
-      # xvfb viene del bloque de dependencias del sistema.
-      - name: Smokes de artefactos Linux (imports y arranque con EGL)
-        run: |
-          set -euo pipefail
-          bash scripts/ci/smoke_artifacts.sh
-
-      - name: Subir Paquetes Linux como Artefacto
-        uses: actions/upload-artifact@v4
-        with:
-          name: Syncify-Linux-Packages
-          path: |
-            dist/linux/*.deb
-            dist/linux/*.AppImage
-            dist/linux/Syncify-Linux-x86_64.tar.gz
-          if-no-files-found: error
-
-      - name: Crear Release en GitHub (Opcional)
-        if: ${{ inputs.create_release }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag }}
-          # Sin esto la accion crea el tag apuntando a la rama por defecto
-          # (main), no al commit verificado por la puerta. Si main avanzaba
-          # entre la verificacion y la publicacion, el tag acabaria en un
-          # commit distinto del compilado y con CI desconocido.
-          target_commitish: ${{ github.sha }}
-          name: "Syncify ${{ inputs.release_tag }}"
-          draft: false
-          prerelease: false
-          fail_on_unmatched_files: true
-          files: |
-            dist/linux/*.deb
-            dist/linux/*.AppImage
-            dist/linux/Syncify-Linux-x86_64.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # Después de todos los pasos que usan apt: el post-save de actions/cache
-      # corre como `runner` y necesita leer (y poder tar) los .deb y el lock.
-      - name: Preparar permisos de la caché apt (post-save)
-        run: |
-          set -euo pipefail
-          sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+          set -u
+          sccache --version
+          export SCCACHE_CACHE_SIZE=20G SCCACHE_DIR=$RUNNER_TEMP/sc
+          A=$RUNNER_TEMP/a; B=$RUNNER_TEMP/b
+          for d in $A $B; do git worktree add -q --detach $d; cp -r ui/dist $d/ui/dist; done
+          [ ${{ matrix.modo }} = sin ] || export RUSTC_WRAPPER=sccache
+          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A:$B
+          for d in $A $B; do
+            for C in "check --workspace --all-targets" "test --workspace --no-run"; do
+            sccache --zero-stats >/dev/null 2>&1
+            s=$(date +%s)
+            (cd $d && CARGO_TARGET_DIR=$RUNNER_TEMP/t-$(basename $d) cargo $C --locked 2>&1 | tail -1)
+            echo "RES ${{ matrix.modo }} $(basename $d) ${C%% *} segundos=$(( $(date +%s)-s ))"
+            [ ${{ matrix.modo }} = sin ] || sccache --show-stats
+            done
+          done
+          du -sh $SCCACHE_DIR $RUNNER_TEMP/t-a 2>/dev/null || true
