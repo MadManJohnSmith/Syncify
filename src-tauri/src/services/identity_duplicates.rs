@@ -39,8 +39,7 @@ use sqlx::{FromRow, SqliteConnection};
 
 use crate::download::identity::{
     release_title_is_live, same_recording_by_metadata, same_recording_within, same_release_title,
-    IdentityCandidate,
-    METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
+    IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
 };
 use crate::services::track_duplicates::not_merged_sql;
 
@@ -95,7 +94,9 @@ impl Facts {
     /// tres pistas (la cifra declarada o, sin ella, las que hay aquí).
     fn on_single(&self) -> bool {
         match (&self.album_title, self.album_size) {
-            (Some(album), Some(size)) => (1..=3).contains(&size) && same_release_title(album, &self.title),
+            (Some(album), Some(size)) => {
+                (1..=3).contains(&size) && same_release_title(album, &self.title)
+            }
             _ => false,
         }
     }
@@ -110,8 +111,7 @@ impl Facts {
     fn release_rules_keep_apart(&self, other: &Facts) -> bool {
         let explicit_differs =
             matches!((self.explicit, other.explicit), (Some(x), Some(y)) if (x != 0) != (y != 0));
-        let live_differs =
-            matches!((self.on_live_release(), other.on_live_release()), (Some(a), Some(b)) if a != b);
+        let live_differs = matches!((self.on_live_release(), other.on_live_release()), (Some(a), Some(b)) if a != b);
         let single_and_album = self.album_id.is_some()
             && other.album_id.is_some()
             && self.album_id != other.album_id
@@ -500,7 +500,12 @@ mod tests {
         assert_eq!(
             groups(vec![
                 on(Row::new(1, "Paper Boats", 200_000), 7, "Paper Boats", 1),
-                on(Row::new(2, "Paper Boats", 200_000).isrc(), 8, "Harbour Lights", 11),
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                ),
             ]),
             Vec::new()
         );
@@ -508,14 +513,32 @@ mod tests {
         let mut unsaved = on(Row::new(1, "Paper Boats", 200_000), 7, "Paper Boats", 1);
         unsaved.0.memberships = 0;
         assert_eq!(
-            groups(vec![unsaved, on(Row::new(2, "Paper Boats", 200_000).isrc(), 8, "Harbour Lights", 11)]),
+            groups(vec![
+                unsaved,
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                )
+            ]),
             vec![(2, vec![1])]
         );
         // Directo frente a estudio.
         assert_eq!(
             groups(vec![
-                on(Row::new(1, "Paper Boats", 200_000), 7, "Live at the Harbour", 14),
-                on(Row::new(2, "Paper Boats", 200_000).isrc(), 8, "Harbour Lights", 11),
+                on(
+                    Row::new(1, "Paper Boats", 200_000),
+                    7,
+                    "Live at the Harbour",
+                    14
+                ),
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                ),
             ]),
             Vec::new()
         );
