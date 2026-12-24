@@ -196,8 +196,25 @@ impl IncrementalEnrichmentService {
         guard.clone()
     }
 
+    /// Arranca un trabajo pedido por el usuario. No hereda la cancelación del
+    /// anterior: el servicio es global, y sin esto, tras un Cancel, todos los
+    /// siguientes salían cancelados hasta reiniciar la app.
+    pub async fn start_enrichment<F>(
+        &self,
+        db: &SqlitePool,
+        mode: EnrichmentMode,
+        selection_ids: Option<Vec<i64>>,
+        progress_cb: F,
+    ) -> Result<EnrichmentJobSummary, String>
+    where
+        F: FnMut(&EnrichmentJobSummary) + Send + 'static,
+    {
+        self.reset_cancellation();
+        self.run_enrichment(db, mode, selection_ids, progress_cb)
+            .await
+    }
+
     /// Reset cancellation state
-    #[allow(dead_code)] // Cubierta por `tests/pilot_25_tracks_test.rs`.
     pub fn reset_cancellation(&self) {
         self.cancellation_token.store(false, Ordering::SeqCst);
     }
