@@ -173,6 +173,26 @@ describe('MigrationMultiSourcePanel (Stitch 07)', () => {
     expect(wrapper.text()).toMatch(/Destination qobuz account 3 is unavailable/)
   })
 
+  it('M-14: un origen en que todo falló se marca Failed y no Done', async () => {
+    install([])
+    const { wrapper, migration } = mountPanel()
+    migration.start = (async () => {
+      migration.progress.status = 'completed'
+      migration.progress.completed_count = 0
+      migration.progress.failed_count = 3
+      return 'job-all-failed'
+    }) as typeof migration.start
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+    await set(wrapper, 'multi-confirm')
+    await wrapper.find('[data-testid="multi-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="multi-run-1"]').text()).toBe('Failed')
+    expect(wrapper.find('[data-testid="multi-run-error"]').exists()).toBe(true)
+  })
+
   it('cambiar la selección invalida los dry runs y la confirmación', async () => {
     install([])
     const { wrapper } = mountPanel()

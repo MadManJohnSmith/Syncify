@@ -721,6 +721,7 @@ fn build_migration_progress(
         batch_preexisting: None,
         batch_failed: None,
         batch_skipped: None,
+        preexisting_count: None,
     }
 }
 
@@ -3090,6 +3091,8 @@ pub struct MigrationCounters {
     pub completed: i64,
     pub failed: i64,
     pub skipped: i64,
+    /// M-16: parte de `completed` que ya estaba en el destino.
+    pub preexisting: i64,
 }
 
 impl MigrationCounters {
@@ -3101,7 +3104,11 @@ impl MigrationCounters {
     /// statuses are a contract error, not a silent zero.
     fn record(&mut self, status: &str) -> Result<(), String> {
         match status {
-            "transferred" | "preexisting" => self.completed += 1,
+            "transferred" => self.completed += 1,
+            "preexisting" => {
+                self.completed += 1;
+                self.preexisting += 1;
+            }
             "failed" => self.failed += 1,
             "skipped" => self.skipped += 1,
             other => return Err(format!("Unknown migration item status '{}'", other)),
@@ -3193,7 +3200,11 @@ fn migration_status_counters(rows: &[MigrationItem]) -> Result<MigrationCounters
     let mut counters = MigrationCounters::default();
     for row in rows {
         match row.status.as_str() {
-            "transferred" | "preexisting" => counters.completed += 1,
+            "transferred" => counters.completed += 1,
+            "preexisting" => {
+                counters.completed += 1;
+                counters.preexisting += 1;
+            }
             "failed" => counters.failed += 1,
             "skipped" => counters.skipped += 1,
             "pending" | "matched" => {}
@@ -3275,6 +3286,7 @@ fn batch_progress(
     progress.batch_preexisting = Some(batch.preexisting);
     progress.batch_failed = Some(batch.failed);
     progress.batch_skipped = Some(batch.skipped);
+    progress.preexisting_count = Some(counters.preexisting);
     progress
 }
 
@@ -4964,21 +4976,20 @@ pub async fn start_migration<R: tauri::Runtime>(
     };
 
     // Emit final progress
-    let _ = app.emit(
-        "migration-progress",
-        build_migration_progress(
-            started_at.elapsed().as_secs_f64(),
-            &job_id,
-            processed,
-            closing_total,
-            final_message.to_string(),
-            final_message.to_string(),
-            &final_status,
-            counters.completed,
-            counters.failed,
-            counters.skipped,
-        ),
+    let mut final_progress = build_migration_progress(
+        started_at.elapsed().as_secs_f64(),
+        &job_id,
+        processed,
+        closing_total,
+        final_message.to_string(),
+        final_message.to_string(),
+        &final_status,
+        counters.completed,
+        counters.failed,
+        counters.skipped,
     );
+    final_progress.preexisting_count = Some(counters.preexisting);
+    let _ = app.emit("migration-progress", final_progress);
 
     Ok(job_id)
 }
@@ -5618,21 +5629,20 @@ async fn resume_migration_job_inner<
     let requested_status = if cancelled { "cancelled" } else { "completed" };
     let final_status =
         close_migration_job(db, job_id, requested_status, total_items, &counters).await?;
-    let _ = app.emit(
-        "migration-progress",
-        build_migration_progress(
-            started_at.elapsed().as_secs_f64(),
-            job_id,
-            processed,
-            total_items,
-            final_status.clone(),
-            final_status.clone(),
-            &final_status,
-            counters.completed,
-            counters.failed,
-            counters.skipped,
-        ),
+    let mut final_progress = build_migration_progress(
+        started_at.elapsed().as_secs_f64(),
+        job_id,
+        processed,
+        total_items,
+        final_status.clone(),
+        final_status.clone(),
+        &final_status,
+        counters.completed,
+        counters.failed,
+        counters.skipped,
     );
+    final_progress.preexisting_count = Some(counters.preexisting);
+    let _ = app.emit("migration-progress", final_progress);
     Ok(())
 }
 
@@ -6889,6 +6899,7 @@ mod migration_tests {
             completed: 10,
             failed: 2,
             skipped: 1,
+            preexisting: 3,
         };
         let batch = BatchOutcomes {
             created: 4,
@@ -6913,6 +6924,7 @@ mod migration_tests {
         assert_eq!(progress.batch_total, Some(600));
         assert_eq!(progress.batch_created, Some(4));
         assert_eq!(progress.batch_preexisting, Some(1));
+        assert_eq!(progress.preexisting_count, Some(3));
         assert_eq!(progress.batch_failed, Some(2));
         assert_eq!(progress.batch_skipped, Some(1));
         assert_eq!(progress.completed_count, 10);

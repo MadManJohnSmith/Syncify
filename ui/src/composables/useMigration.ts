@@ -240,6 +240,7 @@ export function useMigration() {
         progress.completed_count = 0;
         progress.failed_count = 0;
         progress.skipped_count = 0;
+        progress.preexisting_count = undefined;
         progress.percent = 0;
         progress.speed = 0;
         progress.eta = '';
@@ -427,6 +428,7 @@ export function useMigration() {
             progress.eta = p.eta;
             progress.current_action = p.current_action;
             progress.current_kind = p.current_kind;
+            if (typeof p.preexisting_count === 'number') progress.preexisting_count = p.preexisting_count;
 
             // Refresh history when the job reaches a terminal state
             // M-08: un reanudado que falla también cierra el trabajo.
