@@ -1945,6 +1945,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "playlist_sources",
     "playlist_push_queue",
     "playlist_push_state",
+    "playlist_sends",
     "playlist_conflict_reviews",
     "playlist_duplicate_reviews",
     "playlist_canonical_members",
@@ -2246,7 +2247,7 @@ async fn search_tracks_inner(
 pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
     tracing::info!("get_playlists called");
 
-    let playlists = sqlx::query_as::<_, Playlist>(
+    let playlists = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
             p.id,
@@ -2270,14 +2271,16 @@ pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, 
             ) as image_url,
             COALESCE(p.source_service, s.name) as service_name,
             p.is_smart,
-            p.rules_json
+            p.rules_json,
+            {missing_total} AS provider_track_total
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
         WHERE p.deleted_at IS NULL
         ORDER BY p.name ASC
         "#,
-    )
+        missing_total = super::playlists::MISSING_TRACKS_TOTAL_SQL,
+    ))
     .fetch_all(&state.db)
     .await
     .map_err(|e| format!("Database error: {}", e))?;

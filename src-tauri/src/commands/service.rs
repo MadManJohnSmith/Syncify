@@ -660,7 +660,8 @@ pub async fn spotify_auth_callback(
     let credentials = serde_json::json!({
         "access_token": token.access_token,
         "refresh_token": token.refresh_token,
-        "expires_at": expires_at
+        "expires_at": expires_at,
+        "scope": token.scope
     })
     .to_string();
 
