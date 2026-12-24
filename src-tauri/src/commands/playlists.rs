@@ -3384,8 +3384,8 @@ pub async fn preview_smart_playlist_core(
 }
 /// Evalúa el documento y devuelve los ids de pista en el orden/límite del
 /// documento. Sin condiciones no materializa nada (una playlist vacía).
-async fn evaluate_smart_track_ids(
-    pool: &sqlx::SqlitePool,
+async fn evaluate_smart_track_ids<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     document: &SmartRulesDocument,
 ) -> Result<Vec<i64>, String> {
     let mut select_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
@@ -3403,7 +3403,7 @@ async fn evaluate_smart_track_ids(
     }
     select_qb
         .build_query_scalar::<i64>()
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await
         .map_err(|e| format!("Failed to evaluate smart rules: {}", e))
 }
@@ -3601,8 +3601,8 @@ pub async fn refresh_smart_playlist_core(
     if !apply_smart_document(&mut sqlx::QueryBuilder::new(""), &document)? {
         return Ok(false);
     }
+    // Primera pasada sin bloquear a nadie: lo normal es que no haya cambios.
     let track_ids = evaluate_smart_track_ids(pool, &document).await?;
-    let track_count = track_ids.len() as i64;
 
     let current: Vec<i64> = sqlx::query_scalar(
         "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC",
@@ -3611,7 +3611,7 @@ pub async fn refresh_smart_playlist_core(
     .fetch_all(pool)
     .await
     .map_err(|e| format!("Failed to read smart playlist tracks: {}", e))?;
-    if current == track_ids && stored_count == track_count {
+    if current == track_ids && stored_count == track_ids.len() as i64 {
         return Ok(false);
     }
 
@@ -3626,6 +3626,10 @@ pub async fn refresh_smart_playlist_core(
         Some((rules, _)) if rules == rules_json => {}
         _ => return Ok(false),
     }
+    // Lo que se escribe se evalúa con el turno de escritura ya tomado: otro
+    // recálculo pudo guardar entretanto un resultado más nuevo que el de arriba.
+    let track_ids = evaluate_smart_track_ids(&mut *tx, &document).await?;
+    let track_count = track_ids.len() as i64;
 
     let added_at: std::collections::HashMap<i64, Option<String>> = sqlx::query_as(
         "SELECT track_id, CAST(added_at AS TEXT) FROM playlist_tracks WHERE playlist_id = ?",

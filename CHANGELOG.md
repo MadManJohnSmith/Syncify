@@ -11,6 +11,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
+- Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
@@ -26,6 +27,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Plain lyrics from LRCLIB, Musixmatch, and Tekstowo were saved as synced, with an invented time every 3 seconds. Fetch them again to correct saved ones (#852).
 - Apple Music word-synced lyrics kept only their first line in part of the engine (#852).
 - The lyrics sources dialog offers "Test" on Spotify and Musixmatch; the button could never appear (#188).
+- Cancelled or interrupted Tidal downloads no longer leave a copy in the system's temporary folder. Tidal now downloads inside the library's `.staging` folder, which cleans itself, and leftovers of earlier versions are removed on startup (#891).
+- An animated cover left behind by one Qobuz download was reused for the next album. Each download now keeps its covers, lyrics and booklet in its own temporary folder (#891).
+- A Tidal download that fails while it is being copied to another drive no longer truncates the file that was already in the library, and large files are no longer loaded whole into memory (#891).
+- Downloading a track again no longer costs you the file you already had: if the new one is rejected or fails halfway, the previous file, its lyrics, and its library entry are put back (#891).
+- Long tracks and slow connections no longer fail on Tidal after three minutes; a download now stops only when the server sends nothing for 30 seconds (#891).
+- Downloads that failed because the service sent an unreadable answer now say so instead of "Unexpected error" (#891).
+- Rejected downloads no longer leave covers, lyrics or empty album folders behind when the audio itself was already gone or the folder is on another drive (#891, #675).
+- Finishing a download no longer freezes the player or the interface on a slow disk: tagging, checking the file and writing the manifest now run in the background (#586).
+- Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
+- A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
+- Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
 
 ### Removed
 - The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).

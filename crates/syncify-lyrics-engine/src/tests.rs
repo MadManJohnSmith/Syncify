@@ -1466,6 +1466,7 @@ mod quality_cascade {
         artist: "Artist",
         title: "Song",
         duration_sec: 200.0,
+        karaoke_sec: None,
     };
 
     #[derive(Clone, Copy)]
@@ -2773,6 +2774,7 @@ mod owner_rules {
         artist: "Robbie Williams",
         title: "Angels",
         duration_sec: 265.0,
+        karaoke_sec: None,
     };
 
     fn found(title: &str, artist: &str, duration_sec: f64) -> Option<MatchedTrack> {
@@ -2819,6 +2821,13 @@ mod owner_rules {
 
     /// Fuente, prioridad y respuesta. Devuelve el informe y lo sondeado.
     async fn run(answers: Vec<(&str, i64, LyricsResponse)>) -> (LyricsCascadeReport, Vec<String>) {
+        run_for(TARGET, answers).await
+    }
+
+    async fn run_for(
+        target: ProbeTarget<'_>,
+        answers: Vec<(&str, i64, LyricsResponse)>,
+    ) -> (LyricsCascadeReport, Vec<String>) {
         let probed = std::sync::Mutex::new(Vec::new());
         let sources = answers
             .iter()
@@ -2835,7 +2844,7 @@ mod owner_rules {
         let report = LyricsClient::run_cascade(
             &LyricsEngineConfig::default(),
             sources,
-            &TARGET,
+            &target,
             &HashSet::new(),
             CascadeLimits {
                 budget: Duration::from_secs(30),
@@ -3019,6 +3028,68 @@ mod owner_rules {
                 LyricsSyncType::Plain
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_karaoke_track_prefers_timings_that_fit_over_finer_ones_that_do_not() {
+        let line_synced = "[00:10.00]I sit and wait\n[00:13.00]for you\n";
+        let mut fits = karaoke(line_synced, found("Angels", "Robbie Williams", 240.0));
+        fits.sync_type = "LINE_SYNCED".into();
+        fits.provider = "fits".into();
+        let target = ProbeTarget {
+            duration_sec: 240.0,
+            karaoke_sec: Some(240.0),
+            ..TARGET
+        };
+        let longer = || karaoke(SUNG, found("Angels", "Robbie Williams", 265.0));
+
+        let (report, _) = run_for(
+            target,
+            vec![("kugou", 1, longer()), ("lrclib_synced", 9, fits)],
+        )
+        .await;
+        let best = report.response.unwrap();
+        assert_eq!(best.provider, "fits");
+        assert!(best.elrc_content.is_some());
+
+        // Sin otra, sigue prestando el texto.
+        let (report, _) = run_for(target, vec![("kugou", 1, longer())]).await;
+        let best = report.response.unwrap();
+        assert_eq!(best.sync_type, "UNSYNCED");
+        assert_eq!(
+            best.plain_lyrics.as_deref(),
+            Some("I sit and wait\nfor you")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_instrumental_download_does_not_ask_tidal_either() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (resolution, _) = storage_service("lrc")
+            .resolve_lyrics_and_sidecar_with_tidal(
+                &tidal_access(base),
+                "Linkin Park",
+                "Numb (Instrumental)",
+                None,
+                187.0,
+            )
+            .await
+            .unwrap();
+        assert!(resolution.is_instrumental);
+        let accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(accepted.is_err(), "no hay petición a Tidal");
+    }
+
+    #[test]
+    fn a_last_word_without_duration_does_not_inherit_the_previous_end() {
+        use crate::sources::{kugou::parse_krc_to_elrc, netease::parse_netease_yrc};
+
+        let (lines, _, _) = parse_krc_to_elrc("[1000,4000]<0,500,0>Hello <1500,0,0>world");
+        assert_eq!(lines[0].end_time_ms, None);
+        // NetEase sí da el fin de la línea.
+        let (lines, _, _) = parse_netease_yrc("[1000,4000](1000,500,0)Hello (2500,0,0)world\n");
+        assert_eq!(lines[0].end_time_ms, Some(5000));
     }
 
     #[tokio::test]

@@ -1147,29 +1147,51 @@ pub fn apply_flac_tags_with_options(
 
     // TASK-132: Post-save verification to guarantee physical disk integrity of STREAMINFO MD5
     if let Some(orig_md5) = original_streaminfo_md5 {
-        if let Ok(mut f) = std::fs::File::open(file_path) {
-            use std::io::{Read, Seek, SeekFrom, Write};
-            let mut hdr = [0u8; 42];
-            if f.read_exact(&mut hdr).is_ok()
-                && &hdr[0..4] == b"fLaC"
-                && (hdr[4] & 0x7F) == 0
-                && hdr[26..42] != orig_md5
-            {
-                drop(f);
-                if let Ok(mut f_w) = std::fs::OpenOptions::new().write(true).open(file_path) {
-                    if f_w.seek(SeekFrom::Start(26)).is_ok() {
-                        let _ = f_w.write_all(&orig_md5);
-                        let _ = f_w.flush();
-                    }
-                }
-            }
-        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(file_path)
+            .and_then(|mut file| ensure_streaminfo_md5(&mut file, &orig_md5))
+            .map_err(|e| format!("Failed to verify the FLAC audio signature (STREAMINFO MD5) after saving tags: {e}"))?;
     }
 
     info!(
         "Symfonium-compatible VorbisComments tags written to {:?}",
         file_path
     );
+    Ok(())
+}
+
+/// Leaves `expected` as the STREAMINFO MD5 of `flac`, rewriting it if the saved
+/// header lost it. Any failure is returned: a file handed over with another
+/// signature reads as corrupt audio to every later verification (#660).
+fn ensure_streaminfo_md5<F: std::io::Read + std::io::Write + std::io::Seek>(
+    flac: &mut F,
+    expected: &[u8; 16],
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, SeekFrom};
+    const MD5_OFFSET: u64 = 26;
+
+    let mut header = [0u8; 42];
+    flac.read_exact(&mut header)?;
+    if &header[0..4] != b"fLaC" || (header[4] & 0x7F) != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "the saved file does not start with a STREAMINFO block",
+        ));
+    }
+    if header[26..42] == expected[..] {
+        return Ok(());
+    }
+    flac.seek(SeekFrom::Start(MD5_OFFSET))?;
+    flac.write_all(expected)?;
+    flac.flush()?;
+    let mut written = [0u8; 16];
+    flac.seek(SeekFrom::Start(MD5_OFFSET))?;
+    flac.read_exact(&mut written)?;
+    if &written != expected {
+        return Err(Error::other("the signature read back is not the original"));
+    }
     Ok(())
 }
 
@@ -3459,6 +3481,65 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
         }
+    }
+
+    /// A file whose writes go nowhere: `fails` decides whether they say so.
+    struct UnwritableFlac {
+        content: std::io::Cursor<Vec<u8>>,
+        fails: bool,
+    }
+
+    impl std::io::Read for UnwritableFlac {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.content.read(buf)
+        }
+    }
+
+    impl std::io::Seek for UnwritableFlac {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.content.seek(to)
+        }
+    }
+
+    impl std::io::Write for UnwritableFlac {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fails {
+                return Err(std::io::Error::other("disk error"));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn flac_header(md5: [u8; 16]) -> Vec<u8> {
+        let mut header = b"fLaC\x80\x00\x00\x22".to_vec();
+        header.resize(26, 0);
+        header.extend_from_slice(&md5);
+        header
+    }
+
+    /// #660 (F5): the restore is written, or its failure reaches the caller.
+    #[test]
+    fn a_signature_that_cannot_be_restored_is_an_error() {
+        let original = [7u8; 16];
+
+        let mut healthy = std::io::Cursor::new(flac_header([0; 16]));
+        ensure_streaminfo_md5(&mut healthy, &original).unwrap();
+        assert_eq!(healthy.into_inner(), flac_header(original));
+
+        for (fails, cause) in [(true, "disk error"), (false, "read back")] {
+            let mut file = UnwritableFlac {
+                content: std::io::Cursor::new(flac_header([0; 16])),
+                fails,
+            };
+            let error = ensure_streaminfo_md5(&mut file, &original).unwrap_err();
+            assert!(error.to_string().contains(cause), "{error}");
+        }
+
+        let mut truncated = std::io::Cursor::new(b"fLaC".to_vec());
+        assert!(ensure_streaminfo_md5(&mut truncated, &original).is_err());
     }
 
     fn create_test_flac_file() -> TestFlacFile {

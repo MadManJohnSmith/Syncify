@@ -18,7 +18,6 @@ use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::operation_recovery::OperationType;
 use syncify_core_domain::quality::QualityDecision;
 
-use crate::download::audio_inspector::inspect_physical_audio_file;
 use crate::download::progress::{DownloadRequest, DownloadResult};
 use crate::services::operation_recovery::classify_operation_error;
 
@@ -112,13 +111,15 @@ impl ProviderDelivery {
     /// Cuando la inspección física funciona, sus valores de bit depth y sample
     /// rate mandan sobre los declarados por el motor: el fichero es la fuente
     /// de verdad, no la respuesta del proveedor.
-    pub fn from_result(result: DownloadResult, account_id: Option<i64>) -> Self {
+    pub async fn from_result(mut result: DownloadResult, account_id: Option<i64>) -> Self {
         // DLX-03: el adaptador ya dejó la inspección física en el resultado.
         // Solo un constructor usado fuera de ese camino necesita leer el fichero.
-        let physical = result
-            .physical_audio
-            .clone()
-            .or_else(|| inspect_physical_audio_file(std::path::Path::new(&result.file_path)));
+        if result.physical_audio.is_none() {
+            result.physical_audio =
+                crate::download::file_io::inspect_audio(std::path::Path::new(&result.file_path))
+                    .await;
+        }
+        let physical = result.physical_audio.clone();
         let (format, duration_secs, bit_depth, sample_rate) = match &physical {
             Some(physical) => (
                 Some(physical.format.clone()),
@@ -128,8 +129,6 @@ impl ProviderDelivery {
             ),
             None => (None, None, result.bit_depth, result.sample_rate),
         };
-        let mut result = result;
-        result.physical_audio = physical.clone();
         // La cuenta que entrega viaja también dentro del `DownloadResult`: los
         // caminos del orquestador que solo conservan `.result` (fallbacks
         // internos) no pierden la atribución de la entrega (D05).

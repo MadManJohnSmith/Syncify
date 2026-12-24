@@ -20,6 +20,9 @@ pub(crate) struct ProbeTarget<'a> {
     pub artist: &'a str,
     pub title: &'a str,
     pub duration_sec: f64,
+    /// Duración de la karaoke que pide prestada la letra; `None` si la pista es
+    /// la propia canción.
+    pub karaoke_sec: Option<f64>,
 }
 
 /// El resultado de búsqueda que mejor coincide con la pista; a igualdad, el que

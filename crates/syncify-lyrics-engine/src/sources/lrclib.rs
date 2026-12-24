@@ -59,6 +59,7 @@ impl LyricsClient {
             artist,
             title: track,
             duration_sec,
+            karaoke_sec: None,
         };
         match self.search_best(&query, duration_sec, Some(target)).await {
             Ok(lyrics) => Ok(lyrics),

@@ -3,6 +3,7 @@
 use crate::download::edition_gate::{
     coverage_of, prefer_catalog_isrc, rank_editions, CatalogEdition, CatalogProof,
 };
+use crate::download::file_io;
 use crate::download::identity::IdentityCandidate;
 use crate::download::progress::{
     DownloadProgress, DownloadRequest, DownloadResult, PROGRESS_TRACKER,
@@ -11,7 +12,7 @@ use crate::download::qobuz::derive_acoustid_id;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use anyhow::{anyhow, Result};
 use std::path::Path;
-use syncify_flac_writer::{apply_and_verify_flac_tags_with_options, FlacMetadata};
+use syncify_flac_writer::FlacMetadata;
 use tokio_util::sync::CancellationToken;
 
 pub use syncify_tidal_downloader::*;
@@ -327,6 +328,7 @@ impl TidalOrchestratorExt for TidalDownloader {
                 item_release_kind: res.item_release_kind,
                 service: "tidal".to_string(),
                 phase_timings: res.phase_timings,
+                unsaved_files: res.unsaved_files,
                 ..Default::default()
             });
         }
@@ -470,7 +472,7 @@ impl TidalOrchestratorExt for TidalDownloader {
             };
             crate::services::tag_writer::apply_tag_policy(&mut flac_meta, &tag_prefs);
             let tag_opts = crate::services::tag_writer::tag_write_options(&tag_prefs);
-            let _ = apply_and_verify_flac_tags_with_options(&output_path, &flac_meta, &tag_opts);
+            let _ = file_io::tag_flac(&output_path, flac_meta, tag_opts).await;
             // D-03: this no-DB fallback is a FLAC write path too, so the cover art is
             // sanitized here as well. There is no ledger to record into on this branch,
             // which the service reports as an error log instead of swallowing the loss.
@@ -515,7 +517,7 @@ impl TidalOrchestratorExt for TidalDownloader {
                 audio_source: Some("Tidal".to_string()),
                 ..Default::default()
             };
-            let _ = crate::services::mp4_writer::apply_and_verify_mp4_tags(&output_path, &mp4_meta);
+            let _ = file_io::tag_mp4(&output_path, mp4_meta).await;
         }
 
         Ok(DownloadResult {
