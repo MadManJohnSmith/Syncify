@@ -426,17 +426,21 @@ pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataSt
 
     let total = stats_total as f64;
     let avg = if total > 0.0 {
-        // Assume Title and Artist are always present (10 + 10 = 20 points base)
-        // Since python check confirmed 0 empty titles, this is a safe baseline.
-        let base_score = 20.0;
-        let album_score = (with_album as f64 / total) * 10.0;
-        let isrc_score = (with_isrc as f64 / total) * 20.0;
-        let mbid_score = (with_mbid as f64 / total) * 20.0;
-        let art_score = (with_art as f64 / total) * 10.0;
-        let year_score = (with_year as f64 / total) * 10.0;
-        let genre_score = (with_genre as f64 / total) * 10.0;
-
-        base_score + album_score + isrc_score + mbid_score + art_score + year_score + genre_score
+        // Título y artista se dan por presentes en todas las pistas: 10 + 10.
+        // Los otros 80 siguen los pesos de Settings, como en la biblioteca.
+        let points = crate::services::metadata_score::load_points(&state.db).await;
+        match points.total() {
+            0 => 100.0,
+            all => {
+                let earned = with_album * points.album
+                    + with_isrc * points.isrc
+                    + with_mbid * points.musicbrainz
+                    + with_art * points.cover
+                    + with_year * points.year
+                    + with_genre * points.genre;
+                20.0 + 80.0 * earned as f64 / (total * all as f64)
+            }
+        }
     } else {
         0.0
     };
@@ -459,8 +463,7 @@ pub async fn get_tracks_needing_metadata(
     limit: i32,
 ) -> Result<Vec<LibraryTrack>, String> {
     let limit = limit.min(100);
-    let tracks = sqlx::query_as::<_, LibraryTrack>(
-        r#"
+    let sql = r#"
         SELECT
             t.id, t.title,
             ar.name as artist_name,
@@ -479,16 +482,7 @@ pub async fn get_tracks_needing_metadata(
             CAST(NULL as TEXT) as availability_summary,
             ts.format as quality,
             CAST(NULL as TEXT) as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             CAST(NULL as TEXT) as lyrics_type,
             al.cover_art_url,
             CAST(NULL as TEXT) as spotify_track_id,
@@ -515,11 +509,15 @@ pub async fn get_tracks_needing_metadata(
         ORDER BY t.id DESC
         LIMIT ?
         "#
-    )
-    .bind(limit)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| format!("Failed to fetch tracks: {}", e))?;
+    .replace(
+        "{metadata_score}",
+        &crate::services::metadata_score::joined_score_sql(&state.db).await,
+    );
+    let tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| format!("Failed to fetch tracks: {}", e))?;
 
     Ok(tracks)
 }
@@ -588,8 +586,7 @@ async fn get_track_details(
     db: &sqlx::SqlitePool,
     track_id: i64,
 ) -> Result<LibraryTrack, sqlx::Error> {
-    let track: Option<LibraryTrack> = sqlx::query_as::<_, LibraryTrack>(
-        r#"
+    let sql = r#"
         SELECT
             t.id, t.title,
             ar.name as artist_name,
@@ -608,16 +605,7 @@ async fn get_track_details(
             CAST(NULL as TEXT) as availability_summary,
             ts.format as quality,
             CAST(NULL as TEXT) as download_status,
-            (
-                CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN EXISTS(SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-                CASE WHEN al.title IS NOT NULL AND al.title != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-                CASE WHEN t.musicbrainz_id IS NOT NULL THEN 20 ELSE 0 END +
-                CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 10 ELSE 0 END +
-                CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-                CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-            ) as metadata_score,
+            {metadata_score} as metadata_score,
             CAST(NULL as TEXT) as lyrics_type,
             al.cover_art_url,
             CAST(NULL as TEXT) as spotify_track_id,
@@ -643,10 +631,14 @@ async fn get_track_details(
         WHERE t.id = ?
         LIMIT 1
         "#
-    )
-    .bind(track_id)
-    .fetch_optional(db)
-    .await?;
+    .replace(
+        "{metadata_score}",
+        &crate::services::metadata_score::joined_score_sql(db).await,
+    );
+    let track: Option<LibraryTrack> = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(track_id)
+        .fetch_optional(db)
+        .await?;
 
     track.ok_or(sqlx::Error::RowNotFound)
 }

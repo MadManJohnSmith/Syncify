@@ -3101,6 +3101,7 @@ mod lyrics_commands_tests {
             provider: "Kugou Karaoke KRC".to_string(),
             source: "kugou.com".to_string(),
             elrc_content: Some("[00:10.00]<00:10.00>Heroes <00:11.00>forever\n".to_string()),
+            matched: None,
         }
     }
 

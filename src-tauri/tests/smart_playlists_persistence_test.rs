@@ -12,7 +12,7 @@ use sqlx::sqlite::SqlitePool;
 use std::time::Instant;
 use syncify_tauri_lib::commands::{
     create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
-    update_smart_playlist_core,
+    refresh_all_smart_playlists, refresh_smart_playlist_core, update_smart_playlist_core,
 };
 
 async fn create_test_db() -> SqlitePool {
@@ -647,4 +647,134 @@ async fn test_update_smart_playlist_rematerializes_and_preview_matches_saved_res
         .await
         .expect("stored track_count");
     assert_eq!(stored_count.0, 1);
+}
+
+async fn positions(pool: &SqlitePool, playlist_id: i64) -> Vec<(i64, i64, String)> {
+    sqlx::query_as(
+        "SELECT track_id, position, CAST(added_at AS TEXT) FROM playlist_tracks \
+         WHERE playlist_id = ? ORDER BY position ASC",
+    )
+    .bind(playlist_id)
+    .fetch_all(pool)
+    .await
+    .expect("playlist_tracks")
+}
+
+/// Reporte 21 de la beta: lo guardado caduca cuando la biblioteca cambia. Al
+/// recalcular entran y salen pistas, las que siguen conservan su alta y el
+/// recuento de la lista queda igual que el contenido.
+#[tokio::test]
+async fn recalcular_pone_al_dia_pistas_orden_y_recuento() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    let created = create_smart_playlist_core(
+        &pool,
+        "Rock",
+        r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#,
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE playlist_tracks SET added_at = '2024-01-01 00:00:00' WHERE playlist_id = ?",
+    )
+    .bind(created.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Un sync cambia el género: la 4 entra y la 1 sale.
+    sqlx::query(
+        "UPDATE tracks SET genre = CASE id WHEN 4 THEN 'Rock' ELSE 'Opera' END WHERE id IN (1, 4)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(refresh_smart_playlist_core(&pool, created.id)
+        .await
+        .unwrap());
+
+    let rows = positions(&pool, created.id).await;
+    assert_eq!(
+        rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+        vec![(2, 0), (4, 1)]
+    );
+    assert_eq!(
+        rows[0].2, "2024-01-01 00:00:00",
+        "la que sigue conserva su alta"
+    );
+    assert_ne!(rows[1].2, "2024-01-01 00:00:00");
+    let count: i64 = sqlx::query_scalar("SELECT track_count FROM playlists WHERE id = ?")
+        .bind(created.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+
+    // Sin cambios no se escribe.
+    assert!(!refresh_smart_playlist_core(&pool, created.id)
+        .await
+        .unwrap());
+}
+
+/// Ni las playlists normales, ni las borradas, ni una smart sin condiciones se
+/// tocan; y una con reglas rotas no impide recalcular las demás.
+#[tokio::test]
+async fn recalcular_todas_solo_toca_smart_vivas_y_sigue_tras_un_fallo() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    let rules = r#"[{"field": "genre", "operator": "is", "value": "Pop"}]"#;
+    let good = create_smart_playlist_core(&pool, "Pop", rules, None)
+        .await
+        .unwrap();
+    let deleted = create_smart_playlist_core(&pool, "Old pop", rules, None)
+        .await
+        .unwrap();
+    let broken = create_smart_playlist_core(&pool, "Broken", rules, None)
+        .await
+        .unwrap();
+    let blank = create_smart_playlist_core(&pool, "Blank", rules, None)
+        .await
+        .unwrap();
+    for (sql, id) in [
+        (
+            "UPDATE playlists SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?",
+            deleted.id,
+        ),
+        (
+            "UPDATE playlists SET rules_json = '{not json' WHERE id = ?",
+            broken.id,
+        ),
+        (
+            "UPDATE playlists SET rules_json = '[]' WHERE id = ?",
+            blank.id,
+        ),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    let normal: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (account_id, service_playlist_id, name, track_count) \
+         VALUES (1, 'sp-1', 'Mine', 1) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, 1, 0)")
+        .bind(normal)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE tracks SET genre = 'Pop' WHERE id = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(refresh_all_smart_playlists(&pool).await, 1);
+
+    let ids = |rows: Vec<(i64, i64, String)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(ids(positions(&pool, good.id).await), vec![3, 4]);
+    for untouched in [deleted.id, broken.id, blank.id] {
+        assert_eq!(ids(positions(&pool, untouched).await), vec![4]);
+    }
+    assert_eq!(ids(positions(&pool, normal).await), vec![1]);
 }

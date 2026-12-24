@@ -11,6 +11,7 @@ use crate::cache::LYRICS_CACHE;
 use crate::client::{response_sync_level, LyricsClient};
 use crate::config::{LyricsEngineConfig, LyricsStoragePolicy};
 use crate::native::{fetch_tidal_native_lyrics, TidalNativeAccess};
+use crate::refine::restore_censored_resolution;
 use crate::types::LyricsResponse;
 
 /// Generate sidecar `.lrc` file content (only for valid synced lyrics)
@@ -114,7 +115,23 @@ impl LyricsPipelineService {
         let (generic, _) = self
             .resolve_generic(artist, title, album, duration_sec)
             .await?;
-        let winner = compete_with_native(&self.client.config(), title, generic, native);
+        let native = native.map(|mut lyrics| {
+            lyrics.refine(artist, title);
+            lyrics
+        });
+        // La que pierde puede decir las palabras tapadas de la que gana.
+        let texts = [
+            native.as_ref().map(LyricsResponse::full_text),
+            (generic.status == ResolutionStatus::Resolved)
+                .then(|| resolution_text(&generic))
+                .flatten(),
+        ];
+        let mut winner = compete_with_native(&self.client.config(), title, generic, native);
+        if winner.status == ResolutionStatus::Resolved {
+            for text in texts.iter().flatten() {
+                restore_censored_resolution(&mut winner, text);
+            }
+        }
         let sidecar = if winner.status == ResolutionStatus::Resolved {
             winner.generate_sidecar_lrc()
         } else {
@@ -181,6 +198,18 @@ impl LyricsPipelineService {
 
         Ok(result)
     }
+}
+
+/// Lyric text of a resolution, whichever copy it carries.
+fn resolution_text(resolution: &LyricsResolution) -> Option<String> {
+    resolution
+        .synced_content
+        .clone()
+        .or_else(|| resolution.plain_text.clone())
+        .or_else(|| {
+            let lines: Vec<&str> = resolution.lines.iter().map(|l| l.words.as_str()).collect();
+            (!lines.is_empty()).then(|| lines.join("\n"))
+        })
 }
 
 /// Chooses between the accepted generic resolution and an optional

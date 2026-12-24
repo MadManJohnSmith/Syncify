@@ -414,18 +414,14 @@ const QUALITY_RANK_SQL: &str = "(COALESCE(\
      FROM track_sources ts WHERE ts.track_id = t.id AND ts.format IS NOT NULL \
      ORDER BY ts.available DESC, ts.quality_score DESC LIMIT 1), 0))";
 
-/// Metadata score (0-100), idéntico al de `get_library` pero con subescalas
-/// para no depender de joins externos.
-const METADATA_SCORE_SQL: &str = "(
-    CASE WHEN t.title IS NOT NULL AND t.title != '' THEN 10 ELSE 0 END +
-    CASE WHEN EXISTS (SELECT 1 FROM track_artists WHERE track_id = t.id) THEN 10 ELSE 0 END +
-    CASE WHEN (SELECT al2.title FROM albums al2 WHERE al2.id = t.album_id) IS NOT NULL AND (SELECT al2.title FROM albums al2 WHERE al2.id = t.album_id) != '' THEN 10 ELSE 0 END +
-    CASE WHEN t.isrc IS NOT NULL AND t.isrc != '' THEN 20 ELSE 0 END +
-    CASE WHEN t.musicbrainz_id IS NOT NULL AND t.musicbrainz_id NOT IN ('NOT_FOUND', 'MISMATCH') THEN 20 ELSE 0 END +
-    CASE WHEN (SELECT al2.cover_art_url FROM albums al2 WHERE al2.id = t.album_id) IS NOT NULL AND (SELECT al2.cover_art_url FROM albums al2 WHERE al2.id = t.album_id) != '' THEN 10 ELSE 0 END +
-    CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
-    CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
-)";
+/// Metadata score (0-100) con los pesos guardados. Llega al álbum con
+/// subconsultas para no depender de joins externos.
+async fn metadata_score_sql(db: &SqlitePool) -> String {
+    crate::services::metadata_score::load_points(db).await.sql(
+        "(SELECT al2.title FROM albums al2 WHERE al2.id = t.album_id)",
+        "(SELECT al2.cover_art_url FROM albums al2 WHERE al2.id = t.album_id)",
+    )
+}
 
 // ==========================================================================
 // Búsqueda FTS (L02, issue #99)
@@ -926,7 +922,7 @@ pub(crate) fn filter_where(query: &LibraryQuery) -> Result<(String, Vec<String>)
 /// Devuelve la SQL y los binds de la cláusula (el ISRC exacto). La cláusula
 /// exige `library_fts` en el FROM — solo la usa la consulta de ids de página;
 /// las filas se devuelven siguiendo ese mismo orden de ids.
-fn order_clause(query: &LibraryQuery) -> (String, Vec<String>) {
+fn order_clause(query: &LibraryQuery, metadata_score: &str) -> (String, Vec<String>) {
     let search = search_plan(query);
     let mut binds: Vec<String> = Vec::new();
 
@@ -980,8 +976,8 @@ fn order_clause(query: &LibraryQuery) -> (String, Vec<String>) {
             format!("{QUALITY_SQL} IS NULL"),
         ),
         LibrarySortKey::MetadataScore => (
-            METADATA_SCORE_SQL.to_owned(),
-            format!("{METADATA_SCORE_SQL} IS NULL"),
+            metadata_score.to_owned(),
+            format!("{metadata_score} IS NULL"),
         ),
     };
     (
@@ -1097,7 +1093,7 @@ fn track_quarantine_last_seen_sql() -> String {
     )
 }
 
-fn page_rows_sql(filter: QuarantineFilter) -> String {
+fn page_rows_sql(filter: QuarantineFilter, metadata_score: &str) -> String {
     ROW_COLUMNS_SQL
         .replace("{PRIMARY_ARTIST}", PRIMARY_ARTIST_NAME_SQL)
         .replace("{IMPORTED_FROM}", &imported_from_sql(filter))
@@ -1106,7 +1102,7 @@ fn page_rows_sql(filter: QuarantineFilter) -> String {
         .replace("{QUALITY_BUCKET}", QUALITY_BUCKET_SQL)
         .replace("{DOWNLOAD_STATUS}", DOWNLOAD_STATUS_SQL)
         .replace("{DOWNLOAD_QUALITY}", DOWNLOAD_QUALITY_SQL)
-        .replace("{METADATA_SCORE}", METADATA_SCORE_SQL)
+        .replace("{METADATA_SCORE}", metadata_score)
         .replace("{QUARANTINED}", &track_quarantined_sql())
         .replace("{QUARANTINE_REASON}", &track_quarantine_reason_sql())
         .replace("{QUARANTINE_LAST_SEEN}", &track_quarantine_last_seen_sql())
@@ -1149,7 +1145,8 @@ pub async fn query_library(
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let plan = search_plan(&query);
     let searching = plan.is_some();
-    let (order, order_binds) = order_clause(&query);
+    let metadata_score = metadata_score_sql(db).await;
+    let (order, order_binds) = order_clause(&query, &metadata_score);
     // Con búsqueda activa la cláusula de relevancia (bm25) exige la tabla
     // FTS en el FROM con SU constraint MATCH (el de la subconsulta de filtro
     // no la cubre): la fila de FTS es 1:1 con el track (rebuild de 0107),
@@ -1211,7 +1208,7 @@ pub async fn query_library(
              LEFT JOIN downloads d ON d.track_id = t.id \
              WHERE t.id IN ({ids}) \
              GROUP BY t.id",
-            page_rows_sql(query.quarantine.filter())
+            page_rows_sql(query.quarantine.filter(), &metadata_score)
         );
         let mut rows = sqlx::query_as::<_, crate::commands::types::LibraryTrack>(&rows_sql)
             .fetch_all(db)
@@ -1613,7 +1610,7 @@ pub async fn get_track_detail(
          LEFT JOIN downloads d ON d.track_id = t.id \
          WHERE t.id = ? \
          GROUP BY t.id",
-        page_rows_sql(QuarantineFilter::All)
+        page_rows_sql(QuarantineFilter::All, &metadata_score_sql(db).await)
     );
     let mut rows = sqlx::query_as::<_, crate::commands::types::LibraryTrack>(&rows_sql)
         .bind(track_id)

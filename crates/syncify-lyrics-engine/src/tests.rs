@@ -71,6 +71,7 @@ fn sync_and_language_policy_reject_unmatched_candidates() {
         provider: "fixture".into(),
         source: "fixture".into(),
         elrc_content: None,
+        matched: None,
     };
     assert!(!client.policy_accepts(&candidate, "Canción"));
     candidate.sync_type = "LINE_SYNCED".into();
@@ -101,6 +102,7 @@ fn cascade_keeps_below_target_candidates_but_search_filters_them() {
         provider: "fixture".into(),
         source: "fixture".into(),
         elrc_content: None,
+        matched: None,
     };
 
     assert_eq!(response_sync_level(&line), SyncLevel::Line);
@@ -1458,8 +1460,13 @@ mod quality_cascade {
     use super::*;
     use crate::client::{CascadeLimits, RaceLimits};
     use crate::failures::{LyricsCascadeReport, LyricsFailureKind};
+    use crate::refine::ProbeTarget;
 
-    const TITLE: &str = "Song";
+    const TARGET: ProbeTarget<'static> = ProbeTarget {
+        artist: "Artist",
+        title: "Song",
+        duration_sec: 200.0,
+    };
 
     #[derive(Clone, Copy)]
     enum Delivery {
@@ -1504,6 +1511,7 @@ mod quality_cascade {
                 provider: provider.into(),
                 source: provider.into(),
                 elrc_content: Some(elrc),
+                matched: None,
             },
             Delivery::Line => LyricsResponse {
                 lines,
@@ -1513,6 +1521,7 @@ mod quality_cascade {
                 provider: provider.into(),
                 source: provider.into(),
                 elrc_content: None,
+                matched: None,
             },
             Delivery::Plain => LyricsResponse {
                 lines: vec![],
@@ -1522,6 +1531,7 @@ mod quality_cascade {
                 provider: provider.into(),
                 source: provider.into(),
                 elrc_content: None,
+                matched: None,
             },
         }
     }
@@ -1559,7 +1569,7 @@ mod quality_cascade {
         let report = LyricsClient::run_cascade(
             config,
             sources,
-            TITLE,
+            &TARGET,
             &std::collections::HashSet::new(),
             limits,
             move |id: String| {
@@ -1802,7 +1812,7 @@ mod quality_cascade {
                 setting("qqmusic", 2),
                 setting("musixmatch_richsync", 3),
             ],
-            TITLE,
+            &TARGET,
             &std::collections::HashSet::new(),
             CascadeLimits {
                 budget: Duration::from_millis(60),
@@ -1847,7 +1857,7 @@ mod quality_cascade {
         let report = LyricsClient::run_cascade(
             &config,
             vec![setting("kugou", 1), setting("lrclib_synced", 2)],
-            TITLE,
+            &TARGET,
             &std::collections::HashSet::new(),
             CascadeLimits {
                 budget: Duration::from_secs(30),
@@ -1896,7 +1906,7 @@ mod quality_cascade {
         let report = LyricsClient::run_race(
             &LyricsEngineConfig::default(),
             sources.iter().map(|(id, p, ..)| setting(id, *p)).collect(),
-            TITLE,
+            &TARGET,
             &std::collections::HashSet::new(),
             limits,
             move |id: String| {
@@ -2002,7 +2012,7 @@ mod quality_cascade {
         let report = LyricsClient::run_cascade(
             &config,
             vec![setting("lrclib_synced", 2), setting("kugou", 8)],
-            TITLE,
+            &TARGET,
             &skip,
             limits(),
             move |id: String| {
@@ -2090,6 +2100,7 @@ fn fixture_response_in(plain: &str) -> LyricsResponse {
         provider: "fixture".into(),
         source: "fixture".into(),
         elrc_content: None,
+        matched: None,
     }
 }
 
@@ -2152,6 +2163,7 @@ fn synced_string_keeps_the_enhanced_lrc_and_falls_back_to_line_timing() {
         provider: "fixture".into(),
         source: "fixture".into(),
         elrc_content: Some("[00:01.00]<00:01.00>sung <00:01.50>line\n".into()),
+        matched: None,
     };
     assert_eq!(
         LyricsClient::to_synced_string(&karaoke),
@@ -2495,7 +2507,9 @@ fn netease_yrc_parser_preserves_literal_parens_and_detects_syllables() {
     let (lines, elrc, is_syllable) = parse_netease_yrc(sample);
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0].start_time_ms, 1000);
-    assert_eq!(lines[0].end_time_ms, Some(4000));
+    // El fin de la última palabra (1700 + 500), no el de la línea (4000), que
+    // incluye el silencio hasta la siguiente (ADR-0027 §4.4).
+    assert_eq!(lines[0].end_time_ms, Some(2200));
     assert_eq!(lines[0].words, "Hello (world)");
     assert!(is_syllable, "Hel+lo must mark syllable sync");
     assert!(elrc.contains("<00:01.00>Hel<00:01.30>lo "), "{elrc}");
@@ -2546,7 +2560,7 @@ fn kugou_krc_detects_syllables_and_filters_mismatched_candidates() {
         serde_json::json!({"id": "2", "song": "Espresso", "duration": 240000}),
         serde_json::json!({"id": "3", "song": "Espresso (Radio Edit)", "duration": 176000}),
     ];
-    let picked = select_kugou_candidate(&candidates, "Espresso", 175.0).expect("should match");
+    let picked = select_kugou_candidate(&candidates, "", "Espresso", 175.0).expect("should match");
     assert_eq!(picked["id"], "3");
 }
 
@@ -2559,7 +2573,7 @@ fn qqmusic_select_song_filters_by_title_and_duration() {
         serde_json::json!({"songmid": "wrong_dur", "songname": "Espresso", "interval": 260}),
         serde_json::json!({"songmid": "ok", "songname": "Espresso", "interval": 176}),
     ];
-    let picked = select_qqmusic_song(&songs, "Espresso", 175.0).expect("should match");
+    let picked = select_qqmusic_song(&songs, "", "Espresso", 175.0).expect("should match");
     assert_eq!(picked["songmid"], "ok");
 }
 
@@ -2739,4 +2753,301 @@ async fn stored_credentials_are_injected_and_redacted_in_debug() {
         Some("super-secret-sp-dc")
     );
     assert_eq!(client.mxm_user_token.as_deref(), Some("super-secret-mxm"));
+}
+
+/// ADR-0027 §3 y §4: las reglas del dueño sobre la cascada entera, con
+/// respuestas falsas que sí dicen qué pista encontraron.
+mod owner_rules {
+    use std::collections::{HashMap, HashSet};
+    use std::time::Duration;
+
+    use anyhow::anyhow;
+    use syncify_lyrics_domain::MatchedTrack;
+
+    use super::*;
+    use crate::client::CascadeLimits;
+    use crate::failures::{LyricsCascadeReport, LyricsFailureKind};
+    use crate::refine::ProbeTarget;
+
+    const TARGET: ProbeTarget<'static> = ProbeTarget {
+        artist: "Robbie Williams",
+        title: "Angels",
+        duration_sec: 265.0,
+    };
+
+    fn found(title: &str, artist: &str, duration_sec: f64) -> Option<MatchedTrack> {
+        Some(MatchedTrack {
+            title: Some(title.into()),
+            artist: Some(artist.into()),
+            duration_sec: Some(duration_sec),
+        })
+    }
+
+    fn this_song() -> Option<MatchedTrack> {
+        found("Angels", "Robbie Williams", 265.0)
+    }
+
+    fn karaoke(elrc: &str, matched: Option<MatchedTrack>) -> LyricsResponse {
+        LyricsResponse {
+            lines: elrc
+                .lines()
+                .filter_map(syncify_lyrics_domain::parse_lrc_line)
+                .map(Into::into)
+                .collect(),
+            sync_type: KARAOKE_SYLLABLE_SYNC_FORMAT.into(),
+            instrumental: false,
+            plain_lyrics: None,
+            provider: "karaoke".into(),
+            source: "fixture".into(),
+            elrc_content: Some(elrc.into()),
+            matched,
+        }
+    }
+
+    fn plain(text: &str, matched: Option<MatchedTrack>) -> LyricsResponse {
+        LyricsResponse {
+            lines: vec![],
+            sync_type: "UNSYNCED".into(),
+            instrumental: false,
+            plain_lyrics: Some(text.into()),
+            provider: "plain".into(),
+            source: "fixture".into(),
+            elrc_content: None,
+            matched,
+        }
+    }
+
+    /// Fuente, prioridad y respuesta. Devuelve el informe y lo sondeado.
+    async fn run(answers: Vec<(&str, i64, LyricsResponse)>) -> (LyricsCascadeReport, Vec<String>) {
+        let probed = std::sync::Mutex::new(Vec::new());
+        let sources = answers
+            .iter()
+            .map(|(id, priority, _)| LyricsSourceSetting {
+                provider_id: id.to_string(),
+                enabled: true,
+                priority: *priority,
+            })
+            .collect();
+        let answers: HashMap<String, LyricsResponse> = answers
+            .into_iter()
+            .map(|(id, _, lyrics)| (id.to_string(), lyrics))
+            .collect();
+        let report = LyricsClient::run_cascade(
+            &LyricsEngineConfig::default(),
+            sources,
+            &TARGET,
+            &HashSet::new(),
+            CascadeLimits {
+                budget: Duration::from_secs(30),
+                per_source: Duration::from_secs(10),
+            },
+            |id: String| {
+                probed.lock().unwrap().push(id.clone());
+                let answer = answers.get(&id).cloned();
+                async move { answer.ok_or_else(|| anyhow!("No lyrics found")) }
+            },
+        )
+        .await;
+        (report, probed.into_inner().unwrap())
+    }
+
+    const SUNG: &str = "[00:10.00]<00:10.00>I <00:10.50>sit <00:11.00>and <00:11.50>wait\n[00:13.00]<00:13.00>for <00:13.50>you\n";
+
+    #[tokio::test]
+    async fn the_lyrics_of_another_song_are_rejected_even_when_they_are_the_finest() {
+        let (report, _) = run(vec![
+            (
+                "kugou",
+                1,
+                karaoke(SUNG, found("Wonderwall", "Oasis", 265.0)),
+            ),
+            (
+                "lrclib_plain",
+                9,
+                plain("I sit and wait for you", this_song()),
+            ),
+        ])
+        .await;
+
+        assert_eq!(report.response.unwrap().provider, "plain");
+        assert_eq!(report.failures[0].kind, LyricsFailureKind::PolicyRejected);
+        assert!(report.failures[0].detail.contains("another song"));
+    }
+
+    #[tokio::test]
+    async fn a_live_recording_gives_way_to_the_studio_one_of_the_same_level() {
+        let mut live = karaoke(SUNG, found("Angels (Live)", "Robbie Williams", 265.0));
+        live.provider = "live".into();
+        let (report, probed) = run(vec![
+            ("kugou", 1, live),
+            ("lyricsplus", 2, karaoke(SUNG, this_song())),
+        ])
+        .await;
+        assert_eq!(probed, ["kugou", "lyricsplus"]);
+        assert_eq!(report.response.unwrap().provider, "karaoke");
+    }
+
+    #[tokio::test]
+    async fn a_censored_syllable_lyric_wins_and_borrows_its_words_from_a_plain_one() {
+        let censored =
+            "[00:10.00]<00:10.00>I <00:10.50>don't <00:11.00>give <00:11.50>a <00:12.00>f**k\n";
+        let (report, probed) = run(vec![
+            ("kugou", 1, karaoke(censored, this_song())),
+            ("lrclib_plain", 8, plain("I don't give a fuck", this_song())),
+            ("tekstowo_plain", 9, plain("never asked", None)),
+        ])
+        .await;
+
+        let best = report.response.unwrap();
+        assert_eq!(best.provider, "karaoke");
+        assert_eq!(
+            best.elrc_content.as_deref(),
+            Some(censored.replace("f**k", "fuck").as_str())
+        );
+        assert_eq!(best.lines[0].words, "I don't give a fuck");
+        assert_eq!(
+            probed,
+            ["kugou", "lrclib_plain"],
+            "se pregunta a otras Fuentes solo hasta tener las palabras"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_censored_lyric_nobody_can_restore_is_kept_as_it_is() {
+        let censored =
+            "[00:10.00]<00:10.00>I <00:10.50>don't <00:11.00>give <00:11.50>a <00:12.00>f**k\n";
+        let (report, _) = run(vec![
+            ("kugou", 1, karaoke(censored, this_song())),
+            ("lrclib_plain", 8, plain("I don't give a damn", this_song())),
+        ])
+        .await;
+        assert_eq!(
+            report.response.unwrap().elrc_content.as_deref(),
+            Some(censored)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_chosen_lyric_has_no_header_and_marks_its_long_pause() {
+        let mut lyrics = karaoke(
+            "[00:00.00]<00:00.00>Robbie <00:00.50>Williams <00:01.00>- <00:01.50>Angels\n\
+             [00:10.00]<00:10.00>and <00:10.50>wait\n\
+             [00:30.00]<00:30.00>for <00:30.50>you\n",
+            this_song(),
+        );
+        lyrics.lines[1].end_time_ms = Some(12_000);
+        let (report, _) = run(vec![("kugou", 1, lyrics)]).await;
+
+        let best = report.response.unwrap();
+        assert_eq!(
+            best.elrc_content.as_deref(),
+            Some(
+                "[00:10.00]<00:10.00>and <00:10.50>wait<00:12.00>\n\
+                 [00:12.00]…\n\
+                 [00:30.00]<00:30.00>for <00:30.50>you\n"
+            )
+        );
+        let texts: Vec<&str> = best.lines.iter().map(|line| line.words.as_str()).collect();
+        assert_eq!(texts, ["and wait", "for you"]);
+        assert_eq!(
+            best.to_domain_resolution()
+                .to_tag_contract()
+                .unsynced_lyrics
+                .as_deref(),
+            Some("and wait\nfor you"),
+            "la copia sin tiempos no lleva la pausa"
+        );
+    }
+
+    #[test]
+    fn a_source_offers_its_best_match_not_its_first_result() {
+        let songs = [
+            serde_json::json!({"id": 1, "song": "Angels (Live)", "singer": "Robbie Williams", "duration": 265000}),
+            serde_json::json!({"id": 2, "song": "Angels", "singer": "Tribute Band", "duration": 265000}),
+            serde_json::json!({"id": 3, "song": "Angels", "singer": "Robbie Williams", "duration": 266000}),
+        ];
+        let picked = crate::sources::kugou::select_kugou_candidate(
+            &songs,
+            "Robbie Williams",
+            "Angels",
+            265.0,
+        );
+        assert_eq!(picked.unwrap()["id"], 3);
+    }
+
+    #[test]
+    fn netease_reads_the_duration_under_either_name() {
+        use crate::sources::netease::netease_matched;
+        let search = serde_json::json!({"name": "Angels", "artists": [{"name": "Robbie Williams"}], "duration": 265000});
+        let cloud = serde_json::json!({"name": "Angels", "ar": [{"name": "Robbie Williams"}], "dt": 265000});
+        assert_eq!(netease_matched(&search), this_song().unwrap());
+        assert_eq!(netease_matched(&cloud), this_song().unwrap());
+    }
+
+    #[test]
+    fn untimed_lyrics_never_pass_for_synced_ones() {
+        let mut lyrics = plain("one\ntwo", None);
+        // Una Fuente que rellene `lines` no la convierte en sincronizada.
+        lyrics.lines = vec![LyricsLine {
+            start_time_ms: 3_000,
+            words: "two".into(),
+            end_time_ms: None,
+        }];
+        assert_eq!(response_sync_level(&lyrics), SyncLevel::Plain);
+        assert_eq!(
+            lyrics.to_domain_resolution().sync_type,
+            LyricsSyncType::Plain
+        );
+    }
+
+    #[test]
+    fn a_karaoke_track_borrows_the_timings_only_when_both_last_the_same() {
+        let mut same = karaoke(SUNG, found("Angels", "Robbie Williams", 266.0));
+        same.lend_to_karaoke(265.0);
+        assert_eq!(same.elrc_content.as_deref(), Some(SUNG));
+
+        for matched in [found("Angels", "Robbie Williams", 240.0), None] {
+            let mut other = karaoke(SUNG, matched);
+            other.lend_to_karaoke(265.0);
+            assert_eq!(
+                other.plain_lyrics.as_deref(),
+                Some("I sit and wait\nfor you")
+            );
+            assert!(other.lines.is_empty() && other.elrc_content.is_none());
+            assert_eq!(
+                other.to_domain_resolution().sync_type,
+                LyricsSyncType::Plain
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pure_instrumental_asks_nobody_and_leaves_no_failure() {
+        // El cliente es real y sin red: si preguntara a alguien, habría fallos.
+        let client = LyricsClient::with_parts(reqwest::Client::new(), Arc::new(NoopHooks));
+        let report = client
+            .orchestrate_resolution_reporting(
+                "Linkin Park",
+                "Numb (Instrumental)",
+                None,
+                187.0,
+                &HashSet::new(),
+            )
+            .await;
+        assert!(report.resolution.is_instrumental);
+        assert_eq!(report.resolution.status, ResolutionStatus::NotFound);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn a_tidal_lyric_lends_its_words_to_the_censored_one_that_wins() {
+        let mut generic = karaoke(
+            "[00:10.00]<00:10.00>all <00:10.50>this <00:11.00>sh*t <00:11.50>is <00:12.00>mine\n",
+            this_song(),
+        )
+        .to_domain_resolution();
+        crate::refine::restore_censored_resolution(&mut generic, "All this shit is mine");
+        assert_eq!(generic.lines[0].words, "all this shit is mine");
+        assert!(generic.synced_content.unwrap().contains("<00:11.00>shit"));
+    }
 }

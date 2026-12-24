@@ -262,6 +262,34 @@ se prueba por comportamiento con `verify_then_complete`, la misma costura que
 usa el worker, no buscando cadenas en el fuente; en producción `mark_complete`
 no tiene otra llamada, así que no hay ruta de promoción que esquive el gate.
 
+**Siguiente candidato antes de fallar (#939, puntos 1 y 2).** Un rechazo del
+gate ya no termina la fila al primer veredicto. Si el motivo dice que *ese
+fichero* no es la pista (duración fuera de tolerancia, ISRC o tags que no
+cuadran), el worker excluye ese ítem del proveedor y vuelve a resolver:
+primero el plan sin él (`ResolutionExclusions`, por id de servicio e ítem) y,
+si el plan se queda sin candidatos, una búsqueda en catálogo (ISRC primero,
+servicios por prioridad) que salta los ítems ya rechazados
+(`resolve_catalog_source_skipping`). La búsqueda solo corre con las mismas
+condiciones que la resolución viva de siempre: con `allow_fallback = false` y
+proveedor fijado no se cambia de ítem. Cada intento baja el fichero completo,
+así que una fila prueba como mucho `MAX_DELIVERY_CANDIDATES` (3) candidatos; un
+ítem rechazado no se descarga dos veces en la misma fila y el rechazado sigue
+yendo a cuarentena como siempre. Sin otro candidato, la fila falla con el
+último veredicto del gate y su ruta, con la marca `[N candidates tried; no
+other candidate left]`, nunca con «sin fuente». No prueban otro candidato: la
+revisión por identidad (`IdentityConflict`, ED-04: va a revisión sin
+reintentos), el rechazo de calidad estricta (`RejectedQuality`, que ya deja su
+evidencia `denied` por cuenta) y una verificación que no llegó a correr. Tras
+un rechazo tampoco se repite el refinamiento de fuente (#829/#830): ya eligió
+en el primer intento y su búsqueda no conoce los ítems rechazados. Las
+búsquedas por texto (descubrimiento de Tidal y Qobuz, y la búsqueda de catálogo
+del preflight y del worker) ponen antes la copia con el ISRC del catálogo que
+la que solo coincide por álbum o posición (`edition_gate::prefer_catalog_isrc`);
+solo reordenan, porque otra edición con otro ISRC puede ser la misma grabación
+(#831, #881) y eso lo decide el gate. Los puntos 3 y 4 de #939 (variante de
+edición y conflicto de identidad a Reviews con Keep/Reject) siguen abiertos.
+Prueba de punta a punta: `tests/delivery_next_candidate_939_test.rs`.
+
 **Límites de evidencia (#338).** «Falta de lector» y «lectura fallida» son
 cosas distintas: un formato sin lector (p. ej. WAV) se salta, pero un
 FLAC/M4A/MP3 no vacío que su lector no puede parsear **falla cerrado**. Bajo

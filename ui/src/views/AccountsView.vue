@@ -10,7 +10,7 @@
         subtitle="Manage your linked services and local library paths"
       >
         <template #badges>
-          <AppBadge tone="ok" data-testid="accounts-online-badge">
+          <AppBadge v-if="!accountsNeverLoaded" tone="ok" data-testid="accounts-online-badge">
             {{ connectedServiceCount }} / {{ services.length }} Online
           </AppBadge>
         </template>
@@ -72,7 +72,21 @@
              del backend; cada una ofrece su botón Connect. El titular de la
              sección solo tiene sentido cuando hay algo conectado. -->
         <h2 v-if="rawAccounts.length > 0" class="text-xl font-semibold text-ink mb-4">Connected Services</h2>
-        <div v-if="!isLoading && rawAccounts.length === 0" data-testid="accounts-empty-state" class="mb-4">
+        <!-- #894: «no se pudo leer» no es «no hay cuentas». El error se queda en
+             la vista hasta que una lectura termina bien; lo ya cargado sigue abajo. -->
+        <ErrorMessage
+          v-if="accountsError"
+          data-testid="accounts-load-error"
+          class="mb-4"
+          :title="accountsNeverLoaded
+            ? 'Could not load your accounts. This does not mean they were removed.'
+            : 'Could not refresh your accounts. Showing them as they last loaded.'"
+          :message="accountsError"
+          retry-label="Retry"
+          retry-testid="accounts-load-retry"
+          @retry="fetchData"
+        />
+        <div v-else-if="!isLoading && rawAccounts.length === 0" data-testid="accounts-empty-state" class="mb-4">
           <EmptyState
             compact
             :icon="ICONS.nav.accounts"
@@ -1530,6 +1544,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { ICONS } from '@/design/icons'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1962,7 +1977,9 @@ const {
   services,
   rawServices,
   rawAccounts,
+  serviceStatuses,
   isLoading,
+  error: accountsError,
   fetchData,
   findAccountForService,
   // Identity helpers are owned by useAccountsStatus (single source of truth) so
@@ -3541,8 +3558,14 @@ function removePath(pathEntry: LibraryPathEntry) {
 type AccountsSection = 'services' | 'import' | 'local' | 'activity'
 const activeSection = ref<AccountsSection>('services')
 const connectedServiceCount = computed(() => services.value.filter(s => s.status === 'connected').length)
+/** La lectura falló sin haber cargado nunca: «0 / 0» sería un dato inventado. */
+const accountsNeverLoaded = computed(() => accountsError.value !== null && serviceStatuses.value.length === 0)
 const accountTabs = computed(() => [
-  { id: 'services' as const, label: 'Services', count: `${connectedServiceCount.value}/${services.value.length}` },
+  {
+    id: 'services' as const,
+    label: 'Services',
+    count: accountsNeverLoaded.value ? null : `${connectedServiceCount.value}/${services.value.length}`,
+  },
   { id: 'import' as const, label: 'Import', count: null },
   { id: 'local' as const, label: 'Local Library', count: String(libraryPaths.value.length) },
   { id: 'activity' as const, label: 'Activity', count: String(activityLog.value.length) },

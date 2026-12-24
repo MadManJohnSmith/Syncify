@@ -6,6 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { trackSave } from './saveStatus';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { asArray, asNumber, asRecord } from './normalize';
 import type {
     AppSettings,
@@ -1053,7 +1054,12 @@ export async function getMetadataPreferences(): Promise<MetadataPreferences> {
 export async function updateMetadataPreferences(
     settings: MetadataPreferences
 ): Promise<MetadataPreferences> {
-    return trackSave(invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings }));
+    const updated = await trackSave(
+        invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings })
+    );
+    // Los pesos cambian la puntuación que devuelve `query_library` (#886).
+    invalidateLibraryPages('metadata');
+    return updated;
 }
 
 // ==============================================

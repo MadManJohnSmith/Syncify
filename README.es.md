@@ -171,7 +171,7 @@ La puerta de release solo etiqueta commits con CI en verde. Lo que ni una releas
 - **Sesión gráfica:** UI, audio, bandeja y MPRIS/D-Bus corren en sesiones E2E virtuales automáticas (Xvfb, PipeWire y D-Bus privados), y el mantenedor usa la app en Linux. Los detalles dependientes del gestor de ventanas y el uso real en Windows siguen sin verificar (#149).
 - **Red en vivo:** inicio de sesión de Spotify y Tidal, sincronización y descargas FLAC de Tidal/Qobuz se probaron con cuentas reales en Linux. Deezer, SoundCloud y Apple Music no se han vuelto a verificar con cuentas reales tras la última release.
 - **Endpoints de letras:** el catálogo de 12 fuentes se comprobó sin credenciales el 2026-11-14 ([matriz de letras](docs/LYRICS_PROVIDER_MATRIX.md) §4). Las fuentes que piden credenciales y el endpoint nativo de Tidal siguen sin confirmar (#182).
-- **Tests de Rust ignorados:** Los 16 tests ignorados requieren red real, credenciales, BD SQLite de ejecución, almacenamiento físico o tiempo real y quedan fuera de la CI.
+- **Tests de Rust ignorados:** Los 15 tests ignorados requieren red real, credenciales, BD SQLite de ejecución, almacenamiento físico o tiempo real y quedan fuera de la CI.
 - **Windows:** la comprobación cruzada de `x86_64-pc-windows-msvc` no se ejecuta en la máquina Linux del mantenedor; la CI genera los instaladores de Windows.
 
 ## Hacia dónde va

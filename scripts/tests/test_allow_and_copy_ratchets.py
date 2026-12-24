@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Suelo medido el 2026-12-11 sobre `src-tauri/src` y `crates/*/src`, sin
 # ficheros de test ni items `#[cfg(test)]`. Cuenta `#[allow(` y `#![allow(`.
-ALLOW_BASELINE = 301
+ALLOW_BASELINE = 299
 ALLOW_PATTERN = re.compile(r"#\s*!?\s*\[\s*allow\s*\(")
 CFG_TEST_PATTERN = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b")
 CFG_TEST_OUT_OF_LINE_MOD = re.compile(

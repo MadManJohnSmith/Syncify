@@ -1669,11 +1669,11 @@ pub async fn update_metadata_preferences(
 
 use crate::models::{LyricsConfig, LyricsProviderSetting};
 
-/// The legacy Python bridge only probes legacy provider ids. The Rust engine
-/// catalog (`LYRICS_SOURCE_IDS`) is a separate namespace and its per-source
-/// probe is pending (#185), so those sources must not offer «Test» (#564).
+/// «Test» is offered only for the sources that declare a probe in the engine
+/// (`LYRICS_SOURCE_PROBES`); any other source must not show a button that
+/// cannot answer (#564).
 fn lyrics_provider_test_supported(provider_id: &str) -> bool {
-    !crate::download::lyrics::LYRICS_SOURCE_IDS.contains(&provider_id)
+    syncify_lyrics_engine::lyrics_source_probe_spec(provider_id).is_some()
 }
 
 fn with_lyrics_provider_test_support(mut provider: LyricsProviderSetting) -> LyricsProviderSetting {
@@ -1822,38 +1822,21 @@ pub async fn update_lyrics_config(
     get_lyrics_config(state).await
 }
 
-/// Check a legacy lyrics provider through the Python bridge. The Rust download
-/// source IDs are a separate namespace; do not reject legacy settings IDs here.
+/// Check a lyrics source with the engine probe: `true` when it answered.
+/// A missing credential or a source that is down is an error with its detail.
 #[tauri::command]
-pub async fn test_lyrics_provider(provider_id: String) -> Result<bool, String> {
-    if !lyrics_provider_test_supported(&provider_id) {
-        return Err(
-            "Provider connectivity test is unavailable for this Rust lyrics source".to_string(),
-        );
+pub async fn test_lyrics_provider(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<bool, String> {
+    let probe =
+        crate::commands::lyrics::perform_test_lyrics_source(&state.db, &provider_id).await?;
+    if probe.is_ok() {
+        return Ok(true);
     }
-    let raw = crate::bridges::BridgeClient::capture(
-        "lyrics_bridge.py",
-        &["test", "--provider", &provider_id],
-        crate::bridges::CallOptions::with_timeout(std::time::Duration::from_secs(45)),
-    )
-    .await
-    .map_err(|error| match error {
-        crate::bridges::BridgeError::Spawn { source, .. } => {
-            format!("Failed to run lyrics bridge: {}", source)
-        }
-        other => other.to_string(),
-    })?;
-
-    let result: serde_json::Value = serde_json::from_str(raw.stdout.trim())
-        .map_err(|_| "Lyrics bridge returned invalid JSON".to_string())?;
-    let success = result
-        .get("success")
-        .and_then(serde_json::Value::as_bool)
-        .ok_or_else(|| "Lyrics bridge returned no success flag".to_string())?;
-    if !raw.exit_ok() && success {
-        return Err("Lyrics bridge exited unsuccessfully".to_string());
-    }
-    Ok(success)
+    Err(probe
+        .detail
+        .unwrap_or_else(|| "Lyrics source did not answer the probe".to_string()))
 }
 
 // ==============================================
@@ -3499,7 +3482,7 @@ mod settings_tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[test]
-    fn rust_catalog_sources_have_no_connectivity_test() {
+    fn only_sources_with_a_probe_offer_the_connectivity_test() {
         let provider = |provider_id: &str| LyricsProviderSetting {
             id: 1,
             provider_id: provider_id.to_string(),
@@ -3507,19 +3490,19 @@ mod settings_tests {
             enabled: true,
             priority: 1,
             sync_level: "line".to_string(),
-            test_supported: true,
+            test_supported: false,
         };
-
-        for provider_id in crate::download::lyrics::LYRICS_SOURCE_IDS {
-            assert!(
-                !with_lyrics_provider_test_support(provider(provider_id)).test_supported,
-                "{provider_id} es una Fuente del motor Rust: test_lyrics_provider no la sondeará"
-            );
-        }
-        assert!(
-            with_lyrics_provider_test_support(provider("legacy_fixture")).test_supported,
-            "los ids legacy fuera del catálogo Rust siguen teniendo prueba"
+        let with_test: Vec<&str> = crate::download::lyrics::LYRICS_SOURCE_IDS
+            .iter()
+            .copied()
+            .filter(|id| with_lyrics_provider_test_support(provider(id)).test_supported)
+            .collect();
+        assert_eq!(
+            with_test,
+            ["spotify_color", "musixmatch_richsync", "musixmatch_plain"],
+            "solo las Fuentes con sonda en el motor ofrecen «Test»"
         );
+        assert!(!with_lyrics_provider_test_support(provider("legacy_fixture")).test_supported);
     }
 
     #[tokio::test]
@@ -3547,7 +3530,7 @@ mod settings_tests {
                 (provider_id, provider_name, priority, sync_level)
              VALUES
                 ('lrclib_synced', 'LRCLIB (synced)', 1, 'line'),
-                ('legacy_fixture', 'Legacy fixture', 2, 'line')",
+                ('spotify_color', 'Spotify Color Lyrics', 2, 'line')",
         )
         .execute(&pool)
         .await
@@ -3565,8 +3548,8 @@ mod settings_tests {
             .map(with_lyrics_provider_test_support)
             .collect();
 
-        assert!(!rows[0].test_supported, "lrclib_synced es del motor Rust");
-        assert!(rows[1].test_supported, "legacy_fixture es un id legacy");
+        assert!(!rows[0].test_supported, "lrclib_synced no declara sonda");
+        assert!(rows[1].test_supported, "spotify_color sí la declara");
     }
 
     /// Create an in-memory test database with schema

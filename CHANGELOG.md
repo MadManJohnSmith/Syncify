@@ -7,6 +7,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
+- Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
+- Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
+
+### Changed
+- Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
+- Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
+- Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
+
+### Fixed
+- The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
+- Spotify counted every saved album twice, and one incomplete collection marked the others as partial (#889).
+- When accounts could not be read, Accounts said "No services connected yet". It now shows the error, with Retry and copy (#894).
+- A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
+- Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
+- Plain lyrics from LRCLIB, Musixmatch, and Tekstowo were saved as synced, with an invented time every 3 seconds. Fetch them again to correct saved ones (#852).
+- Apple Music word-synced lyrics kept only their first line in part of the engine (#852).
+- The lyrics sources dialog offers "Test" on Spotify and Musixmatch; the button could never appear (#188).
+
+### Removed
+- The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).
+
 ## [0.6.6] - 2026-12-21
 
 The redesigned interface plus the fixes from the first desktop test of it. Brings migrations `0152`–`0153`.
