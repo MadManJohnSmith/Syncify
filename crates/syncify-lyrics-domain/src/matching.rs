@@ -128,10 +128,40 @@ fn similarity(a: &str, b: &str) -> f64 {
         .max(contained)
 }
 
+/// Lo que cuesta que solo un título diga qué parte es: puede ser la misma.
+const MISSING_PART_PENALTY: f64 = 0.1;
+
+/// Número de parte que dice un título («Part 2», «Pt. II»): cada parte es otra
+/// canción con el mismo título base.
+fn part_number(title: &str) -> Option<u32> {
+    const ROMAN: &[&str] = &["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+    title
+        .split(['(', ')', '[', ']', '（', '）', ',', ':', '-', '/'])
+        .find_map(|section| {
+            let words = words(section);
+            let at = words
+                .iter()
+                .position(|word| matches!(word.as_str(), "part" | "pt" | "parte"))?;
+            let number = words.get(at + 1)?;
+            if let Ok(number) = number.parse() {
+                return Some(number);
+            }
+            // Un romano solo cierra el tramo: «The Part I Played» no es la parte 1.
+            let roman = ROMAN.iter().position(|roman| roman == number)?;
+            (at + 2 == words.len()).then_some(roman as u32 + 1)
+        })
+}
+
 fn title_score(expected: &str, found: &str) -> f64 {
+    let part_penalty = match (part_number(expected), part_number(found)) {
+        (Some(a), Some(b)) if a != b => return 0.0,
+        (Some(_), None) | (None, Some(_)) => MISSING_PART_PENALTY,
+        _ => 0.0,
+    };
     let (expected_base, expected_rest) = split_qualifiers(expected);
     let (found_base, found_rest) = split_qualifiers(found);
-    let score = similarity(&expected_base, &found_base).max(similarity(expected, found));
+    let score =
+        similarity(&expected_base, &found_base).max(similarity(expected, found)) - part_penalty;
     if variants(&expected_rest) == variants(&found_rest) {
         score
     } else {
@@ -312,5 +342,37 @@ mod tests {
                 assert!(got.is_none_or(|p| p <= 100));
             }
         }
+    }
+
+    #[test]
+    fn another_part_of_the_song_is_another_song() {
+        let percent = |title: &str, found: &str| {
+            match_percent(
+                "Pink Floyd",
+                title,
+                0.0,
+                &MatchedTrack {
+                    title: Some(found.into()),
+                    artist: Some("Pink Floyd".into()),
+                    duration_sec: None,
+                },
+            )
+            .unwrap()
+        };
+        let part_two = "Another Brick in the Wall, Pt. 2";
+        assert!(percent(part_two, "Another Brick in the Wall (Part 1)") < MIN_MATCH_PERCENT);
+        assert!(percent(part_two, "Another Brick in the Wall (Part I)") < MIN_MATCH_PERCENT);
+        for same in [
+            "Another Brick in the Wall (Part 2)",
+            "Another Brick in the Wall, Part II",
+            "Another Brick in the Wall (Part Two) - Pt. 2",
+        ] {
+            assert!(percent(part_two, same) >= EXACT_MATCH_PERCENT, "{same}");
+        }
+        // Sin decir la parte puede ser ella, pero gana la que la dice.
+        let unsaid = percent(part_two, "Another Brick in the Wall");
+        assert!((TRUSTED_MATCH_PERCENT..100).contains(&unsaid), "{unsaid}");
+        assert_eq!(percent("The Part I Played", "The Part I Played"), 100);
+        assert_eq!(part_number("The Part I Played"), None);
     }
 }

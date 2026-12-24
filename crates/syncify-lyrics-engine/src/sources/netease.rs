@@ -95,8 +95,8 @@ pub(crate) fn parse_netease_yrc(yrc: &str) -> (Vec<LyricsLine>, String, bool) {
                 continue;
             };
             let word_dur = cap[2].parse::<i64>().unwrap_or(0);
-            if !piece.trim().is_empty() && word_dur > 0 {
-                word_end_ms = word_ms.checked_add(word_dur);
+            if !piece.trim().is_empty() {
+                word_end_ms = word_ms.checked_add(word_dur).filter(|_| word_dur > 0);
             }
             elrc_line.push_str(&word_stamp(word_ms));
             elrc_line.push_str(piece);
@@ -235,6 +235,7 @@ impl LyricsClient {
             artist,
             title: track,
             duration_sec,
+            karaoke_sec: None,
         };
         let song = best_match(fits, netease_matched, &target).ok_or_else(|| {
             anyhow!(

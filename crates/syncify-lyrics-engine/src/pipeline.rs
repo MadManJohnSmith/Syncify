@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use syncify_lyrics_domain::{native_candidate_wins, LyricsResolution, ResolutionStatus, SyncLevel};
+use syncify_lyrics_domain::{
+    lyrics_query, native_candidate_wins, LyricsResolution, RecordingKind, ResolutionStatus,
+    SyncLevel,
+};
 
 use crate::cache::LYRICS_CACHE;
 use crate::client::{response_sync_level, LyricsClient};
@@ -71,7 +74,9 @@ impl LyricsPipelineService {
         album: Option<&str>,
         duration_sec: f64,
     ) -> Result<(LyricsResolution, Option<String>), String> {
-        let native = if self.client.config().tidal_native_enabled {
+        // Una instrumental no pregunta a nadie, tampoco al propio servicio.
+        let sings = lyrics_query(artist, title).kind != RecordingKind::Instrumental;
+        let native = if sings && self.client.config().tidal_native_enabled {
             let request = fetch_tidal_native_lyrics(&self.client.client, access);
             match tokio::time::timeout(std::time::Duration::from_secs(10), request).await {
                 Ok(Ok(candidate)) => candidate,

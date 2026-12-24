@@ -230,7 +230,8 @@ pub fn strip_song_header(raw: &str, title: &str, artist: &str) -> String {
     let options = credit_options();
     let lines: Vec<&str> = raw.lines().collect();
     let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
-    let mut body: Vec<(&str, String)> = Vec::with_capacity(lines.len());
+    // Línea, su texto y si es una etiqueta que se conserva sin ser letra.
+    let mut body: Vec<(&str, String, bool)> = Vec::with_capacity(lines.len());
     for line in &lines {
         let trimmed = line.trim();
         let tag =
@@ -238,9 +239,13 @@ pub fn strip_song_header(raw: &str, title: &str, artist: &str) -> String {
         if tag && strip_lrc_timestamps(trimmed) == trimmed {
             continue; // `[ar:…]`, `[ti:…]`
         }
-        body.push((line, strip_lrc_timestamps(line)));
+        if fold(trimmed).starts_with("[offset:") {
+            body.push((line, String::new(), true));
+            continue;
+        }
+        body.push((line, strip_lrc_timestamps(line), false));
     }
-    let texts: Vec<&str> = body.iter().map(|(_, text)| text.as_str()).collect();
+    let texts: Vec<&str> = body.iter().map(|(_, text, _)| text.as_str()).collect();
     let mut header = song_header_lines(&texts, title, artist);
     // La línea vacía que separaba la cabecera se va con ella.
     if let Some(last) = header.iter().rposition(|is_header| *is_header) {
@@ -254,8 +259,8 @@ pub fn strip_song_header(raw: &str, title: &str, artist: &str) -> String {
             header[last + 1] = true;
         }
     }
-    for ((line, text), is_header) in body.iter().zip(&header) {
-        if !is_header && !is_no_lyrics_notice(text) {
+    for ((line, text, is_tag), is_header) in body.iter().zip(&header) {
+        if *is_tag || (!is_header && !is_no_lyrics_notice(text)) {
             kept.push(line);
         }
     }
@@ -345,5 +350,19 @@ mod tests {
             let _ = strip_song_header(&text, &text, &text);
             let _ = strip_song_header(&text, "a", "表");
         }
+    }
+
+    #[test]
+    fn an_offset_tag_stays_and_does_not_hide_the_header() {
+        let raw = "[offset:+500]\n[00:00.00]Robbie Williams - Angels\n[00:20.00]I sit and wait\n";
+        assert_eq!(
+            strip_song_header(raw, "Angels", "Robbie Williams"),
+            "[offset:+500]\n[00:20.00]I sit and wait\n"
+        );
+        let after = "[00:00.00]Robbie Williams - Angels\n[offset:+500]\n[00:20.00]I sit and wait";
+        assert_eq!(
+            strip_song_header(after, "Angels", "Robbie Williams"),
+            "[offset:+500]\n[00:20.00]I sit and wait"
+        );
     }
 }
