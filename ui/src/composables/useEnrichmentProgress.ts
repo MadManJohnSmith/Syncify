@@ -43,6 +43,18 @@ export function useEnrichmentProgress(): UseEnrichmentProgress {
     const off = await listen<unknown>(TauriEvents.ENRICHMENT_PROGRESS, (event) => {
       const parsed = parseEnrichmentEvent(event.payload)
       if (parsed?.kind === 'musicbrainz') progress.value = parsed
+      // El trabajo sobre una selección informa con su resumen.
+      if (parsed?.kind === 'incrementalSummary') {
+        progress.value = {
+          kind: 'musicbrainz',
+          status: 'processing',
+          total: parsed.totalTracks,
+          current: parsed.processedTracks,
+          enriched: parsed.modifiedTracks,
+          failed: parsed.failedTracks,
+          currentTrack: parsed.currentTrack ?? null,
+        }
+      }
     })
 
     if (current !== generation) {

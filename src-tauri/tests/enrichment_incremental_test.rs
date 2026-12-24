@@ -264,6 +264,19 @@ async fn test_cancellation_and_restart() {
 
     assert_eq!(summary.status, JobStatus::Cancelled);
 
+    // El servicio de la app es global: el siguiente trabajo no nace cancelado.
+    let next = service
+        .start_enrichment(
+            &pool,
+            EnrichmentMode::Selection,
+            Some(vec![701, 702]),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_ne!(next.status, JobStatus::Cancelled);
+    assert_eq!((next.total_tracks, next.processed_tracks), (2, 2));
+
     // Restart works cleanly
     let fresh_service = IncrementalEnrichmentService::new();
     let fresh_summary = fresh_service

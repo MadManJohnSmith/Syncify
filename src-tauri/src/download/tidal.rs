@@ -326,6 +326,9 @@ impl TidalOrchestratorExt for TidalDownloader {
                 item_duration_secs: res.item_duration_secs,
                 item_release_id: res.item_release_id,
                 item_release_kind: res.item_release_kind,
+                // #939: el ítem que el pipeline bajó, que puede ser el
+                // reemplazo verificado del fijado.
+                item_service_track_id: (res.track_id > 0).then(|| res.track_id.to_string()),
                 service: "tidal".to_string(),
                 phase_timings: res.phase_timings,
                 unsaved_files: res.unsaved_files,
