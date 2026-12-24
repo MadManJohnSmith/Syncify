@@ -492,6 +492,7 @@ import {
   itemService,
   itemTitle,
   rowStatus,
+  scheduledRetryAt,
   toDownloadRow,
   type DownloadRow,
   type EnrichedQueueItem,
@@ -1681,9 +1682,14 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
     progressSamples.shift()
   }
 
-  // Calculate instant throughput in KB/s
+  // D-05: la velocidad total es la suma de las filas activas que traen la suya;
+  // antes cada evento la sustituía por la de una sola pista.
   if (typeof event.instant_kbps === 'number' && event.instant_kbps > 0) {
-    throughputSample = Math.round(event.instant_kbps)
+    const current = rawQueueItems.value.find(q => q.id === queueId)
+    if (current) current.instant_kbps = event.instant_kbps
+    throughputSample = Math.round(rawQueueItems.value
+      .filter(q => q.status === 'downloading' && typeof q.instant_kbps === 'number')
+      .reduce((sum, q) => sum + (q.instant_kbps ?? 0), 0))
   } else if (progressSamples.length > 1) {
     const durationSec = Math.max(0.5, (now - progressSamples[0].time) / 1000)
     const totalBytesInWindow = progressSamples.reduce((sum, s) => sum + s.bytes, 0)
@@ -1798,7 +1804,9 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       // ADR-0022: cancelar no es fallar; el estado llega tal cual desde el backend.
       item.status = 'cancelled'
       item.error_message = event.message || (typeof event.error === 'string' ? event.error : null) || 'Download cancelled by user'
-    } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality') {
+    } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || (isTerminal && status !== 'downloading')) {
+      // D-01: cualquier otro estado terminal (requires_auth, not_found…) es un
+      // fallo; antes la fila se quedaba en Active como «Downloading».
       item.status = 'failed'
       item.error_message = event.message || (typeof event.error === 'string' ? event.error : null) || 'Download failed'
       // El evento no trae la clase del fallo; sale de la fila (#766).
@@ -1997,7 +2005,12 @@ async function clearFailed() {
   if (isProcessing.value) return
   const count = totalFailedCount.value
   if (count === 0) return
-  const confirmed = await confirm(`Are you sure you want to clear all ${count.toLocaleString()} failed downloads?`, {
+  // D-03: los que tienen un reintento automático programado se nombran: borrarlos lo cancela.
+  const scheduled = failedItemsRaw.value.filter(item => scheduledRetryAt(item)).length
+  const scheduledNote = scheduled > 0
+    ? ` ${scheduled.toLocaleString()} of them have an automatic retry scheduled; clearing them cancels it.`
+    : ''
+  const confirmed = await confirm(`Clear all ${count.toLocaleString()} failed downloads?${scheduledNote}`, {
     title: 'Clear Failed Downloads',
     variant: 'warning'
   })
@@ -2161,6 +2174,9 @@ onActivated(() => {
     if (pendingRefresh) requestRefresh(pendingRefresh)
     return
   }
+  // D-16: la vista vive en KeepAlive; el enlace «?filter=failed» (Dashboard)
+  // se lee en cada activación, no solo al montar.
+  if (route?.query?.filter === 'failed') viewFilter.value = 'failed'
   // Pintar lo aplicado mientras estaba oculta, antes de releer.
   flushProgress()
   for (const payload of hiddenJobProgress.values()) handleDownloadJobProgress(payload)
