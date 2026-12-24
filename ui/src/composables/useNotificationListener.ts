@@ -140,6 +140,17 @@ export function planDownloadNotification(
         };
     }
 
+    if (Array.isArray(metadata?.unsaved_files) && metadata.unsaved_files.length > 0) {
+        // #660: the audio arrived, so «failed downloads» would be the wrong place.
+        // The row's detail keeps what is missing and why.
+        return {
+            category: 'download',
+            critical: true,
+            batchKey: 'download:missing-files',
+            actions: [{ label: 'Go to downloads', route: '/downloads', kind: 'navigate' }]
+        };
+    }
+
     if (kind === 'warning') {
         // B3 "manifest.json could not be written": a disk problem with a
         // concrete folder to look at, so (a) Go to the file system and

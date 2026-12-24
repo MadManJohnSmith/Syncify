@@ -32,6 +32,8 @@
       <p v-if="sidecarError" role="alert" class="text-sm text-error">{{ sidecarError }}</p>
     </section>
 
+    <RejectedDownloadsSection />
+
     <!-- Section 5: Folder & File Structure (Template Editor) -->
     <section class="space-y-4">
       <div class="pb-2 border-b border-line">
@@ -194,6 +196,7 @@ import { settingsApi, normalizeServiceQuality } from '@/api/settings'
 import { reportSaveError } from '@/api/saveStatus'
 import { useToast } from '@/composables/useToast'
 import { copyText } from '@/utils/clipboard'
+import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSection.vue'
 
 const downloadSettings = useDownloadSettings()
 const toast = useToast()

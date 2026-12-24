@@ -723,11 +723,19 @@ struct EmbeddedDelivery {
     final_path: PathBuf,
     pool: SqlitePool,
     track_id: i64,
+    unsaved_files: Vec<String>,
 }
 
 /// Una entrega completa de Qobuz con letra sincronizada resuelta (sembrada en
 /// la caché por identidad, sin red) y la política de sidecars indicada.
 async fn deliver_with_synced_lyrics(artifact_policy: ArtifactPolicy) -> EmbeddedDelivery {
+    deliver_with_synced_lyrics_into(TempDir::new().expect("output dir"), artifact_policy).await
+}
+
+async fn deliver_with_synced_lyrics_into(
+    output_dir: TempDir,
+    artifact_policy: ArtifactPolicy,
+) -> EmbeddedDelivery {
     let pool = migrated_pool().await;
     let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
     seed_offline_edges(&pool).await;
@@ -758,7 +766,6 @@ async fn deliver_with_synced_lyrics(artifact_policy: ArtifactPolicy) -> Embedded
     .await;
     std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
 
-    let output_dir = TempDir::new().expect("output dir");
     let request = delivery_request(queue_id, track_id, &output_dir, artifact_policy);
     let result = QobuzDownloader::new()
         .download_track(&request, Some(&pool), None)
@@ -770,6 +777,7 @@ async fn deliver_with_synced_lyrics(artifact_policy: ArtifactPolicy) -> Embedded
         final_path: PathBuf::from(&result.file_path),
         pool,
         track_id,
+        unsaved_files: result.unsaved_files,
     }
 }
 
@@ -853,6 +861,65 @@ async fn qobuz_embedded_lyrics_and_cover_skip_their_sidecars_only_when_asked() {
         find_files(lyrics_only.output_dir.path(), &is_cover).len(),
         1
     );
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// #660 (F4): si la letra o la portada no se pueden guardar, el audio se entrega
+/// y el resultado dice qué falta y por qué. Una carpeta con el nombre del
+/// fichero hace fallar la copia también como root.
+#[tokio::test]
+async fn qobuz_reports_the_lyrics_and_cover_it_could_not_save() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
+        std::env::remove_var(var);
+    }
+    let policy = ArtifactPolicy {
+        animated_cover: false,
+        booklet: false,
+        artist_sidecars: false,
+        ..Default::default()
+    };
+
+    let clean = deliver_with_synced_lyrics(policy).await;
+    assert_eq!(clean.unsaved_files, Vec::<String>::new());
+    let track = clean
+        .final_path
+        .strip_prefix(clean.output_dir.path())
+        .expect("la pista está en la biblioteca")
+        .to_path_buf();
+
+    let blocked = TempDir::new().expect("output dir");
+    let blocked_track = blocked.path().join(&track);
+    let blocked_lrc = blocked_track.with_extension("lrc");
+    let blocked_cover = blocked_track.with_file_name("cover.jpg");
+    std::fs::create_dir_all(&blocked_lrc).unwrap();
+    std::fs::create_dir_all(&blocked_cover).unwrap();
+
+    let delivery = deliver_with_synced_lyrics_into(blocked, policy).await;
+
+    assert_eq!(delivery.final_path, blocked_track);
+    assert!(delivery.final_path.is_file());
+    let lrc_name = blocked_lrc.file_name().unwrap().to_str().unwrap();
+    for name in [lrc_name, "cover.jpg"] {
+        let expected = format!("{name} could not be saved next to the track: ");
+        assert!(
+            delivery.unsaved_files.iter().any(|message| message
+                .strip_prefix(&expected)
+                .is_some_and(|cause| !cause.is_empty())),
+            "falta {name} en {:?}",
+            delivery.unsaved_files
+        );
+    }
+    assert_eq!(delivery.unsaved_files.len(), 2);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT content FROM lyrics WHERE track_id = ? AND format = 'lrc'")
+            .bind(delivery.track_id)
+            .fetch_optional(&delivery.pool)
+            .await
+            .expect("lectura de letras");
+    assert_eq!(stored.as_deref(), Some(LRC_TEXT));
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }

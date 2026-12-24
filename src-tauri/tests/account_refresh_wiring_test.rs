@@ -93,7 +93,8 @@ impl DownloadProvider for OkProvider {
                     ..Default::default()
                 },
                 request.account_id,
-            ))
+            )
+            .await)
         })
     }
 }

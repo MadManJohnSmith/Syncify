@@ -857,6 +857,20 @@ pub struct TidalDownloader {
     country_code: RwLock<String>,
 }
 
+/// Espera a la siguiente respuesta del servidor durante `limit` como mucho.
+async fn unless_stalled<T>(
+    limit: Duration,
+    step: impl std::future::Future<Output = reqwest::Result<T>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, step).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(anyhow!(
+            "NetworkError: the server sent nothing for {} s",
+            limit.as_secs()
+        )),
+    }
+}
+
 impl TidalDownloader {
     pub fn new() -> Self {
         let client_id = std::env::var("TIDAL_CLIENT_ID")
@@ -2317,69 +2331,153 @@ impl TidalDownloader {
     where
         P: Fn(u32, u32, u64) + Send + Sync + 'static,
     {
-        const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+        // #891: lo que se limita es el silencio, no la duración. Con un tope total
+        // de 180 s una pista larga o un enlace lento fallaba aunque avanzara. En
+        // DASH cada segmento lleva ya su propio límite.
+        const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+        // Sustituye al límite de 30 s del cliente, pensado para llamadas a la API.
+        const DIRECT_REQUEST_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
         const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
         const MAX_SEGMENT_RETRIES: usize = 3;
 
-        let total_download_future = async {
-            let temp_file_path = output_path.with_extension("stream.tmp");
-            if let Some(parent) = temp_file_path.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
+        let temp_file_path = output_path.with_extension("stream.tmp");
+        if let Some(parent) = temp_file_path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+
+        let mut downloaded: u64 = 0;
+
+        if stream_url.starts_with("DASH_MANIFEST|") {
+            let parts: Vec<&str> = stream_url.split('|').collect();
+            if parts.len() != 4 {
+                return Err(anyhow!("Invalid DASH manifest stream URL spec"));
+            }
+            let init_url = parts[1];
+            let media_template = parts[2];
+            // DLX-04: parse estricto, sin `unwrap_or(1)`. Un recuento
+            // malformado o cero truncaría silenciosamente la descarga a un
+            // único segmento; el fichero saldría incompleto y la cabecera
+            // del init (ftyp) no lo delataría.
+            let total_segments: u32 = parts[3].parse().map_err(|_| {
+                anyhow!(
+                    "InvalidDashSpec: DASH segment count {:?} is not a valid u32",
+                    parts[3]
+                )
+            })?;
+            if total_segments == 0 {
+                return Err(anyhow!(
+                    "InvalidDashSpec: DASH manifest declares 0 media segments"
+                ));
             }
 
-            let mut downloaded: u64 = 0;
-
-            if stream_url.starts_with("DASH_MANIFEST|") {
-                let parts: Vec<&str> = stream_url.split('|').collect();
-                if parts.len() != 4 {
-                    return Err(anyhow!("Invalid DASH manifest stream URL spec"));
-                }
-                let init_url = parts[1];
-                let media_template = parts[2];
-                // DLX-04: parse estricto, sin `unwrap_or(1)`. Un recuento
-                // malformado o cero truncaría silenciosamente la descarga a un
-                // único segmento; el fichero saldría incompleto y la cabecera
-                // del init (ftyp) no lo delataría.
-                let total_segments: u32 = parts[3].parse().map_err(|_| {
-                    anyhow!(
-                        "InvalidDashSpec: DASH segment count {:?} is not a valid u32",
-                        parts[3]
-                    )
-                })?;
-                if total_segments == 0 {
-                    return Err(anyhow!(
-                        "InvalidDashSpec: DASH manifest declares 0 media segments"
-                    ));
-                }
-
-                if total_segments > MAX_DASH_SEGMENTS {
-                    return Err(anyhow!(
+            if total_segments > MAX_DASH_SEGMENTS {
+                return Err(anyhow!(
                         "ManifestSegmentLimitExceeded: DASH manifest declares {} segments exceeding safety limit of {}",
                         total_segments,
                         MAX_DASH_SEGMENTS
                     ));
+            }
+
+            info!(
+                total_segments = total_segments,
+                "[Tidal DASH] Starting DASH MPD stream download"
+            );
+            let mut file = File::create(&temp_file_path).await?;
+
+            // DLX-04: libro de consumo en orden. Cada segmento consumido
+            // se anota por su índice (0 = init); antes de validar se
+            // comprueba que 0..=N están todos y en orden, sin saltos ni
+            // repetidos. Un bucle que pida fuera de orden o se salte un
+            // segmento no puede promocionar el fichero.
+            let mut consumed: Vec<u32> = Vec::with_capacity(total_segments as usize + 1);
+
+            // 1. Download Init Segment with retries
+            let mut init_downloaded = false;
+            let mut last_init_err = String::new();
+            for attempt in 1..=MAX_SEGMENT_RETRIES {
+                let init_start = Instant::now();
+                let init_res = tokio::time::timeout(SEGMENT_TIMEOUT, async {
+                    let resp = self.client.get(init_url).send().await?;
+                    let status = resp.status();
+                    if !status.is_success() {
+                        return Err(anyhow!("HTTP {}", status));
+                    }
+                    let bytes = resp.bytes().await?;
+                    Ok((status, bytes))
+                })
+                .await;
+
+                match init_res {
+                    Ok(Ok((status, bytes))) => {
+                        let seg_bytes_len = bytes.len();
+                        file.write_all(&bytes).await?;
+                        downloaded += seg_bytes_len as u64;
+                        info!(
+                            segment_idx = 0,
+                            total_segments = total_segments,
+                            http_status = status.as_u16(),
+                            bytes = seg_bytes_len,
+                            elapsed_ms = init_start.elapsed().as_millis(),
+                            retries = attempt - 1,
+                            "[Tidal DASH] Init segment downloaded successfully"
+                        );
+                        progress_callback(0, total_segments, downloaded);
+                        consumed.push(0);
+                        init_downloaded = true;
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        last_init_err = format!("Attempt {}: {}", attempt, e);
+                        warn!(
+                            segment_idx = 0,
+                            attempt = attempt,
+                            error = %e,
+                            "[Tidal DASH] Init segment attempt failed; retrying"
+                        );
+                    }
+                    Err(_) => {
+                        last_init_err =
+                            format!("Attempt {}: timed out after {:?}", attempt, SEGMENT_TIMEOUT);
+                        warn!(
+                            segment_idx = 0,
+                            attempt = attempt,
+                            "[Tidal DASH] Init segment attempt timed out; retrying"
+                        );
+                    }
                 }
 
-                info!(
-                    total_segments = total_segments,
-                    "[Tidal DASH] Starting DASH MPD stream download"
-                );
-                let mut file = File::create(&temp_file_path).await?;
+                if attempt < MAX_SEGMENT_RETRIES {
+                    tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+                }
+            }
 
-                // DLX-04: libro de consumo en orden. Cada segmento consumido
-                // se anota por su índice (0 = init); antes de validar se
-                // comprueba que 0..=N están todos y en orden, sin saltos ni
-                // repetidos. Un bucle que pida fuera de orden o se salte un
-                // segmento no puede promocionar el fichero.
-                let mut consumed: Vec<u32> = Vec::with_capacity(total_segments as usize + 1);
+            if !init_downloaded {
+                let _ = tokio::fs::remove_file(&temp_file_path).await;
+                return Err(anyhow!(
+                    "SegmentDownloadFailed: DASH init segment download failed after {} retries: {}",
+                    MAX_SEGMENT_RETRIES,
+                    last_init_err
+                ));
+            }
 
-                // 1. Download Init Segment with retries
-                let mut init_downloaded = false;
-                let mut last_init_err = String::new();
+            // 2. Download Media Segments with structured logging & retries
+            if total_segments > MAX_DASH_SEGMENTS {
+                let _ = tokio::fs::remove_file(&temp_file_path).await;
+                return Err(anyhow!(
+                        "ManifestSegmentLimitExceeded: DASH manifest declares {} segments exceeding safety limit of {}",
+                        total_segments,
+                        MAX_DASH_SEGMENTS
+                    ));
+            }
+            for seg_num in 1..=total_segments {
+                let seg_url = media_template.replace("$Number$", &seg_num.to_string());
+                let mut seg_success = false;
+                let mut last_seg_err = String::new();
+
                 for attempt in 1..=MAX_SEGMENT_RETRIES {
-                    let init_start = Instant::now();
-                    let init_res = tokio::time::timeout(SEGMENT_TIMEOUT, async {
-                        let resp = self.client.get(init_url).send().await?;
+                    let seg_start = Instant::now();
+                    let seg_res = tokio::time::timeout(SEGMENT_TIMEOUT, async {
+                        let resp = self.client.get(&seg_url).send().await?;
                         let status = resp.status();
                         if !status.is_success() {
                             return Err(anyhow!("HTTP {}", status));
@@ -2389,43 +2487,43 @@ impl TidalDownloader {
                     })
                     .await;
 
-                    match init_res {
+                    match seg_res {
                         Ok(Ok((status, bytes))) => {
                             let seg_bytes_len = bytes.len();
                             file.write_all(&bytes).await?;
                             downloaded += seg_bytes_len as u64;
                             info!(
-                                segment_idx = 0,
+                                segment_idx = seg_num,
                                 total_segments = total_segments,
                                 http_status = status.as_u16(),
                                 bytes = seg_bytes_len,
-                                elapsed_ms = init_start.elapsed().as_millis(),
+                                elapsed_ms = seg_start.elapsed().as_millis(),
                                 retries = attempt - 1,
-                                "[Tidal DASH] Init segment downloaded successfully"
+                                "[Tidal DASH] Segment downloaded successfully"
                             );
-                            progress_callback(0, total_segments, downloaded);
-                            consumed.push(0);
-                            init_downloaded = true;
+                            progress_callback(seg_num, total_segments, downloaded);
+                            consumed.push(seg_num);
+                            seg_success = true;
                             break;
                         }
                         Ok(Err(e)) => {
-                            last_init_err = format!("Attempt {}: {}", attempt, e);
+                            last_seg_err = format!("Attempt {}: {}", attempt, e);
                             warn!(
-                                segment_idx = 0,
+                                segment_idx = seg_num,
                                 attempt = attempt,
                                 error = %e,
-                                "[Tidal DASH] Init segment attempt failed; retrying"
+                                "[Tidal DASH] Segment attempt failed; retrying"
                             );
                         }
                         Err(_) => {
-                            last_init_err = format!(
+                            last_seg_err = format!(
                                 "Attempt {}: timed out after {:?}",
                                 attempt, SEGMENT_TIMEOUT
                             );
                             warn!(
-                                segment_idx = 0,
+                                segment_idx = seg_num,
                                 attempt = attempt,
-                                "[Tidal DASH] Init segment attempt timed out; retrying"
+                                "[Tidal DASH] Segment attempt timed out; retrying"
                             );
                         }
                     }
@@ -2435,288 +2533,196 @@ impl TidalDownloader {
                     }
                 }
 
-                if !init_downloaded {
+                if !seg_success {
                     let _ = tokio::fs::remove_file(&temp_file_path).await;
                     return Err(anyhow!(
-                        "SegmentDownloadFailed: DASH init segment download failed after {} retries: {}",
-                        MAX_SEGMENT_RETRIES, last_init_err
-                    ));
-                }
-
-                // 2. Download Media Segments with structured logging & retries
-                if total_segments > MAX_DASH_SEGMENTS {
-                    let _ = tokio::fs::remove_file(&temp_file_path).await;
-                    return Err(anyhow!(
-                        "ManifestSegmentLimitExceeded: DASH manifest declares {} segments exceeding safety limit of {}",
+                        "SegmentDownloadFailed: segment {}/{} failed after {} retries: {}",
+                        seg_num,
                         total_segments,
-                        MAX_DASH_SEGMENTS
+                        MAX_SEGMENT_RETRIES,
+                        last_seg_err
                     ));
                 }
-                for seg_num in 1..=total_segments {
-                    let seg_url = media_template.replace("$Number$", &seg_num.to_string());
-                    let mut seg_success = false;
-                    let mut last_seg_err = String::new();
+            }
 
-                    for attempt in 1..=MAX_SEGMENT_RETRIES {
-                        let seg_start = Instant::now();
-                        let seg_res = tokio::time::timeout(SEGMENT_TIMEOUT, async {
-                            let resp = self.client.get(&seg_url).send().await?;
-                            let status = resp.status();
-                            if !status.is_success() {
-                                return Err(anyhow!("HTTP {}", status));
-                            }
-                            let bytes = resp.bytes().await?;
-                            Ok((status, bytes))
-                        })
-                        .await;
+            // DLX-04: sin saltos. El libro debe contener exactamente
+            // 0..=N en orden estricto antes de cerrar y validar.
+            let esperado: Vec<u32> = (0..=total_segments).collect();
+            if consumed != esperado {
+                let _ = tokio::fs::remove_file(&temp_file_path).await;
+                return Err(anyhow!(
+                    "SegmentSequenceGap: DASH consumed segments {:?} do not match expected 0..={}",
+                    consumed,
+                    total_segments
+                ));
+            }
 
-                        match seg_res {
-                            Ok(Ok((status, bytes))) => {
-                                let seg_bytes_len = bytes.len();
-                                file.write_all(&bytes).await?;
-                                downloaded += seg_bytes_len as u64;
-                                info!(
-                                    segment_idx = seg_num,
-                                    total_segments = total_segments,
-                                    http_status = status.as_u16(),
-                                    bytes = seg_bytes_len,
-                                    elapsed_ms = seg_start.elapsed().as_millis(),
-                                    retries = attempt - 1,
-                                    "[Tidal DASH] Segment downloaded successfully"
-                                );
-                                progress_callback(seg_num, total_segments, downloaded);
-                                consumed.push(seg_num);
-                                seg_success = true;
-                                break;
-                            }
-                            Ok(Err(e)) => {
-                                last_seg_err = format!("Attempt {}: {}", attempt, e);
-                                warn!(
-                                    segment_idx = seg_num,
-                                    attempt = attempt,
-                                    error = %e,
-                                    "[Tidal DASH] Segment attempt failed; retrying"
-                                );
-                            }
-                            Err(_) => {
-                                last_seg_err = format!(
-                                    "Attempt {}: timed out after {:?}",
-                                    attempt, SEGMENT_TIMEOUT
-                                );
-                                warn!(
-                                    segment_idx = seg_num,
-                                    attempt = attempt,
-                                    "[Tidal DASH] Segment attempt timed out; retrying"
-                                );
-                            }
-                        }
-
-                        if attempt < MAX_SEGMENT_RETRIES {
-                            tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
-                        }
-                    }
-
-                    if !seg_success {
-                        let _ = tokio::fs::remove_file(&temp_file_path).await;
+            file.flush().await?;
+            drop(file);
+        } else {
+            // The client-wide 30s timeout is sized for API calls, not for
+            // a payload transfer. A direct (non-DASH) stream — AAC 320 or
+            // a single-file FLAC — routinely takes longer, and the client
+            // timeout aborts the body mid-transfer as "error decoding
+            // response body". Override it per request and retry the whole
+            // transfer instead of failing the track.
+            let mut last_direct_err = String::new();
+            let mut direct_downloaded = false;
+            for attempt in 1..=MAX_SEGMENT_RETRIES {
+                let direct_start = Instant::now();
+                let attempt_result: Result<()> = async {
+                    downloaded = 0;
+                    let mut file = File::create(&temp_file_path).await?;
+                    let request = self
+                        .client
+                        .get(stream_url)
+                        .timeout(DIRECT_REQUEST_CEILING)
+                        .send();
+                    let mut resp = unless_stalled(STALL_TIMEOUT, request).await?;
+                    if !resp.status().is_success() {
                         return Err(anyhow!(
-                            "SegmentDownloadFailed: segment {}/{} failed after {} retries: {}",
-                            seg_num,
-                            total_segments,
-                            MAX_SEGMENT_RETRIES,
-                            last_seg_err
+                            "Tidal stream download failed: HTTP {}",
+                            resp.status()
                         ));
                     }
-                }
 
-                // DLX-04: sin saltos. El libro debe contener exactamente
-                // 0..=N en orden estricto antes de cerrar y validar.
-                let esperado: Vec<u32> = (0..=total_segments).collect();
-                if consumed != esperado {
-                    let _ = tokio::fs::remove_file(&temp_file_path).await;
-                    return Err(anyhow!(
-                        "SegmentSequenceGap: DASH consumed segments {:?} do not match expected 0..={}",
-                        consumed, total_segments
-                    ));
-                }
-
-                file.flush().await?;
-                drop(file);
-            } else {
-                // The client-wide 30s timeout is sized for API calls, not for
-                // a payload transfer. A direct (non-DASH) stream — AAC 320 or
-                // a single-file FLAC — routinely takes longer, and the client
-                // timeout aborts the body mid-transfer as "error decoding
-                // response body". Override it per request and retry the whole
-                // transfer instead of failing the track.
-                let mut last_direct_err = String::new();
-                let mut direct_downloaded = false;
-                for attempt in 1..=MAX_SEGMENT_RETRIES {
-                    let direct_start = Instant::now();
-                    let attempt_result: Result<()> = async {
-                        downloaded = 0;
-                        let mut file = File::create(&temp_file_path).await?;
-                        let mut resp = self
-                            .client
-                            .get(stream_url)
-                            .timeout(TOTAL_DOWNLOAD_TIMEOUT)
-                            .send()
-                            .await?;
-                        if !resp.status().is_success() {
-                            return Err(anyhow!(
-                                "Tidal stream download failed: HTTP {}",
-                                resp.status()
-                            ));
-                        }
-
-                        while let Some(chunk) = resp.chunk().await? {
-                            file.write_all(&chunk).await?;
-                            downloaded += chunk.len() as u64;
-                            progress_callback(1, 1, downloaded);
-                        }
-
-                        file.flush().await?;
-                        Ok(())
-                    }
-                    .await;
-
-                    match attempt_result {
-                        Ok(()) => {
-                            direct_downloaded = true;
-                            info!(
-                                bytes = downloaded,
-                                elapsed_ms = direct_start.elapsed().as_millis(),
-                                retries = attempt - 1,
-                                "[Tidal] Direct stream download completed"
-                            );
-                            break;
-                        }
-                        Err(e) => {
-                            last_direct_err = format!("Attempt {}: {}", attempt, e);
-                            warn!(
-                                attempt = attempt,
-                                error = %e,
-                                "[Tidal] Direct stream download attempt failed; retrying"
-                            );
-                        }
+                    while let Some(chunk) = unless_stalled(STALL_TIMEOUT, resp.chunk()).await? {
+                        file.write_all(&chunk).await?;
+                        downloaded += chunk.len() as u64;
+                        progress_callback(1, 1, downloaded);
                     }
 
-                    if attempt < MAX_SEGMENT_RETRIES {
-                        tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
-                    }
+                    file.flush().await?;
+                    Ok(())
                 }
+                .await;
 
-                if !direct_downloaded {
-                    let _ = tokio::fs::remove_file(&temp_file_path).await;
-                    return Err(anyhow!(
-                        "Tidal stream download failed after {} retries: {}",
-                        MAX_SEGMENT_RETRIES,
-                        last_direct_err
-                    ));
-                }
-            }
-
-            // DLX-04: el payload se valida sólo completo. La longitud en
-            // disco debe coincidir con los bytes consumidos antes de leer
-            // cabecera, remuxear o promocionar: un fichero truncado o
-            // parcialmente escrito no llega a validarse.
-            let on_disk_len = tokio::fs::metadata(&temp_file_path).await?.len();
-            if on_disk_len != downloaded {
-                let _ = tokio::fs::remove_file(&temp_file_path).await;
-                return Err(anyhow!(
-                    "PayloadIncomplete: staged payload has {} bytes on disk but {} bytes were consumed",
-                    on_disk_len, downloaded
-                ));
-            }
-
-            if downloaded == 0 {
-                let _ = tokio::fs::remove_file(&temp_file_path).await;
-                return Err(anyhow!(
-                    "ValidationFailed: Tidal downloaded file payload is zero bytes"
-                ));
-            }
-
-            let (header_bytes, bytes_read) = match read_audio_header_bounded(&temp_file_path).await
-            {
-                Ok(res) => res,
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&temp_file_path).await;
-                    return Err(anyhow!(
-                        "ValidationFailed: Cannot read downloaded file header: {}",
-                        e
-                    ));
-                }
-            };
-
-            let valid_header = &header_bytes[..bytes_read];
-            let ext_str = output_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("");
-
-            if let Err(e) = validate_audio_header_magic(valid_header, ext_str) {
-                let _ = tokio::fs::remove_file(&temp_file_path).await;
-                return Err(e);
-            }
-
-            let is_flac_path = ext_str == "flac";
-            let is_isobmff = AudioByteValidator::is_isobmff_container(valid_header);
-            if is_flac_path && is_isobmff {
-                // Remux en Rust puro (sin ffmpeg): copia los frames FLAC del
-                // ISOBMFF fragmentado a un FLAC nativo con su STREAMINFO real.
-                info!("[Tidal] Remuxing ISOBMFF FLAC container to native FLAC (pure Rust)...");
-                let native_temp_path = output_path.with_extension("native.tmp");
-                match syncify_fmp4_flac::convert_fmp4_to_flac(&temp_file_path, &native_temp_path) {
-                    Ok(samples) => {
-                        let (native_header, native_read) =
-                            read_audio_header_bounded(&native_temp_path)
-                                .await
-                                .unwrap_or(([0u8; AUDIO_HEADER_PROBE_SIZE], 0));
-                        if !AudioByteValidator::is_flac_magic(&native_header[..native_read]) {
-                            let _ = tokio::fs::remove_file(&native_temp_path).await;
-                            let _ = tokio::fs::remove_file(&temp_file_path).await;
-                            return Err(anyhow!(
-                                "RemuxError: el FLAC nativo no lleva cabecera fLaC"
-                            ));
-                        }
-                        let _ = tokio::fs::remove_file(&temp_file_path).await;
-                        tokio::fs::rename(&native_temp_path, output_path).await?;
-                        let final_len = tokio::fs::metadata(output_path)
-                            .await
-                            .map(|m| m.len())
-                            .unwrap_or(downloaded);
+                match attempt_result {
+                    Ok(()) => {
+                        direct_downloaded = true;
                         info!(
-                            samples = samples,
-                            "[Tidal] Remuxed & saved native FLAC payload: {} bytes -> {}",
-                            final_len,
-                            output_path.display()
+                            bytes = downloaded,
+                            elapsed_ms = direct_start.elapsed().as_millis(),
+                            retries = attempt - 1,
+                            "[Tidal] Direct stream download completed"
                         );
-                        return Ok(final_len);
+                        break;
                     }
                     Err(e) => {
-                        let _ = tokio::fs::remove_file(&temp_file_path).await;
-                        let _ = tokio::fs::remove_file(&native_temp_path).await;
-                        return Err(anyhow!("RemuxError: {}", e));
+                        last_direct_err = format!("Attempt {}: {}", attempt, e);
+                        warn!(
+                            attempt = attempt,
+                            error = %e,
+                            "[Tidal] Direct stream download attempt failed; retrying"
+                        );
                     }
+                }
+
+                if attempt < MAX_SEGMENT_RETRIES {
+                    tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
                 }
             }
 
-            tokio::fs::rename(&temp_file_path, output_path).await?;
-            info!(
-                "[Tidal] Verified & saved audio payload: {} bytes -> {}",
-                downloaded,
-                output_path.display()
-            );
+            if !direct_downloaded {
+                let _ = tokio::fs::remove_file(&temp_file_path).await;
+                return Err(anyhow!(
+                    "Tidal stream download failed after {} retries: {}",
+                    MAX_SEGMENT_RETRIES,
+                    last_direct_err
+                ));
+            }
+        }
 
-            Ok(downloaded)
+        // DLX-04: el payload se valida sólo completo. La longitud en
+        // disco debe coincidir con los bytes consumidos antes de leer
+        // cabecera, remuxear o promocionar: un fichero truncado o
+        // parcialmente escrito no llega a validarse.
+        let on_disk_len = tokio::fs::metadata(&temp_file_path).await?.len();
+        if on_disk_len != downloaded {
+            let _ = tokio::fs::remove_file(&temp_file_path).await;
+            return Err(anyhow!(
+                "PayloadIncomplete: staged payload has {} bytes on disk but {} bytes were consumed",
+                on_disk_len,
+                downloaded
+            ));
+        }
+
+        if downloaded == 0 {
+            let _ = tokio::fs::remove_file(&temp_file_path).await;
+            return Err(anyhow!(
+                "ValidationFailed: Tidal downloaded file payload is zero bytes"
+            ));
+        }
+
+        let (header_bytes, bytes_read) = match read_audio_header_bounded(&temp_file_path).await {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&temp_file_path).await;
+                return Err(anyhow!(
+                    "ValidationFailed: Cannot read downloaded file header: {}",
+                    e
+                ));
+            }
         };
 
-        match tokio::time::timeout(TOTAL_DOWNLOAD_TIMEOUT, total_download_future).await {
-            Ok(res) => res,
-            Err(_) => Err(anyhow!(
-                "NetworkError: Download timed out after {:?}",
-                TOTAL_DOWNLOAD_TIMEOUT
-            )),
+        let valid_header = &header_bytes[..bytes_read];
+        let ext_str = output_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+
+        if let Err(e) = validate_audio_header_magic(valid_header, ext_str) {
+            let _ = tokio::fs::remove_file(&temp_file_path).await;
+            return Err(e);
         }
+
+        let is_flac_path = ext_str == "flac";
+        let is_isobmff = AudioByteValidator::is_isobmff_container(valid_header);
+        if is_flac_path && is_isobmff {
+            // Remux en Rust puro (sin ffmpeg): copia los frames FLAC del
+            // ISOBMFF fragmentado a un FLAC nativo con su STREAMINFO real.
+            info!("[Tidal] Remuxing ISOBMFF FLAC container to native FLAC (pure Rust)...");
+            let native_temp_path = output_path.with_extension("native.tmp");
+            match syncify_fmp4_flac::convert_fmp4_to_flac(&temp_file_path, &native_temp_path) {
+                Ok(samples) => {
+                    let (native_header, native_read) = read_audio_header_bounded(&native_temp_path)
+                        .await
+                        .unwrap_or(([0u8; AUDIO_HEADER_PROBE_SIZE], 0));
+                    if !AudioByteValidator::is_flac_magic(&native_header[..native_read]) {
+                        let _ = tokio::fs::remove_file(&native_temp_path).await;
+                        let _ = tokio::fs::remove_file(&temp_file_path).await;
+                        return Err(anyhow!("RemuxError: el FLAC nativo no lleva cabecera fLaC"));
+                    }
+                    let _ = tokio::fs::remove_file(&temp_file_path).await;
+                    tokio::fs::rename(&native_temp_path, output_path).await?;
+                    let final_len = tokio::fs::metadata(output_path)
+                        .await
+                        .map(|m| m.len())
+                        .unwrap_or(downloaded);
+                    info!(
+                        samples = samples,
+                        "[Tidal] Remuxed & saved native FLAC payload: {} bytes -> {}",
+                        final_len,
+                        output_path.display()
+                    );
+                    return Ok(final_len);
+                }
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&temp_file_path).await;
+                    let _ = tokio::fs::remove_file(&native_temp_path).await;
+                    return Err(anyhow!("RemuxError: {}", e));
+                }
+            }
+        }
+
+        tokio::fs::rename(&temp_file_path, output_path).await?;
+        info!(
+            "[Tidal] Verified & saved audio payload: {} bytes -> {}",
+            downloaded,
+            output_path.display()
+        );
+
+        Ok(downloaded)
     }
 
     pub async fn get_download_url(&self, track_id: i64) -> Result<String> {

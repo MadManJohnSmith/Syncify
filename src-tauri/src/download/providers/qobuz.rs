@@ -75,8 +75,8 @@ impl DownloadProvider for QobuzProvider {
                 .await
                 .map_err(|err| ProviderError::classify("qobuz", &format!("{err:#}")))?;
             apply_routing(&mut result, request, "qobuz");
-            reconcile_physical_audio_quality(&mut result, &request.request);
-            Ok(ProviderDelivery::from_result(result, request.account_id))
+            reconcile_physical_audio_quality(&mut result, &request.request).await;
+            Ok(ProviderDelivery::from_result(result, request.account_id).await)
         })
     }
 }
