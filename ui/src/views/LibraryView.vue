@@ -3188,7 +3188,7 @@ async function handleAddToPlayQueue(track: Track) {
  */
 function surfacePlayFailure(track: Track, error: unknown) {
   // L-01 / C-44: siempre la causa real y el siguiente paso, con el texto común.
-  const { title, detail } = playFailureToast(track.title, error, !!track.filePath);
+  const { title, detail } = playFailureToast(track.title, error, !!track.filePath || track.downloadStatus === 'downloaded');
   toast.error(title, detail);
 }
 
