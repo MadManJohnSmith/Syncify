@@ -106,7 +106,8 @@ against the code.
     the aggregated library (proposed).
   - `0009-adaptadores-de-descarga-nativos.md`: download targets in beta; native Rust
     adapters for Qobuz, Tidal, Deezer, SoundCloud and Amazon; Spotify and Apple
-    Music stay catalogue-only (proposed).
+    Music stay catalogue-only (proposed). 2026-12-24 amendment: Deezer downloads
+    are out of the plan; Deezer stays as import and catalogue only.
   - `0010-reproductor-cola-backend.md`: playback queue and state in the backend,
     ephemeral entries and provider catalogue search (accepted).
   - `0011-motor-de-audio-dsp.md`: gapless, crossfade, ReplayGain, AGC and parametric

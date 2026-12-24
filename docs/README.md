@@ -86,7 +86,8 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     masiva sobre la biblioteca agregada (propuesto).
   - `0009-adaptadores-de-descarga-nativos.md`: destinos de descarga en beta; Qobuz,
     Tidal, Deezer, SoundCloud y Amazon con adaptador nativo en Rust; Spotify y Apple
-    Music quedan como catálogo (propuesto).
+    Music quedan como catálogo (propuesto). Enmienda 2026-12-24: la descarga de
+    Deezer sale del plan y Deezer queda como importación y catálogo.
   - `0010-reproductor-cola-backend.md`: cola y estado de reproducción en el backend,
     entradas efímeras y búsqueda de catálogo en proveedores (aceptado).
   - `0011-motor-de-audio-dsp.md`: gapless, crossfade, ReplayGain, AGC y EQ

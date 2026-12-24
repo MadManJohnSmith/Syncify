@@ -101,6 +101,41 @@ su contrato vive en esos tickets y en el historial de git, no en una segunda
 implementación viva. Deezer conserva `resolve_blowfish_key` y la clave pública
 como contrato de seguridad que el puerto reutiliza.
 
+## Enmienda 2026-12-24 — La descarga de Deezer sale del plan
+
+**Decisión del dueño** (llamada, 2026-12-24 08:05 UTC): se quita del plan la
+descarga desde Deezer; se quedan la importación y el catálogo de Deezer.
+Queda pospuesta, no descartada: «quizás después lo agreguemos». El ticket del
+adaptador, D11 (#123), se cierra como *not planned* y se puede reabrir.
+SoundCloud (D12, #124) sigue en el plan, y este cambio no toca código: Deezer
+ya no ofrecía descarga y `services.supports_download` sigue en 0 para él.
+
+**Motivo.** El dueño había fijado que Deezer se quedaba solo si aportaba
+música que no está en otro servicio. Su agente lo midió en solo lectura sobre
+su biblioteca, contra Qobuz y Tidal con sus sesiones y la API pública de
+Deezer:
+
+- **Medido:** 23,668 pistas; 10,380 sin fuente de Qobuz ni Tidal. En una
+  muestra aleatoria de 500 de esas 10,380: 486 (97.2 %) sí están en Qobuz o
+  Tidal, 4 (0.8 %) solo aparecen en Deezer, 8 (1.6 %) no están en ninguno de
+  los tres y 2 quedaron sin comprobar por un error 400 de Tidal. Las 4 son de
+  4 álbumes y 4 artistas distintos.
+- **Control:** 50 pistas con fuente conocida de Qobuz o Tidal; las 50 se
+  encontraron.
+- **Extrapolado:** unas 83 pistas exclusivas de Deezer en las 10,380 (IC 95 %
+  de 32 a 212), un 0.35 % de la biblioteca.
+- **Precisiones:** el informe pone las 4 en el grupo de coincidencia por
+  título, artista y duración, pero tres coinciden por ISRC exacto, así que
+  serían del grupo de ISRC; el total no cambia. Un control de 50 aciertos no
+  descarta que la búsqueda falle hasta en cerca de un 6 % de los casos, así que
+  las 4 son exclusivas probables, no confirmadas.
+- **Límite:** mide la biblioteca del dueño, no el catálogo completo de Deezer.
+
+**Pendiente, no decidido:** marcar como «Only on Deezer» las pistas que solo
+existan ahí, para conseguirlas por otra vía, y enlazar a Qobuz o Tidal las
+unas 10,000 pistas sin fuente que la muestra indica que sí están ahí. Ninguna
+de las dos se ha pedido todavía.
+
 ## Preguntas abiertas
 
 - Matriz exacta de formatos y calidades de Deezer y SoundCloud; la fija el puerto.

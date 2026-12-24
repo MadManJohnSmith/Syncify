@@ -174,6 +174,8 @@ estudiado —Deezer primero, porque el cliente ARL y el matching por ISRC ya exi
 (`services/deezer.rs:167`, `:975`); después SoundCloud y JioSaavn (baratos, el segundo
 con API pública sin auth); YouTube Music como el salto grande— pero **eso es carril de
 después del beta y no se empieza antes.**
+Desde el 2026-12-24 la descarga de Deezer está fuera del plan (enmienda de
+`docs/adr/0009-adaptadores-de-descarga-nativos.md`).
 
 ---
 
