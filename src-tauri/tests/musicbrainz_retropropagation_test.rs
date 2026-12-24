@@ -172,19 +172,16 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
     std::fs::create_dir_all(&staging_dir).unwrap();
     std::fs::create_dir_all(&target_dir).unwrap();
 
+    let mut unsaved = syncify_tauri_lib::download::sidecars::UnsavedSidecars::default();
+
     // 1. Test 0-byte WebP candidate
     let zero_byte_file = staging_dir.join("zero.cover.webp");
     File::create(&zero_byte_file).unwrap();
     assert_eq!(std::fs::metadata(&zero_byte_file).unwrap().len(), 0);
 
     assert!(!is_valid_webp_sidecar(&zero_byte_file));
-    let zero_res = promote_webp_sidecars(&zero_byte_file, &target_dir).await;
-    assert!(zero_res.is_ok());
-    assert_eq!(
-        zero_res.unwrap(),
-        false,
-        "0-byte WebP must be rejected and not promoted"
-    );
+    let zero_res = promote_webp_sidecars(&zero_byte_file, &target_dir, &mut unsaved).await;
+    assert!(!zero_res, "0-byte WebP must be rejected and not promoted");
     assert!(
         !target_dir.join("cover.webp").exists(),
         "0-byte cover.webp must not be created"
@@ -202,13 +199,8 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
     assert_eq!(std::fs::metadata(&fifteen_byte_file).unwrap().len(), 16);
 
     assert!(!is_valid_webp_sidecar(&fifteen_byte_file));
-    let f15_res = promote_webp_sidecars(&fifteen_byte_file, &target_dir).await;
-    assert!(f15_res.is_ok());
-    assert_eq!(
-        f15_res.unwrap(),
-        false,
-        "16-byte WebP (< 30) must be rejected"
-    );
+    let f15_res = promote_webp_sidecars(&fifteen_byte_file, &target_dir, &mut unsaved).await;
+    assert!(!f15_res, "16-byte WebP (< 30) must be rejected");
     assert!(!target_dir.join("cover.webp").exists());
 
     // 3. Test 29-byte WebP candidate (boundary condition)
@@ -219,13 +211,8 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
     assert_eq!(std::fs::metadata(&twenty_nine_byte_file).unwrap().len(), 29);
 
     assert!(!is_valid_webp_sidecar(&twenty_nine_byte_file));
-    let f29_res = promote_webp_sidecars(&twenty_nine_byte_file, &target_dir).await;
-    assert!(f29_res.is_ok());
-    assert_eq!(
-        f29_res.unwrap(),
-        false,
-        "29-byte WebP (< 30) must be rejected"
-    );
+    let f29_res = promote_webp_sidecars(&twenty_nine_byte_file, &target_dir, &mut unsaved).await;
+    assert!(!f29_res, "29-byte WebP (< 30) must be rejected");
     assert!(!target_dir.join("cover.webp").exists());
 
     // 4. Test valid WebP candidate (>= 30 bytes)
@@ -237,13 +224,8 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
     assert_eq!(std::fs::metadata(&valid_file).unwrap().len(), 34);
 
     assert!(is_valid_webp_sidecar(&valid_file));
-    let valid_res = promote_webp_sidecars(&valid_file, &target_dir).await;
-    assert!(valid_res.is_ok());
-    assert_eq!(
-        valid_res.unwrap(),
-        true,
-        "Valid WebP (>= 30 bytes) must be promoted"
-    );
+    let valid_res = promote_webp_sidecars(&valid_file, &target_dir, &mut unsaved).await;
+    assert!(valid_res, "Valid WebP (>= 30 bytes) must be promoted");
     assert!(
         target_dir.join("cover.webp").exists(),
         "cover.webp sidecar must exist"
@@ -262,6 +244,7 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
             .len(),
         34
     );
+    assert!(unsaved.into_messages().is_empty());
 }
 
 #[tokio::test]

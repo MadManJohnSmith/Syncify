@@ -11,6 +11,7 @@ use syncify_tauri_lib::commands::fetch_local_playlist_tracks_page;
 use syncify_tauri_lib::commands::library_query::{
     get_track_detail, query_library, LibraryQuery, LibrarySortKey, SortDirection,
 };
+use syncify_tauri_lib::commands::metadata::metadata_stats;
 use syncify_tauri_lib::services::metadata_score::{
     ScorePoints, JOINED_ALBUM_COVER, JOINED_ALBUM_TITLE,
 };
@@ -177,6 +178,10 @@ async fn un_peso_cambiado_se_ve_en_lista_orden_ficha_y_playlist() {
             .collect::<Vec<_>>(),
         vec![Some(expected.0), Some(expected.1)]
     );
+
+    // La media de Metadata es la de esas puntuaciones, ya redondeadas: 20 y 73.
+    let stats = metadata_stats(&pool).await.unwrap();
+    assert_eq!(stats.average_completeness, 46.5);
 
     // Todo a cero: solo título y artista.
     set_weights(&pool, [0; 6]).await;

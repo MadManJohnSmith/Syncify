@@ -717,6 +717,64 @@ async fn recalcular_pone_al_dia_pistas_orden_y_recuento() {
         .unwrap());
 }
 
+/// Dos recálculos a la vez (abrir la playlist mientras cierra un sync): el que
+/// espera el turno de escritura guarda lo que hay al escribir, no lo que leyó
+/// antes de esperar.
+#[tokio::test]
+async fn recalcular_escribe_lo_que_hay_al_tomar_el_turno() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&path)
+        .await
+        .unwrap();
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(3)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .busy_timeout(std::time::Duration::from_secs(30)),
+        )
+        .await
+        .unwrap();
+    seed_test_catalog(&pool).await;
+    let created = create_smart_playlist_core(
+        &pool,
+        "Rock",
+        r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#,
+        None,
+    )
+    .await
+    .unwrap();
+    // Ya caducada: la primera lectura del recálculo ve fuera la 1.
+    sqlx::query("UPDATE tracks SET genre = 'Opera' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE tracks SET genre = 'Rock' WHERE id = 4")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let refresh = tokio::spawn({
+        let pool = pool.clone();
+        async move { refresh_smart_playlist_core(&pool, created.id).await }
+    });
+    // El recálculo lee sin la 4 y se queda esperando el turno.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!refresh.is_finished());
+    writer.commit().await.unwrap();
+
+    assert!(refresh.await.unwrap().unwrap());
+    let ids: Vec<i64> = positions(&pool, created.id)
+        .await
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(ids, vec![2, 4]);
+}
+
 /// Ni las playlists normales, ni las borradas, ni una smart sin condiciones se
 /// tocan; y una con reglas rotas no impide recalcular las demás.
 #[tokio::test]
