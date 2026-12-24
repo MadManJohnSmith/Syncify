@@ -1882,6 +1882,19 @@ function onModeKeydown(event: KeyboardEvent): void {
 
 function setAssistantMode(mode: AssistantMode): void {
   transferConfirmed.value = false
+  if (mode !== assistantMode.value) {
+    // M-04: la vista previa y la revisión son de un modo y un par; no se
+    // muestran en otro. Al volver, el paso de revisión se calcula de nuevo.
+    migration.previewResult.value = null
+    reviewJob.value = null
+    reviewItems.value = []
+    matchFilter.value = 'all'
+    previewedPair.value = null
+    svcPreviewedPair.value = null
+    svcConfirmed.value = false
+    if (currentStep.value >= 3) currentStep.value = 2
+    if (svcStep.value >= 2) svcStep.value = 1
+  }
   assistantMode.value = mode
 }
 
