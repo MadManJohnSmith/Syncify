@@ -242,7 +242,8 @@ pub async fn set_playlist_push_mode(
         sqlx::query(
             "UPDATE playlist_push_state
              SET status = 'idle', last_error = NULL, updated_at = CURRENT_TIMESTAMP
-             WHERE playlist_id = ?",
+             WHERE playlist_id = ?1
+               AND account_id IN (SELECT account_id FROM playlist_sources WHERE playlist_id = ?1)",
         )
         .bind(playlist_id)
         .execute(&mut *tx)
@@ -462,7 +463,7 @@ pub async fn enqueue_after_local_save(
     sqlx::query(
         "UPDATE playlist_push_state
          SET status = 'pending', updated_at = CURRENT_TIMESTAMP
-         WHERE playlist_id = ?1 AND status = 'synced'
+         WHERE playlist_id = ?1 AND status IN ('synced', 'idle')
            AND account_id IN (SELECT account_id FROM playlist_sends WHERE playlist_id = ?1)
            AND account_id NOT IN (SELECT account_id FROM playlist_sources WHERE playlist_id = ?1)",
     )

@@ -1775,6 +1775,18 @@ function describePlaylistRefresh(result: PlaylistRefreshResult): { ok: boolean; 
   return { ok: false, message: detail }
 }
 
+/** Un refresco puede completar la playlist: relee cuántas pistas declara el servicio. */
+async function reloadIncompleteTotal(playlistId: number) {
+  const detail = await playlistsApi.getPlaylist(playlistId)
+  if (!detail) return
+  const total = detail.provider_track_total ?? null
+  if (selectedPlaylist.value?.id === playlistId) {
+    selectedPlaylist.value = { ...selectedPlaylist.value, provider_track_total: total }
+  }
+  const row = playlists.value.find(item => item.id === playlistId)
+  if (row) row.provider_track_total = total
+}
+
 async function refreshSelectedPlaylist() {
   const playlist = selectedPlaylist.value
   if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0 || isRefreshingPlaylist.value) return
@@ -1789,6 +1801,7 @@ async function refreshSelectedPlaylist() {
     }
     if (selectedPlaylist.value?.id === playlist.id) {
       await selectPlaylist(selectedPlaylist.value)
+      await reloadIncompleteTotal(playlist.id)
     }
   } catch (error) {
     toast.error('Failed to refresh playlist', String(error))

@@ -313,7 +313,7 @@ pub struct PlaylistWriteError {
 }
 
 impl PlaylistWriteError {
-    fn new(
+    pub(crate) fn new(
         service: &str,
         operation: PlaylistWriteOperation,
         kind: PlaylistWriteErrorKind,

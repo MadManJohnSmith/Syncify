@@ -23,6 +23,10 @@ struct FakeService {
     playlists: FakePlaylistWriteProvider,
     catalog: HashMap<String, Result<TrackMatch, String>>,
     searches: AtomicUsize,
+    /// Pistas que el servicio omite sin decirlo.
+    skipped: Vec<String>,
+    /// Pista que el usuario añade a la playlist mientras el envío escribe.
+    edit_during_add: Option<(SqlitePool, i64, i64)>,
 }
 
 impl FakeService {
@@ -35,6 +39,8 @@ impl FakeService {
             playlists,
             catalog: HashMap::new(),
             searches: AtomicUsize::new(0),
+            skipped: Vec::new(),
+            edit_during_add: None,
         }
     }
 
@@ -83,7 +89,27 @@ impl PlaylistWriteProvider for FakeService {
         self.playlists.create_playlist(name, description).await
     }
     async fn add_tracks(&self, id: String, tracks: Vec<String>) -> Result<(), PlaylistWriteError> {
-        self.playlists.add_tracks(id, tracks).await
+        if let Some((db, playlist, track)) = &self.edit_during_add {
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 99)",
+            )
+            .bind(playlist)
+            .bind(track)
+            .execute(db)
+            .await
+            .expect("edición simultánea");
+            enqueue_after_local_save(db, *playlist, None)
+                .await
+                .expect("aviso");
+        }
+        let kept: Vec<String> = tracks
+            .into_iter()
+            .filter(|track| !self.skipped.contains(track))
+            .collect();
+        if kept.is_empty() {
+            return Ok(());
+        }
+        self.playlists.add_tracks(id, kept).await
     }
     async fn update_playlist(
         &self,
@@ -688,4 +714,181 @@ async fn long_playlists_travel_in_chunks_and_keep_what_arrived() {
             PlaylistWriteOperation::AddTracks
         ]
     );
+}
+
+/// Un mix de Tidal importado lleva `mix:<id>` como identidad y no es
+/// una playlist que se pueda leer. Enviarlo a esa cuenta crea una.
+#[tokio::test]
+async fn an_imported_mix_is_not_a_destination() {
+    let f = Fixture::new().await;
+    let service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let playlist = f
+        .imported_playlist(f.account, "mix:abc", "My Mix", &[a], "gana_proveedor")
+        .await;
+
+    let result = f.send(&service, playlist).await;
+
+    assert!(result.created && result.error.is_none());
+    assert_eq!(
+        f.sources(playlist).await,
+        vec![(f.account, "mix:abc".to_string())],
+        "el mix sigue siendo la fuente"
+    );
+    let baseline: String =
+        sqlx::query_scalar("SELECT provider_track_ids FROM playlist_sources WHERE playlist_id = ?")
+            .bind(playlist)
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(baseline, format!("[{a}]"));
+}
+
+#[tokio::test]
+async fn a_track_already_there_under_an_unknown_id_is_not_added_twice() {
+    let f = Fixture::new().await;
+    let service = FakeService::new().offering("B", "20", MatchedBy::Isrc);
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", None).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    f.set_tracks(playlist, &[a, b, b]).await;
+    service
+        .playlists
+        .seed_playlist("remote-1", "Mix", &["10", "20"]);
+
+    let plan = f.plan(&service, playlist).await.unwrap();
+
+    assert_eq!((plan.already_there, plan.only_on_service), (2, 0));
+    assert_eq!(plan.to_add.len(), 1, "solo falta la repetición");
+}
+
+/// Un servicio que omite una pista no la «quitó»: sigue ofreciéndose.
+#[tokio::test]
+async fn a_track_the_service_skipped_is_offered_again() {
+    let f = Fixture::new().await;
+    let mut service = FakeService::new();
+    service.skipped = vec!["20".to_string()];
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let c = f.track("C", Some("30")).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    f.set_tracks(playlist, &[a, b, c]).await;
+    service.playlists.seed_playlist("remote-1", "Mix", &["10"]);
+
+    let result = f.send(&service, playlist).await;
+    assert_eq!((result.remote_total, result.expected_total), (Some(2), 3));
+
+    let again = f.plan(&service, playlist).await.unwrap();
+    assert_eq!(again.removed_on_service, 0);
+    assert_eq!(again.to_add.len(), 1);
+    assert_eq!(again.to_add[0].track.track_id, b);
+}
+
+/// El servicio guardó todo y se perdió la respuesta: la vista previa siguiente
+/// lo comprueba y retira el error, porque ya no hay nada que confirmar.
+#[tokio::test]
+async fn a_preview_that_finds_everything_there_clears_the_old_error() {
+    let f = Fixture::new().await;
+    let service = FakeService::with(FakePlaylistWriteProvider::new().with_failure(
+        PlaylistWriteOperation::AddTracks,
+        PlaylistWriteErrorKind::Timeout,
+    ));
+    let a = f.track("A", Some("10")).await;
+    let playlist = f.local_playlist("Mix", &[a]).await;
+    f.send(&service, playlist).await;
+    assert_eq!(f.status(playlist).await, PushStatus::Error);
+    service
+        .playlists
+        .seed_playlist("fake-playlist-1", "Mix", &["10"]);
+
+    assert!(!f.plan(&service, playlist).await.unwrap().has_changes());
+    assert_eq!(f.status(playlist).await, PushStatus::Synced);
+}
+
+#[tokio::test]
+async fn a_name_changed_on_the_service_survives_later_sends() {
+    let f = Fixture::new().await;
+    let service = FakeService::new();
+    let (_, origin) = seed_account(&f.db, "origin").await;
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let playlist = f
+        .imported_playlist(origin, "remote-1", "Mix", &[a], "gana_proveedor")
+        .await;
+    f.send(&service, playlist).await;
+    service
+        .playlists
+        .seed_playlist("fake-playlist-1", "Road", &["10"]);
+
+    f.set_tracks(playlist, &[a, b]).await;
+    let result = f.send(&service, playlist).await;
+
+    assert!(!result.renamed);
+    let next = f.plan(&service, playlist).await.unwrap();
+    assert!(!next.rename && !next.has_changes());
+}
+
+/// La vista previa solo habla del nombre: la descripción del servicio se queda.
+#[tokio::test]
+async fn a_rename_does_not_carry_the_description() {
+    let f = Fixture::new().await;
+    let service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    service.playlists.seed_playlist("remote-1", "Mix", &["10"]);
+    sqlx::query("UPDATE playlists SET name = 'New', description = 'private note' WHERE id = ?")
+        .bind(playlist)
+        .execute(&f.db)
+        .await
+        .unwrap();
+
+    assert!(f.send(&service, playlist).await.renamed);
+    assert!(matches!(
+        service.playlists.calls().last(),
+        Some(PlaylistWriteRequest::Update {
+            description: None,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn an_edit_saved_during_the_send_stays_flagged() {
+    let f = Fixture::new().await;
+    let mut service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let playlist = f.local_playlist("Mix", &[a]).await;
+    service.edit_during_add = Some((f.db.clone(), playlist, b));
+
+    assert!(f.send(&service, playlist).await.error.is_none());
+    assert_eq!(f.status(playlist).await, PushStatus::Pending);
+}
+
+#[tokio::test]
+async fn switching_to_provider_wins_after_the_preview_stops_the_send() {
+    let f = Fixture::new().await;
+    let service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    f.set_tracks(playlist, &[a, b]).await;
+    service.playlists.seed_playlist("remote-1", "Mix", &["10"]);
+    let plan = f.plan(&service, playlist).await.unwrap();
+    sqlx::query("UPDATE playlists SET conflict_mode = 'gana_proveedor' WHERE id = ?")
+        .bind(playlist)
+        .execute(&f.db)
+        .await
+        .unwrap();
+
+    assert!(execute_playlist_send(&f.db, &service, &plan).await.is_err());
+    assert!(service.writes().is_empty());
 }

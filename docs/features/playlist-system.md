@@ -259,7 +259,11 @@ FRONTEND → invoke("cancel_playlist_send_preview")
 | Quitada en el servicio (modo `editable`) | No se vuelve a añadir |
 | Nombre cambiado en Syncify | Spotify lo recibe; Qobuz y Tidal conservan el suyo, porque su cliente no tiene esa operación |
 | `gana_proveedor` | No se envía a su propia fuente: el sync desharía el cambio. Sí a otra cuenta |
-| El servicio lista menos pistas de las esperadas | El resultado lo avisa: aceptó la petición pero omitió algunas, o aún se está actualizando |
+| El servicio lista menos pistas de las esperadas | El resultado lo avisa: aceptó la petición pero omitió algunas, o aún se está actualizando. Solo lo que se lee después cuenta como visto en el servicio, así que lo omitido se vuelve a ofrecer |
+| El envío falló pero el servicio sí lo guardó | La siguiente vista previa lo comprueba y retira el error |
+| Se edita la playlist durante el envío | Lo nuevo no va en él y la cuenta queda con cambios sin enviar |
+| Descripción | Viaja al crear. En una playlist que ya existe no se toca |
+| Mix de Tidal importado (`mix:<id>`) | No es una playlist del servicio: enviarlo crea una |
 
 Una playlist local enviada gana su fila en `playlist_sources` y pasa a
 `gana_local`, así que el sync no puede sustituirla por la copia. Una importada
@@ -463,9 +467,12 @@ playlist reutiliza siempre su fichero y actualiza su contenido.
 
 El nombre escrito queda en `playlists.library_m3u8` (#888). Renombrar la playlist,
 aquí o en el servicio, reescribe el fichero con el nombre nuevo y borra el
-anterior; borrarla lo borra. Solo se borra un fichero normal, con ese nombre
-exacto dentro de `Playlists/` y con la cabecera que escribe Syncify. Si al
-renombrar una playlist toma el nombre de otra, la otra se reescribe con el suyo.
+anterior; borrarla lo borra. Si las pistas no están en disco, el fichero cambia de
+nombre con el contenido que tenía. Solo se borra un fichero que la fila apunta;
+uno anterior a la 0156, que no se apuntaba, se reconoce si su contenido es el que
+Syncify escribiría, y si no, se deja. Si al renombrar una playlist toma el nombre
+de otra, el fichero de la otra pasa al suyo; si ese nombre lo ocupa un fichero del
+usuario, no se pisa y la playlist usa ` [<id>]`.
 Borrar una **cuenta** todavía deja los `.m3u8` de sus playlists.
 
 ## Puntos de ruptura conocidos
