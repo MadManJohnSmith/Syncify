@@ -46,7 +46,7 @@ migración #164, letras #176, ajustes/backup #195):
 - **A-07** parcial: búsqueda de catálogo #141–#146 y favoritos #147; falta el feed de novedades.
 - **A-08** parcial: capacidades tipadas #66–#68 y perfiles #69; falta la declaración en UI.
 - **B-01** → #135 (P04). **B-02** → #133 (P02) + verificación real #149 (P18). **B-03** → #138 (P07). **B-04** → #147 (P16). **B-05** → #141–#146 (P10–P15; S194 revocado en spec #130). **B-06** → #136–#140 (P05–P09) y #138.
-- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** y **C-06** en espera (sus ajustes muertos quedan ocultos por #197).
+- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11, fuera del plan desde el 2026-12-24, ver la enmienda de ADR-0009), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** y **C-06** en espera (sus ajustes muertos quedan ocultos por #197).
 - **D-01** y **D-02** en espera.
 - **E-01** parcial: GUI/audio/MPRIS #149 (P18), descargas reales #127 (D15), letras #178/#194; falta reducir la lista del README como tarea única. **E-02** en espera.
 
@@ -215,7 +215,9 @@ actual es una única dependencia externa Python (`src-tauri/src/download/amazon.
 Esto multiplica el valor de cada descargador nuevo: cada fuente sumada se convierte en
 respaldo de todas las demás.
 
-_C-03 · `parcial` · **Seis descargadores nuevos** (en orden de valor estudiado):
+_C-03 · `parcial` · **Seis descargadores nuevos** (en orden de valor estudiado;
+**la descarga de Deezer salió del plan el 2026-12-24**, ver la enmienda de
+ADR-0009: aporta unas 83 pistas exclusivas en la biblioteca del dueño):
 Deezer (el más barato de todos: el cliente ARL completo ya existe,
 `src-tauri/src/services/deezer.rs:167`; solo falta la resolución del stream), SoundCloud
 (OAuth token, likes y playlists ya resueltos, `services/soundcloud.rs:312-370`; solo
