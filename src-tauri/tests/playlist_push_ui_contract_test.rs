@@ -6,7 +6,7 @@
 
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::{
-    get_playlist_push_state_core, list_playlist_send_accounts_core,
+    get_playlist_detail_core, get_playlist_push_state_core, list_playlist_send_accounts_core,
     set_playlist_conflict_mode_core, set_playlist_push_mode_core,
     set_playlist_source_push_mode_core, update_playlist_core,
 };
@@ -201,4 +201,46 @@ async fn spotify_needs_the_playlist_permission_and_the_reason_is_shown() {
     assert_eq!(reason(granted), Some(None));
     assert!(reason(broken).unwrap().unwrap().contains("Reconnect"));
     assert_eq!(reason(signed_out), None, "sin sesión no se ofrece");
+}
+
+/// «Incomplete (N of M)» solo cuando la importación no llegó al total que
+/// declara el servicio: una edición local también apaga `expansion_complete`.
+#[tokio::test]
+async fn only_a_partly_read_import_reports_the_providers_total() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "spotify", "Principal").await;
+    let set = |playlist: i64, read: &'static str, complete: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
+                .bind(playlist)
+                .execute(&pool)
+                .await
+                .expect("recuento");
+            sqlx::query(
+                "UPDATE playlist_sources
+                 SET reported_track_count = 3, provider_track_ids = ?, expansion_complete = ?
+                 WHERE playlist_id = ?",
+            )
+            .bind(read)
+            .bind(complete)
+            .bind(playlist)
+            .execute(&pool)
+            .await
+            .expect("fuente");
+            get_playlist_detail_core(&pool, playlist)
+                .await
+                .expect("detalle")
+                .expect("existe")
+                .playlist
+                .provider_track_total
+        }
+    };
+    let partial = seed_remote_playlist(&pool, account, "r1", "A medias").await;
+    let edited = seed_remote_playlist(&pool, account, "r2", "Editada aquí").await;
+    let complete = seed_remote_playlist(&pool, account, "r3", "Completa").await;
+
+    assert_eq!(set(partial, r#"["a","b"]"#, false).await, Some(3));
+    assert_eq!(set(edited, r#"["a","b","c"]"#, false).await, None);
+    assert_eq!(set(complete, r#"["a","b","c"]"#, true).await, None);
 }

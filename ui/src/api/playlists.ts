@@ -24,6 +24,9 @@ import type {
     PlaylistPushSourceState,
     PlaylistPushState,
     PlaylistPushStatus,
+    PlaylistSendAccount,
+    PlaylistSendPreview,
+    PlaylistSendResult,
     SmartPlaylistPreview,
     SmartPlaylistPreviewTrack,
 } from './types';
@@ -140,7 +143,7 @@ export async function resolvePlaylistConflictReview(
 }
 
 // ==============================================
-// PLAYLIST PUSH (#422)
+// PLAYLIST CHANGES NOT SENT (#422, #888)
 // ==============================================
 
 const PUSH_STATUSES: readonly PlaylistPushStatus[] = [
@@ -162,21 +165,16 @@ function normalizePushStatus(raw: unknown): PlaylistPushStatus {
 
 function normalizePushSource(raw: unknown): PlaylistPushSourceState {
     const rec = asRecord(raw);
-    const status = normalizePushStatus(rec?.status);
-    const orphaned = rec?.orphaned === true;
     return {
         account_id: asNumber(rec?.account_id),
         service_name: asString(rec?.service_name),
         account_label: asString(rec?.account_label),
+        linked: rec?.linked !== false,
         push_mode: normalizePushMode(rec?.push_mode),
-        status,
+        status: normalizePushStatus(rec?.status),
         last_synced_at: typeof rec?.last_synced_at === 'string' ? rec.last_synced_at : null,
         last_error: typeof rec?.last_error === 'string' ? rec.last_error : null,
-        attempts: asNumber(rec?.attempts),
-        next_attempt_at: typeof rec?.next_attempt_at === 'string' ? rec.next_attempt_at : null,
-        orphaned,
-        // Reintentar solo tiene sentido con un error real que no sea huérfana.
-        can_retry: status === 'error' && !orphaned && rec?.can_retry === true,
+        orphaned: rec?.orphaned === true,
     };
 }
 
@@ -193,15 +191,15 @@ function normalizePushState(raw: unknown, playlistId: number): PlaylistPushState
 }
 
 /**
- * Modo y estado del push de una playlist y de cada fuente. En `gana_proveedor`
- * llega `read_only: true` y la ficha no ofrece control.
+ * Cuentas con copia de la playlist y si les faltan cambios locales. En
+ * `gana_proveedor` llega `read_only: true` y la ficha no ofrece control.
  */
 export async function getPlaylistPushState(playlistId: number): Promise<PlaylistPushState> {
     const raw = await invokeCommand<unknown>('get_playlist_push_state', { playlistId });
     return normalizePushState(raw, playlistId);
 }
 
-/** Persiste el opt-in de la playlist (`off` o `push`). */
+/** Activa o apaga el aviso de cambios sin enviar de la playlist. */
 export async function setPlaylistPushMode(
     playlistId: number,
     mode: PlaylistPushMode
@@ -210,7 +208,7 @@ export async function setPlaylistPushMode(
     return normalizePushState(raw, playlistId);
 }
 
-/** Persiste el opt-in de una fuente concreta (playlist, cuenta). */
+/** Activa o apaga el aviso para una cuenta concreta. */
 export async function setPlaylistSourcePushMode(
     playlistId: number,
     accountId: number,
@@ -224,16 +222,50 @@ export async function setPlaylistSourcePushMode(
     return normalizePushState(raw, playlistId);
 }
 
+// ==============================================
+// SEND A PLAYLIST TO AN ACCOUNT (#888)
+// ==============================================
+
+function optionalString(raw: unknown): string | null {
+    return typeof raw === 'string' && raw ? raw : null;
+}
+
+/** Cuentas de Qobuz, Spotify y Tidal a las que se puede enviar la playlist. */
+export async function listPlaylistSendAccounts(playlistId: number): Promise<PlaylistSendAccount[]> {
+    const raw = await invokeCommand<unknown>('list_playlist_send_accounts', { playlistId });
+    return asArray(raw).map(item => {
+        const rec = asRecord(item);
+        return {
+            account_id: asNumber(rec?.account_id),
+            service_name: asString(rec?.service_name),
+            account_label: asString(rec?.account_label),
+            blocked_reason: optionalString(rec?.blocked_reason),
+            status: normalizePushStatus(rec?.status),
+            last_sent_at: optionalString(rec?.last_sent_at),
+            last_error: optionalString(rec?.last_error),
+        };
+    });
+}
+
 /**
- * Reintenta un push fallido: el backend lo vuelve a encolar con el backoff
- * reseteado y devuelve la ficha en `pending`.
+ * Prepara el envío: lee la cuenta y busca las pistas en su catálogo, sin
+ * escribir nada. Avisa del avance con `playlist-send-progress`.
  */
-export async function retryPlaylistPush(
+export async function previewPlaylistSend(
     playlistId: number,
     accountId: number
-): Promise<PlaylistPushState> {
-    const raw = await invokeCommand<unknown>('retry_playlist_push', { playlistId, accountId });
-    return normalizePushState(raw, playlistId);
+): Promise<PlaylistSendPreview> {
+    return invokeCommand<PlaylistSendPreview>('preview_playlist_send', { playlistId, accountId });
+}
+
+/** Detiene la búsqueda en curso y descarta la vista previa. */
+export async function cancelPlaylistSendPreview(): Promise<void> {
+    await invokeCommand<void>('cancel_playlist_send_preview');
+}
+
+/** Escribe en la cuenta lo que enseñó la vista previa. Cada una sirve una vez. */
+export async function confirmPlaylistSend(previewId: string): Promise<PlaylistSendResult> {
+    return invokeCommand<PlaylistSendResult>('confirm_playlist_send', { previewId });
 }
 
 // ==============================================
@@ -900,7 +932,10 @@ export const playlistsApi = {
     getPlaylistPushState,
     setPlaylistPushMode,
     setPlaylistSourcePushMode,
-    retryPlaylistPush,
+    listPlaylistSendAccounts,
+    previewPlaylistSend,
+    cancelPlaylistSendPreview,
+    confirmPlaylistSend,
     getPlaylistDuplicates,
     resolvePlaylistDuplicate,
 };

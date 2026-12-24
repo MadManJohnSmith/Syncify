@@ -373,7 +373,7 @@ pub struct TidalPlaylist {
     pub uuid: String,
     pub title: String,
     pub description: Option<String>,
-    #[serde(rename = "numberOfTracks")]
+    #[serde(default, rename = "numberOfTracks")]
     pub track_count: i32,
     pub creator: Option<TidalPlaylistCreator>,
     pub public_playlist: Option<bool>,

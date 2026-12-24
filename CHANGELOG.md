@@ -8,17 +8,22 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Send a playlist to your Spotify, Qobuz or Tidal account from its page or its menu. A preview shows what will be added, what is already there and which tracks the service doesn't have, and nothing is written until you confirm it. New playlists are created private, and tracks are never removed from the service. Spotify accounts connected before this version must be reconnected once to grant the permission (#888).
+- Imported playlists that the service could not deliver whole show "Incomplete (N of M)" (#888).
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
 
 ### Changed
+- "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
 
 ### Fixed
+- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
+- Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
 - The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
 - Spotify counted every saved album twice, and one incomplete collection marked the others as partial (#889).
 - When accounts could not be read, Accounts said "No services connected yet". It now shows the error, with Retry and copy (#894).

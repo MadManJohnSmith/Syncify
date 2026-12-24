@@ -4,9 +4,9 @@
 > sigue en español; no hay traducción de este documento todavía. El índice
 > que marca su estado está en `docs/README.en.md`.
 
-**Estado de revisión:** 2026-11-29 — PL08 (#161): pull en sync de cuenta y refresco manual, tombstone que impide recrear una importada borrada, fuente desaparecida que deja la playlist huérfana (marca en `sync_quarantine` + estado de push) y posiciones canónicas 0..n-1 al importar. Antes: PL02 follow-up (#367): quitar identifica la ocurrencia clicada por `position`, el alta recompacta una playlist importada y el reorden exige el orden completo (rechaza el payload parcial). Antes: PL04b (#430): builder visual de reglas smart v2 con grupos AND/OR anidados, preview de recuento y primera página cancelable, edición de orden y límite 1..10.000, y compatibilidad de apertura/edición con v1 (se muestra como AND plano y se reescribe v2 al guardar). Antes: PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
+**Estado de revisión:** 2026-12-24 — #888: envío a cuentas con vista previa y confirmación, `.m3u8` al renombrar o borrar y aviso de playlist incompleta. Sin verificar contra cuentas reales. Antes: 2026-11-29 — PL08 (#161): pull en sync de cuenta y refresco manual, tombstone que impide recrear una importada borrada, fuente desaparecida que deja la playlist huérfana (marca en `sync_quarantine` + estado de push) y posiciones canónicas 0..n-1 al importar. Antes: PL02 follow-up (#367): quitar identifica la ocurrencia clicada por `position`, el alta recompacta una playlist importada y el reorden exige el orden completo (rechaza el payload parcial). Antes: PL04b (#430): builder visual de reglas smart v2 con grupos AND/OR anidados, preview de recuento y primera página cancelable, edición de orden y límite 1..10.000, y compatibilidad de apertura/edición con v1 (se muestra como AND plano y se reescribe v2 al guardar). Antes: PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
 
-**Último cambio:** 2026-11-29 — pull y tombstones de PL08 (#161). Antes: contrato de ocurrencias de #367. Antes: builder UI y edición de reglas smart v2 (#430). Antes: reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
+**Último cambio:** 2026-12-24 — envío confirmado de playlists (#888). Antes: 2026-11-29 — pull y tombstones de PL08 (#161). Antes: contrato de ocurrencias de #367. Antes: builder UI y edición de reglas smart v2 (#430). Antes: reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
 **Leer antes de modificar:** `commands/tools.rs` (Python bridge playlist commands), `scripts/playlist_bridge.py`
 **Archivos core:**
 - `migrations/0006_playlists.sql` (schema), `migrations/0048_playlist_sync.sql` (identidad remota `playlist_sources`) y `migrations/0110_pl00_local_playlist_model.sql` (modelo local: `local_uuid`, tombstone `deleted_at`, unicidad por posición)
@@ -14,6 +14,7 @@
 - `src-tauri/src/commands/library.rs` (`get_local_playlist_tracks`, `get_playlists`, `add_to_playlist`, `create_playlist`)
 - `src-tauri/src/commands/playlists.rs` (`recompact_playlist_positions`, `match_entry_to_track`)
 - `src-tauri/src/commands/tools.rs` — `fetch_remote_playlist_tracks`, `export_playlist`, `match_playlist_to_service` (Python bridge playlist commands)
+- `src-tauri/src/sync/playlist_send.rs` (preparar y ejecutar un envío), `sync/playlist_write.rs` (lectura y escritura por servicio), `commands/playlist_send.rs` (IPC y vista previa vigente) y `commands/playlist_push.rs` (cuentas con copia y cambios sin enviar)
 - `scripts/playlist_bridge.py` (Python bridge for cross-service ops)
 
 ---
@@ -219,13 +220,71 @@ periódico (ADR-0012, decisión 8). La costura común es
 | Caso | Comportamiento |
 |---|---|
 | Playlist importada borrada | `deleted_at` (tombstone) gana: el upsert devuelve `None` y `finish_playlist_import` no escribe pertenencia, huella, expansión ni canónica. La fila conserva `account_id`/`service_playlist_id` y `playlist_sources`, así que el sync no la recrea |
-| Fuente desaparecida | La playlist y sus pistas se conservan. El refresco manual que termina sin errores y sin listar la playlist llama a `mark_playlist_source_orphaned`: pone la fuente en `sync_quarantine` y el estado de push en `huérfana: …`, de modo que la ficha la marca y el push no se reintenta. El siguiente pull que la reencuentre retira ambas marcas |
+| Fuente desaparecida | La playlist y sus pistas se conservan. El refresco manual que termina sin errores y sin listar la playlist llama a `mark_playlist_source_orphaned`: pone la fuente en `sync_quarantine` y el estado de envío en `huérfana: …`, de modo que la ficha dice que esa copia ya no está; volver a enviarla crea una nueva. El siguiente pull que la reencuentre retira ambas marcas |
 | Posiciones | `finish_playlist_import` recompacta a 0..n-1 sea cual sea el brazo del proveedor |
 | Conflictos | Se aplican los modos de #76 (`editable`, `gana_proveedor`, `gana_local`); un tombstone gana a cualquiera de ellos |
 
 Para el barrido completo de una cuenta, `sync_quarantine::reconcile_playlists`
 ya calcula el conjunto de fuentes ausentes; el pull expone las mismas funciones
 de marcar/retirar para que cualquier llamador use una sola definición.
+
+## Enviar una playlist a una cuenta (#888)
+
+Destinos: Qobuz, Spotify y Tidal. Nada se escribe en un servicio sin una vista
+previa confirmada (ADR-0012, enmienda del 2026-12-23).
+
+```
+FRONTEND → invoke("list_playlist_send_accounts", { playlistId })
+    → cuentas con sesión, con `blocked_reason` si no pueden recibirla
+FRONTEND → invoke("preview_playlist_send", { playlistId, accountId })
+    → playlist_send::prepare_playlist_send: lee la playlist remota y busca los
+      ids que faltan (biblioteca → ISRC → título y artista). No escribe.
+      Emite "playlist-send-progress". Guarda el plan en memoria (30 min, solo el
+      último) y devuelve su `preview_id`
+FRONTEND → invoke("confirm_playlist_send", { previewId })
+    → playlist_send::execute_playlist_send: retira el plan (vale una vez),
+      comprueba que la playlist no cambió y escribe en tandas de 100
+FRONTEND → invoke("cancel_playlist_send_preview")
+    → detiene la búsqueda y descarta el plan
+```
+
+| Caso | Qué hace el envío |
+|---|---|
+| Primera vez | Crea la playlist, privada, y la enlaza **antes** de añadir pistas: si algo falla a medias, el siguiente envío la encuentra y completa lo que falte |
+| Ya existe una copia | Se busca en `playlist_sends`, después en `playlist_sources` y después en las playlists de la misma canónica. Solo añade lo que no está |
+| La copia ya no existe en el servicio | La vista previa lo dice y se crea una nueva |
+| Pista que no está en el catálogo | Se lista y no se envía. Si lo que falló fue la búsqueda, se dice el error y se puede repetir |
+| Emparejada por título y artista | Se marca «Check version»: puede ser otra versión |
+| Pistas que solo están en el servicio | Se quedan. El envío nunca quita ni reordena |
+| Quitada en el servicio (modo `editable`) | No se vuelve a añadir |
+| Nombre cambiado en Syncify | Spotify lo recibe; Qobuz y Tidal conservan el suyo, porque su cliente no tiene esa operación |
+| `gana_proveedor` | No se envía a su propia fuente: el sync desharía el cambio. Sí a otra cuenta |
+| El servicio lista menos pistas de las esperadas | El resultado lo avisa: aceptó la petición pero omitió algunas, o aún se está actualizando |
+
+Una playlist local enviada gana su fila en `playlist_sources` y pasa a
+`gana_local`, así que el sync no puede sustituirla por la copia. Una importada
+enviada a otra cuenta solo se apunta en `playlist_sends` (migración 0156).
+
+**Permiso de Spotify.** Escribir pide `playlist-modify-private` y
+`playlist-modify-public`. Los permisos concedidos se guardan con la credencial;
+una sesión anterior a #888 no los tiene y la cuenta aparece bloqueada con la
+indicación de reconectarla en Accounts.
+
+**Cambios sin enviar.** `playlists.push_mode` y `playlist_sources.push_mode`
+(#422) deciden si guardar un cambio marca la cuenta como pendiente en
+`playlist_push_state`. Es un aviso: ningún proceso vacía esa cola. Las copias de
+`playlist_sends` se marcan siempre.
+
+**Sin verificar en cuentas reales:** los envíos están probados con un proveedor en
+memoria y con un servidor HTTP local que comprueba rutas, cabeceras y cuerpos.
+
+## Playlists incompletas (#888)
+
+`get_playlists` y `get_playlist` devuelven `provider_track_total` cuando el
+servicio declara más pistas de las que Syncify llegó a leer
+(`commands/playlists.rs::MISSING_TRACKS_TOTAL_SQL`), y la vista lo muestra como
+«Incomplete (N of M)». `expansion_complete = 0` por sí solo no basta: una edición
+local también lo apaga.
 
 ## Casi duplicados (#75, ADR-0006 decisión 34)
 
@@ -328,6 +387,7 @@ sembrado de la playlist sobre una BD `:memory:` migrada.
 | Event | Payload |
 |-------|---------|
 | `import-progress` | `{ service, status, current, total, message }` (`emit_import_progress`) |
+| `playlist-send-progress` | `{ playlist_id, account_id, done, total }` al preparar un envío (#888) |
 | `import-complete` | dos formas: `import_spotify_playlists` emite `{ service, imported, tracks }`; el helper `emit_import_complete` (resto de servicios) emite `{ service, imported, skipped, message }` |
 
 ---
@@ -375,7 +435,8 @@ de archivo, no la importación:
 |----------------|---------------|
 | `ui/src/api/playlists.ts`, `ui/src/api/accounts.ts` | `import_spotify_playlists`, `import_qobuz_playlists`, `import_tidal_library`, `import_deezer_library` |
 | LibraryView.vue | `get_playlists`, `get_local_playlist_tracks` |
-| PlaylistView.vue | `importPlaylists` (el wrapper que enruta por servicio) |
+| PlaylistView.vue | `importPlaylists` (el wrapper que enruta por servicio), `get_playlist_push_state` |
+| `ui/src/components/playlists/SendPlaylistDialog.vue` | `list_playlist_send_accounts`, `preview_playlist_send`, `confirm_playlist_send`, `cancel_playlist_send_preview` |
 | TrackContextMenu | `add_to_playlist`, `create_playlist` |
 
 Los wrappers de estos comandos viven en `ui/src/api/` (`libraryApi.getPlaylists` y el
@@ -399,6 +460,13 @@ playlist con el **id local menor** conserva `<nombre>.m3u8`; las demás añaden
 ` [<id local>]` (por ejemplo `Mix [42].m3u8`). La regla depende solo de los ids
 y del nombre saneado, no del orden de escritura, así que reescribir la misma
 playlist reutiliza siempre su fichero y actualiza su contenido.
+
+El nombre escrito queda en `playlists.library_m3u8` (#888). Renombrar la playlist,
+aquí o en el servicio, reescribe el fichero con el nombre nuevo y borra el
+anterior; borrarla lo borra. Solo se borra un fichero normal, con ese nombre
+exacto dentro de `Playlists/` y con la cabecera que escribe Syncify. Si al
+renombrar una playlist toma el nombre de otra, la otra se reescribe con el suyo.
+Borrar una **cuenta** todavía deja los `.m3u8` de sus playlists.
 
 ## Puntos de ruptura conocidos
 

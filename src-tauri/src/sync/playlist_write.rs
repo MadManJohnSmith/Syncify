@@ -1005,6 +1005,10 @@ mod fake;
 pub use fake::{FakePlaylistItem, FakePlaylistSnapshot, FakePlaylistWriteProvider};
 
 #[cfg(test)]
+#[path = "playlist_write_http_tests.rs"]
+mod http_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
