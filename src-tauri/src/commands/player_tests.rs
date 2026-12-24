@@ -1178,6 +1178,13 @@ async fn stalled_pending_seek_refill_ends_in_completion_or_typed_error() {
 
         let download = primed_download_on(&app, server).await;
         let session = download.session.clone();
+        // El prime llega a los 256 KiB; el servidor entrega 320 antes de estancarse.
+        // Sin esperarlos, el relevo parte de donde vaya el lector en ese instante.
+        wait_until(
+            || session.downloaded_bytes.load(Ordering::SeqCst) == 320 * 1024,
+            "la conexión 1 entregó sus 320 KiB",
+        )
+        .await;
         // El usuario buscaba sonando: el seek se aparca tras la frontera.
         player_resume(app.state::<PlayerState>()).expect("resume");
         player_seek(

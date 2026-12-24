@@ -46,6 +46,8 @@ export function useMigration() {
 
     // Migration history
     const history = ref<MigrationJob[]>([]);
+    /** Motivo del último start_migration que falló (M-13). */
+    const startError = ref<string | null>(null);
     const selectedJob = ref<MigrationJob | null>(null);
     const selectedJobItems = ref<MigrationItem[]>([]);
 
@@ -254,6 +256,7 @@ export function useMigration() {
         collections?: string[]
     ): Promise<string | null> {
         isStartingMigration.value = true;
+        startError.value = null;
         resetProgress();
         try {
             const jobId = await startMigration(
@@ -276,6 +279,8 @@ export function useMigration() {
             return jobId;
         } catch (e) {
             console.error('Failed to start migration:', e);
+            // M-13: el motivo del backend llega a la interfaz.
+            startError.value = String((e as { message?: string })?.message ?? e);
             return null;
         } finally {
             isStartingMigration.value = false;
@@ -301,26 +306,19 @@ export function useMigration() {
         }
     }
 
+    /** M-09: devuelve cuántas filas vuelven a intentarse; el error sube con su motivo. */
     async function retryFailed(jobId: string): Promise<number> {
         try {
-            const count = await retryFailedItems(jobId);
+            return await retryFailedItems(jobId);
+        } finally {
             await loadHistory();
-            return count;
-        } catch (e) {
-            console.error('Failed to retry items:', e);
-            return 0;
         }
     }
 
-    async function deleteJob(jobId: string): Promise<boolean> {
-        try {
-            await deleteMigration(jobId);
-            await loadHistory();
-            return true;
-        } catch (e) {
-            console.error('Failed to delete migration:', e);
-            return false;
-        }
+    /** M-10: el error del backend (p. ej. un job en marcha) sube con su motivo. */
+    async function deleteJob(jobId: string): Promise<void> {
+        await deleteMigration(jobId);
+        await loadHistory();
     }
 
     // ========================
@@ -431,7 +429,8 @@ export function useMigration() {
             progress.current_kind = p.current_kind;
 
             // Refresh history when the job reaches a terminal state
-            if (p.status === 'completed' || p.status === 'cancelled') {
+            // M-08: un reanudado que falla también cierra el trabajo.
+            if (p.status === 'completed' || p.status === 'cancelled' || p.status === 'failed') {
                 loadHistory();
             }
         });
@@ -530,6 +529,7 @@ export function useMigration() {
         start,
         cancel,
         retryFailed,
+        startError,
         deleteJob,
         saveTemplate,
         deleteTemplate,

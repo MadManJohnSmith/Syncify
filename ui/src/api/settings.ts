@@ -6,6 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { trackSave } from './saveStatus';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { asArray, asNumber, asRecord } from './normalize';
 import type {
     AppSettings,
@@ -1033,7 +1034,10 @@ export async function runDiagnostics(): Promise<DiagnosticResult[]> {
  * Reset settings to defaults
  */
 export async function resetToDefaults(settingsType: string): Promise<string> {
-    return invokeCommand<string>('reset_to_defaults', { settingsType });
+    const message = await invokeCommand<string>('reset_to_defaults', { settingsType });
+    // Restablecer todo devuelve también los pesos de la puntuación (#886).
+    if (settingsType === 'all') invalidateLibraryPages('metadata');
+    return message;
 }
 
 // ==============================================
@@ -1053,7 +1057,12 @@ export async function getMetadataPreferences(): Promise<MetadataPreferences> {
 export async function updateMetadataPreferences(
     settings: MetadataPreferences
 ): Promise<MetadataPreferences> {
-    return trackSave(invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings }));
+    const updated = await trackSave(
+        invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings })
+    );
+    // Los pesos cambian la puntuación que devuelve `query_library` (#886).
+    invalidateLibraryPages('metadata');
+    return updated;
 }
 
 // ==============================================

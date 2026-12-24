@@ -595,8 +595,9 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
 
   /** Fetch all service data from backend with reactive error handling */
   async function fetchData() {
+    // `error` solo se limpia cuando una lectura termina bien (#894): borrarlo al
+    // empezar haría parpadear el aviso, o lo quitaría sin que nada se arreglara.
     isLoading.value = true
-    error.value = null
     try {
       const [servicesData, accountsData, statusesData, validityData, pauseData] = await Promise.all([
         accountsApi.getServices(),

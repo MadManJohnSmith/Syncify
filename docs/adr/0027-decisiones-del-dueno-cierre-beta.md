@@ -107,6 +107,9 @@ confirmado a las 21:19:07.
    última palabra de una línea hay un hueco largo, se inserta «…» como pausa
    instrumental. Umbral de 5 s.
 
+Los puntos 1 a 4 y la sección 3 están en el motor desde el 2026-12-23 (#852);
+el detalle vive en `docs/features/lyrics.md`, §2.3, §2.8 y §2.9.
+
 **Visualización (informe 56).** Origen: llamada, 21:32–21:33.
 
 - Tres estados de línea: las ya cantadas apagadas, la actual nítida y
@@ -239,7 +242,10 @@ sistema elige y el backend luego rechaza.
   (congruencia de datos, diseño, que la función exista y funcione, casos
   límite), repartida en partes y con una pasada final que cruza vistas. El
   resultado está en `docs/auditoria/qa-cierre-beta-2026-12-22/README.md`.
-- **Merge a `main` solo con el sí explícito del dueño.**
+- **Merge a `main` en cuanto el CI está en verde y sin conflictos**, sin
+  preguntar cada vez (llamada del 2026-12-23: «Quiero que siempre vayas
+  fusionando todo en main para irlo probando»). Sustituye a la regla anterior,
+  que pedía un sí por cada merge.
 - **Decisiones y contexto al repo de inmediato** (regla del dueño del
   2026-12-22 para todos sus proyectos): nada se queda solo en el chat de
   trabajo.

@@ -15,7 +15,7 @@ export interface LyricWord {
   startSec: number;
   /** Exact text of the segment, including its trailing space when the source has one. */
   text: string;
-  /** End of this segment when the source states it (TTML); eLRC leaves it unknown. */
+  /** End of this segment when the source states it: TTML, or the closing time of an eLRC line. */
   endSec?: number;
 }
 
@@ -28,7 +28,7 @@ export interface ParsedLyricLine {
    * Empty for plain LRC (line timings only): explicit fallback to line highlight.
    */
   words: LyricWord[];
-  /** End of the line when the source states it (TTML); unknown for LRC. */
+  /** End of the line when the source states it (TTML); eLRC states it on its last word. */
   endSec?: number;
 }
 
@@ -76,6 +76,7 @@ function normalizeSegmentText(text: string): string {
  *   of all segments still reproduces the line text.
  * - The first/last segment lose their outer padding (the line is already
  *   `trim()`ed).
+ * - A closing time with no text (`…word<mm:ss.xx>`) is the end of the last word.
  * - A line whose word timings are out of order is rejected (`[]`): the caller
  *   then uses the line-level highlight instead of guessing.
  */
@@ -84,6 +85,11 @@ function toLyricWords(segments: RawSegment[], lineStartSec: number): LyricWord[]
 
   for (const segment of segments) {
     const text = normalizeSegmentText(segment.text);
+    const last = words[words.length - 1];
+    if (text.trim() === '' && segment === segments[segments.length - 1] && last) {
+      if (segment.startSec !== null && segment.startSec > last.startSec) last.endSec = segment.startSec;
+      continue;
+    }
     if (text === '') continue;
 
     if (text.trim() === '' && words.length > 0) {

@@ -5,7 +5,7 @@ use anyhow::{anyhow, Result};
 use tracing::info;
 
 use super::super::client::LyricsClient;
-use crate::types::{LyricsLine, LyricsResponse};
+use crate::types::LyricsResponse;
 
 pub(crate) fn extract_tekstowo_song_path(html: &str) -> Option<&str> {
     let re_legacy = regex::Regex::new(r#"href="(/piosenka,[^"]+)""#).ok()?;
@@ -97,31 +97,24 @@ impl LyricsClient {
             ));
         }
 
-        let mut lines = Vec::new();
-        for (idx, l_str) in plain_lines.iter().enumerate() {
-            lines.push(LyricsLine {
-                start_time_ms: idx as i64 * 3000,
-                words: l_str.clone(),
-                end_time_ms: None,
-            });
-        }
-
         let full_plain = plain_lines.join("\n");
         info!(
             "[Tekstowo.pl] Found Polish plain lyrics for {} - {} ({} lines)",
             artist,
             track,
-            lines.len()
+            plain_lines.len()
         );
 
         Ok(LyricsResponse {
-            lines,
+            // Sin tiempos: inventarlos la haría pasar por sincronizada.
+            lines: Vec::new(),
             sync_type: "UNSYNCED".to_string(),
             instrumental: false,
             plain_lyrics: Some(full_plain),
             provider: "Tekstowo.pl".to_string(),
             source: "tekstowo.pl".to_string(),
             elrc_content: None,
+            matched: None,
         })
     }
 }

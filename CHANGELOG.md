@@ -8,9 +8,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
+- Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
+- Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
 
+### Changed
+- Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
+- Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
+- Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
+
 ### Fixed
+- The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
+- Spotify counted every saved album twice, and one incomplete collection marked the others as partial (#889).
+- When accounts could not be read, Accounts said "No services connected yet". It now shows the error, with Retry and copy (#894).
+- A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
+- Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
+- Plain lyrics from LRCLIB, Musixmatch, and Tekstowo were saved as synced, with an invented time every 3 seconds. Fetch them again to correct saved ones (#852).
+- Apple Music word-synced lyrics kept only their first line in part of the engine (#852).
+- The lyrics sources dialog offers "Test" on Spotify and Musixmatch; the button could never appear (#188).
 - Cancelled or interrupted Tidal downloads no longer leave a copy in the system's temporary folder. Tidal now downloads inside the library's `.staging` folder, which cleans itself, and leftovers of earlier versions are removed on startup (#891).
 - An animated cover left behind by one Qobuz download was reused for the next album. Each download now keeps its covers, lyrics and booklet in its own temporary folder (#891).
 - A Tidal download that fails while it is being copied to another drive no longer truncates the file that was already in the library, and large files are no longer loaded whole into memory (#891).
@@ -22,8 +38,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
-- A download whose file fails the delivery check (wrong length, ISRC or tags) now tries the next candidate, another edition or another connected service, before failing, up to three in all. If none is left, the row fails with the check's verdict instead of a missing source (#939).
-- Text searches prefer the copy with the track's ISRC over one that only matches the album name or track position, so a compilation track no longer resolves to another recording (#939).
+
+### Removed
+- The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).
 
 ## [0.6.6] - 2026-12-21
 

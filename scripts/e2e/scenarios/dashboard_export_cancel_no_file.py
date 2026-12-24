@@ -1,4 +1,7 @@
-"""#568: exportar el informe del Dashboard no escribe nada hasta que el usuario elige destino.
+"""#568: exportar el informe de diagnóstico no escribe nada hasta que el usuario elige destino.
+
+El botón vivía en la cabecera del Dashboard («Export Report»); en las pruebas
+de v0.6.6 el dueño lo movió a Logs («Export report»). El contrato es el mismo.
 
 El fallo original: WebKitGTK guardaba `<a download>` en el directorio de
 trabajo del proceso sin diálogo, así que un clic dejaba
@@ -14,7 +17,7 @@ from e2e.x11 import XK_ESCAPE, send_keys_to_window, wait_dialog_window
 TAGS = {"regression"}
 PLATFORMS = {"linux"}  # el diálogo es GTK; en Windows lo cubre el test de UI
 
-REPORT_GLOB = "syncify-dashboard-report-*.json"
+REPORT_GLOB = "syncify-*-report-*.json"  # nombre antiguo (dashboard) y actual (diagnostic)
 
 
 def _reports(root: Path) -> set[Path]:
@@ -23,10 +26,10 @@ def _reports(root: Path) -> set[Path]:
 
 def run(session, app):
     app.dismiss_hints()
-    app.goto("/dashboard")
+    app.goto("/logs")
     before = _reports(session.root)
 
-    app.click(text="Export Report")
+    app.click(selector="[data-testid='export-diagnostic-report']")
 
     # El fallo antiguo escribía solo, sin esperar a nadie. Este margen cubre la
     # descarga silenciosa antes de buscar el diálogo que la sustituye.
@@ -37,7 +40,7 @@ def run(session, app):
 
     # Criterio 1: el clic abre el diálogo de guardar (título propio, distinto
     # del «Save File» por defecto de GTK).
-    window = wait_dialog_window(session._display, "Export dashboard report", timeout=15)
+    window = wait_dialog_window(session._display, "Export diagnostic report", timeout=15)
 
     # Criterio 2: cancelar no deja fichero.
     send_keys_to_window(session._display, window, [XK_ESCAPE])

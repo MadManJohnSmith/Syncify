@@ -31,6 +31,7 @@ pub mod manifest_writer;
 pub mod mb_dump_import;
 pub mod metadata_refresh;
 pub mod metadata_review;
+pub mod metadata_score;
 pub mod migration_journal;
 pub mod migration_preview;
 pub mod migration_review;

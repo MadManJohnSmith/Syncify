@@ -187,23 +187,10 @@ pub fn has_sufficient_alphanumeric(s: &str) -> bool {
     s.chars().any(|c| c.is_alphanumeric())
 }
 
-/// Sanitize filename component for OS compatibility and path traversal safety
+/// Sanitize filename component for OS compatibility and path traversal safety.
+/// Same rules as the library layout, so both agree on what Windows accepts (#892).
 pub fn sanitize_filename_component(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return "Unknown".to_string();
-    }
-    let invalid_chars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    let sanitized: String = trimmed
-        .chars()
-        .map(|c| if invalid_chars.contains(&c) { '_' } else { c })
-        .collect();
-    let res = sanitized.trim().to_string();
-    if res.is_empty() || res == "." || res == ".." {
-        "Unknown".to_string()
-    } else {
-        res
-    }
+    syncify_core_domain::layout::sanitize_filename(name)
 }
 
 /// Extract and sanitize a clean semantic textual title suitable for a physical file name.
@@ -2268,7 +2255,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )
@@ -2783,7 +2770,7 @@ where
                 .resolve_lyrics_and_sidecar_with_tidal(
                     &tidal_native_access,
                     &artist_name,
-                    &track.title,
+                    &syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
                     Some(&album_title),
                     duration_sec,
                 )

@@ -645,19 +645,16 @@ const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()
 
+// Misma cuenta que `services/metadata_score.rs`: cada campo vale sus puntos base
+// por su peso, y entre todos se reparten 80. Título y artista valen 10 cada uno.
 const simulatedScore = computed(() => {
   const w = metadataSettings.settings
-  const base = 20
-  const wAlbum = Math.max(0, w.weight_album ?? 1)
-  const wIsrc = Math.max(0, w.weight_isrc ?? 1)
-  const wMb = Math.max(0, w.weight_mb_id ?? 1)
-  const wCover = Math.max(0, w.weight_cover ?? 1)
-  const wYear = Math.max(0, w.weight_year ?? 1)
-  const wGenre = Math.max(0, w.weight_genre ?? 1)
-  const total = wAlbum + wIsrc + wMb + wCover + wYear + wGenre
-  if (total === 0) return 100
-  const earned = wAlbum + wCover + wYear + wGenre
-  return Math.round(base + (earned / total) * 80)
+  const points = (base: number, weight: number | undefined) => base * Math.max(0, weight ?? 1)
+  const present = points(10, w.weight_album) + points(10, w.weight_cover)
+    + points(10, w.weight_year) + points(10, w.weight_genre)
+  const missing = points(20, w.weight_isrc) + points(20, w.weight_mb_id)
+  if (present + missing === 0) return 100
+  return Math.round(20 + (present / (present + missing)) * 80)
 })
 
 async function changeEnrichmentMode(mode: EnrichmentMode) {

@@ -6,8 +6,12 @@ use serde::Deserialize;
 use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
-use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::{detect_language_heuristic, parse_lrc_line, simplify_track_name};
+use crate::refine::ProbeTarget;
+use crate::types::LyricsResponse;
+use syncify_lyrics_domain::{
+    detect_language_heuristic, match_percent, parse_lrc_line, simplify_track_name, MatchedTrack,
+    MIN_MATCH_PERCENT,
+};
 
 /// LRCLIB API response
 #[derive(Debug, Deserialize)]
@@ -15,14 +19,10 @@ pub struct LRCLibResponse {
     #[allow(dead_code)]
     // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     id: Option<i64>,
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     name: Option<String>,
     #[serde(rename = "trackName")]
     track_name: Option<String>,
     #[serde(rename = "artistName")]
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     artist_name: Option<String>,
     #[serde(rename = "albumName")]
     #[allow(dead_code)]
@@ -36,6 +36,16 @@ pub struct LRCLibResponse {
     synced_lyrics: Option<String>,
 }
 
+impl LRCLibResponse {
+    fn matched(&self) -> MatchedTrack {
+        MatchedTrack {
+            title: self.track_name.clone().or_else(|| self.name.clone()),
+            artist: self.artist_name.clone(),
+            duration_sec: self.duration,
+        }
+    }
+}
+
 impl LyricsClient {
     /// Search LRCLIB with exact title, retrying once with `simplify_track_name` on a miss.
     pub(crate) async fn search_lyrics_for_track(
@@ -45,7 +55,13 @@ impl LyricsClient {
         duration_sec: f64,
     ) -> Result<LyricsResponse> {
         let query = format!("{} {}", artist, track);
-        match self.search_lyrics(&query, duration_sec).await {
+        let target = ProbeTarget {
+            artist,
+            title: track,
+            duration_sec,
+            karaoke_sec: None,
+        };
+        match self.search_best(&query, duration_sec, Some(target)).await {
             Ok(lyrics) => Ok(lyrics),
             Err(first_err) => {
                 let msg = first_err.to_string();
@@ -56,13 +72,23 @@ impl LyricsClient {
                     return Err(first_err);
                 }
                 let simplified_query = format!("{} {}", artist, simplified);
-                self.search_lyrics(&simplified_query, duration_sec).await
+                self.search_best(&simplified_query, duration_sec, Some(target))
+                    .await
             }
         }
     }
 
     /// Search for lyrics with duration matching
     pub async fn search_lyrics(&self, query: &str, duration_sec: f64) -> Result<LyricsResponse> {
+        self.search_best(query, duration_sec, None).await
+    }
+
+    async fn search_best(
+        &self,
+        query: &str,
+        duration_sec: f64,
+        target: Option<ProbeTarget<'_>>,
+    ) -> Result<LyricsResponse> {
         self.hooks.wait_rate_limit("lrclib").await;
 
         let url = format!(
@@ -109,6 +135,17 @@ impl LyricsClient {
             }
 
             let mut score = 0.0f64;
+
+            // La búsqueda es por texto libre: sin esto una versión de otro
+            // artista con el mismo título y duración empataba con la buena.
+            if let Some(percent) = target
+                .and_then(|t| match_percent(t.artist, t.title, t.duration_sec, &result.matched()))
+            {
+                if percent < MIN_MATCH_PERCENT {
+                    continue;
+                }
+                score += f64::from(percent) * 2.0;
+            }
 
             // Prioritize synced lyrics
             if has_synced {
@@ -189,33 +226,23 @@ impl LyricsClient {
             ));
         }
 
-        let mut lines = Vec::new();
-        for (idx, line_str) in plain.lines().enumerate() {
-            let trimmed = line_str.trim();
-            if !trimmed.is_empty() {
-                lines.push(LyricsLine {
-                    start_time_ms: idx as i64 * 3000,
-                    words: trimmed.to_string(),
-                    end_time_ms: None,
-                });
-            }
-        }
-
         info!(
             "[LRCLIB] Found plain lyrics for {} - {} ({} lines)",
             artist,
             track,
-            lines.len()
+            plain.lines().count()
         );
 
         Ok(LyricsResponse {
-            lines,
+            // Sin tiempos: inventarlos la haría pasar por sincronizada.
+            lines: Vec::new(),
             sync_type: "UNSYNCED".to_string(),
             instrumental: lrc.instrumental.unwrap_or(false),
             plain_lyrics: Some(plain.to_string()),
             provider: "LRCLIB Plain".to_string(),
             source: "lrclib.net".to_string(),
             elrc_content: None,
+            matched: Some(lrc.matched()),
         })
     }
 
@@ -258,6 +285,7 @@ impl LyricsClient {
             provider: "LRCLIB".to_string(),
             source: "lrclib.net".to_string(),
             elrc_content: elrc,
+            matched: Some(lrc.matched()),
         })
     }
 }

@@ -205,4 +205,19 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
     expect(line.text).toBe('late early')
     expect(line.words).toEqual([])
   })
+
+  it('la marca final sin texto es el fin de la última palabra, no una palabra más', () => {
+    const [line] = parseLrc('[00:10.00]<00:10.00>hold <00:10.50>on<00:12.00>')
+
+    expect(line.text).toBe('hold on')
+    expect(line.words).toEqual<LyricWord[]>([
+      { startSec: 10, text: 'hold ' },
+      { startSec: 10.5, text: 'on', endSec: 12 },
+    ])
+    // También con espacios detrás de la marca.
+    expect(parseLrc('[00:10.00]<00:10.00>hold <00:10.50>on<00:12.00> \n[00:14.00]again')[0].words).toEqual(line.words)
+    expect(parseLrc('[00:10.00]<00:10.00>hold<00:10.50> <00:11.00>on')[0].words.map(w => w.text)).toEqual(['hold ', 'on'])
+    // Un fin anterior a la palabra no se cree.
+    expect(parseLrc('[00:10.00]<00:10.00>hold <00:10.50>on<00:10.20>')[0].words[1]?.endSec).toBeUndefined()
+  })
 })

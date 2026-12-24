@@ -112,8 +112,8 @@ pub struct MissingFileSweep {
     pub marked: u64,
     /// Filas cuya marca se quitó porque el fichero volvió.
     pub restored: u64,
-    /// Ficheros ausentes cuya carpeta no se pudo comprobar (disco desmontado,
-    /// carpeta inexistente o vacía, error de E/S): se dejan como estaban.
+    /// Ficheros ausentes sin prueba de que su disco esté montado (raíz de
+    /// descargas inexistente o vacía, error de E/S): se dejan como estaban.
     pub unverifiable: u64,
 }
 
@@ -121,22 +121,54 @@ pub struct MissingFileSweep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownloadFileState {
     Present,
-    /// Ausente con la carpeta que lo contenía montada: borrado de verdad.
+    /// Ausente con su disco montado: borrado de verdad.
     ProvenMissing,
     /// No se puede afirmar nada: no se toca la fila.
     Unverifiable,
 }
 
-/// La ausencia solo cuenta si la carpeta del fichero existe y tiene algo
-/// dentro. Un disco externo desmontado deja la carpeta inexistente o un punto
-/// de montaje vacío, y eso no es un borrado.
+/// Raíz de descargas tal como está configurada y, si difiere, su forma
+/// canónica: `downloads.file_path` puede guardar cualquiera de las dos.
+///
+/// Devuelve vacío si la raíz no existe o no tiene nada visible dentro. Lo que
+/// empieza por punto no cuenta: `.staging` lo crea la propia app y puede
+/// quedar en el punto de montaje de un disco que ya no está.
+fn mounted_library_roots(root: &Path) -> Vec<PathBuf> {
+    let populated = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        })
+        .unwrap_or(false);
+    if !populated {
+        return Vec::new();
+    }
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(canonical) = std::fs::canonicalize(root) {
+        if canonical != root {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+/// La ausencia solo cuenta si hay prueba de que el disco sigue ahí: la raíz de
+/// descargas que contiene el fichero está montada y tiene contenido (#897:
+/// falta el álbum o el artista entero) o, fuera de ella, la carpeta del
+/// fichero existe y tiene algo dentro. Un disco externo desmontado deja la
+/// raíz inexistente o un punto de montaje vacío, y eso no es un borrado.
 fn download_file_state(
     path: &Path,
+    mounted_roots: &[PathBuf],
     populated_dirs: &mut std::collections::HashMap<PathBuf, bool>,
 ) -> DownloadFileState {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => DownloadFileState::Present,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if mounted_roots.iter().any(|root| path.starts_with(root)) {
+                return DownloadFileState::ProvenMissing;
+            }
             let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
                 return DownloadFileState::Unverifiable;
             };
@@ -171,12 +203,23 @@ pub async fn sweep_missing_download_files(
     )
     .fetch_all(db)
     .await?;
+    let library_root = match crate::commands::resolve_effective_download_paths(db).await {
+        Ok(paths) if !paths.library_root.trim().is_empty() => {
+            Some(PathBuf::from(paths.library_root))
+        }
+        _ => None,
+    };
 
     let classified = tokio::task::spawn_blocking(move || {
+        let mounted_roots = library_root
+            .as_deref()
+            .map(mounted_library_roots)
+            .unwrap_or_default();
         let mut populated_dirs = std::collections::HashMap::new();
         rows.into_iter()
             .map(|(id, file_path, marked)| {
-                let state = download_file_state(Path::new(&file_path), &mut populated_dirs);
+                let state =
+                    download_file_state(Path::new(&file_path), &mounted_roots, &mut populated_dirs);
                 (id, marked, state)
             })
             .collect::<Vec<_>>()

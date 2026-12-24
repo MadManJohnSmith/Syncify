@@ -27,6 +27,18 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// Explica por qué no se pudo abrir la BD al arrancar y sale con código 1, en
+/// vez de dejar que el `Err` del setup termine en un panic de Tauri (#651).
+fn exit_with_database_error(db_path: &std::path::Path, error: &sqlx::Error) -> ! {
+    tracing::error!(db = %db_path.display(), %error, "Failed to initialize database");
+    eprintln!(
+        "Syncify: failed to initialize database {}: {error}",
+        db_path.display()
+    );
+    db::show_startup_db_error_dialog(db_path, &db::startup_db_error_reason(error));
+    std::process::exit(1);
+}
+
 fn main() {
     // Endurecimiento de seguridad TASK-112: umask estricto en sistemas Unix
     crate::crypto::set_secure_process_umask();
@@ -166,9 +178,9 @@ fn main() {
     // Migraciones pendientes ANTES de crear la ventana de Tauri: `setup` las
     // corría con el hilo principal bloqueado y la ventana en negro.
     #[cfg(target_os = "linux")]
-    // #651: la segunda instancia sale en el setup de single-instance; no
-    // migra la BD que la primera tiene abierta.
-    let premigration_report = migration_splash::run(&rt, another_instance_running);
+    // #651: solo migra aquí quien sostiene el lock de instancia. Sin él migra
+    // `init_db`, que corre cuando single-instance ya cerró a la segunda.
+    let premigration_report = migration_splash::run(&rt, instance_lock.is_some());
 
     // Create worker state (active by default for background queue execution)
     let worker_state = DownloadWorkerState::new(2); // 2 concurrent downloads
@@ -371,11 +383,7 @@ fn main() {
                         db::CorruptDbOutcome::Recovered(_) => {
                             match rt.block_on(db::init_db(&init_handle)) {
                                 Ok(pool) => pool,
-                                Err(error) => {
-                                    return Err(Box::from(format!(
-                                        "No se pudo crear la base de datos nueva: {error}"
-                                    )))
-                                }
+                                Err(error) => exit_with_database_error(&db_path, &error),
                             }
                         }
                         db::CorruptDbOutcome::Cancelled
@@ -388,10 +396,10 @@ fn main() {
                         }
                     }
                 }
+                // #651: típicamente una migración que falla tras actualizar.
                 Err(error) => {
-                    return Err(Box::from(format!(
-                        "Failed to initialize database: {error}"
-                    )))
+                    let db_path = rt.block_on(db::get_db_path(&init_handle));
+                    exit_with_database_error(&db_path, &error)
                 }
             };
             tracing::info!("Database connected");

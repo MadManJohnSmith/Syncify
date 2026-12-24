@@ -13,7 +13,6 @@ PyYAML>=6.0.1,<7.0.0
 # Music APIs & Bridges
 spotipy>=2.24.0,<3.0.0
 musicbrainzngs>=0.7.1
-syncedlyrics>=0.10.0
 
 # Audio Metadata, Fingerprinting & Analysis
 mutagen>=1.47.0
