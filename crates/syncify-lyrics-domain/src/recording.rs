@@ -124,8 +124,13 @@ fn original_artist(text: &str) -> Option<String> {
     let artist: String = text.chars().skip(skip).collect();
     let artist = artist.trim();
     // «[Originally Performed By X] karaoke version» en un mismo tramo.
-    let cut = fold(artist).find(" karaoke").unwrap_or(artist.len());
-    let artist = artist.get(..cut).unwrap_or(artist).trim();
+    // El corte se cuenta en caracteres: con tildes los bytes no coinciden.
+    let folded = fold(artist);
+    let keep = folded
+        .find(" karaoke")
+        .map_or(usize::MAX, |at| folded[..at].chars().count());
+    let artist: String = artist.chars().take(keep).collect();
+    let artist = artist.trim();
     (!artist.is_empty()).then(|| artist.to_string())
 }
 
@@ -233,6 +238,20 @@ mod tests {
                 "Espresso (feat. X)".into()
             )
         );
+    }
+
+    #[test]
+    fn an_accented_original_artist_is_not_cut_short() {
+        for (name, title) in [
+            ("Björk", "Jóga (Originally by Björk karaoke version)"),
+            (
+                "Sigur Rós",
+                "Hoppípolla [In the Style of Sigur Rós Karaoke]",
+            ),
+            ("Ñu Ñandú", "X (Originally Performed By Ñu Ñandú karaoke)"),
+        ] {
+            assert_eq!(query("Karaoke Universe", title).1, name);
+        }
     }
 
     #[test]

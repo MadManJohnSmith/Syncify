@@ -1034,7 +1034,10 @@ export async function runDiagnostics(): Promise<DiagnosticResult[]> {
  * Reset settings to defaults
  */
 export async function resetToDefaults(settingsType: string): Promise<string> {
-    return invokeCommand<string>('reset_to_defaults', { settingsType });
+    const message = await invokeCommand<string>('reset_to_defaults', { settingsType });
+    // Restablecer todo devuelve también los pesos de la puntuación (#886).
+    if (settingsType === 'all') invalidateLibraryPages('metadata');
+    return message;
 }
 
 // ==============================================

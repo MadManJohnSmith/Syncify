@@ -904,7 +904,7 @@ async function playTrack(track: LibraryTrack) {
     })
   } catch (err) {
     // C-44: el fallo se ve, con la causa, como en Library.
-    const { title, detail } = playFailureToast(track.title, err)
+    const { title, detail } = playFailureToast(track.title, err, track.download_status ? track.download_status === 'downloaded' : undefined)
     toast.error(title, detail)
   }
 }

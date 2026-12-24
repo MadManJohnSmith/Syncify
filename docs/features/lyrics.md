@@ -158,7 +158,8 @@ en `crates/syncify-lyrics-engine/src/quality.rs`:
   (título, artista y duración que declara la Fuente,
   `crates/syncify-lyrics-domain/src/matching.rs`). Por debajo de 50 % se rechaza
   como letra de otra canción; por debajo de 70 % solo gana si no hay ninguna de
-  confianza. Una Fuente que no dice de qué canción es la letra no se penaliza.
+  confianza. Una Fuente que no dice de qué canción es la letra no se penaliza. Dos partes
+  distintas de una canción («Pt. 1» y «Pt. 2») son canciones distintas.
 - El orden de elección (`CandidateScore`) es: de confianza, calidad entregada,
   coincidencia exacta (90 % o más), texto **sin censura** (explícito, neutro,
   censurado) y, al final, la **prioridad del usuario**. Nunca manda el orden de
@@ -288,7 +289,8 @@ Qobuz y Tidal en una descarga (`recording.rs`):
 - **Karaoke:** busca la letra de la original, con el artista que nombre el
   título («Originally Performed by …»). Conserva los tiempos solo si las
   duraciones difieren 2 s o menos; si no, o si la Fuente no dice la duración, la
-  guarda como letra plana.
+  guarda como letra plana. Eso se decide antes de elegir: una por línea que
+  dura lo mismo gana a una por sílaba de otra duración.
 - **Instrumental:** no se contacta a ninguna Fuente ni se anota un fallo; la
   respuesta lleva `is_instrumental`.
 

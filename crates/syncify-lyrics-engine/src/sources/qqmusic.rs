@@ -56,6 +56,7 @@ pub(crate) fn select_qqmusic_song<'a>(
         artist,
         title: track,
         duration_sec,
+        karaoke_sec: None,
     };
     best_match(fits, qqmusic_matched, &target)
 }
