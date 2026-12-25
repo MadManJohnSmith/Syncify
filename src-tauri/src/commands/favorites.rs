@@ -51,6 +51,10 @@ pub struct FavoritesSyncResult {
     pub message: String,
 }
 
+/// L-69: las pistas fusionadas en otra (`track_merges` aplicado) no salen, igual
+/// que en Library y en el job de descarga (`not_merged_sql`). L-68: «Local»
+/// es una pista sin ninguna fuente de servicio, no una que tenga además una
+/// fila `local`.
 pub async fn perform_get_favorites_tracks(
     db: &sqlx::Pool<sqlx::Sqlite>,
     service: Option<String>,
@@ -86,6 +90,7 @@ pub async fn perform_get_favorites_tracks(
                 LEFT JOIN track_sources ts ON ts.track_id = t.id
                 LEFT JOIN services s ON s.id = ts.service_id
                 WHERE t.is_favorite = 1
+                  AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
                 GROUP BY t.id
                 ORDER BY t.favorite_at DESC NULLS LAST, t.id DESC
                 LIMIT ? OFFSET ?
@@ -115,7 +120,9 @@ pub async fn perform_get_favorites_tracks(
                 LEFT JOIN track_sources ts ON ts.track_id = t.id
                 LEFT JOIN services s ON s.id = ts.service_id
                 WHERE t.is_favorite = 1
-                  AND (ts.id IS NULL OR LOWER(s.name) = 'local')
+                  AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
+                  AND NOT EXISTS (SELECT 1 FROM track_sources ts2 JOIN services s2 ON s2.id = ts2.service_id
+                                  WHERE ts2.track_id = t.id AND LOWER(s2.name) <> 'local')
                 GROUP BY t.id
                 ORDER BY t.favorite_at DESC NULLS LAST, t.id DESC
                 LIMIT ? OFFSET ?
@@ -145,6 +152,7 @@ pub async fn perform_get_favorites_tracks(
                 JOIN services s ON ts.service_id = s.id
                 LEFT JOIN albums al ON al.id = t.album_id
                 WHERE t.is_favorite = 1 AND LOWER(s.name) = LOWER(?)
+                  AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
                 GROUP BY t.id
                 ORDER BY t.favorite_at DESC NULLS LAST, t.id DESC
                 LIMIT ? OFFSET ?
@@ -262,8 +270,10 @@ pub async fn perform_get_favorites_albums_with_options(
                 WHERE al.is_favorite = 1
                   AND (?1 = 1 OR al.is_stub = 0)
                   AND (
+                    -- L-68: «Local» es sin ningún id de proveedor y sin fuentes de
+                    -- servicio; un stub con id de Tidal/Qobuz/Spotify no es local.
                     (al.spotify_id IS NULL AND al.tidal_id IS NULL AND al.qobuz_id IS NULL)
-                    OR NOT EXISTS (
+                    AND NOT EXISTS (
                         SELECT 1 FROM tracks t
                         JOIN track_sources ts ON ts.track_id = t.id
                         JOIN services s ON ts.service_id = s.id
@@ -425,8 +435,10 @@ pub async fn perform_get_favorites_artists(
                 FROM artists a
                 WHERE a.is_favorite = 1
                   AND (
+                    -- L-68: «Local» es sin ningún id de proveedor y sin fuentes de
+                    -- servicio; un stub con id de Tidal/Qobuz/Spotify no es local.
                     (a.spotify_id IS NULL AND a.tidal_id IS NULL AND a.qobuz_id IS NULL)
-                    OR NOT EXISTS (
+                    AND NOT EXISTS (
                         SELECT 1 FROM track_artists ta
                         JOIN track_sources ts ON ts.track_id = ta.track_id
                         JOIN services s ON ts.service_id = s.id
