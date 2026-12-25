@@ -722,6 +722,8 @@ export interface FavoriteTrackItem {
     favorited_at?: string | null;
     /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
     favorite_services?: string[];
+    /** L-65: corazón guardado solo en Syncify (ningún servicio lo aceptó). */
+    local_only?: boolean;
 }
 
 export interface FavoriteAlbumItem {
@@ -737,6 +739,8 @@ export interface FavoriteAlbumItem {
     favorited_at?: string | null;
     /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
     favorite_services?: string[];
+    /** L-65: corazón guardado solo en Syncify (ningún servicio lo aceptó). */
+    local_only?: boolean;
 }
 
 export interface FavoriteArtistItem {
@@ -748,6 +752,8 @@ export interface FavoriteArtistItem {
     favorited_at?: string | null;
     /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
     favorite_services?: string[];
+    /** L-65: corazón guardado solo en Syncify (ningún servicio lo aceptó). */
+    local_only?: boolean;
 }
 
 export interface FavoritesSyncResult {
