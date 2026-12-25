@@ -68,8 +68,13 @@ thin: el binario crece 12 MB en disco y menos de 1 MB en la descarga.
 
 Compilación de Linux 51450993498 (56 min, antes de estos cambios): dependencias
 4 min, app con LTO 14 min, paquete RPM 22 min, reempaquetar DEB y tarball 8 min.
-El RPM lo pide `"targets": "all"` de `src-tauri/tauri.conf.json` y el workflow no
-lo publica.
+El RPM tardó lo mismo en las corridas 50984378805 y 51541326564. En Windows
+(50984383037), el MSI tardó unos 4 min.
+
+Ni el RPM ni el MSI se publicaban. Por decisión del dueño (2026-12-24),
+`bundle.targets` ya no es `"all"`: `src-tauri/tauri.conf.json` pide `deb` y
+`appimage`, y `src-tauri/tauri.windows.conf.json`, `nsis`. Para tener otra vez uno
+suelto: `npx --prefix ui tauri build --bundles rpm`.
 
 La caché de los dos workflows de release guardaba `src-tauri/target`, que no
 existe; desde el #957 guarda `./target`, así que ahorra como mucho los ~4 min de
