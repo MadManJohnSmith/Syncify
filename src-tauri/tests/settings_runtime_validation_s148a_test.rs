@@ -482,11 +482,13 @@ async fn test_runtime_validation_suite_s148a() {
     let snapshot_pre_invalid = capture_audit_snapshot(&restarted_pool, &restarted_state).await;
 
     let mut invalid_prefs = post_restart_effective.clone();
-    invalid_prefs.download_path = if cfg!(windows) {
-        "Z:\\NonExistentDrive\\CorruptedPath".to_string()
-    } else {
-        "/mnt/nonexistent_drive_unmounted_volume/CorruptedPath".to_string()
-    };
+    // Dentro de un fichero no se puede crear nada, tampoco siendo root.
+    let not_a_directory = temp_dir.path().join("not_a_directory");
+    std::fs::write(&not_a_directory, b"").unwrap();
+    invalid_prefs.download_path = not_a_directory
+        .join("CorruptedPath")
+        .to_string_lossy()
+        .into_owned();
     invalid_prefs.max_concurrent_downloads = 10; // Would be an illegal partial update if not transactional
     invalid_prefs.fallback_action = "try_next".to_string();
 
