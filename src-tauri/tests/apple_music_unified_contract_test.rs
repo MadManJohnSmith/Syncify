@@ -180,6 +180,7 @@ fn songs_only_prefs() -> ImportPreferences {
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     }
 }
 
@@ -341,6 +342,7 @@ async fn apple_run_respects_the_activated_collections() {
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     };
 
     let result = perform_sync_service_with_emitter(
@@ -443,6 +445,7 @@ async fn apple_gaps_are_reported_as_partial() {
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     };
 
     let result = perform_sync_service_with_emitter(
@@ -552,6 +555,7 @@ async fn apple_library_ids_are_not_stored_as_catalog_ids() {
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     };
 
     perform_sync_service_with_emitter(

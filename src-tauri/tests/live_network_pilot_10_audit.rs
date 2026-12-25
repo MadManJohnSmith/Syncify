@@ -2,7 +2,7 @@
 //!
 //! Opt-in Execution (requires local credentials, network access, and physical storage):
 //! ```text
-//! cargo test --test live_network_pilot_10_audit -- --ignored
+//! cargo test --test live live_network_pilot_10_audit:: -- --ignored
 //! ```
 //!
 //! Protocol & Strict Rules:

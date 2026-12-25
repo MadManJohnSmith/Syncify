@@ -936,6 +936,7 @@ pub struct DownloadWorker {
     breaker: crate::download::breaker::ProviderBreaker,
     /// #891: solo lo lleva el clon que procesa un intento de descarga.
     previous: Option<Arc<crate::download::previous_delivery::PreviousDelivery>>,
+    manifests: crate::services::manifest_writer::ManifestTurns,
 }
 
 /// #609: qué pasó al promocionar una entrega verificada. El bloqueo de SQLite
@@ -955,7 +956,7 @@ pub enum CompletionOutcome {
     Unrecorded(String),
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|message| message.to_string())
@@ -971,6 +972,7 @@ impl DownloadWorker {
             app_handle: None,
             breaker: Default::default(),
             previous: None,
+            manifests: Default::default(),
         }
     }
 
@@ -1147,6 +1149,9 @@ impl DownloadWorker {
     /// reautenticación limpia la marca y el claim vuelve a abrir solo. Solo
     /// pausa cuando HAY cuentas habilitadas y ninguna válida: un servicio sin
     /// filas de cuenta (flujo sin accounts) se reclama como antes.
+    ///
+    /// #891: tampoco se reclama una pista que ya se está descargando en otra
+    /// fila; las dos escribirían el mismo fichero a la vez.
     pub async fn claim_next_item(&self) -> Option<(i64, i64, String, String)> {
         let open = self.breaker.open_services(std::time::Instant::now());
         let exclusion = if open.is_empty() {
@@ -1188,6 +1193,10 @@ impl DownloadWorker {
                 OR (dq.status = 'failed'
                     AND dq.next_attempt_at IS NOT NULL
                     AND dq.next_attempt_at <= datetime('now'))
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM download_queue live
+                WHERE live.track_id = dq.track_id AND live.status = 'downloading'
             )
             {exclusion}{auth_paused}
             ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
@@ -1990,57 +1999,181 @@ impl DownloadWorker {
         let req_q = req_q_val;
         let eff_fmt = physical_format.clone();
 
-        match sqlx::query(
-            r#"
-            UPDATE download_queue
-            SET status = 'complete',
-                error_message = NULL,
-                last_error = NULL,
-                completed_at = CURRENT_TIMESTAMP,
-                progress_percent = 100.0,
-                origin_service = COALESCE(origin_service, ?),
-                origin_service_track_id = COALESCE(origin_service_track_id, ?),
-                effective_service = ?,
-                effective_service_track_id = ?,
-                fallback_reason = ?,
-                match_method = ?,
-                match_confidence = ?,
-                effective_release_id = ?,
-                effective_release_title = ?,
-                requested_quality = COALESCE(requested_quality, ?),
-                effective_quality = ?,
-                requested_format = COALESCE(requested_format, ?),
-                effective_format = ?,
-                quality_decision = ?,
-                provider_fallback_used = ?,
-                quality_fallback_used = ?,
-                decision_reason = ?
-            WHERE id = ? AND status = 'downloading'
-            "#,
-        )
-        .bind(&res.origin_service)
-        .bind(&res.origin_service_track_id)
-        .bind(&res.effective_service)
-        .bind(&res.effective_service_track_id)
-        .bind(&res.fallback_reason)
-        .bind(&res.match_method)
-        .bind(res.match_confidence)
-        .bind(&res.item_release_id)
-        .bind(res.item_release_id.as_ref().map(|_| &res.album))
-        .bind(&req_q)
-        .bind(&eff_q)
-        .bind(&req_fmt)
-        .bind(&eff_fmt)
-        .bind(&q_decision)
-        .bind(if prov_fb { 1i64 } else { 0i64 })
-        .bind(qual_fallback)
-        .bind(&dec_reason)
-        .bind(queue_id)
-        .execute(&self.db)
-        .await
-        {
-            Ok(result) if result.rows_affected() > 0 => {}
-            Ok(_) => {
+        let file_size = tokio::fs::metadata(&res.file_path)
+            .await
+            .map(|m| m.len() as i64)
+            .ok();
+        let effective_srv = res.effective_service.as_deref().unwrap_or(&res.service);
+        // D05 (#117): el ledger atribuye la entrega a la cuenta que la sirvió.
+        // La cuenta del `ProviderDelivery` (`res.account_id`) manda; el
+        // `resolved_account_id` de la fila es el fallback para rutas que no
+        // pasan por el gateway.
+        let delivering_account_id = res
+            .account_id
+            .or(entitlement_owner.as_ref().and_then(|(_, account)| *account));
+        // #459: la ruta que el ledger asigna hoy a la pista. Si la mejora la
+        // cambia, el fichero anterior se retira tras el upsert.
+        let ledger_file_path =
+            match crate::download::file_identity::current_file_for_queue_row(&self.db, queue_id)
+                .await
+            {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::warn!(
+                        queue_id,
+                        %error,
+                        "[Worker] Could not read the track's previous file; it will not be retired"
+                    );
+                    None
+                }
+            };
+        // #891: Tidal ya apuntó su fichero en el ledger antes del gate; el
+        // anterior lo recuerda la copia de seguridad del intento.
+        let previous_file_path = self
+            .previous
+            .as_ref()
+            .and_then(|previous| previous.audio_path())
+            .or(ledger_file_path);
+        // El esquema de `downloads` solo admite estas medidas. Una rara (un FLAC de
+        // 20 bits) queda sin anotar; no deja el fichero fuera de la biblioteca.
+        let ledger_bit_depth = Some(real_bit_depth).filter(|depth| matches!(depth, 16 | 24 | 32));
+        let ledger_sample_rate = Some(real_sample_rate).filter(|rate| *rate > 0);
+        // #891: la fila de la cola y la del ledger se escriben juntas. Con la cola
+        // `complete` y sin ledger, el fichero no aparecía en la biblioteca y nada
+        // volvía a intentarlo.
+        let recorded: Result<bool, sqlx::Error> = async {
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let completed = sqlx::query(
+                r#"
+                UPDATE download_queue
+                SET status = 'complete',
+                    error_message = NULL,
+                    last_error = NULL,
+                    completed_at = CURRENT_TIMESTAMP,
+                    progress_percent = 100.0,
+                    origin_service = COALESCE(origin_service, ?),
+                    origin_service_track_id = COALESCE(origin_service_track_id, ?),
+                    effective_service = ?,
+                    effective_service_track_id = ?,
+                    fallback_reason = ?,
+                    match_method = ?,
+                    match_confidence = ?,
+                    effective_release_id = ?,
+                    effective_release_title = ?,
+                    requested_quality = COALESCE(requested_quality, ?),
+                    effective_quality = ?,
+                    requested_format = COALESCE(requested_format, ?),
+                    effective_format = ?,
+                    quality_decision = ?,
+                    provider_fallback_used = ?,
+                    quality_fallback_used = ?,
+                    decision_reason = ?
+                WHERE id = ? AND status = 'downloading'
+                "#,
+            )
+            .bind(&res.origin_service)
+            .bind(&res.origin_service_track_id)
+            .bind(&res.effective_service)
+            .bind(&res.effective_service_track_id)
+            .bind(&res.fallback_reason)
+            .bind(&res.match_method)
+            .bind(res.match_confidence)
+            .bind(&res.item_release_id)
+            .bind(res.item_release_id.as_ref().map(|_| &res.album))
+            .bind(&req_q)
+            .bind(&eff_q)
+            .bind(&req_fmt)
+            .bind(&eff_fmt)
+            .bind(&q_decision)
+            .bind(if prov_fb { 1i64 } else { 0i64 })
+            .bind(qual_fallback)
+            .bind(&dec_reason)
+            .bind(queue_id)
+            .execute(&mut *tx)
+            .await?;
+            if completed.rows_affected() == 0 {
+                return Ok(false);
+            }
+            // Si otra pista tenía apuntada esta ruta, su fichero ya no es el que hay.
+            sqlx::query(
+                "DELETE FROM downloads WHERE file_path = ? \
+                 AND track_id != (SELECT track_id FROM download_queue WHERE id = ?)",
+            )
+            .bind(&res.file_path)
+            .bind(queue_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"
+                INSERT INTO downloads (
+                    track_id, source_service_id, file_path, file_format, bit_depth, sample_rate, file_size_bytes, downloaded_at,
+                    origin_service, origin_service_track_id, effective_service, effective_service_track_id, fallback_reason, match_method, match_confidence,
+                    requested_quality, effective_quality, requested_format, effective_format, quality_decision, provider_fallback_used, quality_fallback_used, decision_reason,
+                    account_id
+                )
+                SELECT track_id, (SELECT id FROM services WHERE LOWER(name) = LOWER(?)), ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
+                       ?, ?, ?, ?, ?, ?, ?,
+                       ?, ?, ?, ?, ?, ?, ?, ?,
+                       ?
+                FROM download_queue WHERE id = ?
+                ON CONFLICT(track_id) DO UPDATE SET
+                    source_service_id = excluded.source_service_id,
+                    file_path = excluded.file_path,
+                    file_format = excluded.file_format,
+                    bit_depth = excluded.bit_depth,
+                    sample_rate = excluded.sample_rate,
+                    file_size_bytes = excluded.file_size_bytes,
+                    origin_service = excluded.origin_service,
+                    origin_service_track_id = excluded.origin_service_track_id,
+                    effective_service = excluded.effective_service,
+                    effective_service_track_id = excluded.effective_service_track_id,
+                    fallback_reason = excluded.fallback_reason,
+                    match_method = excluded.match_method,
+                    match_confidence = excluded.match_confidence,
+                    requested_quality = excluded.requested_quality,
+                    effective_quality = excluded.effective_quality,
+                    requested_format = excluded.requested_format,
+                    effective_format = excluded.effective_format,
+                    quality_decision = excluded.quality_decision,
+                    provider_fallback_used = excluded.provider_fallback_used,
+                    quality_fallback_used = excluded.quality_fallback_used,
+                    decision_reason = excluded.decision_reason,
+                    account_id = excluded.account_id,
+                    downloaded_at = CURRENT_TIMESTAMP
+                "#,
+            )
+            .bind(effective_srv)
+            .bind(&res.file_path)
+            .bind(&physical_format)
+            .bind(ledger_bit_depth)
+            .bind(ledger_sample_rate)
+            .bind(file_size)
+            .bind(&res.origin_service)
+            .bind(&res.origin_service_track_id)
+            .bind(&res.effective_service)
+            .bind(&res.effective_service_track_id)
+            .bind(&res.fallback_reason)
+            .bind(&res.match_method)
+            .bind(res.match_confidence)
+            .bind(&req_q)
+            .bind(&eff_q)
+            .bind(&req_fmt)
+            .bind(&eff_fmt)
+            .bind(&q_decision)
+            .bind(if prov_fb { 1i64 } else { 0i64 })
+            .bind(qual_fallback)
+            .bind(&dec_reason)
+            .bind(delivering_account_id)
+            .bind(queue_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(true)
+        }
+        .await;
+        match recorded {
+            Ok(true) => {}
+            Ok(false) => {
                 tracing::warn!(
                     queue_id,
                     "[Worker] Completion lost the state race; queue row no longer downloading"
@@ -2062,7 +2195,7 @@ impl DownloadWorker {
                     };
                 }
                 tracing::error!(
-                    "Failed to update download_queue to complete for queue_id {}: {}",
+                    "Failed to record the completed download for queue_id {}: {}",
                     queue_id,
                     e
                 );
@@ -2075,139 +2208,33 @@ impl DownloadWorker {
             }
         };
 
-        let file_size = tokio::fs::metadata(&res.file_path)
-            .await
-            .map(|m| m.len() as i64)
-            .ok();
-        let effective_srv = res.effective_service.as_deref().unwrap_or(&res.service);
-        // D05 (#117): el ledger atribuye la entrega a la cuenta que la sirvió.
-        // La cuenta del `ProviderDelivery` (`res.account_id`) manda; el
-        // `resolved_account_id` de la fila es el fallback para rutas que no
-        // pasan por el gateway.
-        let delivering_account_id = res
-            .account_id
-            .or(entitlement_owner.as_ref().and_then(|(_, account)| *account));
-        // #459: la ruta que el ledger asigna hoy a la pista. Si la mejora la
-        // cambia, el fichero anterior se retira tras el upsert.
-        let previous_file_path =
-            match crate::download::file_identity::current_file_for_queue_row(&self.db, queue_id)
-                .await
-            {
-                Ok(path) => path,
-                Err(error) => {
-                    tracing::warn!(
-                        queue_id,
-                        %error,
-                        "[Worker] Could not read the track's previous file; it will not be retired"
-                    );
-                    None
-                }
-            };
-        let ledger_written = match sqlx::query(
-            r#"
-            INSERT INTO downloads (
-                track_id, source_service_id, file_path, file_format, bit_depth, sample_rate, file_size_bytes, downloaded_at,
-                origin_service, origin_service_track_id, effective_service, effective_service_track_id, fallback_reason, match_method, match_confidence,
-                requested_quality, effective_quality, requested_format, effective_format, quality_decision, provider_fallback_used, quality_fallback_used, decision_reason,
-                account_id
+        if let Some(previous) = previous_file_path.as_deref() {
+            match crate::download::file_identity::retire_replaced_file(
+                &self.db,
+                previous,
+                &res.file_path,
             )
-            SELECT track_id, (SELECT id FROM services WHERE LOWER(name) = LOWER(?)), ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
-                   ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?
-            FROM download_queue WHERE id = ?
-            ON CONFLICT(track_id) DO UPDATE SET
-                source_service_id = excluded.source_service_id,
-                file_path = excluded.file_path,
-                file_format = excluded.file_format,
-                bit_depth = excluded.bit_depth,
-                sample_rate = excluded.sample_rate,
-                file_size_bytes = excluded.file_size_bytes,
-                origin_service = excluded.origin_service,
-                origin_service_track_id = excluded.origin_service_track_id,
-                effective_service = excluded.effective_service,
-                effective_service_track_id = excluded.effective_service_track_id,
-                fallback_reason = excluded.fallback_reason,
-                match_method = excluded.match_method,
-                match_confidence = excluded.match_confidence,
-                requested_quality = excluded.requested_quality,
-                effective_quality = excluded.effective_quality,
-                requested_format = excluded.requested_format,
-                effective_format = excluded.effective_format,
-                quality_decision = excluded.quality_decision,
-                provider_fallback_used = excluded.provider_fallback_used,
-                quality_fallback_used = excluded.quality_fallback_used,
-                decision_reason = excluded.decision_reason,
-                account_id = excluded.account_id,
-                downloaded_at = CURRENT_TIMESTAMP
-            "#,
-        )
-        .bind(effective_srv)
-        .bind(&res.file_path)
-        .bind(&physical_format)
-        .bind(real_bit_depth)
-        .bind(real_sample_rate)
-        .bind(file_size)
-        .bind(&res.origin_service)
-        .bind(&res.origin_service_track_id)
-        .bind(&res.effective_service)
-        .bind(&res.effective_service_track_id)
-        .bind(&res.fallback_reason)
-        .bind(&res.match_method)
-        .bind(res.match_confidence)
-        .bind(&req_q)
-        .bind(&eff_q)
-        .bind(&req_fmt)
-        .bind(&eff_fmt)
-        .bind(&q_decision)
-        .bind(if prov_fb { 1i64 } else { 0i64 })
-        .bind(qual_fallback)
-        .bind(&dec_reason)
-        .bind(delivering_account_id)
-        .bind(queue_id)
-        .execute(&self.db)
-        .await
-        {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::error!(
-                    "Failed to record download in downloads ledger for queue_id {}: {}",
+            .await
+            {
+                Ok(true) => tracing::info!(
                     queue_id,
-                    e
-                );
-                false
-            }
-        };
-
-        if ledger_written {
-            if let Some(previous) = previous_file_path.as_deref() {
-                match crate::download::file_identity::retire_replaced_file(
-                    &self.db,
-                    previous,
-                    &res.file_path,
-                )
-                .await
-                {
-                    Ok(true) => tracing::info!(
-                        queue_id,
-                        previous = %previous,
-                        current = %res.file_path,
-                        "[Worker] Retired the file replaced by this download"
-                    ),
-                    Ok(false) => {}
-                    Err(error) => tracing::warn!(
-                        queue_id,
-                        previous = %previous,
-                        %error,
-                        "[Worker] Could not retire the replaced file"
-                    ),
-                }
+                    previous = %previous,
+                    current = %res.file_path,
+                    "[Worker] Retired the file replaced by this download"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    queue_id,
+                    previous = %previous,
+                    %error,
+                    "[Worker] Could not retire the replaced file"
+                ),
             }
         }
 
         // D04: una entrega correcta es evidencia reutilizable durante 30 días,
         // con la calidad FÍSICA verificada en este mismo método.
-        if ledger_written && !effective_srv.trim().is_empty() {
+        if !effective_srv.trim().is_empty() {
             if let Some((track_id, Some(account_id))) = entitlement_owner {
                 if let Err(error) = crate::download::entitlements::record_granted(
                     &self.db,
@@ -2287,10 +2314,8 @@ impl DownloadWorker {
             // invalida la caché de streaming de la pista. La siguiente
             // reproducción usa el fichero local o re-streamea; una entrada de
             // caché de otra calidad no debe sobrevivir a la descarga.
-            if ledger_written {
-                if let Some(handle) = &self.app_handle {
-                    crate::services::stream_cache::invalidate_track(handle, tid);
-                }
+            if let Some(handle) = &self.app_handle {
+                crate::services::stream_cache::invalidate_track(handle, tid);
             }
         }
 
@@ -2642,9 +2667,12 @@ impl DownloadWorker {
         let is_ambiguous = error.contains("AmbiguousSource")
             || error.contains("SourceIdentityMissing")
             || error.contains("IdentityConflict");
+        // #891: el veredicto del gate cita títulos y rutas, donde un «401» no es
+        // una respuesta del servicio.
+        let cites_file = error.starts_with("DeliveryVerificationFailed")
+            || error.starts_with("FileVerificationFailed");
         let is_auth = error.contains("RequiresAuth")
-            || error.contains("401")
-            || error.contains("403")
+            || (!cites_file && (error.contains("401") || error.contains("403")))
             || error.contains("desconectada")
             || error.contains("disconnected")
             || error.contains("not connected");
@@ -4179,44 +4207,7 @@ impl DownloadWorker {
                 }
 
                 let file_size = tokio::fs::metadata(&file_path).await.map(|m| m.len()).ok();
-                let manifest_result = crate::services::ManifestWriter::generate_and_save_manifest(
-                    &self.db,
-                    std::path::Path::new(&output_dir),
-                )
-                .await;
-                // The manifest is the artifact that lets the user audit or move the
-                // batch; a silent failure here leaves a completed download with no
-                // record of what actually landed on disk.
-                if let Err(ref err) = manifest_result {
-                    tracing::error!(
-                        queue_id,
-                        output_dir = %output_dir,
-                        "Failed to write the downloads manifest after completing {}: {}",
-                        queue_id,
-                        err
-                    );
-                    if let Some(handle) = &self.app_handle {
-                        if crate::tray::notification_category_enabled(&self.db, "download", true)
-                            .await
-                        {
-                            let notif = crate::commands::AppNotification::new(
-                            crate::commands::NotificationKind::Warning,
-                            "Download Manifest Not Written",
-                            format!(
-                                "{} - {} downloaded, but manifest.json could not be written to {}: {}",
-                                effective_artist, effective_title, output_dir, err
-                            ),
-                            crate::commands::NotificationCategory::Download,
-                            Some(serde_json::json!({
-                                "queue_id": queue_id,
-                                "output_dir": output_dir,
-                                "error": err.to_string(),
-                            })),
-                        );
-                            let _ = crate::commands::emit_app_notification(handle, &notif);
-                        }
-                    }
-                }
+                self.schedule_manifest(output_dir.clone());
                 let is_shortfall = download_result.quality_decision.as_ref()
                     .is_some_and(|qd| qd.decision == syncify_core_domain::quality::QualityDecisionKind::CompletedWithQualityShortfall);
                 let is_fallback = download_result.quality_decision.as_ref()
@@ -4920,6 +4911,60 @@ impl DownloadWorker {
                 }
             }
         }
+    }
+
+    /// Pone al día el `manifest.json` de la carpeta sin hacer esperar a la
+    /// descarga. #891: cada escritura recorre todas las filas, así que las que
+    /// llegan mientras se escribe o se descansa se juntan en una sola.
+    fn schedule_manifest(&self, output_dir: String) {
+        let Some(mut turn) = self.manifests.request(&output_dir) else {
+            return;
+        };
+        let worker = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let started = std::time::Instant::now();
+                if let Err(error) = crate::services::ManifestWriter::generate_and_save_manifest(
+                    &worker.db,
+                    std::path::Path::new(&output_dir),
+                )
+                .await
+                {
+                    worker.report_manifest_failure(&output_dir, &error).await;
+                }
+                tokio::time::sleep(crate::services::manifest_writer::rest_after(
+                    started.elapsed(),
+                ))
+                .await;
+                match turn.again() {
+                    Some(next) => turn = next,
+                    None => break,
+                }
+            }
+        });
+    }
+
+    /// The manifest is the artifact that lets the user audit or move the batch; a
+    /// silent failure here leaves the downloads with no record of what landed on disk.
+    async fn report_manifest_failure(&self, output_dir: &str, error: &anyhow::Error) {
+        tracing::error!(output_dir, %error, "Failed to write the downloads manifest");
+        let Some(handle) = &self.app_handle else {
+            return;
+        };
+        if !crate::tray::notification_category_enabled(&self.db, "download", true).await {
+            return;
+        }
+        let notif = crate::commands::AppNotification::new(
+            crate::commands::NotificationKind::Warning,
+            "Download Manifest Not Written",
+            format!("Your downloads finished, but manifest.json could not be written to {output_dir}: {error}"),
+            crate::commands::NotificationCategory::Download,
+            Some(serde_json::json!({
+                "output_dir": output_dir,
+                "error": error.to_string(),
+            })),
+        );
+        let _ = crate::commands::emit_app_notification(handle, &notif);
     }
 
     /// #660 (F12): una descarga que entró en pánico deja la fila `failed` con su
@@ -6122,5 +6167,65 @@ mod delivery_next_candidate_tests {
             with_candidates_tried(error, 1, true),
             format!("{error} [1 candidate tried; no other candidate left]")
         );
+    }
+}
+
+#[cfg(test)]
+mod replaced_file_tests {
+    use super::*;
+
+    /// #891: Tidal apunta el fichero nuevo en el ledger antes del gate. Si la
+    /// extensión cambia, el anterior se quedaba en la biblioteca sin dueño.
+    #[tokio::test]
+    async fn a_new_extension_retires_the_previous_file() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let library = tempfile::tempdir().unwrap();
+        let old = library.path().join("song.m4a");
+        let new = library.path().join("song.flac");
+        std::fs::write(&old, b"aac").unwrap();
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (5, 'Song')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO download_queue (id, track_id, status) VALUES (9, 5, 'downloading')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (5, ?)")
+            .bind(old.to_str())
+            .execute(&db)
+            .await
+            .unwrap();
+        let previous =
+            crate::download::previous_delivery::PreviousDelivery::protect(&db, library.path(), 5)
+                .await
+                .expect("the track has a file");
+        let worker = DownloadWorker {
+            previous: Some(Arc::new(previous)),
+            ..DownloadWorker::new(db.clone(), DownloadWorkerState::new(1))
+        };
+        std::fs::write(&new, b"flac").unwrap();
+        sqlx::query("UPDATE downloads SET file_path = ? WHERE track_id = 5")
+            .bind(new.to_str())
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let outcome = worker
+            .mark_complete(
+                9,
+                &crate::download::DownloadResult {
+                    file_path: new.to_string_lossy().into_owned(),
+                    service: "tidal".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        assert_eq!(outcome, CompletionOutcome::Completed);
+        assert!(new.exists());
+        assert!(!old.exists());
     }
 }

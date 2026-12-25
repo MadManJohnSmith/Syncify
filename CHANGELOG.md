@@ -8,10 +8,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Paste a Tidal mix link in Playlists > Import to import that mix as a playlist. Importing it again, or refreshing it, updates the same playlist.
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
+- Send a playlist to your Spotify, Qobuz or Tidal account from its page or its menu. A preview shows what will be added, what is already there and which tracks the service doesn't have, and nothing is written until you confirm it. New playlists are created private, and tracks are never removed from the service. Spotify accounts connected before this version must be reconnected once to grant the permission (#888).
+- Imported playlists that the service could not deliver whole show "Incomplete (N of M)" (#888).
+- Settings, Lyrics shows how many tracks the background lyrics search has left (#190, #191).
 
 - Reviews, Downloads: a download that failed verification only because it is another edition of the same track (different ISRC or length, same artist, title and album, full length) or because its details need checking now waits there with Keep anyway or Reject, instead of being thrown away. Other candidates are still tried first. Keep anyway puts the file in its place and completes the download; Reject deletes it from Rejected downloads (#939).
 
@@ -19,6 +23,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
+- "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 
 ### Fixed
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
@@ -40,8 +45,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Rejected downloads no longer leave covers, lyrics or empty album folders behind when the audio itself was already gone or the folder is on another drive (#891, #675).
 - Finishing a download no longer freezes the player or the interface on a slow disk: tagging, checking the file and writing the manifest now run in the background (#586).
 - Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
+- Retrying failed downloads no longer queues the same track twice, and a track is never downloaded by two rows at once (#891).
+- A finished download that could not be added to the library showed as complete and never appeared. It now fails with the reason and can be retried (#891).
+- When Tidal delivers a track in another format, the file it replaces is removed instead of staying in the library as a leftover (#891).
+- Long download queues no longer slow down as they grow: manifest.json is written for several downloads at once instead of after each one (#891).
+- A sign-in that crashes no longer blocks every other sign-in until the app is restarted (#660).
+- A cover whose download crashed can be requested again (#660).
+- Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
+- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
+- Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
 
 ### Removed
 - The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).

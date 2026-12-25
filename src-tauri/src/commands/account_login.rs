@@ -916,6 +916,39 @@ async fn finalize_attempt(
     true
 }
 
+/// Lanza el runner de un intento. #660 (F13): si entra en pánico, el intento se
+/// cierra como fallido; antes seguía registrado y ningún login podía empezar
+/// hasta reiniciar la app.
+fn spawn_attempt(
+    app: tauri::AppHandle,
+    window_label: String,
+    profile_key: String,
+    runner: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    tokio::spawn(async move {
+        if let Some(message) = attempt_panic(runner).await {
+            tracing::error!(%profile_key, "{message}");
+            close_attempt_window(&app, &window_label);
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
+        }
+    });
+}
+
+/// Mensaje del pánico con el que terminó `runner`, o `None` si acabó bien.
+async fn attempt_panic(runner: impl std::future::Future<Output = ()>) -> Option<String> {
+    use futures::FutureExt;
+    std::panic::AssertUnwindSafe(runner)
+        .catch_unwind()
+        .await
+        .err()
+        .map(|payload| {
+            format!(
+                "Sign-in stopped because of an internal error: {}",
+                crate::worker::panic_message(payload.as_ref())
+            )
+        })
+}
+
 /// `true` mientras el intento siga registrado (nadie lo canceló ni finalizó).
 fn attempt_is_registered(profile_key: &str) -> bool {
     ATTEMPTS.lock().is_ok_and(|a| a.contains_key(profile_key))
@@ -2048,34 +2081,32 @@ async fn begin_login_for_service(
     match &descriptor.artifact {
         ArtifactSpec::PkceOAuth => {
             // El runner PKCE abre su propia ventana con el perfil del intento.
-            tokio::spawn(run_spotify_attempt(
-                app,
-                db,
+            spawn_attempt(
+                app.clone(),
+                window_label.clone(),
                 profile_key.clone(),
-                window_label,
-                profile_dir,
-            ));
+                run_spotify_attempt(app, db, profile_key.clone(), window_label, profile_dir),
+            );
         }
         ArtifactSpec::TidalPkce if tidal_device_login_requested() => {
             // Vía de escape: el puente pide el device code ANTES de abrir la
             // ventana; si falla, el intento termina limpio sin ventana. Sin
             // webview: el perfil provisional no se usa y se borra al finalizar
             // el intento como el de cualquier otro.
-            tokio::spawn(run_tidal_device_code_attempt(
-                app,
-                db,
+            spawn_attempt(
+                app.clone(),
+                window_label.clone(),
                 profile_key.clone(),
-                window_label,
-            ));
+                run_tidal_device_code_attempt(app, db, profile_key.clone(), window_label),
+            );
         }
         ArtifactSpec::TidalPkce => {
-            tokio::spawn(run_tidal_pkce_attempt(
-                app,
-                db,
+            spawn_attempt(
+                app.clone(),
+                window_label.clone(),
                 profile_key.clone(),
-                window_label,
-                profile_dir,
-            ));
+                run_tidal_pkce_attempt(app, db, profile_key.clone(), window_label, profile_dir),
+            );
         }
         ArtifactSpec::Cookie { .. }
         | ArtifactSpec::JavaScript { .. }
@@ -2108,13 +2139,12 @@ async fn begin_login_for_service(
             }
             emit_login_started(service_static, &profile_key);
 
-            tokio::spawn(run_web_artifact_attempt(
-                app,
-                db,
-                descriptor,
+            spawn_attempt(
+                app.clone(),
+                window_label.clone(),
                 profile_key.clone(),
-                window_label,
-            ));
+                run_web_artifact_attempt(app, db, descriptor, profile_key.clone(), window_label),
+            );
         }
     }
 
@@ -3203,5 +3233,21 @@ mod tests {
         })
         .is_err());
         assert_eq!(opened.len(), before);
+    }
+
+    /// #660 (F13): el pánico de un runner cierra su intento; si no, el registro
+    /// seguía ocupado y ningún login podía empezar.
+    #[tokio::test]
+    async fn a_runner_that_panics_frees_the_sign_in() {
+        let profile_key = format!("panic-{}", uuid::Uuid::new_v4().simple());
+        insert_attempt_for_test(&profile_key);
+        let _guard = AttemptRegistryGuard(profile_key.clone());
+
+        let message = attempt_panic(async { panic!("boom") }).await.unwrap();
+        assert!(message.ends_with("internal error: boom"), "{message}");
+        finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
+
+        assert!(!attempt_is_registered(&profile_key));
+        assert_eq!(attempt_panic(async {}).await, None);
     }
 }

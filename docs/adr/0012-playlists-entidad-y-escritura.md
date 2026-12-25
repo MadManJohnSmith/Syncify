@@ -37,7 +37,8 @@ update, remove ni reorder. La canonicalización y los modos de conflicto están 
 4. **Escritura bidireccional opt-in para Qobuz y Tidal.** Crear, añadir, actualizar,
    quitar y reordenar donde la API lo permita; si una operación no existe, se muestra
    como no disponible. El push ocurre al guardar, con cola de reintentos y estado
-   visible; nunca hay escritura silenciosa.
+   visible; nunca hay escritura silenciosa. *(Sustituido por la enmienda del
+   2026-12-23: nada se escribe al guardar.)*
 
 5. **El push respeta los modos de #76.** Solo se empuja en `editable` o `gana local`;
    `gana proveedor` es solo lectura. La canonicalización y la fusión son de #74-#76.
@@ -51,6 +52,11 @@ update, remove ni reorder. La canonicalización y los modos de conflicto están 
 
 8. **El pull ocurre en el sync de cuenta y en el refresco manual.** Sin watcher
    periódico.
+
+9. **Un mix de Tidal es una playlist de solo lectura** (enmienda, 2026-12-24).
+   Entra por URL a petición del dueño. Importarlo otra vez pone al día la misma
+   playlist, y solo cambia cuando el usuario lo pide. Detalle en
+   `docs/features/playlist-system.md`, «Mixes de Tidal».
 
 ## Consecuencias
 
@@ -69,3 +75,39 @@ update, remove ni reorder. La canonicalización y los modos de conflicto están 
 - **Solo importar.** El propietario pidió bidireccional.
 - **Push sin los modos de #76.** Dos fuentes de verdad y conflictos silenciosos.
 - **Borrar el remoto al borrar el local.** Un clic local no debe destruir catálogo.
+
+## Enmienda 2026-12-23 — Se envía con vista previa y confirmación (#888)
+
+El dueño aprobó #888 en estos términos: Syncify puede enviar playlists a sus
+cuentas de Spotify, Tidal o Qobuz, **siempre con vista previa y su confirmación
+antes de cada envío** (llamada del 2026-12-23, 23:17 UTC: «Agrégalo.»). Cambia
+los puntos 4, 5 y 7; el resto sigue igual.
+
+1. **Nada se escribe al guardar.** El punto 4 preveía un push automático con cola
+   de reintentos. Existían el interruptor, la cola y el cálculo de esperas, pero
+   ningún proceso los vaciaba: la interfaz prometía un envío que nunca ocurría.
+   Se retira la parte automática. El interruptor se conserva y ahora solo marca
+   las cuentas a las que les faltan los últimos cambios.
+2. **El envío tiene dos pasos.** Preparar lee la playlist del servicio, busca cada
+   pista en su catálogo y no escribe nada. Confirmar ejecuta esa vista previa y
+   ninguna otra: cada una vale una vez, caduca a los 30 minutos y se rechaza si
+   la playlist cambió mientras tanto. El plan se queda en el backend; la
+   interfaz solo devuelve su identificador.
+3. **Spotify entra.** El punto 4 lo dejaba fuera. Necesita los permisos
+   `playlist-modify-private` y `playlist-modify-public`, que las sesiones
+   anteriores no tienen: hay que reconectar la cuenta una vez.
+4. **Solo suma.** Enviar crea la playlist (privada), añade lo que falta y, en
+   Spotify, cambia el nombre. No quita ni reordena nada en el servicio. Lo que
+   solo está allí se queda, y en modo `editable` lo que el usuario quitó allí no
+   se vuelve a añadir. La vista previa dice las dos cosas.
+5. **`gana proveedor` sigue siendo de solo lectura** para su propia fuente (punto
+   5), porque el siguiente sync desharía el cambio. Esa misma playlist sí puede
+   enviarse a otra cuenta.
+6. **Una copia no es una fuente.** Publicar una playlist local enlaza la fuente
+   como decía el punto 7, en `gana local`. Enviar una importada a otra cuenta solo
+   apunta la copia en `playlist_sends`: el sync no la lee, así que no puede
+   cambiar la original.
+
+**Descartado:** seguir con el push al guardar y añadir solo un aviso. Un servicio
+no siempre distingue un reintento de un alta nueva, y el dueño pidió ver cada
+envío antes de que ocurra.

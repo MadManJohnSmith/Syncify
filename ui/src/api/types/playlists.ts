@@ -18,6 +18,8 @@ export interface Playlist {
     tracks?: PlaylistTrack[];
     is_smart?: boolean;
     rules_json?: string | null;
+    /** Pistas que declara el servicio, solo si la importación quedó incompleta (#888). */
+    provider_track_total?: number | null;
 }
 
 // ==============================================
@@ -94,35 +96,36 @@ export interface PlaylistConflictState {
 export type PlaylistConflictResolution = 'local' | 'provider' | 'dismiss';
 
 // ==============================================
-// PLAYLIST PUSH (#422)
+// PLAYLIST CHANGES NOT SENT (#422, #888)
 // ==============================================
 
-/** Opt-in de escritura en el proveedor. Arranca en `off` en los dos niveles. */
+/**
+ * Si Syncify avisa cuando la copia de una cuenta se queda atrás. No escribe en
+ * el servicio en ningún modo: eso solo lo hace un envío confirmado (#888).
+ */
 export type PlaylistPushMode = 'off' | 'push';
 
-/** Estado visible del push de una fuente. */
+/** `pending`: hay cambios locales que esa cuenta todavía no tiene. */
 export type PlaylistPushStatus = 'idle' | 'pending' | 'in_progress' | 'error' | 'synced';
 
-/** Modo y estado de una fuente remota de la playlist. */
+/** Modo y estado de una cuenta que tiene copia de la playlist. */
 export interface PlaylistPushSourceState {
     account_id: number;
     service_name: string;
     account_label: string;
+    /** Falso en una copia enviada: el sync no la lee y no tiene interruptor propio. */
+    linked: boolean;
     push_mode: PlaylistPushMode;
     status: PlaylistPushStatus;
     last_synced_at: string | null;
     last_error: string | null;
-    /** Intentos fallidos acumulados; el reintento manual lo vuelve a 0. */
-    attempts: number;
-    next_attempt_at: string | null;
-    /** El proveedor ya no tiene la playlist; reintentar no la resucita. */
+    /** El servicio ya no tiene la playlist; enviarla crea una nueva. */
     orphaned: boolean;
-    can_retry: boolean;
 }
 
 /**
- * Ficha de push de la playlist. En `gana_proveedor` `read_only` es verdadero:
- * la UI no ofrece control de push y explica por qué.
+ * Ficha de la playlist. En `gana_proveedor` `read_only` es verdadero: la UI no
+ * ofrece el aviso y explica por qué.
  */
 export interface PlaylistPushState {
     playlist_id: number;
@@ -131,6 +134,84 @@ export interface PlaylistPushState {
     is_remote: boolean;
     read_only: boolean;
     sources: PlaylistPushSourceState[];
+}
+
+// ==============================================
+// SEND A PLAYLIST TO AN ACCOUNT (#888)
+// ==============================================
+
+/** Cuenta que puede recibir la playlist. */
+export interface PlaylistSendAccount {
+    account_id: number;
+    service_name: string;
+    account_label: string;
+    /** Por qué no se puede enviar a esta cuenta; `null` si se puede. */
+    blocked_reason: string | null;
+    status: PlaylistPushStatus;
+    last_sent_at: string | null;
+    last_error: string | null;
+}
+
+/** Cómo se encontró la pista en el servicio; `metadata` es aproximado. */
+export type PlaylistSendMatch = 'library' | 'isrc' | 'metadata';
+
+export interface PlaylistSendTrack {
+    track_id: number;
+    title: string;
+    artist: string;
+    matched_by: PlaylistSendMatch | null;
+    /** Solo si la búsqueda falló; `null` es «no está en el catálogo». */
+    error: string | null;
+}
+
+/** Lo que se enseña antes de pedir la confirmación. Nada se ha escrito aún. */
+export interface PlaylistSendPreview {
+    preview_id: string;
+    playlist_id: number;
+    playlist_name: string;
+    account_id: number;
+    service_name: string;
+    account_label: string;
+    creates_playlist: boolean;
+    replaces_missing: boolean;
+    remote_name: string | null;
+    renames_playlist: boolean;
+    name_stays: boolean;
+    same_name_exists: boolean;
+    total_tracks: number;
+    already_there: number;
+    to_add_count: number;
+    to_add: PlaylistSendTrack[];
+    approximate_count: number;
+    unmatched_count: number;
+    unmatched: PlaylistSendTrack[];
+    only_on_service: number;
+    removed_on_service: number;
+    has_changes: boolean;
+}
+
+export interface PlaylistSendResult {
+    playlist_id: number;
+    account_id: number;
+    service_name: string;
+    account_label: string;
+    created: boolean;
+    renamed: boolean;
+    added: number;
+    requested: number;
+    not_found: number;
+    /** Total que informa el servicio después de escribir, si se pudo leer. */
+    remote_total: number | null;
+    expected_total: number;
+    /** Envío a medias: lo escrito hasta el fallo sigue en la cuenta. */
+    error: string | null;
+}
+
+export interface PlaylistSendProgress {
+    playlist_id: number;
+    account_id: number;
+    done: number;
+    total: number;
 }
 
 // ==============================================

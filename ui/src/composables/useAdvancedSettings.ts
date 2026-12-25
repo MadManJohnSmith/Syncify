@@ -4,9 +4,25 @@ import { dashboardApi } from '@/api/dashboard'
 import type { AdvancedSettings, DiagnosticResult } from '@/api/types'
 
 /**
- * Composable for managing advanced application settings
+ * Composable for managing advanced application settings.
+ *
+ * S-01: una sola instancia por módulo (como useMetadataSettings): la vista y
+ * la pestaña comparten lo leído, así que ningún guardado sale con los valores
+ * de fábrica de una instancia que nunca cargó.
  */
+let instance: ReturnType<typeof createAdvancedSettings> | null = null
+
 export function useAdvancedSettings() {
+    instance ??= createAdvancedSettings()
+    return instance
+}
+
+/** Solo para tests: olvida la instancia compartida. */
+export function resetAdvancedSettingsForTests() {
+    instance = null
+}
+
+function createAdvancedSettings() {
     const isLoading = ref(false)
     const isSaving = ref(false)
     const error = ref<string | null>(null)
@@ -99,6 +115,7 @@ export function useAdvancedSettings() {
 
     // Vacuum database
     async function vacuumDatabase() {
+        error.value = null
         try {
             await settingsApi.vacuumDatabase()
         } catch (e) {
@@ -108,6 +125,7 @@ export function useAdvancedSettings() {
 
     // Run diagnostics
     async function runDiagnostics() {
+        error.value = null
         isRunningDiagnostics.value = true
         try {
             diagnostics.value = await settingsApi.runDiagnostics()
@@ -122,6 +140,7 @@ export function useAdvancedSettings() {
     const batchHealthReport = ref<Record<string, unknown> | null>(null)
     const isRunningBatchHealthCheck = ref(false)
     async function runBatchHealthCheck() {
+        error.value = null
         isRunningBatchHealthCheck.value = true
         try {
             batchHealthReport.value = await dashboardApi.runBatchHealthCheck()

@@ -128,9 +128,13 @@ pub use track_duplicates::*;
 pub mod library_dedup;
 pub use library_dedup::*;
 
-/// #422: modo y estado del push opt-in por playlist y fuente.
+/// #422: cambios de playlists sin enviar, por playlist y cuenta.
 pub mod playlist_push;
 pub use playlist_push::*;
+
+/// #888: enviar una playlist a una cuenta con vista previa y confirmación.
+pub mod playlist_send;
+pub use playlist_send::*;
 
 pub mod queue;
 pub use queue::*;

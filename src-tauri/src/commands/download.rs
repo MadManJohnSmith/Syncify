@@ -72,12 +72,13 @@ pub async fn get_failed_downloads(state: State<'_, AppState>) -> Result<Vec<Down
 /// Delega en [`super::queue::perform_retry_all_failed`], la transición
 /// ManualRetry de ADR-0022: reencola todas las filas fallidas, incluidas las
 /// clases terminales, porque el usuario pudo arreglar la cuenta o la conexión.
-/// No hay tope de intentos; el contador vuelve a cero.
+/// No hay tope de intentos; el contador vuelve a cero. Devuelve cuántas filas
+/// volvieron: una por pista, y ninguna si la pista ya está en curso (#891).
 ///
 /// Existe para que la UI no tenga que conocer dos comandos que hacen lo mismo:
 /// `queue::retry_failed` acepta `queue_id: None` y llama al mismo sitio.
 #[tauri::command]
-pub async fn retry_failed_downloads(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn retry_failed_downloads(state: State<'_, AppState>) -> Result<i64, String> {
     tracing::info!("retry_failed_downloads called");
 
     let count = super::queue::perform_retry_all_failed(&state.db)
@@ -89,7 +90,7 @@ pub async fn retry_failed_downloads(state: State<'_, AppState>) -> Result<String
         "Requeued failed downloads for manual retry"
     );
 
-    Ok(format!("Requeued {count} failed downloads"))
+    Ok(count)
 }
 
 /// Clear failed downloads
