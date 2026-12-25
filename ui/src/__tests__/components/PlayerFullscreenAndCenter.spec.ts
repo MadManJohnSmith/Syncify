@@ -117,6 +117,32 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 
 
 
+  describe('PL-25: cerrar el reproductor sale de la pantalla completa de la ventana', () => {
+    it('la pantalla completa que pidió el reproductor no sobrevive al cierre', async () => {
+      let fullscreenElement: Element | null = null
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement })
+      const exitFullscreen = vi.fn(async () => { fullscreenElement = null })
+      Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+      Object.defineProperty(document.documentElement, 'requestFullscreen', {
+        configurable: true,
+        value: vi.fn(async () => { fullscreenElement = document.documentElement }),
+      })
+
+      const wrapper = mount(FullscreenPlayer)
+      player.openFullscreen()
+      await paint()
+      ;(docQuery('button[aria-label="Window fullscreen"]') as HTMLButtonElement).click()
+      await paint()
+      expect(fullscreenElement).not.toBe(null)
+
+      ;(docQuery('[data-testid="close-fullscreen-player"]') as HTMLButtonElement).click()
+      await paint()
+      expect(exitFullscreen).toHaveBeenCalledTimes(1)
+      expect(fullscreenElement).toBe(null)
+      wrapper.unmount()
+    })
+  })
+
   describe('PL-10: Acceso al reproductor grande desde evento de ventana (menú hamburguesa)', () => {
     it('abre el reproductor grande al recibir syncify:open-fullscreen-player', async () => {
       const wrapper = mount(FullscreenPlayer)

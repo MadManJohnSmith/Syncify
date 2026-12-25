@@ -405,6 +405,7 @@ export async function createPlaylist(params: {
         accountId: params.accountId ?? null,
         name: params.name,
         description: params.description ?? null,
+        isPublic: params.is_public ?? null,
     });
     invalidateLibraryPages('playlist');
 
