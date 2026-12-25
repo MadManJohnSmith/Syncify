@@ -273,6 +273,7 @@ export const TauriEvents = {
 
     // Lyrics & Artwork events
     LYRICS_FETCH_PROGRESS: 'lyrics-fetch-progress',
+    LYRICS_SWEEP_PROGRESS: 'lyrics-sweep-progress',
     KARAOKE_REFETCH_PROGRESS: 'karaoke-refetch-progress',
     ANIMATED_COVER_SWEEP_PROGRESS: 'animated-cover-sweep-progress',
 

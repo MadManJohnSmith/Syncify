@@ -15,6 +15,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
 - Send a playlist to your Spotify, Qobuz or Tidal account from its page or its menu. A preview shows what will be added, what is already there and which tracks the service doesn't have, and nothing is written until you confirm it. New playlists are created private, and tracks are never removed from the service. Spotify accounts connected before this version must be reconnected once to grant the permission (#888).
 - Imported playlists that the service could not deliver whole show "Incomplete (N of M)" (#888).
+- Settings, Lyrics shows how many tracks the background lyrics search has left (#190, #191).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
