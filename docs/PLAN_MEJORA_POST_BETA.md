@@ -155,6 +155,19 @@ concepto de favoritos (la biblioteca *es* el favorito, documentado en
 UI deje de prometer lo imposible. Ninguna API permite simetría completa, en ningún
 proveedor: esto es límite del ecosistema, no deuda nuestra.
 
+### Dejar una cuenta en ceros (idea del 2026-12-25, después de la beta)
+
+Alan, en llamada: «Quiero poder dejar en ceros una cuenta. Por ejemplo, si tiene una
+cuenta de Spotify, de Qobuz, bueno, de cualquier servicio que soportemos. Que pueda
+eliminar toda su biblioteca, todos sus artistas, todas sus canciones favoritas, todos los
+álbumes, todas las playlists, para dejarlo totalmente vacío, como si fuera una cuenta
+nueva.» Lo puso después de cerrar la beta. Solo registrado; no se construye todavía.
+
+Propuestas abiertas, no aceptadas aún: respaldo automático antes, para poder restaurar;
+confirmación fuerte (escribir el nombre de la cuenta); declarar por servicio qué se puede
+borrar, porque no todos lo permiten (en Spotify una playlist ajena solo se deja de seguir).
+Es la acción más peligrosa de la app: borra en el servicio, no solo en Syncify.
+
 ---
 
 ## Grupo B — Reproductor para ser app principal
