@@ -27,7 +27,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, syncFavorites } from '@/api/library'
 import type { FavoriteAlbumItem, FavoriteArtistItem, FavoriteTrackItem } from '@/api/library'
@@ -130,19 +130,21 @@ async function loadServices(): Promise<void> {
   }
 }
 
-async function loadTracks(refresh: boolean): Promise<void> {
+async function loadTracks(refresh: boolean, quiet = false): Promise<void> {
   const seq = ++tracksRequestSeq
-  if (refresh) {
+  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
+  const limit = quiet ? Math.max(PAGE_SIZE, tracks.value.length) : PAGE_SIZE
+  if (refresh && !quiet) {
     loadingTracks.value = true
     tracksError.value = null
   } else {
     loadingMoreTracks.value = true
   }
   try {
-    const page = await getFavoritesTracks(serviceArg(), refresh ? 0 : tracks.value.length, PAGE_SIZE)
+    const page = await getFavoritesTracks(serviceArg(), refresh ? 0 : tracks.value.length, limit)
     if (seq !== tracksRequestSeq) return
     tracks.value = refresh ? page : tracks.value.concat(page)
-    tracksMayHaveMore.value = page.length === PAGE_SIZE
+    tracksMayHaveMore.value = page.length === limit
   } catch (e) {
     if (seq !== tracksRequestSeq) return
     tracksError.value = e instanceof Error ? e.message : String(e)
@@ -154,19 +156,21 @@ async function loadTracks(refresh: boolean): Promise<void> {
   }
 }
 
-async function loadAlbums(refresh: boolean): Promise<void> {
+async function loadAlbums(refresh: boolean, quiet = false): Promise<void> {
   const seq = ++albumsRequestSeq
-  if (refresh) {
+  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
+  const limit = quiet ? Math.max(PAGE_SIZE, albums.value.length) : PAGE_SIZE
+  if (refresh && !quiet) {
     loadingAlbums.value = true
     albumsError.value = null
   } else {
     loadingMoreAlbums.value = true
   }
   try {
-    const page = await getFavoritesAlbums(serviceArg(), refresh ? 0 : albums.value.length, PAGE_SIZE, true)
+    const page = await getFavoritesAlbums(serviceArg(), refresh ? 0 : albums.value.length, limit, true)
     if (seq !== albumsRequestSeq) return
     albums.value = refresh ? page : albums.value.concat(page)
-    albumsMayHaveMore.value = page.length === PAGE_SIZE
+    albumsMayHaveMore.value = page.length === limit
   } catch (e) {
     if (seq !== albumsRequestSeq) return
     albumsError.value = e instanceof Error ? e.message : String(e)
@@ -178,19 +182,21 @@ async function loadAlbums(refresh: boolean): Promise<void> {
   }
 }
 
-async function loadArtists(refresh: boolean): Promise<void> {
+async function loadArtists(refresh: boolean, quiet = false): Promise<void> {
   const seq = ++artistsRequestSeq
-  if (refresh) {
+  // L-83: una recarga silenciosa no enseña esqueletos y conserva lo cargado.
+  const limit = quiet ? Math.max(PAGE_SIZE, artists.value.length) : PAGE_SIZE
+  if (refresh && !quiet) {
     loadingArtists.value = true
     artistsError.value = null
   } else {
     loadingMoreArtists.value = true
   }
   try {
-    const page = await getFavoritesArtists(serviceArg(), refresh ? 0 : artists.value.length, PAGE_SIZE)
+    const page = await getFavoritesArtists(serviceArg(), refresh ? 0 : artists.value.length, limit)
     if (seq !== artistsRequestSeq) return
     artists.value = refresh ? page : artists.value.concat(page)
-    artistsMayHaveMore.value = page.length === PAGE_SIZE
+    artistsMayHaveMore.value = page.length === limit
   } catch (e) {
     if (seq !== artistsRequestSeq) return
     artistsError.value = e instanceof Error ? e.message : String(e)
@@ -581,7 +587,22 @@ onMounted(() => {
 
 // Una sincronización de favoritos lanzada desde Accounts (o la automática)
 // termina con esta vista abierta: sin esto mostraba la lista anterior.
-void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
+// L-83: varias cuentas terminan casi a la vez; un solo refresco silencioso,
+// sin esqueletos ni volver a 100 filas.
+let syncRefreshTimer: ReturnType<typeof setTimeout> | null = null
+function scheduleQuietRefresh(): void {
+  if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
+  syncRefreshTimer = setTimeout(() => {
+    syncRefreshTimer = null
+    void loadTracks(true, true)
+    void loadAlbums(true, true)
+    void loadArtists(true, true)
+  }, 400)
+}
+onBeforeUnmount(() => {
+  if (syncRefreshTimer) clearTimeout(syncRefreshTimer)
+})
+void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietRefresh())
 </script>
 
 <template>
