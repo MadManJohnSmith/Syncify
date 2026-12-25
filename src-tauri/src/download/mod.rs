@@ -5,6 +5,8 @@ pub mod amazon;
 pub mod audio_inspector;
 // Q4 (#87): pausa compartida por proveedor para tormentas de transporte.
 pub mod breaker;
+// DLX-02 (#43): portada y letra en paralelo con la transferencia.
+pub mod complements;
 // DLX-05 (#46): caché acotada de portada estática con single-flight.
 pub mod cover_art;
 // #623: decisión única de la portada FLAC (estática vs. WebP animado opt-in).

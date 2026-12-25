@@ -89,7 +89,13 @@ pub struct SubscriptionValidity {
     pub plan: Option<String>,
     /// Resultado de [`ROUTES_DOWNLOADS_SQL`] en el momento de la consulta.
     pub routes_downloads: bool,
+    /// Lleva [`PREVIEW_STREAK_ALERT`] pistas seguidas entregando fragmentos.
+    pub serves_previews: bool,
 }
+
+/// Pistas distintas y seguidas con fragmentos de 30 s a partir de las que la
+/// ficha avisa (#585). Una o dos pueden ser cosa de la pista.
+const PREVIEW_STREAK_ALERT: i64 = 3;
 
 #[derive(FromRow)]
 struct ValidityRow {
@@ -99,6 +105,7 @@ struct ValidityRow {
     subscription_checked_at: Option<String>,
     subscription_plan: Option<String>,
     routes_downloads: bool,
+    preview_streak: i64,
 }
 
 impl TryFrom<ValidityRow> for SubscriptionValidity {
@@ -112,6 +119,7 @@ impl TryFrom<ValidityRow> for SubscriptionValidity {
             checked_at: row.subscription_checked_at,
             plan: row.subscription_plan,
             routes_downloads: row.routes_downloads,
+            serves_previews: row.preview_streak >= PREVIEW_STREAK_ALERT,
         })
     }
 }
@@ -119,10 +127,37 @@ impl TryFrom<ValidityRow> for SubscriptionValidity {
 fn validity_select(filter: &str) -> String {
     format!(
         "SELECT a.id, a.subscription_status, a.subscription_valid_until, \
-                a.subscription_checked_at, a.subscription_plan, \
+                a.subscription_checked_at, a.subscription_plan, a.preview_streak, \
                 {ROUTES_DOWNLOADS_SQL} AS routes_downloads \
          FROM accounts a {filter}"
     )
+}
+
+/// #585: anota si la cuenta entregó `service_track_id` entera o solo un
+/// fragmento. Una entrega completa borra la racha; repetir la misma pista no la
+/// alarga.
+pub async fn record_delivery(
+    pool: &SqlitePool,
+    account_id: i64,
+    service_track_id: i64,
+    preview: bool,
+) {
+    let query = if preview {
+        sqlx::query(
+            "UPDATE accounts SET preview_streak = preview_streak + 1, preview_last_track = ? \
+             WHERE id = ? AND preview_last_track IS NOT ?",
+        )
+        .bind(service_track_id)
+        .bind(account_id)
+        .bind(service_track_id)
+    } else {
+        sqlx::query(
+            "UPDATE accounts SET preview_streak = 0, preview_last_track = NULL \
+             WHERE id = ? AND preview_streak > 0",
+        )
+        .bind(account_id)
+    };
+    let _ = crate::db::write_or_log("record_delivery", query.execute(pool)).await;
 }
 
 /// Guarda lo que el proveedor dijo de la suscripción de una cuenta y sella

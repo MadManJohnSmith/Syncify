@@ -99,6 +99,8 @@ export interface SubscriptionValidity {
     plan: string | null
     /** Falso cuando la cuenta ya no recibe descargas por vigencia. */
     routes_downloads: boolean
+    /** Las últimas descargas fueron fragmentos de 30 s (#585). Solo avisa. */
+    serves_previews: boolean
 }
 
 /** Por qué una cuenta está esperando o detenida (87b, #449). */

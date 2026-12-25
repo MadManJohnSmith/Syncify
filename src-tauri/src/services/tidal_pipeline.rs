@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, error, info, warn};
 
 use crate::crypto;
+use crate::download::complements::{Complements, CoverRequest, LyricsRequest};
 use crate::download::file_io;
 use crate::download::lyrics::{LyricsResolution, LyricsSyncType, ResolutionStatus};
 use crate::download::progress::{DownloadPhase, DownloadPhaseTimings, DownloadPhaseTracker};
@@ -1905,8 +1906,41 @@ where
         Ok(fresh.url)
     };
 
-    let download_bytes = match downloader
-        .download_audio_payload_refreshing_manifest(
+    // DLX-02 (#43): portada y letra de esta edición mientras llega el audio. Una
+    // letra que el usuario borró no se vuelve a buscar (LY07).
+    let lyrics_blocked =
+        match lyrics_gate_track_id(db, request.hint_track_id, &track.title, &isrc_str).await {
+            Some(tid) => lyrics_total_mark_blocks(db, tid).await,
+            None => false,
+        };
+    let lyrics_request = if lyrics_blocked {
+        None
+    } else {
+        Some(LyricsRequest {
+            service: crate::download::lyrics::pipeline_from_db(db).await,
+            artist: artist_name.clone(),
+            title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
+            album: album_title.clone(),
+            duration_secs: track.duration as f64,
+        })
+    };
+    let mut complements = Complements::new(
+        crate::download::http_client::shared_http_client(),
+        CoverRequest {
+            candidates: track
+                .album
+                .as_ref()
+                .and_then(|a| a.cover_url())
+                .into_iter()
+                .collect(),
+            identity: cover_identity.clone(),
+        },
+        lyrics_request,
+        None,
+    );
+
+    let download_bytes = match complements
+        .during(downloader.download_audio_payload_refreshing_manifest(
             &stream_res.url,
             &staged_file_path,
             move |seg_num, total_segs, bytes_done| {
@@ -1932,7 +1966,7 @@ where
                 );
             },
             renew_manifest,
-        )
+        ))
         .await
     {
         Ok(b) => b,
@@ -1997,6 +2031,9 @@ where
             stream_res.codec
         ));
     }
+
+    phase_tracker.start_phase(DownloadPhase::ResolveLyrics);
+    complements.finish(None).await;
 
     // DLX-03: STREAMINFO ya está en los bytes validados. Etiquetado y rename no
     // lo modifican, así que las métricas post-promoción no necesitan otra lectura.

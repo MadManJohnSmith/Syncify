@@ -172,8 +172,9 @@ El arranque marca `downloads.missing_since` cuando la ausencia es demostrable
 es) y avisa solo de las nuevas. `MissingDownloadsNotice.vue`, fijo en Downloads
 hasta que el usuario decide, ofrece volver a descargarlas, quitarlas del
 registro o dejarlas. `forget_missing_downloads` recibe las pistas confirmadas,
-vuelve a mirar el disco y borra solo filas de `downloads`: ni ficheros ni
-pistas. Todo listado que lea `downloads` para el estado o la calidad filtra
+vuelve a mirar el disco y borra solo filas de `downloads` cuya ausencia
+demuestra esa pasada (una marca anterior no basta): ni ficheros ni pistas. Las
+que están otra vez en la cola dejan de contar, y vuelven si su descarga falla. Todo listado que lea `downloads` para el estado o la calidad filtra
 `missing_since IS NULL`.
 
 ### Download Sources (pipeline Rust-nativo: `download/orchestrator.rs`)
@@ -451,6 +452,14 @@ intacto si algo falla o se cancela, y ningún fichero se carga entero en memoria
 La fila declara su `.part` en `download_queue.staging_path` al empezar;
 `cancel_download` y la recuperación lo borran solo si es de verdad un fichero de
 staging (`operation_recovery::is_staging_file`).
+
+### Portada y letra durante la transferencia (#43)
+
+Con la edición y la cuenta ya fijadas, Qobuz y Tidal piden portada y letra a la
+vez que el audio (`download/complements.rs`). Las etapas de portada y letra
+encuentran el resultado en su caché; si no está, lo piden como siempre. Corre
+dentro de la descarga, sin tareas sueltas: si el audio falla o el usuario
+cancela, se abandona.
 
 ### Lo que falta y lo que falla se dice (#660)
 
