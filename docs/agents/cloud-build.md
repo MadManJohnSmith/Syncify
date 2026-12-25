@@ -67,6 +67,10 @@ ffmpeg de Ubuntu no decodifica el WebP animado del fixture, y sin esa variable
 fallan dos tests (`animated_cover_mp4_sidecar_test`,
 `flac_picture_compatibility_test`).
 
+Para ejecutarlos de verdad, usa el ffmpeg fijado, el mismo que lleva la app:
+`python3 scripts/dependency_manager.py install ffmpeg` lo deja en `bin/` (sin
+versionar); pon la carpeta de su ejecutable al principio de `PATH`.
+
 ```bash
 # Las puertas de Rust de AGENTS.md, en la VM
 cloud-build run -- 'export SYNCIFY_ANIMATED_WEBP_E2E=0 \

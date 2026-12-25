@@ -58,6 +58,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Long download queues no longer slow down as they grow: manifest.json is written for several downloads at once instead of after each one (#891).
 - A sign-in that crashes no longer blocks every other sign-in until the app is restarted (#660).
 - A cover whose download crashed can be requested again (#660).
+- The notice about a manifest.json that could not be written sent you to the failed downloads, although the downloads had finished. It now opens Downloads.
 - Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
