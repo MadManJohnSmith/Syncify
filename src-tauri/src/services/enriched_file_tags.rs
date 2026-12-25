@@ -15,8 +15,9 @@
 //!   para ficheros importados (`downloads.effective_service = 'local'`). Los flags
 //!   `write_*` de `metadata_preferences` siguen filtrando qué etiquetas se emiten.
 //!
-//! FLAC y M4A. MP3 queda fuera: su escritor ID3 no tiene género, sello ni MBID.
+//! FLAC, M4A y MP3 (#777). En MP3, sin BPM, tonalidad ni ReplayGain.
 
+use crate::download::id3_writer::{patch_and_verify_mp3_tags, read_mp3_tags, Mp3Tags};
 use crate::models::MetadataPreferences;
 use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use crate::services::repair_guardrail::{
@@ -49,6 +50,7 @@ pub enum RetagOutcome {
 enum Container {
     Flac,
     Mp4,
+    Mp3,
 }
 
 /// Valores que la BD aporta, ya saneados (sin centinelas ni vacíos).
@@ -97,6 +99,7 @@ fn container_of(path: &Path) -> Option<Container> {
     {
         Some("flac") => Some(Container::Flac),
         Some("m4a") | Some("mp4") => Some(Container::Mp4),
+        Some("mp3") => Some(Container::Mp3),
         _ => None,
     }
 }
@@ -490,6 +493,110 @@ fn mp4_patch(
     Ok((meta, fields))
 }
 
+/// Parche MP3 con solo lo que el fichero no tiene.
+fn mp3_patch(
+    values: &DbValues,
+    path: &Path,
+    prefs: &MetadataPreferences,
+) -> Result<(Mp3Tags, Vec<&'static str>), String> {
+    let existing = read_mp3_tags(path).map_err(|e| e.to_string())?;
+    let mut tags = Mp3Tags::default();
+    let mut fields = Vec::new();
+    let mbids = prefs.write_musicbrainz_ids;
+    let mut fill = |name: &'static str,
+                    value: &Option<String>,
+                    present: &Option<String>,
+                    target: &mut Option<String>,
+                    allowed: bool| {
+        if allowed && present.as_deref().is_none_or(|v| v.trim().is_empty()) && value.is_some() {
+            target.clone_from(value);
+            fields.push(name);
+        }
+    };
+    fill(
+        "genre",
+        &values.genre,
+        &existing.genre,
+        &mut tags.genre,
+        true,
+    );
+    fill(
+        "label",
+        &values.label,
+        &existing.label,
+        &mut tags.label,
+        prefs.write_label,
+    );
+    fill("isrc", &values.isrc, &existing.isrc, &mut tags.isrc, true);
+    fill(
+        "musicbrainz_track_id",
+        &values.track_mbid,
+        &existing.musicbrainz_recording_id,
+        &mut tags.musicbrainz_recording_id,
+        mbids,
+    );
+    fill(
+        "musicbrainz_album_id",
+        &values.album_mbid,
+        &existing.musicbrainz_album_id,
+        &mut tags.musicbrainz_album_id,
+        mbids,
+    );
+    fill(
+        "musicbrainz_artist_id",
+        &values.artist_mbid,
+        &existing.musicbrainz_artist_id,
+        &mut tags.musicbrainz_artist_id,
+        mbids,
+    );
+    fill(
+        "musicbrainz_albumartist_id",
+        &values.albumartist_mbid,
+        &existing.musicbrainz_album_artist_id,
+        &mut tags.musicbrainz_album_artist_id,
+        mbids,
+    );
+    fill(
+        "musicbrainz_release_group_id",
+        &values.release_group_mbid,
+        &existing.musicbrainz_release_group_id,
+        &mut tags.musicbrainz_release_group_id,
+        mbids,
+    );
+    fill(
+        "musicbrainz_work_id",
+        &values.work_mbid,
+        &existing.musicbrainz_work_id,
+        &mut tags.musicbrainz_work_id,
+        mbids,
+    );
+    if existing.year.is_none() {
+        if let Some(year) = values.year.filter(|y| (1000..=9999).contains(y)) {
+            tags.year = Some(year);
+            fields.push("year");
+        }
+    }
+    Ok((tags, fields))
+}
+
+/// Hash del audio de un MP3: el fichero sin ID3v2 al principio ni ID3v1 al final.
+fn mp3_audio_hash(bytes: &[u8]) -> Result<String, String> {
+    let mut audio = bytes;
+    if audio.len() >= 10 && audio.starts_with(b"ID3") {
+        let size = audio[6..10]
+            .iter()
+            .fold(0usize, |acc, b| (acc << 7) | usize::from(b & 0x7F));
+        let footer = if audio[5] & 0x10 != 0 { 10 } else { 0 };
+        audio = audio
+            .get(10 + size + footer..)
+            .ok_or("truncated ID3v2 tag")?;
+    }
+    if audio.len() >= 128 && audio[audio.len() - 128..].starts_with(b"TAG") {
+        audio = &audio[..audio.len() - 128];
+    }
+    Ok(compute_bytes_sha256(audio))
+}
+
 /// Escribe `apply` sobre una copia del fichero y la intercambia por el original solo si
 /// el audio salió idéntico. El original nunca queda a medias.
 fn replace_atomically(
@@ -580,7 +687,9 @@ pub async fn retag_file_from_db(db: &SqlitePool, track_id: i64) -> Result<RetagO
         return Ok(RetagOutcome::Skipped("file_missing"));
     }
 
-    ensure_replaygain(db, track_id, &file.path, &mut file.values).await;
+    if container != Container::Mp3 {
+        ensure_replaygain(db, track_id, &file.path, &mut file.values).await;
+    }
 
     let path = file.path.clone();
     let values = file.values.clone();
@@ -619,6 +728,18 @@ pub async fn retag_file_from_db(db: &SqlitePool, track_id: i64) -> Result<RetagO
                 }
                 replace_atomically(&path, |tmp| {
                     apply_and_verify_mp4_tags(tmp, &meta).map(|_| ())
+                })?;
+                Ok(RetagOutcome::Written { fields })
+            }
+            Container::Mp3 => {
+                let (tags, fields) = mp3_patch(&values, &path, &write_prefs)?;
+                if fields.is_empty() {
+                    return Ok(RetagOutcome::AlreadyUpToDate);
+                }
+                replace_atomically_checking(&path, mp3_audio_hash, |tmp| {
+                    patch_and_verify_mp3_tags(tmp, &tags)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                 })?;
                 Ok(RetagOutcome::Written { fields })
             }
@@ -747,10 +868,48 @@ mod tests {
         assert_eq!(meta.label.as_deref(), Some("RCA"));
     }
 
+    /// #777: el MP3 solo recibe lo que le falta y el audio no cambia.
+    #[test]
+    fn mp3_gaps_are_filled_without_touching_the_audio() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.mp3");
+        let audio = [0xFFu8, 0xFB, 0x90, 0x00, 1, 2, 3, 4];
+        std::fs::write(&path, audio).unwrap();
+        let first = Mp3Tags {
+            genre: Some("Jazz".into()),
+            ..Default::default()
+        };
+        patch_and_verify_mp3_tags(&path, &first).unwrap();
+
+        let values = DbValues {
+            genre: Some("Rock".into()),
+            label: Some("RCA".into()),
+            track_mbid: Some("5441c29d-3602-4898-b1a1-b77fa23b8e50".into()),
+            ..Default::default()
+        };
+        let (tags, fields) = mp3_patch(&values, &path, &Default::default()).unwrap();
+        assert_eq!(fields, vec!["label", "musicbrainz_track_id"]);
+        replace_atomically_checking(&path, mp3_audio_hash, |tmp| {
+            patch_and_verify_mp3_tags(tmp, &tags)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let written = read_mp3_tags(&path).unwrap();
+        assert_eq!(written.genre.as_deref(), Some("Jazz"));
+        assert_eq!(written.label.as_deref(), Some("RCA"));
+        assert_eq!(
+            mp3_audio_hash(&std::fs::read(&path).unwrap()).unwrap(),
+            mp3_audio_hash(&audio).unwrap()
+        );
+    }
+
     #[test]
     fn containers_follow_the_extension() {
         assert_eq!(container_of(Path::new("a/b.FLAC")), Some(Container::Flac));
         assert_eq!(container_of(Path::new("a/b.m4a")), Some(Container::Mp4));
-        assert_eq!(container_of(Path::new("a/b.mp3")), None);
+        assert_eq!(container_of(Path::new("a/b.mp3")), Some(Container::Mp3));
+        assert_eq!(container_of(Path::new("a/b.ogg")), None);
     }
 }
