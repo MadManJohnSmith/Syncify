@@ -156,6 +156,52 @@ guardada impide que la señal reaparezca.
 
 ---
 
+## Ideas propuestas y triaje (2026-12-25)
+
+El dueño pidió sumar estas quince ideas y triarlas. **Son ideas: nada se
+construye con este apartado** y el reparto es una recomendación, no una
+decisión. «Tipada» es un modelo de decisiones como los de este spec.
+
+### Primero: útiles sin esperar al modelo
+
+| # | Idea | Qué necesita | Cuidado |
+|---|---|---|---|
+| 3 | Limpiar metadatos (artista con «feat.» u otro idioma) | Reglas, ya en DT-07; otros idiomas, tipada | — |
+| 4 | Aprender de lo que siempre se descarta en Reviews | Contar `library_signal_decisions`; sin modelo | Local |
+| 6 | Elegir la mejor fuente por calidad real | Análisis espectral en Rust (`symphonia` ya se usa; `rustfft`) | Solo se mide el audio ya obtenido, no antes de descargar; másters antiguos pueden dar falsos positivos |
+| 7 | Detectar descargas malas (cortada, silencio, otra canción) | Análisis de audio y reglas; hay base en el recorte de silencios | «Otra canción» pide huella acústica, que se consulta a un servicio externo |
+| 13 | Proponer quitar lo que se salta a los diez segundos | Registrar saltos (hoy `playback_listens` solo guarda escuchas contadas) | El historial no sale del equipo |
+
+### Después
+
+| # | Idea | Qué necesita | Cuidado |
+|---|---|---|---|
+| 1 | Misma grabación entre servicios con nombres distintos | Tipada (DT-00); antes, los cuatro bloqueos de la auditoría | Con motor alojado salen títulos |
+| 2 | Versiones sin etiquetar (directo, remaster, cover) | Tipada (DT-03) y, donde el texto no alcance, audio | Igual que la 1 |
+| 5 | Playlists a partir de una frase | Tipada (DT-11) sobre géneros y décadas; «tranquilo» pide medir energía; frases libres, un modelo generativo | La frase sale si el motor es alojado |
+| 8 | Alternativa más cercana al sincronizar playlists | La 1 resuelta, y siempre preguntar | Busca en servicios externos |
+| 9 | Avisar de una edición mejor | Consultas al catálogo y reglas; sin modelo | Consultas a los servicios |
+| 10 | Adivinar el ánimo y armar la cola | Energía y tempo del audio (DT-13) | El ánimo es un dato sensible: opcional y solo local |
+| 11 | Marcar coro y versos, saltar al coro | Repeticiones en letra sincronizada; tipada o audio solo si no basta | Letra fuera del equipo si es alojado |
+| 12 | Árbol de originales, covers, samples y remixes | Relaciones de MusicBrainz; no es un modelo. Cobertura incompleta | Consultas externas |
+| 15 | Modo DJ: punto exacto de mezcla | Análisis de audio: hay crossfade y tempo, faltan los golpes | Local; opcional |
+
+### Descartar (como función con modelo)
+
+| # | Idea | Por qué |
+|---|---|---|
+| 14 | Reconstruir álbumes que nunca salieron | No hay respuesta correcta con la que medirlo y pediría un modelo generativo. Una playlist ordenada por fecha cubre parte sin modelo |
+
+### Licencias del análisis de audio
+
+Syncify es **GPL-3.0** (`LICENSE`). `aubio` es GPL-3.0, así que usarlo no obliga a
+cambiar de licencia. [Essentia](https://essentia.upf.edu/licensing_information.html)
+es AGPL-3.0, combinable con GPL-3.0, pero esa parte sigue bajo AGPL y sus
+modelos preentrenados son CC BY-NC-SA (no comerciales). No es asesoría legal.
+No se ha medido cuánto tarda analizar una pista.
+
+---
+
 ## Antes de cerrar la beta (deterministas)
 
 ### DT-A — `title_matches` no confirma por subcadena
