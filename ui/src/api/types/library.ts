@@ -142,6 +142,10 @@ export type DuplicatesFilter = 'only' | 'exclude';
  * son contrato real desde L09 (#457). `duplicates` ya está activo (107b,
  * #447) sobre las vistas de clústeres de 0131.
  */
+export type MetadataIssueFilter =
+    | 'missing_isrc' | 'missing_mbid' | 'missing_art' | 'missing_genre'
+    | 'missing_year' | 'missing_album' | 'needs_work' | 'low_score' | 'missing';
+
 export interface LibraryQuery {
     /** Texto libre (título, artista, álbum). Se combina con los filtros. */
     text: string | null;
@@ -153,6 +157,11 @@ export interface LibraryQuery {
     qualityBuckets: QualityBucketFilter[];
     inPlaylists: boolean | null;
     duplicates: DuplicatesFilter | null;
+    /**
+     * PL-13: huecos de metadatos (OR entre ellos), evaluados en el servidor
+     * sobre toda la biblioteca. Vista Metadata.
+     */
+    metadataIssues?: MetadataIssueFilter[];
     quarantine: QuarantineMode;
     genre: string[];
     sort: LibrarySortKey;

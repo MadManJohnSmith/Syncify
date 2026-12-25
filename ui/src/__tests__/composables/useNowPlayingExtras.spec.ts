@@ -49,6 +49,20 @@ beforeEach(() => {
 })
 
 describe('ensureLyrics', () => {
+  it('PL-43: con force busca en las fuentes aunque haya una letra guardada', async () => {
+    const playing = track('Refresh')
+    stored[playing.id] = LRC
+    online[`Track ${playing.id}`] = '[00:02.00]New line'
+
+    await ensureLyrics(playing)
+    expect(callsTo('resolve_track_lyrics')).toHaveLength(0)
+
+    await ensureLyrics(playing, true)
+    const resolves = callsTo('resolve_track_lyrics')
+    expect(resolves).toHaveLength(1)
+    expect(resolves[0].args?.force).toBe(true)
+  })
+
   it('busca la letra que no está guardada con la duración de la ficha y sin tocar el archivo', async () => {
     const playing = track('Burn')
     online[`Track ${playing.id}`] = LRC

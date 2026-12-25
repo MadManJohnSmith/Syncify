@@ -38,6 +38,8 @@ export interface Lyrics {
     language: string | null;
     embedded_in_file: boolean;
     created_at: string;
+    /** #852: palabras que siguen tapadas tras descensurar (0 = ninguna). */
+    censored_words?: number;
 }
 
 /**

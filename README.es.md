@@ -115,12 +115,13 @@ Las notas de instalación (FUSE 2, audio, SmartScreen) están en [Instalación](
 | **Tidal** | Favoritos, álbumes, artistas, playlists, historial | FLAC / Hi-Res | Origen y destino | Navegador del sistema (pegar URL final) |
 | **Spotify** | Favoritos, álbumes, artistas, playlists, historial | Enrutada ⁽³⁾ | Origen y destino | Ventana de la app + Client ID y Secret propios |
 | **Deezer** | Favoritos, álbumes, artistas, playlists | Enrutada ⁽³⁾ | Origen y destino | Ventana de la app |
-| **SoundCloud** | Favoritos, álbumes derivados ⁽¹⁾ | Enrutada ⁽³⁾ | Origen y destino | Ventana de la app |
+| **SoundCloud** | Favoritos, álbumes derivados ⁽¹⁾ | Con pérdida, o enrutada ⁽⁴⁾ | Origen y destino | Ventana de la app |
 | **Apple Music** | Favoritos, álbumes, artistas ⁽²⁾, playlists | Enrutada ⁽³⁾ | Origen y destino | Ventana de la app |
 
 ⁽¹⁾ La API pública de SoundCloud no expone álbumes favoritos ni historial; los álbumes se derivan del `publisher_metadata` de cada like.<br>
 ⁽²⁾ Apple Music usa su propio importador fiel al ISRC con storefront configurable.<br>
-⁽³⁾ Sin flujo descargable directo. Las pistas emparejadas se enrutan a Qobuz o Tidal (o respaldo de Amazon Music vía SongLink), y las que no tienen fuente se reportan explícitamente.
+⁽³⁾ Sin flujo descargable directo. Las pistas emparejadas se enrutan a Qobuz o Tidal (o respaldo de Amazon Music vía SongLink), y las que no tienen fuente se reportan explícitamente.<br>
+⁽⁴⁾ La descarga directa se limita a originales que el autor dejó descargar (solo lossless) y a streams sin protección (AAC 160 o MP3 128). Las previsualizaciones Go+ y los streams protegidos se omiten. Si se pide lossless, Qobuz y Tidal se intentan primero.
 
 Detalle por fase en [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md).
 
@@ -156,7 +157,7 @@ npm run build   # build de producción para tu SO
 ## Lo que aún falta
 
 - **Favoritos locales y alcance de migración:** Marcar una pista como favorita en Syncify es un marcador local. Tus cuentas conectadas solo se escriben desde la herramienta de migración, no desde la vista de biblioteca. La migración entre servicios transfiere las coincidencias como favoritos en la cuenta de destino y no reconstruye tus playlists allí todavía.
-- **Descargas vía Qobuz o Tidal:** Las pistas de Spotify, Deezer, SoundCloud o Apple Music solo se descargan si hay coincidencia en Qobuz, Tidal o respaldo de SongLink (ver [Servicios soportados](#servicios-soportados)).
+- **Descargas vía Qobuz o Tidal:** Las pistas de Spotify, Deezer o Apple Music solo se descargan si hay coincidencia en Qobuz, Tidal o respaldo de SongLink; SoundCloud además descarga directo, con pérdida (ver [Servicios soportados](#servicios-soportados)).
 - **Solo Windows y Linux:** Windows (x64) y Linux (x86_64). No hay compilación para macOS.
 - **Sin teclas multimedia en Windows:** las teclas multimedia del teclado y los controles multimedia de Windows (SMTC) no manejan Syncify. Esa integración solo existe en Linux, por MPRIS. En Windows, la reproducción se maneja desde la ventana de la app.
 
@@ -177,7 +178,7 @@ La puerta de release solo etiqueta commits con CI en verde. Lo que ni una releas
 ## Hacia dónde va
 
 - **Siguiente:** completar la verificación de escritorio de salida de beta ([`docs/CHECKLIST_SALIDA_BETA.md`](docs/CHECKLIST_SALIDA_BETA.md)) y publicar `v1.0.0`.
-- **Más adaptadores de descarga:** re-verificación en vivo y rutas nativas en Rust para Deezer, SoundCloud y proveedores pendientes.
+- **Más adaptadores de descarga:** re-verificación en vivo y re-verificación en vivo de la descarga de SoundCloud.
 - **Migración y automatización:** conservar estructura de playlists entre servicios, disparadores automáticos (auto-descarga de nuevos favoritos, vigilancia de playlists) y mejoras previstas del flujo de descargas.
 - **Localización:** internacionalización de la UI después de `v1.0.0`.
 

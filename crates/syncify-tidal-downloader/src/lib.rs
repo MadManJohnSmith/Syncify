@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
+use syncify_core_domain::library_signals::{impostor_markers, TrackText};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, info, warn};
@@ -1580,6 +1581,22 @@ impl TidalDownloader {
         }
         let track_artist_owned = track.artist_name().unwrap_or_default();
         if !artist_matches(artist_name, &track_artist_owned) {
+            return false;
+        }
+        // DT-04 (#526): sin ISRC, un karaoke, tributo, versión acelerada o
+        // censurada que no se pidió no se descarga solo.
+        let wanted = TrackText {
+            title: track_name,
+            artist: artist_name,
+            ..TrackText::default()
+        };
+        let candidate = TrackText {
+            title: &track.title,
+            version: track.version.as_deref(),
+            artist: &track_artist_owned,
+            album: track.album.as_ref().map(|a| a.title.as_str()),
+        };
+        if !impostor_markers(wanted, candidate).is_empty() {
             return false;
         }
         expected_duration_sec <= 0 || (track.duration - expected_duration_sec).abs() <= 3

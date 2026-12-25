@@ -140,6 +140,16 @@ export function planDownloadNotification(
         };
     }
 
+    if (typeof metadata?.missing_downloads === 'number') {
+        // #674: MissingDownloadsNotice, in Downloads, is where the user decides.
+        return {
+            category: 'download',
+            critical: true,
+            batchKey: 'download:files-gone',
+            actions: [{ label: 'Go to downloads', route: '/downloads', kind: 'navigate' }]
+        };
+    }
+
     if (Array.isArray(metadata?.unsaved_files) && metadata.unsaved_files.length > 0) {
         // #660: the audio arrived, so «failed downloads» would be the wrong place.
         // The row's detail keeps what is missing and why.

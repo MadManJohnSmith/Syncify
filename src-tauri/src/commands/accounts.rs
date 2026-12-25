@@ -245,6 +245,49 @@ pub async fn get_services(state: State<'_, AppState>) -> Result<Vec<ServiceInfo>
 /// [`summarize_stored_credentials`], which turns it into the secret-free
 /// `credential_state` (kind + booleans). The credential itself never leaves
 /// this function, so the IPC payload cannot carry a password, cookie or token.
+/// Estado real del adaptador de descarga de SoundCloud (D12, #467).
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct SoundCloudDownloadStatus {
+    /// `ready` | `not_connected` | `reconnect` | `unreachable`.
+    pub state: String,
+}
+
+/// Pregunta a SoundCloud (`/me`) con la cuenta activa. Sin respuesta no se
+/// inventa nada: `unreachable`.
+pub async fn perform_get_soundcloud_download_status(db: &sqlx::SqlitePool) -> &'static str {
+    let credentials =
+        match crate::commands::service::load_service_credentials(db, "soundcloud").await {
+            Ok((_, credentials)) => credentials,
+            Err(e) if e.contains("RequiresAuth") => return "reconnect",
+            Err(_) => return "not_connected",
+        };
+    let Some(token) = ["oauth_token", "access_token"]
+        .iter()
+        .find_map(|key| credentials[key].as_str())
+    else {
+        return "reconnect";
+    };
+    let client = crate::services::SoundCloudClient::new(token.to_string());
+    match client.get_current_user().await {
+        Ok(_) => "ready",
+        Err(e) => match crate::services::soundcloud::classify_soundcloud_error(&e) {
+            crate::sync::source::SourceErrorKind::AuthExpired => "reconnect",
+            _ => "unreachable",
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn get_soundcloud_download_status(
+    state: State<'_, AppState>,
+) -> Result<SoundCloudDownloadStatus, String> {
+    Ok(SoundCloudDownloadStatus {
+        state: perform_get_soundcloud_download_status(&state.db)
+            .await
+            .to_string(),
+    })
+}
+
 #[tauri::command]
 pub async fn get_accounts(state: State<'_, AppState>) -> Result<Vec<AccountInfo>, String> {
     perform_get_accounts(&state.db).await

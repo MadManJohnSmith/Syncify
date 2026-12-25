@@ -2,6 +2,9 @@
 //!
 //! Cada módulo es un fichero de `src-tauri/tests/`; ver `tests/README.md`.
 
+// Varias pruebas cargan `synthetic_media` como módulo propio.
+#![allow(clippy::duplicate_mod)]
+
 #[path = "../amazon_quality_test.rs"]
 mod amazon_quality_test;
 #[path = "../animated_cover_mp4_sidecar_test.rs"]
@@ -52,6 +55,8 @@ mod downloads_flow_e2e_test;
 mod downloads_missing_file_startup_test;
 #[path = "../downloads_storage_reconciliation_test.rs"]
 mod downloads_storage_reconciliation_test;
+#[path = "../downloads_worker_e2e_test.rs"]
+mod downloads_worker_e2e_test;
 #[path = "../edition_gate_664_test.rs"]
 mod edition_gate_664_test;
 #[path = "../edition_identity_test.rs"]
@@ -74,6 +79,8 @@ mod manifest_writer_domain_summary_test;
 mod manifest_writer_real_audio_test;
 #[path = "../missing_download_files_test.rs"]
 mod missing_download_files_test;
+#[path = "../mp3_external_reader_test.rs"]
+mod mp3_external_reader_test;
 #[path = "../network_resilience_test.rs"]
 mod network_resilience_test;
 #[path = "../ola5_402_catalog_gateway_test.rs"]
@@ -114,6 +121,8 @@ mod sidecar_completeness_test;
 mod sidecar_zero_byte_guard_test;
 #[path = "../songlink_native_engines_test.rs"]
 mod songlink_native_engines_test;
+#[path = "../soundcloud_download_test.rs"]
+mod soundcloud_download_test;
 #[path = "../source_refinement_829_830_test.rs"]
 mod source_refinement_829_830_test;
 #[path = "../sync_run_qobuz_parity_test.rs"]

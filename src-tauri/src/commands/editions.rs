@@ -84,7 +84,7 @@ pub async fn resolver_aparicion_en(
     };
 
     if afectadas == 0 {
-        return Err("resolver_aparicion: la aparición ya no existe".to_string());
+        return Err("This appearance no longer exists".to_string());
     }
     Ok(())
 }

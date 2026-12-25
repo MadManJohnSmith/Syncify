@@ -9,8 +9,10 @@
 
 pub mod amazon;
 pub mod qobuz;
+pub mod soundcloud;
 pub mod tidal;
 
 pub use amazon::AmazonProvider;
 pub use qobuz::QobuzProvider;
+pub use soundcloud::SoundCloudProvider;
 pub use tidal::TidalProvider;

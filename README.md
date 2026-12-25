@@ -115,12 +115,13 @@ Setup notes (FUSE 2, audio, SmartScreen) are in [Install](#install).
 | **Tidal** | Favorites, albums, artists, playlists, history | FLAC / Hi-Res | Source & target | System browser (paste redirect URL) |
 | **Spotify** | Favorites, albums, artists, playlists, history | Routed ⁽³⁾ | Source & target | In-app window + own API Client ID & Secret |
 | **Deezer** | Favorites, albums, artists, playlists | Routed ⁽³⁾ | Source & target | In-app window |
-| **SoundCloud** | Favorites, derived albums ⁽¹⁾ | Routed ⁽³⁾ | Source & target | In-app window |
+| **SoundCloud** | Favorites, derived albums ⁽¹⁾ | Lossy, or routed ⁽⁴⁾ | Source & target | In-app window |
 | **Apple Music** | Favorites, albums, artists ⁽²⁾, playlists | Routed ⁽³⁾ | Source & target | In-app window |
 
 ⁽¹⁾ SoundCloud's public API has no favorites-albums or history endpoints; albums come from each like's publisher metadata.<br>
 ⁽²⁾ Apple Music uses its own ISRC-faithful importer with a configurable storefront.<br>
-⁽³⁾ No direct downloadable stream. Matched tracks route to Qobuz or Tidal (or an Amazon Music fallback via SongLink), and tracks without a source are reported explicitly.
+⁽³⁾ No direct downloadable stream. Matched tracks route to Qobuz or Tidal (or an Amazon Music fallback via SongLink), and tracks without a source are reported explicitly.<br>
+⁽⁴⁾ Direct downloads are limited to originals the uploader made downloadable (lossless only) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. When lossless is requested, Qobuz and Tidal are tried first.
 
 Full per-stage status: [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md).
 
@@ -156,7 +157,7 @@ npm run build   # production bundle for your OS
 ## Known gaps
 
 - **Local stars and migration scope:** Starring a track in Syncify is a local marker. Connected accounts are only written to by the migration tool, not by the library view. Cross-service migration transfers matched tracks as favorites on the destination account and does not rebuild your playlists there yet.
-- **Downloads need Qobuz or Tidal:** Tracks from Spotify, Deezer, SoundCloud, or Apple Music only download when matched on Qobuz, Tidal, or SongLink fallback (see [Supported services](#supported-services)).
+- **Downloads need Qobuz or Tidal:** Tracks from Spotify, Deezer, or Apple Music only download when matched on Qobuz, Tidal, or SongLink fallback; SoundCloud also downloads directly, in lossy quality (see [Supported services](#supported-services)).
 - **Desktop platforms:** Windows (x64) and Linux (x86_64) only. No macOS build.
 - **No media keys on Windows:** Keyboard media keys and the Windows media controls (SMTC) do not control Syncify. That integration exists only on Linux, through MPRIS. On Windows, control playback from the app window.
 
@@ -177,7 +178,7 @@ The release gate only tags commits with green CI. What neither a release nor gre
 ## Where it's headed
 
 - **Next:** finish the desktop beta-exit walkthrough ([`docs/CHECKLIST_SALIDA_BETA.md`](docs/CHECKLIST_SALIDA_BETA.md)) and cut `v1.0.0`.
-- **More download adapters:** live re-verification and native Rust download paths for Deezer, SoundCloud, and remaining providers.
+- **More download adapters:** live re-verification and live re-verification of the SoundCloud download path.
 - **Richer migration and automation:** preserving playlist structure across services, automatic triggers (auto-download new favorites, playlist watchers), and planned download-flow upgrades.
 - **Localization:** UI internationalization after `v1.0.0`.
 

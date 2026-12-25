@@ -400,7 +400,7 @@ async fn settle_if_complete(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<
             matches!(state.status_kind(), PushStatus::Error | PushStatus::Pending)
         });
     if complete && stale {
-        mark_push_succeeded(db, plan.playlist_id, plan.account_id, None).await?;
+        mark_synced(db, plan).await?;
     }
     Ok(())
 }
@@ -489,6 +489,9 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
         }
     };
 
+    let baseline = load_baseline_json(db, plan.playlist_id, plan.account_id)
+        .await
+        .unwrap_or_default();
     match write_changes(&gateway, plan, &remote_id, &mut result).await {
         Ok(()) => {
             if let Err(error) = record_success(db, plan).await {
@@ -514,7 +517,11 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
                 result.added = arrived.len();
             }
             result.remote_total = Some(remote.track_ids.len());
-            if let Err(error) = append_to_baseline(db, plan, &remote_id, &arrived).await {
+            let mut saved = append_to_baseline(db, plan, &remote_id, baseline, &arrived).await;
+            if saved.is_ok() && result.error.is_none() && arrived.len() < plan.to_add.len() {
+                saved = mark_unsent(db, plan).await;
+            }
+            if let Err(error) = saved {
                 result.error.get_or_insert(bookkeeping_error(&error));
             }
         }
@@ -595,8 +602,13 @@ async fn record_success(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), 
     if plan.rename {
         save_remote_name(db, plan).await?;
     }
+    mark_synced(db, plan).await
+}
+
+/// Marca la cuenta al día con lo que decía el plan.
+async fn mark_synced(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {
     mark_push_succeeded(db, plan.playlist_id, plan.account_id, None).await?;
-    // Un cambio guardado durante el envío no iba en él. Se mira después de
+    // Un cambio guardado mientras tanto no iba en el plan. Se mira después de
     // marcar: uno posterior a esta lectura ya encuentra la marca y la quita.
     if ensure_unchanged(db, plan).await.is_err() {
         enqueue_after_local_save(db, plan.playlist_id, None).await?;
@@ -922,6 +934,21 @@ async fn load_baseline(
     playlist_id: i64,
     account_id: i64,
 ) -> Result<Option<Vec<i64>>, String> {
+    load_baseline_json(db, playlist_id, account_id)
+        .await?
+        .map(|json| parse_baseline(&json))
+        .transpose()
+}
+
+fn parse_baseline(json: &str) -> Result<Vec<i64>, String> {
+    serde_json::from_str(json).map_err(|e| format!("Unreadable last synced tracks: {e}"))
+}
+
+async fn load_baseline_json(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<Option<String>, String> {
     let json: Option<Option<String>> = sqlx::query_scalar(
         "SELECT provider_track_ids FROM playlist_sources WHERE playlist_id = ? AND account_id = ?",
     )
@@ -930,11 +957,7 @@ async fn load_baseline(
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Failed to read the last synced tracks: {e}"))?;
-    json.flatten()
-        .map(|json| {
-            serde_json::from_str(&json).map_err(|e| format!("Unreadable last synced tracks: {e}"))
-        })
-        .transpose()
+    Ok(json.flatten())
 }
 
 async fn same_name_in_account(
@@ -1062,19 +1085,20 @@ async fn save_link(
 }
 
 /// Suma lo que llegó a la huella de la fuente, si la hay, para que el siguiente
-/// sync no lo tome por un cambio hecho en el servicio.
+/// sync no lo tome por un cambio hecho en el servicio. `before` es la huella de
+/// antes de escribir: si un sync la cambió entretanto, ya leyó el servicio y vale
+/// la suya.
 async fn append_to_baseline(
     db: &SqlitePool,
     plan: &PlaylistSendPlan,
     remote_id: &str,
+    before: Option<String>,
     arrived: &[i64],
 ) -> Result<(), String> {
-    let Some(mut baseline) = load_baseline(db, plan.playlist_id, plan.account_id).await? else {
+    let Some(before) = before.filter(|_| !arrived.is_empty()) else {
         return Ok(());
     };
-    if arrived.is_empty() {
-        return Ok(());
-    }
+    let mut baseline = parse_baseline(&before)?;
     baseline.extend(arrived);
     let json = serde_json::to_string(&baseline)
         .map_err(|e| format!("Failed to encode the synced tracks: {e}"))?;
@@ -1082,17 +1106,33 @@ async fn append_to_baseline(
         "UPDATE playlist_sources
          SET provider_track_ids = ?, provider_snapshot_at = CURRENT_TIMESTAMP,
              reported_track_count = reported_track_count + ?
-         WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?",
+         WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?
+           AND provider_track_ids = ?",
     )
     .bind(json)
     .bind(arrived.len() as i64)
     .bind(plan.playlist_id)
     .bind(plan.account_id)
     .bind(remote_id)
+    .bind(before)
     .execute(db)
     .await
     .map(|_| ())
     .map_err(|e| format!("Failed to save the send progress: {e}"))
+}
+
+/// El servicio aceptó el envío pero omitió pistas: siguen sin enviar.
+async fn mark_unsent(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE playlist_push_state SET status = 'pending', updated_at = CURRENT_TIMESTAMP
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(plan.playlist_id)
+    .bind(plan.account_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("Failed to mark the missing tracks as unsent: {e}"))
 }
 
 async fn save_remote_name(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {

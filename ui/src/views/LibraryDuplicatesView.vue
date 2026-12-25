@@ -45,6 +45,7 @@ import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import LibraryCatalogDedup from '@/components/LibraryCatalogDedup.vue'
+import LibraryDataRepair from '@/components/LibraryDataRepair.vue'
 
 defineOptions({ name: 'LibraryDuplicatesView' })
 
@@ -453,6 +454,7 @@ onUnmounted(() => {
       </section>
 
       <LibraryCatalogDedup />
+      <LibraryDataRepair />
 
       <section
         v-for="cluster in clusters"

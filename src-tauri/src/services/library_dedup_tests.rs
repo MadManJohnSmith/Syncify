@@ -634,3 +634,77 @@ async fn upgrade_a_0151_normaliza_isrc_y_marca_los_albumes_vacios_sin_borrar_fav
         "el único vacío ya tiene pista"
     );
 }
+
+#[test]
+fn la_clave_de_artista_ignora_tildes_the_inicial_y_ampersand() {
+    for (a, b) in [
+        ("Beyoncé", "Beyonce"),
+        ("The Beatles", "Beatles"),
+        ("Simon & Garfunkel", "Simon and Garfunkel"),
+        ("Simon \\u0026 Garfunkel", "Simon & Garfunkel"),
+    ] {
+        assert_eq!(artist_name_key(a), artist_name_key(b), "{a} / {b}");
+    }
+    // La marca que cambia la letra se conserva fuera del alfabeto latino.
+    assert_ne!(artist_name_key("がく"), artist_name_key("かく"));
+    assert_ne!(artist_name_key("Йога"), artist_name_key("Иога"));
+    // «The The» y «Theory» no pierden nada que los confunda.
+    assert_eq!(artist_name_key("The The"), "the");
+    assert_eq!(artist_name_key("Theory"), "theory");
+}
+
+async fn numbered(pool: &Pool<Sqlite>, title: &str, artist_id: i64, album_id: i64, n: i64) {
+    let id = track(pool, title, artist_id, Some(album_id), None).await;
+    sqlx::query("UPDATE tracks SET track_number = ?, disc_number = 1 WHERE id = ?")
+        .bind(n)
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("posición");
+}
+
+#[tokio::test]
+async fn dos_importaciones_parciales_se_proponen_y_dos_listas_que_se_contradicen_no() {
+    let pool = pool_through(None).await;
+    let who = artist(&pool, "Muse").await;
+    let first = album(&pool, "Drones", who, None).await;
+    numbered(&pool, "Dead Inside", who, first, 1).await;
+    numbered(&pool, "Psycho", who, first, 3).await;
+    let second = album(&pool, "Drones", who, None).await;
+    numbered(&pool, "Mercy", who, second, 4).await;
+    // Otra edición: la posición 1 es otra canción.
+    let other = album(&pool, "Drones", who, None).await;
+    numbered(&pool, "Intro", who, other, 1).await;
+
+    let groups = preview(&pool).await.expect("preview").albums;
+
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].basis, "title_artist_partial");
+    let mut members: Vec<i64> = std::iter::once(groups[0].keep.id)
+        .chain(groups[0].merge.iter().map(|m| m.id))
+        .collect();
+    members.sort_unstable();
+    assert_eq!(members, vec![first, second]);
+}
+
+#[tokio::test]
+async fn una_parcial_no_entra_en_un_album_de_otro_ano_ni_con_otro_titulo_literal() {
+    let pool = pool_through(None).await;
+    let who = artist(&pool, "Muse").await;
+    let first = album(&pool, "Drones", who, None).await;
+    numbered(&pool, "Dead Inside", who, first, 1).await;
+    numbered(&pool, "Psycho", who, first, 3).await;
+    let deluxe = album(&pool, "Drones (Deluxe)", who, None).await;
+    numbered(&pool, "Mercy", who, deluxe, 4).await;
+    let later = album(&pool, "Drones", who, None).await;
+    numbered(&pool, "Reapers", who, later, 5).await;
+    set(
+        &pool,
+        "UPDATE albums SET release_date = ? WHERE id = ?",
+        "2025-01-01",
+        later,
+    )
+    .await;
+
+    assert!(preview(&pool).await.expect("preview").albums.is_empty());
+}

@@ -165,6 +165,17 @@ local (#563). «Borrar audio» llama a `delete_track_audio` (L04):
 elimina el Download, sus entradas de cola y el fichero, y conserva Track,
 TrackSource, pertenencia y evidencia de edición.
 
+### Ficheros que ya no están en disco (#674)
+
+El arranque marca `downloads.missing_since` cuando la ausencia es demostrable
+(`operation_recovery::sweep_missing_download_files`; un disco desmontado no lo
+es) y avisa solo de las nuevas. `MissingDownloadsNotice.vue`, fijo en Downloads
+hasta que el usuario decide, ofrece volver a descargarlas, quitarlas del
+registro o dejarlas. `forget_missing_downloads` recibe las pistas confirmadas,
+vuelve a mirar el disco y borra solo filas de `downloads`: ni ficheros ni
+pistas. Todo listado que lea `downloads` para el estado o la calidad filtra
+`missing_since IS NULL`.
+
 ### Download Sources (pipeline Rust-nativo: `download/orchestrator.rs`)
 
 | Service | Implementación | Método |
@@ -338,9 +349,48 @@ búsquedas por texto (descubrimiento de Tidal y Qobuz, y la búsqueda de catálo
 del preflight y del worker) ponen antes la copia con el ISRC del catálogo que
 la que solo coincide por álbum o posición (`edition_gate::prefer_catalog_isrc`);
 solo reordenan, porque otra edición con otro ISRC puede ser la misma grabación
-(#831, #881) y eso lo decide el gate. Los puntos 3 y 4 de #939 (variante de
-edición y conflicto de identidad a Reviews con Keep/Reject) siguen abiertos.
+(#831, #881) y eso lo decide el gate.
 Prueba de punta a punta: `tests/delivery_next_candidate_939_test.rs`.
+
+**Entregas dudosas a Reviews (#939, puntos 3 y 4).** Dos veredictos del gate
+no dicen que el fichero sea malo sino que no se puede confirmar, y una persona
+los decide en Reviews → Downloads con **Keep anyway** o **Reject**:
+
+- *Otra edición* (`DeliveryFailure::EditionVariant`, `kind = edition_variant`):
+  todos los incumplimientos son el ISRC del ítem o la duración frente al
+  catálogo (al menos uno de los dos), más, como mucho, otra posición de pista o
+  disco; así que artista, título calificado y álbum coinciden. Y el fichero
+  dura lo que la API declara para el ítem (±tolerancia): un truncado o un
+  avance de 30 s no lo cumplen y siguen siendo un rechazo sin revisión. Sin
+  duración declarada tampoco hay revisión. Es un rechazo a todos los efectos:
+  el worker prueba otro candidato antes (punto 1), y solo si ninguno pasa el
+  gate va a Reviews la primera entrega dudosa de la fila (la del plan).
+- *Conflicto de identidad* (`NeedsReview`, `kind = identity_conflict`): como
+  antes, sin reintentos, pero ahora con su fichero y sus acciones.
+
+En los dos casos el fichero sigue en la cuarentena de rechazos y la fila falla
+con la clase `needs_review` y el mensaje `SentToReviews: …` con el veredicto
+entero. La tabla `download_reviews` (migración 0157) guarda dónde está el
+fichero, adónde iba y el `DownloadResult` de la entrega; Reviews solo muestra
+las revisiones abiertas cuya fila sigue `failed` (si la fila se reintentó y se
+completó, la duda ya no aplica). Un nuevo intento que vuelve a acabar en
+revisión deja la anterior `superseded`.
+
+- **Keep anyway** (`resolve_download_review` con `keep`): mueve el fichero de la
+  cuarentena a su destino (nunca encima de un fichero que ya esté ahí), pasa la
+  fila de `failed` a `downloading` y la completa con el mismo `mark_complete` de
+  una entrega verificada (ledger, calidad, fila `complete`). Si algo lo impide,
+  el fichero vuelve a la cuarentena y la fila queda `failed`. Los ficheros
+  auxiliares que la cuarentena recogió (portada suelta, letra) no se devuelven.
+- **Reject** (`reject`): borra el fichero de la cuarentena (dos pasos en la
+  interfaz). La fila sigue `failed`. Solo se toca un fichero dentro de la
+  carpeta de cuarentena.
+
+Código: `src-tauri/src/download/delivery_review.rs`, `is_edition_variant` en
+`verification.rs`, `send_to_reviews` en `worker.rs`; interfaz en
+`ui/src/components/DownloadReviewsPanel.vue` (pestaña Downloads de Reviews).
+Pruebas: `tests/delivery_next_candidate_939_test.rs` (otra edición va a Reviews,
+Keep la completa, Reject borra el fichero, un rechazo normal no abre revisión).
 
 **Límites de evidencia (#338).** «Falta de lector» y «lectura fallida» son
 cosas distintas: un formato sin lector (p. ej. WAV) se salta, pero un
@@ -361,7 +411,7 @@ módulo.
 
 **Piso de bitrate por proveedor** (matriz en
 `syncify_core_domain::quality::provider_lossy_floor_kbps`, consumida por
-`quality_reconcile` y, cuando aterricen, por los adaptadores D11/D12):
+`quality_reconcile` y por los adaptadores):
 SoundCloud 128, Deezer 320
 (128 en cuentas free), Qobuz/Tidal/Amazon 320 por su matriz. El piso global de
 320 dejó de aplicarse en duro; la reconciliación y el orquestador consultan la
@@ -369,8 +419,8 @@ matriz del servicio que entrega. Un MP3 128 se declara como lo que es
 (`lossy`), nunca se etiqueta lossless. Ningún adaptador repite el `320` a
 mano: Tidal también resuelve su piso por la matriz. La mitad `account_free`
 del piso de Deezer **sigue abierta** y queda como entregable de D11 (el
-adaptador nativo de Deezer; D12 es su gemelo de SoundCloud): el registro de
-`download/providers/` solo tiene Qobuz, Tidal y Amazon, así que ninguna ruta
+adaptador nativo de Deezer): el registro de
+`download/providers/` tiene Qobuz, Tidal, Amazon y SoundCloud, así que ninguna ruta
 de descarga entrega con `service = "deezer"`, y `accounts` tampoco persiste el
 plan; cuando el adaptador aterrice debe pasar la capa de la cuenta en vez del
 `false` fijo de `quality_reconcile`.
@@ -481,6 +531,21 @@ engancha en el orquestador, no en cada adaptador:
   antes y después de etiquetar y exige igualdad byte a byte. El fixture real
   es 0,3 s de silencio LAME embebido en el test (no se versiona un binario) y
   el test parsea la cabecera ID3v2.3 con un lector independiente del crate.
+
+### Aceptación de punta a punta (D15 — issues #127, #451)
+
+`tests/downloads_worker_e2e_test.rs` corre el job, la cola y el worker de
+producción contra un Qobuz simulado en loopback y mira el resultado como lo ve
+el usuario (estado del job, registro y ficheros etiquetados en disco): favoritos,
+parcial, reintentar, cancelar a media transferencia y morir a media
+transferencia. `tests/mp3_external_reader_test.rs` lee con `ffprobe` un MP3 que
+pasó por el escritor ID3 común, el que usará todo servicio que entregue MP3. La
+descarga de Deezer se retiró del plan (ADR-0009); el MP3 real de SoundCloud lo
+prueba su adaptador (#124).
+
+Con 30.000 pistas, en 4 núcleos y SQLite en memoria (2026-12-25): estimar tarda
+0,25 s (presupuesto 5 s) y encolar 0,42 s en 60 lotes (presupuesto 30 s). Los
+presupuestos están en `tests/scale_enqueue_fixture/mod.rs`.
 
 ### Interacción con la sesión de reproducción (P6 — ADR-0024)
 

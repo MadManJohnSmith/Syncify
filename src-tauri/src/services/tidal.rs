@@ -1566,7 +1566,7 @@ impl TidalClient {
                              RETURNING id"
                         )
                         .bind(&clean_album_title)
-                        .bind(&album.release_date)
+                        .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
                         .bind(album.total_tracks)
                         .bind(album.cover_url())
                         .bind(album.tidal_id)
@@ -1622,7 +1622,7 @@ impl TidalClient {
                 .bind(&clean_track_title)
                 .bind(album_id)
                 .bind(track.duration * 1000)
-                .bind(&track.isrc)
+                .bind(crate::services::library_values::canonical_isrc(track.isrc.as_deref()))
                 .bind(track.track_number)
                 .bind(track.disc_number)
                 .bind(canonical_q.as_deref())
@@ -1864,7 +1864,7 @@ impl TidalClient {
                     "#
                 )
                 .bind(&clean_album_title)
-                .bind(&album.release_date)
+                .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
                 .bind(album.total_tracks)
                 .bind(album.cover_url())
                 .bind(album.tidal_id.to_string())
@@ -2218,7 +2218,7 @@ impl TidalClient {
                                  RETURNING id"
                             )
                             .bind(&clean_album_title)
-                            .bind(&album.release_date)
+                            .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
                             .bind(album.total_tracks)
                             .bind(album.cover_url())
                             .bind(album.tidal_id.to_string())
@@ -2279,7 +2279,7 @@ impl TidalClient {
                         .bind(&clean_track_title)
                         .bind(album_id)
                         .bind(track.duration * 1000)
-                        .bind(&track.isrc)
+                        .bind(crate::services::library_values::canonical_isrc(track.isrc.as_deref()))
                         .bind(track.track_number)
                         .bind(track.disc_number)
                         .bind(canonical_q.as_deref())
@@ -2570,7 +2570,7 @@ impl TidalClient {
                          RETURNING id"
                     )
                     .bind(&clean_album_title)
-                    .bind(&album.release_date)
+                    .bind(crate::services::library_values::release_date_opt(album.release_date.as_deref()))
                     .bind(album.total_tracks)
                     .bind(album.cover_url())
                     .bind(album.tidal_id.to_string())
@@ -2604,7 +2604,7 @@ impl TidalClient {
             // 3. Track resolution & canonical matching
             let clean_track_title =
                 syncify_core_domain::metadata::sanitize_track_title(&track.title);
-            let isrc_clean = track.isrc.as_ref().filter(|s| !s.trim().is_empty());
+            let isrc_clean = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
 
             // Check 1: By track_sources
             let by_ts: Option<i64> = sqlx::query_scalar(
@@ -2618,7 +2618,7 @@ impl TidalClient {
 
             // Check 2: By ISRC
             let by_isrc: Option<i64> = if by_ts.is_none() {
-                if let Some(isrc_val) = isrc_clean {
+                if let Some(isrc_val) = isrc_clean.as_deref() {
                     sqlx::query_scalar("SELECT id FROM tracks WHERE isrc = ? LIMIT 1")
                         .bind(isrc_val)
                         .fetch_optional(&mut *tx)
@@ -2683,7 +2683,7 @@ impl TidalClient {
                 .bind(canonical_q.as_deref())
                 .bind(canonical_q.as_deref())
                 .bind(canonical_q.as_deref())
-                .bind(isrc_clean)
+                .bind(isrc_clean.as_deref())
                 .bind(ext_id)
                 .execute(&mut *tx)).await;
                 report.metadata_updates += 1;
@@ -2718,7 +2718,7 @@ impl TidalClient {
                 .bind(&clean_track_title)
                 .bind(album_id)
                 .bind(track.duration * 1000)
-                .bind(isrc_clean)
+                .bind(isrc_clean.as_deref())
                 .bind(track.track_number)
                 .bind(track.disc_number)
                 .bind(canonical_q.as_deref())

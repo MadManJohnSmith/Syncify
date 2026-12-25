@@ -1420,6 +1420,7 @@ fn main() {
             commands::import_lyrics_file,
             commands::probe_track_lyrics,
             commands::harvest_missing_lyrics,
+            commands::cancel_library_sweep,
             commands::get_lastfm_api_key_status,
             commands::set_lastfm_api_key,
             commands::delete_lyrics,
@@ -1528,6 +1529,9 @@ fn main() {
             // #815/#816: álbumes y artistas repetidos (vista previa y fusión)
             commands::preview_library_dedup,
             commands::apply_library_dedup,
+            // #81/#890: reparación de datos guardados (vista previa y aplicar)
+            commands::preview_library_repair,
+            commands::apply_library_repair,
             // #422: push opt-in por playlist y fuente (modo, estado y reintento)
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,
@@ -1564,6 +1568,7 @@ fn main() {
             // Account Management
             commands::get_services,
             commands::get_accounts,
+            commands::get_soundcloud_download_status,
             // #445: vigencia de suscripción por cuenta (lectura aditiva).
             commands::get_accounts_subscription_validity,
             // #449: pausa/backoff por cuenta (lectura aditiva).
@@ -1678,6 +1683,8 @@ fn main() {
             commands::update_track_metadata,
             commands::get_metadata_stats,
             // 80c (#437): revisión y resolución de contradicciones de metadatos.
+            commands::list_library_signals,
+            commands::resolve_library_signal,
             commands::list_metadata_reviews,
             commands::resolve_metadata_reviews,
             commands::ediciones_de_pista,
@@ -1701,9 +1708,13 @@ fn main() {
             commands::apply_musicbrainz_match,
             commands::reconcile_musicbrainz_tags,
             commands::get_storage_stats,
+            commands::get_missing_downloads,
+            commands::forget_missing_downloads,
             commands::get_rejected_downloads_status,
             commands::save_rejected_downloads_limits,
             commands::delete_rejected_downloads,
+            commands::list_download_reviews,
+            commands::resolve_download_review,
             commands::get_top_artists,
             commands::get_top_genres,
             commands::get_listening_overview,

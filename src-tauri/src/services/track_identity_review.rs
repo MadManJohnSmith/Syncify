@@ -51,6 +51,7 @@ pub const TRACK_REFERENCE_TABLES: &[(&str, &str)] = &[
     ("enrichment_progress", "track_id"),
     ("library_entries", "track_id"),
     ("library_memberships", "track_id"),
+    ("library_signal_decisions", "track_id"),
     ("lyrics", "track_id"),
     ("lyrics_deletion_marks", "track_id"),
     ("lyrics_resolution_failures", "track_id"),

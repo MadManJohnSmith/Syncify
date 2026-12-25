@@ -21,7 +21,9 @@ use syncify_core_domain::quality::QualityDecision;
 use crate::download::progress::{DownloadRequest, DownloadResult};
 use crate::services::operation_recovery::classify_operation_error;
 
-pub use crate::download::providers::{AmazonProvider, QobuzProvider, TidalProvider};
+pub use crate::download::providers::{
+    AmazonProvider, QobuzProvider, SoundCloudProvider, TidalProvider,
+};
 
 /// Enrutado del que procede la petición. Es metadato informativo para el
 /// veredicto de provenance: el adaptador lo copia al [`DownloadResult`] y no

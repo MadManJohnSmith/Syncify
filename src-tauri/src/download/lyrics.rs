@@ -80,7 +80,19 @@ pub fn lyrics_client_with_config(config: LyricsEngineConfig) -> LyricsClient {
 
 /// Motor con la configuración persistida y credenciales guardadas en la BD.
 pub async fn lyrics_client_from_db(db: &crate::DbPool) -> LyricsClient {
-    let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
+    lyrics_client_from_db_with_min_level(db, None).await
+}
+
+/// Igual que [`lyrics_client_from_db`], con un Nivel mínimo propio de una
+/// corrida (PL-44): el modo elegido en un lote no reescribe el ajuste global.
+pub async fn lyrics_client_from_db_with_min_level(
+    db: &crate::DbPool,
+    min_sync_level: Option<&str>,
+) -> LyricsClient {
+    let mut config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
+    if let Some(level) = min_sync_level {
+        config.min_sync_level = level.to_string();
+    }
     let credentials = crate::commands::lyrics::load_lyrics_source_credentials(db).await;
     LyricsClient::with_parts_config_and_credentials(
         crate::download::http_client::create_http_client(),

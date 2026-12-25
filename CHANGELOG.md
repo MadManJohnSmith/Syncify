@@ -16,6 +16,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Send a playlist to your Spotify, Qobuz or Tidal account from its page or its menu. A preview shows what will be added, what is already there and which tracks the service doesn't have, and nothing is written until you confirm it. New playlists are created private, and tracks are never removed from the service. Spotify accounts connected before this version must be reconnected once to grant the permission (#888).
 - Imported playlists that the service could not deliver whole show "Incomplete (N of M)" (#888).
 - Settings, Lyrics shows how many tracks the background lyrics search has left (#190, #191).
+- Downloads tells you when downloaded files are gone from disk and lets you download them again, remove their records, or leave them. Nothing changes until you choose, and an unplugged drive never counts as missing (#674).
+- Reviews, Downloads: a download that failed verification only because it is another edition of the same track (different ISRC or length, same artist, title and album, full length) or because its details need checking now waits there with Keep anyway or Reject, instead of being thrown away. Other candidates are still tried first. Keep anyway puts the file in its place and completes the download; Reject deletes it from Rejected downloads (#939).
+- MP3 downloads now carry genre, label, MusicBrainz IDs and credits by role (composer, lyricist, producer, engineers, performers), like FLAC and M4A. Enrichment also fills the gaps in existing MP3 files (#777).
+- Reviews, "Quality" tab: points at messy titles, junk lyrics and explicit lyrics that are not marked explicit. Nothing changes until you accept or dismiss each one (#527, #529, #532).
+- Genres are grouped into a fixed set of families, stored next to the provider's genre, which is left as it was. No screen shows them yet (#528).
+- Text searches no longer pick a karaoke, tribute, sped-up or clean copy you did not ask for (#526).
+- SoundCloud tracks can be downloaded directly: originals the uploader made downloadable (when lossless is requested) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. Settings shows whether the connected account can download (#124).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
@@ -59,8 +66,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
-- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
 - Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
+- Songs whose file is gone from disk no longer show as downloaded, or with the lost file's quality, in search, playlists, Favorites and the dashboard (#674).
+- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder. A file written by an earlier version is only recognized if its tracks have not changed since (#888).
+- The notification that closes a download job is in English, like the rest of the app (#451).
 
 ### Removed
 - The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).

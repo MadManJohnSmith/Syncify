@@ -147,6 +147,28 @@ describe('SendPlaylistDialog (#888)', () => {
         expect(find('send-playlist-submit')).toBeNull();
     });
 
+    it('si ninguna pista está en el servicio no promete crear una playlist', async () => {
+        await open({
+            preview_playlist_send: () => plan({ to_add_count: 0, to_add: [], has_changes: false }),
+        }, 3);
+        expect(find('send-playlist-outcome')!.textContent).toBe("Nothing to send: the missing tracks aren't available on Qobuz.");
+    });
+
+    it('elegir otra cuenta espera a que se cancele la vista previa anterior', async () => {
+        let cancelled: () => void = () => {};
+        await open({
+            preview_playlist_send: () => plan(),
+            cancel_playlist_send_preview: () => new Promise<void>(resolve => { cancelled = resolve; }),
+        }, 3);
+        [...document.querySelectorAll('button')].find(item => item.textContent?.includes('Choose another account'))!.click();
+        await flushPromises();
+        expect(find('send-playlist-account-3')).toBeNull();
+
+        cancelled();
+        await flushPromises();
+        expect(find('send-playlist-account-3')).not.toBeNull();
+    });
+
     it('detener la búsqueda la cancela y descarta la respuesta tardía', async () => {
         let resolvePreview: (value: PlaylistSendPreview) => void = () => {};
         await open({ preview_playlist_send: () => new Promise(resolve => { resolvePreview = resolve; }) }, 3);

@@ -211,3 +211,49 @@ async fn test_union_deduplicates_dual_written_observation() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].origin, LyricsVersionOrigin::Version);
 }
+
+/// PL-41: una edición guardada a mano es la que se ve, aunque una Fuente tenga
+/// un Nivel más fino o gane el empate por prioridad.
+#[tokio::test]
+async fn test_manual_edit_wins_over_provider_versions() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "Manual Edit").await;
+
+    record(
+        &pool,
+        track,
+        "lrclib_synced",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]provider line",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>provider <00:02.00>word",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "manual",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]my corrected line",
+    )
+    .await;
+
+    let active = active_version(&pool, track)
+        .await
+        .expect("versión activa")
+        .expect("hay candidatas");
+    assert_eq!(active.provider_id, "manual");
+    assert_eq!(active.content, "[00:01.00]my corrected line");
+}

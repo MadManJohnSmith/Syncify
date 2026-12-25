@@ -827,12 +827,38 @@ fn source_priority(provider_id: &str, settings: &[ProviderSetting]) -> i64 {
     best.unwrap_or(i64::MAX)
 }
 
+/// Fuentes que solo escribe el usuario: una edición o un archivo asociado a
+/// mano.
+const USER_SOURCE_IDS: &[&str] = &["manual", "manual_import"];
+
+/// PL-41: lo que el usuario guarda a mano es lo que espera ver. Antes una
+/// edición manual perdía el empate con lrclib al mismo Nivel (sin prioridad de
+/// Fuente) o frente a cualquier Nivel más fino, y el reproductor seguía con la
+/// versión vieja. Entre dos ediciones del usuario gana la más reciente.
+fn is_user_source(provider_id: &str) -> bool {
+    USER_SOURCE_IDS.contains(&provider_id)
+}
+
 fn compare_candidates(
     a: &UnifiedLyricsVersion,
     b: &UnifiedLyricsVersion,
     preferred_language: Option<&str>,
     settings: &[ProviderSetting],
 ) -> std::cmp::Ordering {
+    match (
+        is_user_source(&a.provider_id),
+        is_user_source(&b.provider_id),
+    ) {
+        (true, false) => return std::cmp::Ordering::Less,
+        (false, true) => return std::cmp::Ordering::Greater,
+        (true, true) => {
+            return b
+                .obtained_at
+                .cmp(&a.obtained_at)
+                .then_with(|| b.id.cmp(&a.id))
+        }
+        (false, false) => {}
+    }
     sync_level_rank(&a.sync_level)
         .cmp(&sync_level_rank(&b.sync_level))
         .then_with(|| {
@@ -963,6 +989,17 @@ pub fn unified_lyrics_exists_sql(track_expr: &str, require_content: bool) -> Str
 }
 
 /// Conteo de pistas distintas con al menos una candidata en la unión.
+/// PL-64: pistas por su Nivel más fino (0 sílaba, 1 palabra, 2 línea, 3 sin
+/// marcas), una fila por Nivel. Cuenta pistas, no versiones, y sin tope.
+pub fn unified_best_level_counts_sql() -> String {
+    format!(
+        "SELECT best, COUNT(*) FROM (SELECT c.track_id, MIN(CASE c.sync_level \
+         WHEN 'syllable' THEN 0 WHEN 'word' THEN 1 WHEN 'line' THEN 2 ELSE 3 END) AS best \
+         FROM ({candidates}) c GROUP BY c.track_id) GROUP BY best",
+        candidates = candidates_sql(None)
+    )
+}
+
 pub fn unified_distinct_tracks_sql(filter: &str) -> String {
     format!(
         "SELECT COUNT(DISTINCT c.track_id) FROM ({candidates}) c{filter}",

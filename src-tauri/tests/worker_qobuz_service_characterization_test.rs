@@ -131,6 +131,42 @@ async fn fixture_30k_encola_por_lotes_dentro_del_presupuesto() {
     assert_eq!(last_position, fixture::TRACKS);
 }
 
+/// #127: la estimación que ve el usuario antes de encolar, por el camino más
+/// caro (favoritas de todo tipo) y por selección.
+#[tokio::test]
+async fn fixture_30k_estima_dentro_del_presupuesto() {
+    let pool = fixture::migrated_pool().await;
+    let ids = fixture::seed_qobuz_catalog(&pool, fixture::TRACKS).await;
+    sqlx::query("UPDATE tracks SET is_favorite = 1")
+        .execute(&pool)
+        .await
+        .expect("favorites fixture");
+
+    for (kind, track_ids) in [("favorites", None), ("selection", Some(ids))] {
+        let request = jobs::DownloadJobRequest {
+            kind: kind.to_string(),
+            filter: jobs::DownloadJobFilter {
+                track_ids,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let estimate = jobs::estimate(&pool, &request).await.expect("estimate");
+        let elapsed = started.elapsed();
+
+        println!("estimación de 30.000 ({kind}): {elapsed:?}");
+        assert!(
+            elapsed <= fixture::ESTIMATE_BUDGET,
+            "estimar por {kind} tardó {elapsed:?}, presupuesto {:?}",
+            fixture::ESTIMATE_BUDGET
+        );
+        assert_eq!(estimate.total, fixture::TRACKS);
+        assert_eq!(estimate.by_capacity.lossless, fixture::TRACKS);
+        assert!(estimate.estimated_size_mb > 0);
+    }
+}
+
 // ── 2. Worker: parcial y cancelación sobre la cola de 30k ───────────────────
 
 #[tokio::test]
