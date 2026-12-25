@@ -1,4 +1,4 @@
--- Migration 0162: L-65 — el corazón manda sobre la sync.
+-- Migration 0163: L-65 — el corazón manda sobre la sync.
 --
 -- Al tocar un corazón, Syncify intenta llevar el cambio al servicio
 -- (Qobuz, Tidal, Spotify…). Cuando no puede (sin servicio enlazado, servicio

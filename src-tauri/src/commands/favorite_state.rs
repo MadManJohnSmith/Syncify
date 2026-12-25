@@ -4,7 +4,7 @@
 //!
 //! El estado local se fija de forma idempotente (C-01: nunca un toggle a
 //! ciegas) y la decisión local vive en `favorite_local_overrides`, cuyos
-//! triggers (migración 0162) impiden que una sync la deshaga.
+//! triggers (migración 0163) impiden que una sync la deshaga.
 
 use super::{perform_push_favorite_to_service, AppState};
 use serde::{Deserialize, Serialize};

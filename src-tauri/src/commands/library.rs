@@ -1951,6 +1951,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "library_items",
     "library_snapshots",
     "account_import_counts",
+    "favorite_local_overrides",
     "favorites",
     "favorites_cache",
     "sync_quarantine",
