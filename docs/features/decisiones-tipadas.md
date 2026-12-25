@@ -54,6 +54,32 @@ Las decisiones humanas quedan en `library_signal_decisions`. Las reglas viven en
 
 ---
 
+## Registro de decisiones (2026-12-25)
+
+El dueño pidió los andamios para que un modelo futuro aprenda de las decisiones
+manuales sin volver a pedirlas, sin avisos ni pasos extra, con una mención
+mínima (una línea en Settings → Advanced, con «Delete») y todo en el equipo.
+
+- **Formato:** tabla `decision_log` (0164): `family`, `subject_id`, `decision`,
+  `shown` (JSON de lo que se veía), `rules_version`, `recorded_at`. No depende
+  de ningún modelo: cambiar de modelo solo pide recalcular.
+- **Qué entra:** señales de Reviews → Quality, identidades, contradicciones de
+  metadatos, entregas dudosas, playlists duplicadas, fusiones de pistas (y
+  deshacer) y correcciones a mano. Lo ya decidido se copió al migrar; de las
+  señales antiguas solo quedaba la huella de lo mostrado.
+- **Muestra sin marcar:** hasta 200 pistas sin señal (`unflagged`), sin
+  etiqueta. No miden por sí solas lo que las reglas se saltan: alguien o algo
+  tendrá que etiquetarlas.
+- **Enchufe:** `DecisionModel` en `src-tauri/src/services/decision_log.rs`. Hoy
+  solo cuenta: un tipo de señal descartado 9 de cada 10 veces (mínimo 10) va al
+  final de la lista. Nunca oculta ni decide.
+- **Borrar:** vacía `decision_log`; la biblioteca y las revisiones resueltas no
+  cambian.
+- **Falta:** «no es duplicado» en la vista de duplicados (`DT-B`, #516), idioma
+  y escritura por ejemplo, la zona de duda de cada familia, y el modelo.
+
+---
+
 ## Auditoría del plan de integración de un modelo (2026-12-25)
 
 Revisión pedida por el dueño antes de integrar un *decision model*. Cuatro
@@ -127,6 +153,11 @@ el título del proveedor (`UPDATE_PISTA_SQL` en
 `src-tauri/src/services/enrichment.rs`, solo quita el «feat.») y la decisión ya
 guardada impide que la señal reaparezca. Corregido: el sync y el
 enriquecimiento ya no pisan un título aceptado.
+
+Límites que quedan de esa corrección: un verso repetido solo se perdona si es el
+título exacto; no se comparan dos `[ti:]` de escrituras distintas, así que una
+letra ajena en otra escritura no se señala; y al fusionar duplicados, un título
+aceptado en la pista absorbida también congela el título de la que queda.
 
 ### Supuestos decisivos y mejoras opcionales
 

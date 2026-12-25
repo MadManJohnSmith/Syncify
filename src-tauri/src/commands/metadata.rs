@@ -125,6 +125,28 @@ fn artista_de_edicion(nombre: &str) -> Result<ArtistaDeEdicion, String> {
     Ok(ArtistaDeEdicion::Usar(limpio))
 }
 
+/// Los campos que una persona puede corregir, para el registro de decisiones.
+async fn manual_fields(
+    conn: &mut sqlx::SqliteConnection,
+    track_id: i64,
+) -> Result<serde_json::Value, String> {
+    let row: Option<String> = sqlx::query_scalar(
+        "SELECT json_object('title', t.title, 'genre', t.genre, 'year', t.release_year,
+             'explicit', t.explicit,
+             'album', (SELECT al.title FROM albums al WHERE al.id = t.album_id),
+             'artist', (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                        WHERE ta.track_id = t.id ORDER BY ta.role = 'primary' DESC, ta.rowid LIMIT 1))
+         FROM tracks t WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| e.to_string())?;
+    row.map_or(Ok(serde_json::Value::Null), |json| {
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    })
+}
+
 #[tauri::command]
 pub async fn update_track_metadata(
     state: State<'_, AppState>,
@@ -162,6 +184,8 @@ pub async fn update_track_metadata(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    let before = manual_fields(&mut tx, track_id).await?;
 
     // 1. Update basic track fields
     let mut has_updates = false;
@@ -406,6 +430,21 @@ pub async fn update_track_metadata(
         if updated.rows_affected() == 0 {
             return Err("Track has no album to receive cover art".to_string());
         }
+    }
+
+    // Corrección a mano: queda lo que había y lo que la persona puso.
+    let after = manual_fields(&mut tx, track_id).await?;
+    if after != before {
+        crate::services::decision_log::record(
+            &mut tx,
+            "manual_edit",
+            track_id,
+            "corrected",
+            &serde_json::json!({ "before": before, "after": after }),
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     }
 
     tx.commit()

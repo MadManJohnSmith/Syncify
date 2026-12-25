@@ -5,11 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::services::decision_log::{self, DecisionModel, RejectionCounts};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use syncify_core_domain::library_signals::{
-    explicit_word_count, lyrics_issues, tag_issues, title_declares_explicit,
+    explicit_word_count, lyrics_issues, tag_issues, title_declares_explicit, RULES_VERSION,
 };
 use syncify_metadata_domain::genre::{genre_family, GENRE_TAXONOMY_VERSION};
 
@@ -163,8 +164,62 @@ async fn scan(pool: &SqlitePool) -> Result<Vec<LibrarySignal>, String> {
 pub async fn list_signals(pool: &SqlitePool) -> Result<LibrarySignals, String> {
     let mut signals = scan(pool).await?;
     let total = signals.len();
+    sample_unflagged(pool, &signals).await.map_err(db)?;
+    let model = RejectionCounts::learn(pool).await.map_err(db)?;
+    order(&mut signals, &model);
     signals.truncate(LIST_LIMIT);
     Ok(LibrarySignals { total, signals })
+}
+
+/// Lo que casi siempre se descarta va al final; nada se oculta.
+fn order(signals: &mut [LibrarySignal], model: &dyn DecisionModel) {
+    signals.sort_by_key(|s| model.usually_rejected(&s.code));
+}
+
+/// Cuántas pistas sin señal se guardan como muestra: sin ellas no se puede
+/// saber lo que a las reglas se les escapa.
+const UNFLAGGED_SAMPLE: i64 = 200;
+
+async fn sample_unflagged(pool: &SqlitePool, flagged: &[LibrarySignal]) -> Result<(), sqlx::Error> {
+    let have: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decision_log WHERE family = 'unflagged'")
+            .fetch_one(pool)
+            .await?;
+    if have >= UNFLAGGED_SAMPLE {
+        return Ok(());
+    }
+    let flagged: HashSet<i64> = flagged.iter().map(|s| s.track_id).collect();
+    // Orden pseudoaleatorio y repetible: repartido por toda la biblioteca.
+    let tracks: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, title FROM tracks
+         WHERE id NOT IN (SELECT subject_id FROM decision_log
+                          WHERE family = 'unflagged' AND subject_id IS NOT NULL)
+         ORDER BY (id * 2654435761) % 4294967296 LIMIT ?",
+    )
+    .bind(UNFLAGGED_SAMPLE * 2)
+    .fetch_all(pool)
+    .await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut left = UNFLAGGED_SAMPLE - have;
+    for (track_id, title) in tracks {
+        if left == 0 {
+            break;
+        }
+        if flagged.contains(&track_id) {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO decision_log (family, subject_id, shown, rules_version)
+             VALUES ('unflagged', ?, json_object('title', ?), ?)",
+        )
+        .bind(track_id)
+        .bind(title)
+        .bind(RULES_VERSION)
+        .execute(&mut *tx)
+        .await?;
+        left -= 1;
+    }
+    tx.commit().await
 }
 
 /// Aplica la decisión de una persona. Aceptar cambia solo lo que la señal
@@ -228,6 +283,21 @@ pub async fn resolve_signal(
     .bind(evidence)
     .bind(if accept { "accepted" } else { "dismissed" })
     .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    decision_log::record(
+        &mut tx,
+        &format!("signal:{code}"),
+        track_id,
+        if accept { "accepted" } else { "dismissed" },
+        &serde_json::json!({
+            "title": signal.title,
+            "artist": signal.artist,
+            "proposed_title": signal.proposed_title,
+            "evidence": signal.evidence,
+        }),
+        Some(RULES_VERSION),
+    )
     .await
     .map_err(db)?;
     tx.commit().await.map_err(db)
@@ -387,5 +457,94 @@ mod tests {
                 .expect("row");
         assert_eq!(row, ("Indie Rock".to_string(), Some("Rock".to_string())));
         assert_eq!(refresh_genre_families(&pool).await.expect("again"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_decision_is_logged_with_what_was_shown_and_can_be_cleared() {
+        let pool = pool().await;
+        let id = track(&pool, "DON'T STOP ME", None).await;
+        track(&pool, "Plain Song", None).await;
+        let s = list_signals(&pool).await.expect("list").signals[0].clone();
+        resolve_signal(&pool, id, &s.code, &s.evidence, false)
+            .await
+            .expect("dismiss");
+        let row: (String, String, i64) = sqlx::query_as(
+            "SELECT decision, json_extract(shown, '$.title'), rules_version
+             FROM decision_log WHERE family = 'signal:all_caps_title'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("logged");
+        assert_eq!(
+            row,
+            ("dismissed".into(), "DON'T STOP ME".into(), RULES_VERSION)
+        );
+        let samples: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decision_log WHERE family = 'unflagged'")
+                .fetch_one(&pool)
+                .await
+                .expect("samples");
+        assert_eq!(samples, 1, "only the track without signals");
+
+        decision_log::clear(&pool).await.expect("clear");
+        assert_eq!(
+            list_signals(&pool).await.expect("list").total,
+            0,
+            "still dismissed"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_is_always_dismissed_goes_last() {
+        let pool = pool().await;
+        for _ in 0..10 {
+            sqlx::query(
+                "INSERT INTO decision_log (family, decision, shown)
+                 VALUES ('signal:all_caps_title', 'dismissed', '{}')",
+            )
+            .execute(&pool)
+            .await
+            .expect("history");
+        }
+        track(&pool, "DON'T STOP ME", None).await;
+        track(&pool, "Song - 2011 Remaster", None).await;
+        let codes: Vec<String> = list_signals(&pool)
+            .await
+            .expect("list")
+            .signals
+            .into_iter()
+            .map(|s| s.code)
+            .collect();
+        assert_eq!(codes, ["qualifier_in_title", "all_caps_title"]);
+    }
+
+    #[tokio::test]
+    async fn a_resolved_review_queue_is_logged_by_its_trigger() {
+        let pool = pool().await;
+        let id = track(&pool, "Song", None).await;
+        sqlx::query(
+            "INSERT INTO metadata_reviews
+                 (track_id, field, service_id, service_track_id, local_value, provider_value)
+             SELECT ?, 'year', id, 'x', '1999', '2001' FROM services LIMIT 1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .expect("review");
+        sqlx::query(
+            "UPDATE metadata_reviews SET status = 'resolved_local', resolved_value = local_value,
+             resolved_at = CURRENT_TIMESTAMP",
+        )
+        .execute(&pool)
+        .await
+        .expect("resolve");
+        let row: (String, String) = sqlx::query_as(
+            "SELECT decision, json_extract(shown, '$.provider') FROM decision_log
+             WHERE family = 'metadata'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("logged");
+        assert_eq!(row, ("resolved_local".into(), "2001".into()));
     }
 }

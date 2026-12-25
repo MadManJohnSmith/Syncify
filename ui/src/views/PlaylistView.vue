@@ -325,15 +325,15 @@
                 @keyup.escape="cancelEditName"
               >
               <!-- Service Badges -->
-              <div v-if="selectedPlaylist.linkedServices?.length" class="flex gap-1 shrink-0">
-                <div
-                  v-for="service in selectedPlaylist.linkedServices"
+              <div v-if="selectedLinkedServices.length" class="flex items-center gap-1 shrink-0" data-testid="playlist-linked-services">
+                <span
+                  v-for="service in selectedLinkedServices"
                   :key="service"
-                  :class="['w-5 h-5 rounded-full flex items-center justify-center', getServiceColor(service)]"
-                  :title="`Synced with ${service}`"
+                  :title="`Synced with ${formatServiceName(service)}`"
+                  :aria-label="`Synced with ${formatServiceName(service)}`"
                 >
-                  <span class="text-[10px] text-on-accent font-bold">{{ service[0] }}</span>
-                </div>
+                  <ServiceLogo :service="service" size="sm" />
+                </span>
               </div>
             </div>
 
@@ -353,14 +353,14 @@
                 {{ incompleteLabel(selectedPlaylist) }}
               </AppBadge>
               <span aria-hidden="true">·</span>
-              <span>{{ (selectedPlaylist as any).duration || '0m' }}</span>
+              <span data-testid="playlist-duration">{{ formatPlaylistDuration(selectedPlaylist.total_duration_ms) }}</span>
               <span aria-hidden="true">·</span>
-              <span>{{ (selectedPlaylist as any).size || '0 MB' }}</span>
+              <span data-testid="playlist-size">{{ formatPlaylistSize(selectedPlaylist.downloaded_size_bytes) }}</span>
               <template v-if="selectedPlaylist.last_synced">
                 <span aria-hidden="true">·</span>
-                <span class="flex items-center gap-1">
+                <span class="flex items-center gap-1" data-testid="playlist-last-synced">
                   <AppIcon :name="ICONS.sync.sync" size="xs" />
-                  {{ selectedPlaylist.last_synced }}
+                  Synced {{ formatSqliteDate(selectedPlaylist.last_synced, true) }}
                 </span>
               </template>
               <!-- #410: modo de conflicto persistido de una playlist remota -->
@@ -1113,6 +1113,8 @@ import {
     type PlaylistPresentation,
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import ServiceLogo from '@/components/ui/ServiceLogo.vue'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import {
     emptySmartPlaylistRules,
     parseSmartPlaylistRules,
@@ -1355,7 +1357,8 @@ function mapToTrack(item: LibraryTrack, index: number) {
     artist: item.artist_name || 'Unknown Artist',
     album: item.album_name || 'Unknown Album',
     duration: `${mins}:${secs.toString().padStart(2, '0')}`,
-    addedDate: 'Recently',
+    // P-04: fecha real de alta en la playlist (`playlist_tracks.added_at`).
+    addedDate: item.playlist_added_at ? formatSqliteDate(item.playlist_added_at, false) : '—',
     albumArt: item.cover_art_url || '',
   };
 }
@@ -2736,6 +2739,36 @@ async function menuDeletePlaylist() {
   if (!playlist) return
   await selectPlaylist(playlist)
   await deleteSelectedPlaylist()
+}
+
+/** P-04: servicios enlazados de la playlist abierta (`playlist_sources`). */
+const selectedLinkedServices = computed<string[]>(() =>
+  String(selectedPlaylist.value?.linked_services ?? '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean))
+
+/** P-04: duración total de la playlist, p. ej. «1 h 05 min» o «42 min». */
+function formatPlaylistDuration(ms: number | null | undefined): string {
+  const totalMin = Math.round((ms ?? 0) / 60000)
+  if (totalMin < 60) return `${totalMin} min`
+  const h = Math.floor(totalMin / 60)
+  return `${h} h ${String(totalMin % 60).padStart(2, '0')} min`
+}
+
+/** P-04: lo que ocupan las pistas ya descargadas. */
+function formatPlaylistSize(bytes: number | null | undefined): string {
+  const b = bytes ?? 0
+  if (b <= 0) return 'Nothing downloaded'
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB downloaded`
+  return `${Math.max(1, Math.round(b / 1024 ** 2))} MB downloaded`
+}
+
+/** Fecha de SQLite (UTC) en la hora local; con hora si `withTime`. */
+function formatSqliteDate(value: string, withTime: boolean): string {
+  const date = parseSqliteUtc(value)
+  if (!date) return value
+  return withTime ? date.toLocaleString() : date.toLocaleDateString()
 }
 
 function getServiceColor(service: string) {

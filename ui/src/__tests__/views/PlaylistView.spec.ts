@@ -51,6 +51,39 @@ describe('PlaylistView', () => {
         await flushPromises();
     }
 
+    it('P-04: the header and rows show real duration, size, sync, linked services and added date', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') {
+                return [{
+                    ...mockPlaylists[0],
+                    total_duration_ms: 3_900_000,
+                    downloaded_size_bytes: 30 * 1024 * 1024,
+                    last_synced: '2026-12-20 09:00:00',
+                    linked_services: 'tidal,qobuz',
+                }];
+            }
+            if (cmd === 'get_local_playlist_tracks') {
+                return makePage([
+                    { id: 301, position: 1, title: 'T1', duration_ms: 1000, playlist_added_at: '2026-12-01 10:00:00' },
+                    { id: 302, position: 2, title: 'T2', duration_ms: 2000 },
+                ]);
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        const item = wrapper.findAll('.group').find((el: any) => el.text().includes('Chill Vibes'));
+        await item!.trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="playlist-duration"]').text()).toBe('1 h 05 min');
+        expect(wrapper.find('[data-testid="playlist-size"]').text()).toBe('30 MB downloaded');
+        expect(wrapper.find('[data-testid="playlist-last-synced"]').exists()).toBe(true);
+        const logos = wrapper.findAll('[data-testid="playlist-linked-services"] [data-service-logo]');
+        expect(logos.map(l => l.attributes('data-service-logo'))).toEqual(['tidal', 'qobuz']);
+        expect(wrapper.text().includes(new Date(Date.UTC(2026, 11, 1, 10)).toLocaleDateString())).toBe(true);
+    });
+
     it('Modo B queues only non-downloaded tracks through enqueue_downloads with Library defaults', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
