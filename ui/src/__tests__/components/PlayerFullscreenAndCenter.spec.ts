@@ -143,6 +143,36 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
     })
   })
 
+  describe('PL-25: cerrar mientras aún se entra en pantalla completa', () => {
+    it('espera a que termine la entrada y sale igual', async () => {
+      let fullscreenElement: Element | null = null
+      let finishEntry: () => void = () => {}
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement })
+      const exitFullscreen = vi.fn(async () => { fullscreenElement = null })
+      Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+      Object.defineProperty(document.documentElement, 'requestFullscreen', {
+        configurable: true,
+        value: vi.fn(() => new Promise<void>(resolve => {
+          finishEntry = () => { fullscreenElement = document.documentElement; resolve() }
+        })),
+      })
+
+      const wrapper = mount(FullscreenPlayer)
+      player.openFullscreen()
+      await paint()
+      ;(docQuery('button[aria-label="Window fullscreen"]') as HTMLButtonElement).click()
+      await paint()
+      ;(docQuery('[data-testid="close-fullscreen-player"]') as HTMLButtonElement).click()
+      await paint()
+      finishEntry()
+      await paint()
+      await paint()
+      expect(exitFullscreen).toHaveBeenCalledTimes(1)
+      expect(fullscreenElement).toBe(null)
+      wrapper.unmount()
+    })
+  })
+
   describe('PL-10: Acceso al reproductor grande desde evento de ventana (menú hamburguesa)', () => {
     it('abre el reproductor grande al recibir syncify:open-fullscreen-player', async () => {
       const wrapper = mount(FullscreenPlayer)

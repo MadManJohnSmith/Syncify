@@ -119,6 +119,32 @@ describe('usePlayer.playFrom (#798)', () => {
         expect(enqueue?.[1]).toMatchObject({ trackIds: [6, 7, 8], atFront: false });
     });
 
+    it('una cola que se estaba guardando no pisa la reproducción que la relevó', async () => {
+        let releaseSetCurrent: () => void = () => {};
+        let first = true;
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_set_current' && first) {
+                first = false;
+                return new Promise(resolve => { releaseSetCurrent = () => resolve(undefined); });
+            }
+            if (cmd === 'playback_queue_enqueue') {
+                return Promise.resolve((args?.trackIds as number[]).map(id => `be-${id}`));
+            }
+            return Promise.resolve(undefined);
+        });
+        const player = usePlayer();
+
+        const stale = player.playFrom(tracks(5, 8));
+        await flushPromises();
+        await player.playFrom(tracks(20, 22));
+        releaseSetCurrent();
+        await stale;
+        await flushPromises();
+
+        expect(player.current.value?.id).toBe(20);
+        expect(player.queue.value.map(e => e.trackId)).toEqual([21, 22]);
+    });
+
     it('si la primera pista falla, salta a la siguiente y avisa', async () => {
         failing.add(5);
         const player = usePlayer();

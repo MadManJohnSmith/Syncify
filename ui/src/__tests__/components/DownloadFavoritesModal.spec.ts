@@ -142,6 +142,37 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         expect(warning?.description).toMatch(/Missing access token/);
     });
 
+    it('sync first waits for the accounts that are still loading', async () => {
+        const synced: any[] = [];
+        let releaseAccounts: () => void = () => {};
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_accounts') {
+                return new Promise(resolve => {
+                    releaseAccounts = () => resolve([
+                        { id: 5, service_id: 1, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    ]);
+                });
+            }
+            if (cmd === 'sync_favorites') {
+                synced.push(args);
+                return { service: 'qobuz', item_type: 'all', total_found: 0, imported: 0, cached: 0, message: 'ok' };
+            }
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+            global: { stubs: { teleport: true } },
+        });
+        await wrapper.find('[data-testid="job-sync-first"]').setValue(true);
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        expect(synced).toHaveLength(0);
+        releaseAccounts();
+        await flushPromises();
+        expect(synced.map(a => [a.service, a.accountId])).toEqual([['qobuz', 5]]);
+    });
+
     it('keeps the modal open when the estimate has no candidates', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

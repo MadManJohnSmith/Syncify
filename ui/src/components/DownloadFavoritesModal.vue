@@ -464,6 +464,12 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
   if (!syncBeforeDownload.value) return
   isSyncing.value = true
   try {
+    // Pulsar Download antes de que lleguen las cuentas no debe saltarse el sync.
+    const loaded = await (accountsLoad ?? loadAccounts())
+    if (!loaded && !serviceParam) {
+      toast.warning('Favorites were not synced first', 'Your accounts could not be loaded. The download uses what is already in your library.')
+      return
+    }
     const favType = typeParam || 'all'
     const targets = accounts.value.filter(a =>
       a.is_active
@@ -572,14 +578,22 @@ async function loadQualityCeiling() {
   }
 }
 
-async function loadAccounts() {
-  try {
-    accounts.value = await accountsApi.getAccounts()
-  } catch (loadError) {
-    // The override is optional: without the account list the job still works
-    // with the account resolved by the backend.
-    console.warn('Could not load accounts for the account override:', loadError)
-  }
+/** La carga en curso de las cuentas; «Sync first» la espera antes de elegir. */
+let accountsLoad: Promise<boolean> | null = null
+
+function loadAccounts(): Promise<boolean> {
+  accountsLoad = (async () => {
+    try {
+      accounts.value = await accountsApi.getAccounts()
+      return true
+    } catch (loadError) {
+      // The override is optional: without the account list the job still works
+      // with the account resolved by the backend.
+      console.warn('Could not load accounts for the account override:', loadError)
+      return false
+    }
+  })()
+  return accountsLoad
 }
 
 watch(

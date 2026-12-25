@@ -1396,8 +1396,6 @@ async function replaceQueueAndPlay(
     if (outcome !== 'played') return;
     flushSkippedNotice();
     const tracks = allTracks.slice(startIndex);
-    skipFailedTracks = skipFailures;
-    queueFeeder = options.loadMore ?? null;
     // Ciclo nuevo: se piden las identidades de las pendientes AL BACKEND para
     // que las entradas locales y las persistidas compartan entry_id. El
     // orden en el backend importa: primero el current nuevo (archiva el
@@ -1418,6 +1416,11 @@ async function replaceQueueAndPlay(
     } catch (err) {
         console.warn(`[player] queue replacement not persisted: ${messageOf(err)}`);
     }
+    // Mientras se persistía, otra reproducción pudo tomar el relevo (p. ej. un
+    // Shuffle seguido de un clic en otra fila): esta ya no debe pisar su cola.
+    if (transition.aborted) return;
+    skipFailedTracks = skipFailures;
+    queueFeeder = options.loadMore ?? null;
     const rest: PlaybackQueueEntry[] = tracks.slice(1).map((t, i) => ({
         entryId: ids && ids[i] ? ids[i] : uuidV4(),
         trackId: t.id,

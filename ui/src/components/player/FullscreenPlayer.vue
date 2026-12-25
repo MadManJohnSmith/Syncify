@@ -1520,8 +1520,18 @@ async function syncNativeFullscreen() {
   if (typeof document !== 'undefined') isNativeFullscreen.value = !!document.fullscreenElement
 }
 
-async function toggleNativeFullscreen() {
-  if (nativeFullscreenBusy) return
+/** El cambio de pantalla completa en curso; cerrar el reproductor lo espera. */
+let nativeFullscreenOp: Promise<void> | null = null
+
+function toggleNativeFullscreen(): Promise<void> {
+  if (nativeFullscreenBusy) return nativeFullscreenOp ?? Promise.resolve()
+  nativeFullscreenOp = runNativeFullscreenToggle().finally(() => {
+    nativeFullscreenOp = null
+  })
+  return nativeFullscreenOp
+}
+
+async function runNativeFullscreenToggle() {
   nativeFullscreenBusy = true
   try {
     const win = await tauriWindow()
@@ -1570,6 +1580,12 @@ watch(isFullscreenOpen, (isOpen) => {
 })
 
 async function exitNativeFullscreen() {
+  // Si al cerrar aún se estaba entrando en pantalla completa, se espera a que
+  // termine y se mira el estado real de la ventana, no el último conocido.
+  if (nativeFullscreenOp) {
+    await nativeFullscreenOp
+    await syncNativeFullscreen()
+  }
   if (!isNativeFullscreen.value) return
   try {
     const win = await tauriWindow()
