@@ -48,3 +48,5 @@ mod soundcloud_playlists_client_test;
 mod symfonium_visibility_contract_test;
 #[path = "../sync_album_playlist_persistence_test.rs"]
 mod sync_album_playlist_persistence_test;
+#[path = "../tidal_mix_import_test.rs"]
+mod tidal_mix_import_test;

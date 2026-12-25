@@ -162,61 +162,25 @@ async fn provider_wins_is_read_only_and_never_enqueues() {
 }
 
 #[tokio::test]
-async fn failure_persists_attempts_next_try_and_last_error() {
+async fn a_failed_send_keeps_its_error_and_leaves_no_scheduled_retry() {
     let pool = migrated_pool().await;
     let (playlist, account) = seed_editable_playlist(&pool, "a").await;
     enable_push(&pool, playlist, account).await;
-    enqueue_push(&pool, playlist, account, Some("2026-01-01 00:00:00"))
+    enqueue_push(&pool, playlist, account, None).await.unwrap();
+
+    mark_push_given_up(&pool, playlist, account, "429 Too Many Requests")
         .await
         .unwrap();
-
-    let claimed = claim_next_push(&pool, "2026-01-01 00:00:00")
-        .await
-        .unwrap()
-        .expect("vencido");
-    assert_eq!(claimed.playlist_id, playlist);
-    assert_eq!(
-        get_push_state(&pool, playlist, account)
-            .await
-            .unwrap()
-            .unwrap()
-            .status_kind(),
-        PushStatus::InProgress
-    );
-
-    mark_push_failed(
-        &pool,
-        playlist,
-        account,
-        "429 Too Many Requests",
-        "2026-01-01 00:05:00",
-    )
-    .await
-    .unwrap();
-    let entry = get_queue_entry(&pool, playlist, account)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(entry.attempts, 1);
-    assert_eq!(entry.next_attempt_at, "2026-01-01 00:05:00");
-    assert_eq!(entry.last_error.as_deref(), Some("429 Too Many Requests"));
     let state = get_push_state(&pool, playlist, account)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(state.status_kind(), PushStatus::Error);
     assert_eq!(state.last_error.as_deref(), Some("429 Too Many Requests"));
-
-    // Un segundo fallo acumula intentos sobre la misma fila.
-    mark_push_failed(&pool, playlist, account, "timeout", "2026-01-01 00:10:00")
-        .await
-        .unwrap();
-    let entry = get_queue_entry(&pool, playlist, account)
+    assert!(get_queue_entry(&pool, playlist, account)
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(entry.attempts, 2);
-    assert_eq!(entry.last_error.as_deref(), Some("timeout"));
+        .is_none());
 }
 
 #[tokio::test]
@@ -286,50 +250,6 @@ async fn turning_a_mode_off_drops_its_pending_work() {
         .await
         .unwrap()
         .is_none());
-}
-
-#[tokio::test]
-async fn claim_orders_by_due_time_and_skips_ineligible_rows() {
-    let pool = migrated_pool().await;
-    let (later, later_account) = seed_editable_playlist(&pool, "a").await;
-    let (sooner, sooner_account) = seed_editable_playlist(&pool, "b").await;
-    enable_push(&pool, later, later_account).await;
-    enable_push(&pool, sooner, sooner_account).await;
-    enqueue_push(&pool, later, later_account, Some("2026-01-02 00:00:00"))
-        .await
-        .unwrap();
-    enqueue_push(&pool, sooner, sooner_account, Some("2026-01-01 00:00:00"))
-        .await
-        .unwrap();
-
-    let first = claim_next_push(&pool, "2026-01-01 12:00:00")
-        .await
-        .unwrap()
-        .expect("el más temprano");
-    assert_eq!(first.playlist_id, sooner);
-
-    // La playlist que pasa a gana_proveedor no se empuja aunque su fila siga
-    // en la cola (el cambio de modo es de #403 y no borra la nuestra).
-    sqlx::query("UPDATE playlists SET conflict_mode = 'gana_proveedor' WHERE id = ?")
-        .bind(later)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(claim_next_push(&pool, "2026-01-03 00:00:00")
-        .await
-        .unwrap()
-        .is_none());
-
-    sqlx::query("UPDATE playlists SET conflict_mode = 'editable' WHERE id = ?")
-        .bind(later)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let again = claim_next_push(&pool, "2026-01-03 00:00:00")
-        .await
-        .unwrap()
-        .expect("vuelve a ser elegible");
-    assert_eq!(again.playlist_id, later);
 }
 
 #[tokio::test]

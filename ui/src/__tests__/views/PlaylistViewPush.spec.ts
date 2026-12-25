@@ -1,9 +1,9 @@
 /**
  * PlaylistViewPush.spec.ts
  *
- * #422: la ficha muestra el modo de push de la playlist y de cada fuente, el
- * estado con su error, permite reintentar de verdad y en `gana_proveedor`
- * explica que es solo lectura, sin control de push.
+ * #422, #888: la ficha muestra qué cuentas tienen copia y si les faltan
+ * cambios. Los interruptores solo activan ese aviso; enviar pasa siempre por la
+ * vista previa. En `gana_proveedor` explica que es solo lectura.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -38,7 +38,7 @@ interface SurfaceOptions {
     isRemote?: boolean;
     status?: 'idle' | 'pending' | 'in_progress' | 'error' | 'synced';
     lastError?: string | null;
-    canRetry?: boolean;
+    linked?: boolean;
     orphaned?: boolean;
 }
 
@@ -51,7 +51,7 @@ function surface(options: SurfaceOptions = {}) {
         isRemote = true,
         status = 'idle',
         lastError = null,
-        canRetry = status === 'error',
+        linked = true,
         orphaned = false,
     } = options;
     return {
@@ -60,7 +60,7 @@ function surface(options: SurfaceOptions = {}) {
         conflict_mode: conflictMode,
         is_remote: isRemote,
         read_only: readOnly,
-        sources: isRemote
+        sources: isRemote || !linked
             ? [{
                 account_id: 1,
                 service_name: 'spotify',
@@ -69,10 +69,8 @@ function surface(options: SurfaceOptions = {}) {
                 status,
                 last_synced_at: status === 'synced' ? '2026-11-27 10:00:00' : null,
                 last_error: lastError,
-                attempts: status === 'error' ? 2 : 0,
-                next_attempt_at: null,
+                linked,
                 orphaned,
-                can_retry: canRetry && !orphaned,
             }]
             : [],
     };
@@ -97,7 +95,7 @@ async function selectImportedPlaylist(wrapper: any) {
     await flushPromises();
 }
 
-describe('PlaylistView push surface (#422)', () => {
+describe('PlaylistView: copias en las cuentas (#422, #888)', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
@@ -154,5 +152,81 @@ describe('PlaylistView push surface (#422)', () => {
         expect(reloaded.find('[data-testid="playlist-push-mode"]').text()).toBe('On');
         expect((reloaded.find('[data-testid="playlist-push-source-toggle-1"]').element as HTMLInputElement).checked)
             .toBe(true);
+    });
+
+    function mountWith(push: ReturnType<typeof surface>, extra: Record<string, unknown> = {}, playlist: object = PLAYLIST) {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd in extra) return extra[cmd];
+            if (cmd === 'get_playlists') return [playlist];
+            if (cmd === 'get_local_playlist_tracks') return PAGE;
+            if (cmd === 'get_playlist') return playlist;
+            if (cmd === 'get_playlist_conflict_state') return conflictState(push.conflict_mode);
+            if (cmd === 'list_playlist_conflict_reviews') return [];
+            if (cmd === 'get_playlist_push_state') return push;
+            return null;
+        });
+        return { wrapper: mount(PlaylistView, { attachTo: document.body }), calls };
+    }
+
+    it('«Review and send» abre la vista previa de esa cuenta y no envía nada', async () => {
+        const { wrapper, calls } = mountWith(
+            surface({ playlistMode: 'push', sourceMode: 'push', status: 'pending' }),
+            {
+                list_playlist_send_accounts: [{ account_id: 1, service_name: 'spotify', account_label: 'Main account', blocked_reason: null, status: 'pending' }],
+                preview_playlist_send: new Promise(() => {}),
+            },
+        );
+        await selectImportedPlaylist(wrapper);
+        expect(wrapper.find('[data-testid="playlist-push-source-status-1"]').text()).toBe('Changes not sent');
+
+        await wrapper.find('[data-testid="playlist-push-review-1"]').trigger('click');
+        await flushPromises();
+
+        expect(document.querySelector('[data-testid="send-playlist-preparing"]')).not.toBeNull();
+        expect(calls.find(call => call.cmd === 'preview_playlist_send')?.args).toEqual({ playlistId: 1, accountId: 1 });
+        expect(calls.some(call => call.cmd === 'confirm_playlist_send')).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('en «gana el proveedor» no se puede enviar a la fuente ni activar el aviso', async () => {
+        const { wrapper } = mountWith(surface({ conflictMode: 'gana_proveedor', readOnly: true }));
+        await selectImportedPlaylist(wrapper);
+
+        expect(wrapper.find('[data-testid="playlist-push-readonly"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="playlist-push-toggle"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="playlist-push-source-toggle-1"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="playlist-push-review-1"]').exists()).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('una copia enviada a otra cuenta se lista sin interruptor, con su error completo', async () => {
+        const { wrapper } = mountWith(surface({
+            isRemote: false,
+            linked: false,
+            status: 'error',
+            lastError: 'Spotify API error (403): insufficient scope',
+        }));
+        await selectImportedPlaylist(wrapper);
+
+        const row = wrapper.find('[data-testid="playlist-push-source-1"]');
+        expect(row.find('.error-text').text()).toBe('Spotify API error (403): insufficient scope');
+        expect(row.find('[data-testid="playlist-push-source-toggle-1"]').exists()).toBe(false);
+        expect(row.find('[data-testid="playlist-push-review-1"]').exists()).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('una playlist a medias enseña cuántas pistas faltan; una completa no', async () => {
+        const partial = mountWith(surface(), {}, { ...PLAYLIST, provider_track_total: 10 });
+        await selectImportedPlaylist(partial.wrapper);
+        expect(partial.wrapper.find('[data-testid="playlist-incomplete"]').text()).toBe('Incomplete (2 of 10)');
+        expect(partial.wrapper.find('[data-testid="playlist-incomplete-1"]').text()).toBe('Incomplete (2 of 10)');
+        partial.wrapper.unmount();
+
+        const complete = mountWith(surface(), {}, { ...PLAYLIST, provider_track_total: null });
+        await selectImportedPlaylist(complete.wrapper);
+        expect(complete.wrapper.find('[data-testid="playlist-incomplete"]').exists()).toBe(false);
+        complete.wrapper.unmount();
     });
 });

@@ -435,6 +435,11 @@ pub struct Playlist {
     #[sqlx(default)]
     #[serde(default)]
     pub rules_json: Option<String>,
+    /// Pistas que declara el servicio, solo si Syncify tiene menos porque la
+    /// importación quedó incompleta.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub provider_track_total: Option<i64>,
 }
 
 /// Per-account provider collection snapshot. Counts include overlaps across accounts.
@@ -563,6 +568,21 @@ impl ImportPreferences {
                 .iter()
                 .any(|id| id.trim() == provider_playlist_id.trim()),
         }
+    }
+
+    /// Mixes de Tidal pedidos por id y si además hay que recorrer el listado
+    /// de playlists de la cuenta, donde los mixes nunca aparecen.
+    pub fn requested_tidal_mixes(&self) -> (Vec<String>, bool) {
+        let Some(ids) = &self.only_playlist_ids else {
+            return (Vec::new(), true);
+        };
+        let mixes: Vec<String> = ids
+            .iter()
+            .filter_map(|id| crate::services::tidal_mix::mix_id_of(id))
+            .map(str::to_string)
+            .collect();
+        let wants_account_playlists = mixes.len() < ids.len();
+        (mixes, wants_account_playlists)
     }
 
     /// Colecciones de `account_import_counts` que esta corrida recorre
