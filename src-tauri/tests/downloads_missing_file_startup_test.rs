@@ -308,3 +308,41 @@ async fn un_fichero_que_vuelve_no_se_olvida() {
     );
     assert_eq!(missing_ids(&f.pool).await, Vec::<i64>::new());
 }
+
+/// Una marca antigua no demuestra nada si el disco no está montado ahora.
+#[tokio::test]
+async fn una_marca_antigua_no_basta_para_olvidar() {
+    let f = seed().await;
+    reconcile_downloads_on_startup(&f.pool).await;
+    assert_eq!(missing_ids(&f.pool).await, vec![2]);
+    std::fs::remove_dir_all(f._temp.path().join("library")).unwrap();
+
+    assert_eq!(
+        perform_forget_missing_downloads(&f.pool, &[2])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(missing_ids(&f.pool).await, vec![2]);
+}
+
+/// Las que ya están en la cola no piden decisión; si la descarga falla, vuelven.
+#[tokio::test]
+async fn volver_a_descargar_las_calla_mientras_siguen_en_la_cola() {
+    let f = seed().await;
+    reconcile_downloads_on_startup(&f.pool).await;
+    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (2, 'queued')")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let missing = perform_get_missing_downloads(&f.pool, false).await.unwrap();
+    assert!(missing.track_ids.is_empty() && missing.listed.is_empty());
+    assert_eq!(missing.latest, None);
+
+    sqlx::query("UPDATE download_queue SET status = 'failed' WHERE track_id = 2")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let missing = perform_get_missing_downloads(&f.pool, false).await.unwrap();
+    assert_eq!(missing.track_ids, [2]);
+}

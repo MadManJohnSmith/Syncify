@@ -132,6 +132,11 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         }
     });
 
+    it('el manifest que no se pudo escribir no manda a las fallidas: las descargas terminaron', () => {
+        const plan = planDownloadNotification('warning', { output_dir: '/Music', error: 'disk full' });
+        expect(plan.actions.map(a => a.route)).toEqual(['/downloads', '/logs']);
+    });
+
     it('classifies auth, expansion and network service notifications distinctly', () => {
         // A per-track download failure over the service channel maps to the same
         // batch as the AppNotification it rides with (no duplicate popup).

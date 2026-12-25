@@ -111,7 +111,7 @@ pub async fn reconcile_downloads_on_startup(db: &SqlitePool) {
 }
 
 /// Resultado de [`sweep_missing_download_files`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MissingFileSweep {
     /// Filas marcadas ahora con `missing_since`.
     pub marked: u64,
@@ -120,6 +120,9 @@ pub struct MissingFileSweep {
     /// Ficheros ausentes sin prueba de que su disco esté montado (raíz de
     /// descargas inexistente o vacía, error de E/S): se dejan como estaban.
     pub unverifiable: u64,
+    /// Id y ruta de las filas cuya ausencia demuestra esta pasada, marcadas ya
+    /// o no. Una marca anterior no basta: su disco puede estar desmontado.
+    pub proven_missing: Vec<(i64, String)>,
 }
 
 /// Qué se sabe del fichero de una fila de `downloads`.
@@ -225,7 +228,7 @@ pub async fn sweep_missing_download_files(
             .map(|(id, file_path, marked)| {
                 let state =
                     download_file_state(Path::new(&file_path), &mounted_roots, &mut populated_dirs);
-                (id, marked, state)
+                (id, file_path, marked, state)
             })
             .collect::<Vec<_>>()
     })
@@ -234,27 +237,36 @@ pub async fn sweep_missing_download_files(
 
     let mut sweep = MissingFileSweep::default();
     let mut tx = db.begin().await?;
-    for (id, marked, state) in classified {
-        match (state, marked) {
-            (DownloadFileState::ProvenMissing, false) => {
-                sqlx::query(
-                    "UPDATE downloads SET missing_since = CURRENT_TIMESTAMP \
-                     WHERE id = ? AND missing_since IS NULL",
+    for (id, file_path, marked, state) in classified {
+        // La ruta va en la condición: una entrega que terminó mientras se miraba
+        // el disco ya apunta a otro fichero.
+        match state {
+            DownloadFileState::ProvenMissing => {
+                if !marked {
+                    sweep.marked += sqlx::query(
+                        "UPDATE downloads SET missing_since = CURRENT_TIMESTAMP \
+                         WHERE id = ? AND file_path = ? AND missing_since IS NULL",
+                    )
+                    .bind(id)
+                    .bind(&file_path)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
+                sweep.proven_missing.push((id, file_path));
+            }
+            DownloadFileState::Present if marked => {
+                sweep.restored += sqlx::query(
+                    "UPDATE downloads SET missing_since = NULL WHERE id = ? AND file_path = ?",
                 )
                 .bind(id)
+                .bind(&file_path)
                 .execute(&mut *tx)
-                .await?;
-                sweep.marked += 1;
+                .await?
+                .rows_affected();
             }
-            (DownloadFileState::Present, true) => {
-                sqlx::query("UPDATE downloads SET missing_since = NULL WHERE id = ?")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                sweep.restored += 1;
-            }
-            (DownloadFileState::Unverifiable, _) => sweep.unverifiable += 1,
-            _ => {}
+            DownloadFileState::Unverifiable => sweep.unverifiable += 1,
+            DownloadFileState::Present => {}
         }
     }
     tx.commit().await?;
@@ -1442,10 +1454,9 @@ async fn reconcile_startup_operations_locked(
                         new_status = OperationStatus::Recovered;
                         message = format!("Reconciled existing physical audio at {}", dest);
                     } else {
-                        // The file survived but the ledger did not. Leaving the entry
-                        // interrupted keeps the next reconciliation pass retrying it,
-                        // instead of declaring a recovery that never happened.
-                        new_status = OperationStatus::Interrupted;
+                        // The file survived but the ledger did not. `recovering` keeps the
+                        // entry open, so the next pass retries it; `interrupted` is closed.
+                        new_status = OperationStatus::Recovering;
                         message = format!(
                             "Physical audio found at {} but persisting the recovered state failed: {}",
                             dest,
@@ -1545,7 +1556,7 @@ async fn reconcile_startup_operations_locked(
                                     )
                                 } else {
                                     (
-                                        OperationStatus::Interrupted,
+                                        OperationStatus::Recovering,
                                         format!("Staging file promoted to {dest_str} but persisting the recovered state failed"),
                                     )
                                 };
@@ -1702,7 +1713,10 @@ async fn reconcile_startup_operations_locked(
 
         if new_status == OperationStatus::Recovered {
             summary.recovered_count += 1;
-        } else if new_status == OperationStatus::Interrupted {
+        } else if matches!(
+            new_status,
+            OperationStatus::Interrupted | OperationStatus::Recovering
+        ) {
             summary.interrupted_retryable_count += 1;
         } else if new_status == OperationStatus::FailedTerminal {
             summary.failed_terminal_count += 1;
@@ -1777,7 +1791,10 @@ pub async fn get_recovery_audit_summary(db: &SqlitePool) -> Result<RecoveryAudit
 
         if new_status == OperationStatus::Recovered {
             summary.recovered_count += 1;
-        } else if new_status == OperationStatus::Interrupted {
+        } else if matches!(
+            new_status,
+            OperationStatus::Interrupted | OperationStatus::Recovering
+        ) {
             summary.interrupted_retryable_count += 1;
         } else if new_status == OperationStatus::FailedTerminal {
             summary.failed_terminal_count += 1;

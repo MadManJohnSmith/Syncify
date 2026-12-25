@@ -1,8 +1,8 @@
 # Cola técnica pre-beta: orden y solapamiento de etapas dentro de la descarga de una pista
 
-**Estado:** DLX-01…06 y DFL-01 prerregistrados en la matriz. DLX-01 implementado en `dev` (56838d1, PR #282): cronología por pista como artefacto de medición opt-in con medición offline reproducible; la cronología de corridas reales queda por recoger (emisión por `SYNCIFY_DLX_TIMELINE_DIR`). DLX-02 y DLX-06 siguen condicionados, no aplicados. No acelerar antes de medir cronología, p95, throughput y fallos (`docs/auditoria/matriz-ajustes.md:580-590`). Los diez gates exit 0 aportados en el encargo antecedieron a la ampliación final de la prueba Qobuz comunicada por el carril residual: no cubren el candidato final ni cierran seis gates rojos heredados. GUI/cuentas/Symfonium NOT_EXERCISED.
-**Nota 2026-11-22:** DLX-04 (#45) cerrado el 2026-11-21 por el PR #349 (merge `2ced041` en `wave/ola-0-batch-1`, en `main` vía el consolidado #354, `d09f481`); su review dejó la deuda D-09 en `docs/Deuda_Tecnica_y_UX.md`. La sección DLX-04 de abajo conserva el diseño original; DLX-02, DLX-03, DLX-05, DLX-06 y DFL-01 siguen abiertos en el tracker.
-**Fecha de origen:** 2026-10-14. **Última revisión:** 2026-11-13 (DLX-01). **Origen:** petición expresa del propietario sobre cómo se construye una descarga
+**Estado (2026-12-25): cola cerrada.** DLX-01, 02, 03 y 05 aplicados; DLX-04 medido, en serie; DLX-06 descartado con evidencia. El veredicto y las cifras de cada uno están en su fila de `docs/auditoria/matriz-ajustes.md`. Lo medido es con un servicio simulado en loopback; no hay cronología de cuentas reales. Las secciones de abajo conservan el diseño original.
+**Nota 2026-11-22:** DLX-04 (#45) cerrado el 2026-11-21 por el PR #349 (merge `2ced041` en `wave/ola-0-batch-1`, en `main` vía el consolidado #354, `d09f481`); su review dejó la deuda D-09 en `docs/Deuda_Tecnica_y_UX.md`. La sección DLX-04 de abajo conserva el diseño original.
+**Fecha de origen:** 2026-10-14. **Última revisión:** 2026-12-25 (cierre). **Origen:** petición expresa del propietario sobre cómo se construye una descarga
 individual (orden de metadatos y audio, incrustado de etiquetas, y qué se ejecuta en paralelo o en
 serie), no sobre el volumen del lote ni sobre subir conexiones.
 
@@ -149,6 +149,11 @@ del audio. Requisitos duros:
 incluir esa espera en serie, el FLAC final es idéntico (bytes de audio, etiquetas, portada incrustada,
 manifest y ruta), un fallo de portada no interrumpe el audio, y la cancelación a mitad aborta todo y no
 deja fichero promovido.
+
+**Estado (2026-12-25):** aplicado en `src-tauri/src/download/complements.rs`. No lanza tareas: portada y
+letra avanzan dentro de la propia descarga y dejan su resultado en las cachés que ya usan sus etapas,
+que siguen en su orden y con sus errores. Un fallo del audio o una cancelación las suelta. En la
+cronología, `resolve_lyrics` mide solo lo que falta cuando el audio ya terminó.
 
 ### DLX-03 — Etiquetado y verificación sin trabajo repetido
 

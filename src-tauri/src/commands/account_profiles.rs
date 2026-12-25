@@ -615,6 +615,20 @@ pub struct ProfileHygieneReport {
     pub removed_orphan_archives: u32,
 }
 
+/// #660 (F17): un intento 'pending' de otra sesión ya no lo cierra nadie. Se
+/// llama antes de aceptar órdenes: después, cerraría un login en curso.
+pub async fn close_abandoned_login_attempts(db: &SqlitePool) {
+    let _ = crate::db::write_or_log(
+        "close_abandoned_login_attempts",
+        sqlx::query(
+            "UPDATE login_attempts SET status = 'failed', \
+             finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'pending'",
+        )
+        .execute(db),
+    )
+    .await;
+}
+
 /// Higiene de arranque (criterio 2 y 4 del issue #86):
 ///
 /// 1. Borra TODOS los subdirectorios de `temp_base`: al arrancar no hay
@@ -633,17 +647,6 @@ pub async fn startup_profile_hygiene(
     archives_base: &Path,
 ) -> Result<ProfileHygieneReport, String> {
     let mut report = ProfileHygieneReport::default();
-
-    // 0. #660 (F17): un intento 'pending' de otra sesión ya no lo cierra nadie.
-    let _ = crate::db::write_or_log(
-        "startup_profile_hygiene",
-        sqlx::query(
-            "UPDATE login_attempts SET status = 'failed', \
-             finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'pending'",
-        )
-        .execute(db),
-    )
-    .await;
 
     // 1. Huérfanos de texto plano.
     std::fs::create_dir_all(temp_base).map_err(|e| {

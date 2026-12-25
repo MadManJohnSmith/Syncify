@@ -437,7 +437,7 @@ async fn test_guardrail_rollback_preserves_original_bit_for_bit() {
 }
 
 async fn setup_disambiguation_db() -> (sqlx::SqlitePool, TempDir) {
-    let _ = syncify_tauri_lib::crypto::init_keychain_crypto()
+    let _ = syncify_tauri_lib::crypto::init_keychain_crypto(&[])
         .or_else(|_| syncify_tauri_lib::crypto::init_crypto([42u8; 32]));
 
     let temp_dir = TempDir::new().unwrap();

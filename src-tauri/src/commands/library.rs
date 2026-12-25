@@ -990,6 +990,9 @@ pub struct LibraryArtistDetail {
     /// favorito existente.
     #[serde(default)]
     pub is_favorite: bool,
+    /// L-65: favorito que ningún servicio aceptó ("Local favorite").
+    #[serde(default)]
+    pub favorite_local_only: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1103,6 +1106,8 @@ pub async fn fetch_artist(
             .map_err(|e| format!("Database error fetching artist favorite: {}", e))?
             .unwrap_or(0)
             != 0;
+    let favorite_local_only =
+        is_favorite && super::favorite_is_local_only(db, "artist", artist_id).await;
 
     Ok(LibraryArtistDetail {
         id: artist.0,
@@ -1115,6 +1120,7 @@ pub async fn fetch_artist(
         tracks_total: first_page.total,
         appearances,
         is_favorite,
+        favorite_local_only,
     })
 }
 
@@ -1176,6 +1182,9 @@ pub struct LibraryAlbumDetail {
     /// C-01: estado real del favorito para el corazón del detalle.
     #[serde(default)]
     pub is_favorite: bool,
+    /// L-65: favorito que ningún servicio aceptó ("Local favorite").
+    #[serde(default)]
+    pub favorite_local_only: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1257,6 +1266,8 @@ pub async fn fetch_album(
             .map_err(|e| format!("Database error fetching album favorite: {}", e))?
             .unwrap_or(0)
             != 0;
+    let favorite_local_only =
+        is_favorite && super::favorite_is_local_only(db, "album", album_id).await;
 
     Ok(LibraryAlbumDetail {
         id: album.0,
@@ -1270,6 +1281,7 @@ pub async fn fetch_album(
         genre,
         tracks,
         is_favorite,
+        favorite_local_only,
     })
 }
 
@@ -1941,6 +1953,8 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "account_import_counts",
     "favorites",
     "favorites_cache",
+    // L-65: decisiones locales de corazón; sin biblioteca no tienen a quién aplicarse.
+    "favorite_local_overrides",
     "sync_quarantine",
     "track_appearances",
     // Playlists
@@ -2383,9 +2397,28 @@ pub async fn create_playlist(
     account_id: Option<i64>,
     name: String,
     description: Option<String>,
+    is_public: Option<bool>,
 ) -> Result<i64, String> {
     let _ = account_id;
-    create_playlist_core(&state.db, name, description).await
+    // P-14: «Make playlist public» se guarda en el mismo INSERT, así un fallo
+    // no deja una playlist creada a medias que el reintento duplicaría.
+    create_playlist_with_visibility_core(&state.db, name, description, is_public == Some(true))
+        .await
+}
+
+/// P-14: guarda si la playlist es pública (`playlists.is_public`).
+pub async fn set_playlist_public(
+    db: &sqlx::SqlitePool,
+    id: i64,
+    is_public: bool,
+) -> Result<(), String> {
+    sqlx::query("UPDATE playlists SET is_public = ? WHERE id = ? AND deleted_at IS NULL")
+        .bind(i64::from(is_public))
+        .bind(id)
+        .execute(db)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Failed to save the public setting: {}", e))
 }
 
 /// Núcleo testeable de `create_playlist`: alta local con UUID y sin cuenta.
@@ -2394,18 +2427,29 @@ pub async fn create_playlist_core(
     name: String,
     description: Option<String>,
 ) -> Result<i64, String> {
+    create_playlist_with_visibility_core(db, name, description, false).await
+}
+
+/// Como `create_playlist_core`, con la visibilidad en la misma escritura.
+pub async fn create_playlist_with_visibility_core(
+    db: &sqlx::SqlitePool,
+    name: String,
+    description: Option<String>,
+    is_public: bool,
+) -> Result<i64, String> {
     let local_uuid = uuid::Uuid::new_v4().to_string();
     tracing::info!("create_playlist: local '{}' ({})", name, local_uuid);
 
     let playlist_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description, track_count)
-           VALUES (NULL, 'local_' || ?, ?, ?, ?, 0)
+        r#"INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description, track_count, is_public)
+           VALUES (NULL, 'local_' || ?, ?, ?, ?, 0, ?)
            RETURNING id"#,
     )
     .bind(&name)
     .bind(&local_uuid)
     .bind(&name)
     .bind(&description)
+    .bind(i64::from(is_public))
     .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to create playlist: {}", e))?;
@@ -2485,54 +2529,24 @@ pub async fn bulk_remove_tracks(
     Ok(removed)
 }
 
-/// Toggle the favorite status of a track (atomic via RETURNING with timestamp update)
+/// Invierte el favorito de una pista. Desde L-65 pasa por
+/// [`super::set_favorite`]: estado contrario al guardado, llevado a los servicios.
 #[tauri::command]
 pub async fn toggle_favorite(state: State<'_, AppState>, track_id: i64) -> Result<bool, String> {
-    tracing::info!("toggle_favorite called: track_id={}", track_id);
-
-    if track_id <= 0 {
-        return Err(format!("Invalid track_id: {}", track_id));
-    }
-
-    // Atomic toggle + timestamp update + read in one query (RETURNING requires SQLite 3.35+)
-    let result: Option<(i32,)> = sqlx::query_as(
-        "UPDATE tracks \
-         SET is_favorite = CASE WHEN is_favorite = 0 THEN 1 ELSE 0 END, \
-             favorite_at = CASE WHEN is_favorite = 0 THEN datetime('now') ELSE NULL END \
-         WHERE id = ? \
-         RETURNING is_favorite",
-    )
-    .bind(track_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| format!("Failed to toggle favorite: {}", e))?;
-
-    let is_favorite = result
-        .map(|(v,)| v != 0)
-        .ok_or_else(|| format!("Track {} not found", track_id))?;
-
-    tracing::info!("Track {} favorite toggled to {}", track_id, is_favorite);
-    Ok(is_favorite)
+    super::toggle_entity_favorite(state, "track", track_id).await
 }
 
-/// Explicitly set the favorite status of a track
+/// Fija el favorito de una pista (idempotente) y lo lleva a los servicios.
 #[tauri::command]
 pub async fn set_track_favorite(
     state: State<'_, AppState>,
     track_id: i64,
     is_favorite: bool,
 ) -> Result<bool, String> {
-    tracing::info!(
-        "set_track_favorite called: track_id={}, is_favorite={}",
-        track_id,
-        is_favorite
-    );
-
     if track_id <= 0 {
         return Err(format!("Invalid track_id: {}", track_id));
     }
-
-    // S168: Acquire CanonicalTrack lock
+    // S168: un solo escritor por pista canónica.
     let _track_guard = state
         .concurrency_manager
         .acquire(
@@ -2542,31 +2556,9 @@ pub async fn set_track_favorite(
         )
         .await
         .map_err(|e| format!("Concurrency lock error: {}", e))?;
-
-    let val = if is_favorite { 1 } else { 0 };
-    let fav_at_expr = if is_favorite {
-        "datetime('now')"
-    } else {
-        "NULL"
-    };
-
-    let query_str = format!(
-        "UPDATE tracks SET is_favorite = ?, favorite_at = {} WHERE id = ? RETURNING is_favorite",
-        fav_at_expr
-    );
-
-    let result: Option<(i32,)> = sqlx::query_as(&query_str)
-        .bind(val)
-        .bind(track_id)
-        .fetch_optional(&state.db)
+    super::set_favorite(state.clone(), "track".to_string(), track_id, is_favorite)
         .await
-        .map_err(|e| format!("Failed to set favorite: {}", e))?;
-
-    let res_fav = result
-        .map(|(v,)| v != 0)
-        .ok_or_else(|| format!("Track {} not found", track_id))?;
-
-    Ok(res_fav)
+        .map(|r| r.is_favorite)
 }
 
 /// Route 2 (2026-10-18): the favorites view expands each favorited provider item

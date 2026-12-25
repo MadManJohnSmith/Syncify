@@ -225,3 +225,38 @@ async fn el_resolver_no_planifica_con_una_cuenta_caducada() {
         "sin cuentas vigentes no hay plan"
     );
 }
+
+/// #585: la ficha avisa a la tercera pista seguida con fragmentos; reintentar la
+/// misma no cuenta y una entrega completa lo borra.
+#[tokio::test]
+async fn tres_pistas_seguidas_con_fragmentos_marcan_la_cuenta() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "qobuz", "previews").await;
+    let other = seed_account(&pool, "qobuz", "full").await;
+    let suspected = || async {
+        let card = accounts_subscription_validity(&pool).await.expect("ficha");
+        card.into_iter()
+            .filter(|v| v.serves_previews)
+            .map(|v| v.account_id)
+            .collect::<Vec<_>>()
+    };
+
+    for track in [1, 1, 1, 2] {
+        record_delivery(&pool, account, track, true).await;
+    }
+    assert!(suspected().await.is_empty(), "solo dos pistas distintas");
+    record_delivery(&pool, account, 3, true).await;
+    record_delivery(&pool, other, 3, false).await;
+    assert_eq!(suspected().await, [account]);
+    assert!(
+        fallback(&pool, "qobuz").await.contains(&account),
+        "avisa, pero no cambia el enrutado"
+    );
+
+    record_delivery(&pool, account, 4, false).await;
+    assert!(suspected().await.is_empty());
+    for track in [4, 5] {
+        record_delivery(&pool, account, track, true).await;
+    }
+    assert!(suspected().await.is_empty(), "la racha empieza de cero");
+}

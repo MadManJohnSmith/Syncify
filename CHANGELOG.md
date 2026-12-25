@@ -22,15 +22,24 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Reviews, "Quality" tab: points at messy titles, junk lyrics and explicit lyrics that are not marked explicit. Nothing changes until you accept or dismiss each one (#527, #529, #532).
 - Genres are grouped into a fixed set of families, stored next to the provider's genre, which is left as it was. No screen shows them yet (#528).
 - Text searches no longer pick a karaoke, tribute, sped-up or clean copy you did not ask for (#526).
+- Accounts warns when a Qobuz account's last three downloads were 30-second previews instead of full songs. The notice goes away with the next full download (#585).
 - SoundCloud tracks can be downloaded directly: originals the uploader made downloadable (when lossless is requested) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. Settings shows whether the connected account can download (#124).
 
 ### Changed
+- Downloads are faster: Qobuz and Tidal fetch the cover and lyrics while the audio is arriving instead of after it (#43).
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
 - "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 
 ### Fixed
+- A locked or unreachable system keyring no longer makes Syncify create a new encryption key over the old one. If saved accounts depend on it, Syncify now stops and asks you to unlock it. The key file is never overwritten or deleted while it could be the only copy.
+- Session tokens are removed from logs and error messages by the name of the field, including ones that were missed before.
+- A sign-in that doesn't say which user it is can no longer replace another account, and signing in again no longer erases a saved email or user id.
+- Reauthenticate updates only the account you chose.
+- Apple Music sign-in from the app could never finish.
+- SoundCloud accounts connected from the app couldn't be read. Reconnect existing ones once.
+- Cancel can no longer report success while the account is being saved.
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
 - After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.
 - The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
@@ -56,6 +65,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Long download queues no longer slow down as they grow: manifest.json is written for several downloads at once instead of after each one (#891).
 - A sign-in that crashes no longer blocks every other sign-in until the app is restarted (#660).
 - A cover whose download crashed can be requested again (#660).
+- The notice about a manifest.json that could not be written sent you to the failed downloads, although the downloads had finished. It now opens Downloads.
+- When Qobuz's file server refused a song, the app asked you to reconnect an account that was working and could mark it as signed out. It now asks for a new link, then tries your other Qobuz accounts, and retries later. You are only asked to reconnect when Qobuz rejects the session itself.
 - Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).

@@ -223,7 +223,17 @@ pub async fn update_playlist_core(
         .map_err(|e| format!("Failed to update description: {}", e))?;
     }
 
-    let _ = is_public; // Preserved for forward-compatibility
+    // P-14: antes se ignoraba; ahora se guarda y lo aplica el envío.
+    if let Some(public) = is_public {
+        sqlx::query(
+            "UPDATE playlists SET is_public = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(i64::from(public))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to update the public setting: {}", e))?;
+    }
 
     crate::services::playlist_canonical::canonicalize_playlist_in_conn(&mut tx, id).await?;
 

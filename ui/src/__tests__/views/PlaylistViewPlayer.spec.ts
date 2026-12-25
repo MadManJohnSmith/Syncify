@@ -57,6 +57,17 @@ describe('PlaylistView Player Integration', () => {
         return wrapper;
     }
 
+    // P-06: Shuffle pone en cola la playlist entera, barajada.
+    it('shuffle play queues every track in a shuffled order', async () => {
+        const wrapper = await setupPlaylistViewWithTracks();
+        await wrapper.find('button[aria-label="Shuffle play"]').trigger('click');
+        await flushPromises();
+        expect(mockPlayerPlay).not.toHaveBeenCalled();
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
+        const queued = (mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>).map(t => t.id).sort();
+        expect(queued).toEqual([301, 302]);
+    });
+
     it('playAll() plays the first track and queues the rest via replaceQueueAndPlay', async () => {
         const wrapper = await setupPlaylistViewWithTracks();
 

@@ -173,15 +173,14 @@ export function planDownloadNotification(
     }
 
     if (kind === 'warning') {
-        // B3 "manifest.json could not be written": a disk problem with a
-        // concrete folder to look at, so (a) Go to the file system and
-        // (a) Go to logs. It is counted with the download batch.
+        // B3 "manifest.json could not be written": the downloads did finish, so
+        // «failed downloads» would be the wrong place.
         return {
             category: 'download',
             critical: true,
             batchKey: 'download:warning',
             actions: [
-                { label: 'Go to failed downloads', route: '/downloads?filter=failed', kind: 'navigate' },
+                { label: 'Go to downloads', route: '/downloads', kind: 'navigate' },
                 { label: 'Open logs', route: '/logs', kind: 'navigate' }
             ]
         };

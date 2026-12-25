@@ -36,6 +36,28 @@
         data-testid="sidebar-player-seek"
         @seek="seek"
       />
+      <!-- X-52: con la barra plegada queda play/pause bajo la portada. -->
+      <button
+        v-if="track && collapsed"
+        type="button"
+        class="mx-auto mt-1 w-8 h-8 rounded-full flex items-center justify-center bg-accent-soft text-ink hover:bg-elevated transition-colors"
+        :title="statusView.label"
+        :aria-label="statusView.label"
+        :data-status="playbackStatus"
+        data-testid="sidebar-player-toggle-collapsed"
+        @click="toggle"
+      >
+        <span
+          v-if="statusView.spinner"
+          class="block h-3.5 w-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"
+          aria-hidden="true"
+        ></span>
+        <span
+          v-else
+          class="material-symbols-outlined text-[16px] material-symbols-filled"
+          :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
+        >{{ statusView.icon }}</span>
+      </button>
       <div
         v-if="track && !collapsed"
         class="flex items-center justify-between gap-2 px-1 pt-2"

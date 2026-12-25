@@ -1617,6 +1617,9 @@ async fn apply_favorite(
     favorite: bool,
     account_id: Option<i64>,
 ) -> Result<i64, String> {
+    // L-65: las acciones masivas no pasan por cada servicio; el cambio queda
+    // como decisión local que la próxima sync respeta.
+    super::record_local_favorite_decision(&mut *conn, "track", ids, favorite).await?;
     let ids_sql = inline_ids(ids);
     let value = i64::from(favorite);
     let favorite_at = if favorite {

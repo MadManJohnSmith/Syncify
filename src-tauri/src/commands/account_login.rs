@@ -622,6 +622,8 @@ struct AttemptRecord {
     /// «Cancel» ya reclamó la cancelación: un runner que llegue después no
     /// puede reclamar el guardado a espaldas de esa cancelación (#661).
     cancelling: bool,
+    /// Cuenta que el usuario pidió reconectar; `None` al añadir una.
+    target_account_id: Option<i64>,
 }
 
 /// Directorio base de los perfiles de intento para esta instalación.
@@ -642,6 +644,7 @@ async fn begin_attempt(
     db: &sqlx::SqlitePool,
     service_id: i64,
     device_archive: Option<PathBuf>,
+    target_account_id: Option<i64>,
 ) -> Result<(String, PathBuf, String), String> {
     {
         let attempts = ATTEMPTS
@@ -682,6 +685,7 @@ async fn begin_attempt(
                 db: db.clone(),
                 committing: false,
                 cancelling: false,
+                target_account_id,
             },
         );
     Ok((profile_key, profile_dir, window_label))
@@ -892,7 +896,12 @@ async fn finalize_attempt(
         payload["account_id"] = Value::from(id);
     }
     if let Some(saved) = saved {
-        for key in ["account_outcome", "matched_by", "display_name"] {
+        for key in [
+            "account_outcome",
+            "matched_by",
+            "identified",
+            "display_name",
+        ] {
             if let Some(value) = saved.get(key).filter(|v| !v.is_null()) {
                 payload[key] = value.clone();
             }
@@ -952,6 +961,14 @@ async fn attempt_panic(runner: impl std::future::Future<Output = ()>) -> Option<
 /// `true` mientras el intento siga registrado (nadie lo canceló ni finalizó).
 fn attempt_is_registered(profile_key: &str) -> bool {
     ATTEMPTS.lock().is_ok_and(|a| a.contains_key(profile_key))
+}
+
+/// Cuenta que el intento debe reconectar, si se abrió desde su ficha.
+pub(crate) fn reauth_target(profile_key: &str) -> Option<i64> {
+    ATTEMPTS
+        .lock()
+        .ok()
+        .and_then(|a| a.get(profile_key).and_then(|r| r.target_account_id))
 }
 
 /// Reserva el guardado del intento frente a `cancel_account_login`: `true` si
@@ -1309,7 +1326,12 @@ async fn run_web_artifact_attempt(
         }
     };
 
-    match crate::commands::auth::save_auth_result(service, payload, &db).await {
+    if !claim_commit(&profile_key) {
+        // «Cancel» ganó: no se guarda nada.
+        return;
+    }
+    let target = reauth_target(&profile_key);
+    match crate::commands::auth::save_auth_result_for(service, payload, &db, target).await {
         Ok(result) => {
             if result.success {
                 finalize_attempt(
@@ -1333,6 +1355,16 @@ async fn run_web_artifact_attempt(
             finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(e.as_str())).await;
         }
     }
+}
+
+/// Artefacto de Apple Music: el valor de la cookie `media-user-token` viaja con
+/// el nombre que lee [`artifact_payload`].
+fn apple_artifact(cookie_value: &str, developer_token: Option<&str>) -> Value {
+    let mut artifact = serde_json::json!({ (artifact_key("apple_music")): cookie_value });
+    if let Some(dev) = developer_token {
+        artifact["developer_token"] = Value::String(dev.to_string());
+    }
+    artifact
 }
 
 /// Apple Music: cookie `media-user-token` requerida del jar nativo más el
@@ -1369,13 +1401,7 @@ async fn capture_cookie_with_js(
                 if let Some(cookie) = cookies.iter().find(|c| c.name() == cookie_name) {
                     let value = cookie.value();
                     if value.len() >= min_len && valid_artifact_value("apple_music", value) {
-                        let mut artifact = serde_json::Map::new();
-                        artifact.insert(cookie_name.to_string(), Value::String(value.to_string()));
-                        if let Some(dev) = &developer_token {
-                            artifact
-                                .insert("developer_token".to_string(), Value::String(dev.clone()));
-                        }
-                        return Some(Value::Object(artifact));
+                        return Some(apple_artifact(value, developer_token.as_deref()));
                     }
                 }
             }
@@ -1668,7 +1694,8 @@ async fn finish_tidal_pkce_attempt(
         // «Cancel» ganó durante el canje: el resultado se descarta sin guardar.
         return;
     }
-    match crate::commands::auth::save_auth_result("tidal", payload, db).await {
+    let target = reauth_target(profile_key);
+    match crate::commands::auth::save_auth_result_for("tidal", payload, db, target).await {
         Ok(saved) if saved.success => {
             finalize_attempt(
                 profile_key,
@@ -1802,7 +1829,11 @@ async fn run_tidal_device_code_attempt(
             match bridge {
                 Ok(result) if result.success => {
                     let payload = result.data.clone().unwrap_or(Value::Null);
-                    match crate::commands::auth::save_auth_result("tidal", payload, &db).await {
+                    if !claim_commit(&profile_key) {
+                        return;
+                    }
+                    let target = reauth_target(&profile_key);
+                    match crate::commands::auth::save_auth_result_for("tidal", payload, &db, target).await {
                         Ok(saved) if saved.success => {
                             finalize_attempt(&profile_key, AttemptOutcome::Completed, saved.data.as_ref(), None).await;
                         }
@@ -2009,7 +2040,7 @@ pub async fn start_account_login(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Value, String> {
-    begin_login_for_service(&service, app, state).await
+    begin_login_for_service(&service, app, state, None).await
 }
 
 /// Reautentica UNA cuenta concreta desde su ficha (87b, #449).
@@ -2017,9 +2048,8 @@ pub async fn start_account_login(
 /// Es el mismo webview del login (ADR-0007, decisión 4), pero resolviendo el
 /// servicio desde la fila de la cuenta: la vista no tiene que adivinar qué
 /// servicio corresponde y la acción queda acotada a esa cuenta. Al completar,
-/// el camino de guardado existente limpia `credentials_invalid` solo en la
-/// fila que casa por identidad; las hermanas conservan su pausa y su
-/// biblioteca.
+/// las credenciales van a ESA fila, o a ninguna si el login es de otra
+/// persona; las hermanas conservan su pausa y su biblioteca.
 #[tauri::command]
 pub async fn reauthenticate_account(
     account_id: i64,
@@ -2035,7 +2065,7 @@ pub async fn reauthenticate_account(
     .map_err(|e| format!("Failed to resolve account {account_id}: {e}"))?;
     let (service,) = row.ok_or_else(|| format!("Account {account_id} not found"))?;
 
-    let mut started = begin_login_for_service(&service, app, state).await?;
+    let mut started = begin_login_for_service(&service, app, state, Some(account_id)).await?;
     if let Some(object) = started.as_object_mut() {
         object.insert(
             "account_id".to_string(),
@@ -2050,6 +2080,7 @@ async fn begin_login_for_service(
     service: &str,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
+    target_account_id: Option<i64>,
 ) -> Result<Value, String> {
     let Some(descriptor) = login_descriptor(service) else {
         return Err(format!(
@@ -2064,8 +2095,14 @@ async fn begin_login_for_service(
     } else {
         None
     };
-    let (profile_key, profile_dir, window_label) =
-        begin_attempt(&app, &state.db, service_id, device_archive.clone()).await?;
+    let (profile_key, profile_dir, window_label) = begin_attempt(
+        &app,
+        &state.db,
+        service_id,
+        device_archive.clone(),
+        target_account_id,
+    )
+    .await?;
     if let Some(archive) = &device_archive {
         // #763: el reintento de un intento que no completó vuelve con las
         // cookies del dispositivo, no como un equipo nuevo.
@@ -2421,6 +2458,17 @@ mod tests {
         assert_eq!(payload["oauth_token"], format!("OAuth {}", "c".repeat(30)));
     }
 
+    /// La captura y la traducción deben usar el mismo nombre de clave: se
+    /// prueba el camino entero, no un artefacto escrito a mano.
+    #[test]
+    fn el_artefacto_capturado_de_apple_music_llega_al_payload() {
+        let cookie = "m".repeat(25);
+        let payload = artifact_payload("apple_music", &apple_artifact(&cookie, Some("dev")))
+            .expect("the captured artifact must be accepted");
+        assert_eq!(payload["music_user_token"], cookie.as_str());
+        assert_eq!(payload["developer_token"], "dev");
+    }
+
     #[test]
     fn ningun_payload_lleva_password_ni_correo() {
         for (service, artifact) in [
@@ -2514,6 +2562,7 @@ mod tests {
                 db,
                 committing: false,
                 cancelling: false,
+                target_account_id: None,
             },
         );
         dir

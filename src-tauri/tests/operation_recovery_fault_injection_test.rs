@@ -1118,3 +1118,69 @@ async fn production_service_sync_entry_point_journals_and_closes_its_own_run() {
         "a closed sync entry must not produce recovery audit rows"
     );
 }
+
+/// #660: si el fichero se promovió pero la base no aceptó sus filas, el arranque
+/// siguiente lo vuelve a intentar.
+#[tokio::test]
+async fn una_recuperacion_que_no_se_pudo_guardar_se_reintenta() {
+    let (temp, pool) = migrated_pool("retry_persist.db").await;
+    let (track_id, queue_id) = seed_downloading_queue_row(&pool).await;
+    let staged = temp.path().join(".staging").join("ready.flac");
+    let promoted = temp.path().join("Music").join("ready.flac");
+    create_valid_flac_file(&staged);
+    let operation = OperationJournalEntry {
+        operation_id: "op-retry-persist".to_string(),
+        operation_type: OperationType::Promotion,
+        entity_id: Some(queue_id.to_string()),
+        account_id: None,
+        track_id: Some(track_id),
+        download_id: None,
+        provider: Some("qobuz".to_string()),
+        phase: OperationPhase::Promotion,
+        attempt: 1,
+        started_at: String::new(),
+        checkpoint_at: String::new(),
+        status: OperationStatus::Checkpointed,
+        input_identity: None,
+        expected_output_path: Some(promoted.to_string_lossy().into_owned()),
+        staging_path: Some(staged.to_string_lossy().into_owned()),
+        file_baseline: None,
+        db_transaction_state: None,
+        rollback_state: None,
+        error_taxonomy: None,
+        retry_policy: None,
+        result_summary: None,
+    };
+    create_operation_journal(&pool, &operation).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER disk_full BEFORE INSERT ON downloads \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // La primera pasada promueve el fichero; la segunda ya lo encuentra en su sitio.
+    for _ in 0..2 {
+        let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+            .await
+            .unwrap();
+        assert_eq!(summary.recovered_count, 0);
+        assert!(promoted.is_file());
+    }
+    sqlx::query("DROP TRIGGER disk_full")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+
+    assert_eq!(summary.recovered_count, 1);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE file_path = ?")
+        .bind(promoted.to_string_lossy().into_owned())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}

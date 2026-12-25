@@ -420,6 +420,11 @@ fn main() {
                 }
                 Err(e) => tracing::warn!("Failed to close interrupted sync runs: {}", e),
             }
+            rt.block_on(
+                syncify_tauri_lib::commands::account_profiles::close_abandoned_login_attempts(
+                    &db_pool,
+                ),
+            );
 
             // Post-DB initialization check to ensure newly created DB / WAL / SHM files conform to 0600
             if let Ok(profile_dir) = init_handle.path().app_local_data_dir() {
@@ -482,7 +487,9 @@ fn main() {
             // Must complete SYNCHRONOUSLY before any command that
             // touches credentials can execute.
             // ═══════════════════════════════════════════════════════
-            match crate::crypto::init_keychain_crypto() {
+            // Lo que ya está cifrado decide si se puede crear una clave nueva.
+            let stored_secrets = rt.block_on(commands::stored_secrets(&db_pool));
+            match crate::crypto::init_keychain_crypto(&stored_secrets) {
                 Ok(()) => {
                     tracing::info!("Keychain crypto initialized successfully");
                 }
@@ -1310,6 +1317,7 @@ fn main() {
             commands::toggle_album_favorite,
             commands::toggle_artist_favorite,
             commands::push_favorite_to_service,
+            commands::set_favorite,
             commands::enqueue_downloads,
             commands::estimate_download_job,
             commands::get_download_jobs,

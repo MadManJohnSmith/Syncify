@@ -821,7 +821,7 @@
       </div>
       <template #footer="{ close }">
         <button type="button" class="btn btn--secondary" @click="close">Cancel</button>
-        <button type="button" class="btn btn--primary" @click="createPlaylist">Create</button>
+        <button type="button" class="btn btn--primary" data-testid="create-playlist-submit" :disabled="isCreatingPlaylist" @click="createPlaylist">{{ isCreatingPlaylist ? 'Creating…' : 'Create' }}</button>
       </template>
     </BaseModal>
 
@@ -2198,12 +2198,17 @@ async function removeTrack(track: any) {
   }
 }
 
+// P-14: un doble clic en Create ya no crea dos playlists.
+const isCreatingPlaylist = ref(false)
+
 async function createPlaylist() {
+  if (isCreatingPlaylist.value) return
   if (!newPlaylist.value.name.trim()) {
     toast.error('Playlist name is required')
     return
   }
 
+  isCreatingPlaylist.value = true
   try {
     const playlist = await playlistsApi.createPlaylist({
       name: newPlaylist.value.name.trim(),
@@ -2217,6 +2222,8 @@ async function createPlaylist() {
     selectPlaylist(playlist)
   } catch (error) {
     toast.error('Failed to create playlist', String(error))
+  } finally {
+    isCreatingPlaylist.value = false
   }
 }
 
@@ -2602,10 +2609,18 @@ async function downloadTrack(track: any) {
   }
 }
 
+/**
+ * P-06: Shuffle pone en cola TODA la playlist en orden aleatorio y empieza
+ * por la primera; antes sonaba una sola pista al azar y se acababa.
+ */
 async function shufflePlay() {
   await runWithAllPlaylistTracks(async (tracks) => {
-    const randomIndex = Math.floor(Math.random() * tracks.length)
-    await playTrackNow(tracks[randomIndex])
+    const shuffled = [...tracks]
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
+    await player.replaceQueueAndPlay(shuffled.map(toPlayerTrack))
   }, 'Could not shuffle playlist')
 }
 

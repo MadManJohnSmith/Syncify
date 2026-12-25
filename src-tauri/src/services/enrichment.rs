@@ -1770,7 +1770,7 @@ impl EnrichmentEngine {
             let title_to_save = if !clean_t.is_empty() { &clean_t } else { t };
             let _ = crate::db::write_or_log(
                 "apply_to_database",
-                sqlx::query("UPDATE tracks SET title = ? WHERE id = ?")
+                sqlx::query(UPDATE_TITULO_SQL)
                     .bind(title_to_save)
                     .bind(track_id)
                     .execute(&mut *tx),
@@ -4858,12 +4858,29 @@ const INSERT_PISTA_SQL: &str = r#"
                 RETURNING id
                 "#;
 
+/// Título que trae el proveedor; no pisa el que una persona aceptó en Reviews.
+const UPDATE_TITULO_SQL: &str = r#"
+    UPDATE tracks SET title = ?
+    WHERE id = ? AND NOT EXISTS (
+        SELECT 1 FROM library_signal_decisions d
+        WHERE d.track_id = tracks.id AND d.decision = 'accepted'
+          AND d.code IN ('featured_in_title', 'qualifier_in_title', 'all_caps_title')
+    )
+"#;
+
 /// Relleno de metadatos de una pista ya existente. El ISRC solo se asigna
 /// si ninguna otra fila lo tiene ya (indice NOCASE de 0064:186); con
 /// `COALESCE(isrc, ?)` a secas el sync perdia la pista con 2067.
 const UPDATE_PISTA_SQL: &str = r#"
                     UPDATE tracks SET
-                        title = COALESCE(?, title),
+                        title = CASE
+                            WHEN EXISTS (
+                                SELECT 1 FROM library_signal_decisions d
+                                WHERE d.track_id = tracks.id AND d.decision = 'accepted'
+                                  AND d.code IN ('featured_in_title', 'qualifier_in_title', 'all_caps_title')
+                            ) THEN title
+                            ELSE COALESCE(?, title)
+                        END,
                         album_id = COALESCE(album_id, ?),
                         duration_ms = COALESCE(duration_ms, ?),
                         track_number = COALESCE(track_number, ?),
@@ -5122,6 +5139,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resuelto, super::IdentidadDeItem::Contradiccion);
+    }
+
+    #[tokio::test]
+    async fn el_proveedor_no_pisa_un_titulo_aceptado_en_reviews() {
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Heroes') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let escribir = |titulo: &'static str| {
+            sqlx::query(super::UPDATE_TITULO_SQL)
+                .bind(titulo)
+                .bind(id)
+                .execute(&pool)
+        };
+        assert_eq!(
+            escribir("Heroes - 2017 Remaster")
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        sqlx::query(
+            "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)
+             VALUES (?, 'qualifier_in_title', 'Heroes - 2017 Remaster', 'accepted')",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(escribir("Otro").await.unwrap().rows_affected(), 0);
     }
 
     #[tokio::test]

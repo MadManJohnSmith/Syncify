@@ -380,6 +380,12 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                 .as_deref()
                 .unwrap_or("all")
                 .to_lowercase();
+            // Cualquier tipo que no sea solo álbumes o solo artistas incluye
+            // las pistas, así la consulta nunca queda vacía.
+            let want_tracks = !matches!(
+                item_type.as_str(),
+                "album" | "albums" | "artist" | "artists"
+            );
             let want_albums = matches!(item_type.as_str(), "all" | "album" | "albums");
             let want_artists = matches!(item_type.as_str(), "all" | "artist" | "artists");
             // `favorites.service_item_id` guarda el id del proveedor, no el id
@@ -389,13 +395,21 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
             let album_fav = provider_favorite_sql("album", "a");
             let artist_fav = provider_favorite_sql("artist", "ar");
 
-            let mut parts = vec![format!(
-                "SELECT DISTINCT t.id AS track_id FROM tracks t \
-                 LEFT JOIN favorites f ON f.item_type = 'track' \
-                   AND (f.service_item_id = CAST(t.id AS TEXT) OR (t.isrc IS NOT NULL AND f.service_item_id = t.isrc)) \
-                 LEFT JOIN library_entries le ON le.track_id = t.id \
-                 WHERE (t.favorite_at IS NOT NULL OR t.is_favorite = 1 OR f.id IS NOT NULL OR le.is_liked = 1){source_clause}"
-            )];
+            // L-72: el mismo conjunto que muestra Favorites (`is_favorite`), más
+            // el favorito del servicio unido por el id de la pista en ese
+            // servicio. Ya no entran las pistas solo «liked» en una biblioteca
+            // (Favorites no las muestra) ni el cruce por `CAST(t.id AS TEXT)`,
+            // que colaba pistas ajenas igual que pasaba con álbumes (#887).
+            let mut parts = Vec::new();
+            if want_tracks {
+                parts.push(format!(
+                    "SELECT DISTINCT t.id AS track_id FROM tracks t \
+                     WHERE (t.is_favorite = 1 OR EXISTS (SELECT 1 FROM track_sources ts \
+                       JOIN favorites f ON f.service_item_id = ts.service_track_id \
+                         AND f.service_id = ts.service_id AND f.item_type = 'track' \
+                       WHERE ts.track_id = t.id)){source_clause}"
+                ));
+            }
             if want_albums {
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
@@ -414,7 +428,7 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN track_artists ta ON ta.track_id = t.id \
                      JOIN artists ar ON ar.id = ta.artist_id \
-                     WHERE {artist_fav}{source_clause}"
+                     WHERE (ar.is_favorite = 1 OR {artist_fav}){source_clause}"
                 ));
             }
             format!("SELECT track_id FROM ({})", parts.join(" UNION "))

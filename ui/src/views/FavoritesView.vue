@@ -20,6 +20,7 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import FavoriteOriginLogos from '@/components/FavoriteOriginLogos.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -302,12 +303,17 @@ function openDownloadFavorites(quality?: JobQuality): void {
   downloadModalOpen.value = true
 }
 
+/** Servicios con sync de favoritos en `sync_favorites` (favorites.rs). */
+const FAVORITES_SYNC_SERVICES = new Set(['tidal', 'qobuz', 'spotify', 'deezer', 'soundcloud', 'apple_music'])
+
 /** Sincroniza los favoritos de cada cuenta activa; un fallo no frena al resto. */
 async function syncAllFavorites(): Promise<void> {
   if (syncingFavorites.value) return
   syncingFavorites.value = true
   try {
-    const accounts = (await getAccounts()).filter((a) => a.is_active)
+    // L-70: solo los servicios que tienen sync de favoritos; la Local Library
+    // no tiene y siempre acababa en «Failed: local».
+    const accounts = (await getAccounts()).filter((a) => a.is_active && FAVORITES_SYNC_SERVICES.has(a.service_name.toLowerCase()))
     if (accounts.length === 0) {
       toast.warning('No connected accounts', 'Connect a service in Accounts to sync its favorites.')
       return
@@ -318,12 +324,15 @@ async function syncAllFavorites(): Promise<void> {
       try {
         const res = await syncFavorites(account.service_name, 'all', account.id)
         imported += res.imported ?? 0
-      } catch {
-        failed.push(account.service_name)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        // L-70: una cuenta sin credenciales válidas se arregla reconectándola.
+        const needsReconnect = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(message)
+        failed.push(needsReconnect ? `${account.service_name} (reconnect it in Accounts)` : `${account.service_name}: ${message}`)
       }
     }
     if (failed.length > 0) {
-      toast.error('Favorites sync incomplete', `Failed: ${failed.join(', ')}. Imported ${imported} items.`)
+      toast.error('Favorites sync incomplete', `Failed: ${failed.join('; ')}. Imported ${imported} items.`)
     } else {
       toast.success('Favorites synced', `${imported} items imported from ${accounts.length} account(s).`)
     }
@@ -686,7 +695,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   {{ track.artist || 'Unknown artist' }}<span v-if="track.album"> · {{ track.album }}</span>
                 </p>
               </div>
-              <AppBadge tone="neutral" data-testid="favorites-track-service">{{ track.service || 'local' }}</AppBadge>
+              <FavoriteOriginLogos :origins="track.favorite_services" :service="track.service" data-testid="favorites-track-service" />
               <span class="hidden md:block w-24 text-xs text-ink-3 text-right shrink-0" data-testid="favorites-track-date">
                 {{ formatFavoritedAt(track.favorited_at) }}
               </span>
@@ -792,9 +801,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                 </div>
               </div>
               <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
-                <AppBadge tone="neutral" data-testid="favorites-album-service">
-                  {{ album.service || 'local' }}
-                </AppBadge>
+                <FavoriteOriginLogos :origins="album.favorite_services" :service="album.service" data-testid="favorites-album-service" />
                 <span class="flex items-center gap-1">
                   <button
                     type="button"
@@ -905,11 +912,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   {{ artist.name || 'Unknown artist' }}
                 </h4>
               </div>
-              <AppBadge
-                tone="neutral"
+              <FavoriteOriginLogos
+                :origins="artist.favorite_services"
+                :service="artist.service"
                 :class="viewMode === 'grid' ? 'mt-2' : 'shrink-0'"
                 data-testid="favorites-artist-service"
-              >{{ artist.service || 'local' }}</AppBadge>
+              />
             </div>
           </div>
           <div v-if="artistsMayHaveMore" class="py-3 text-center">
@@ -929,6 +937,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
     <DownloadFavoritesModal
       v-model="downloadModalOpen"
       :initial-quality="downloadModalQuality"
+      :initial-type="activeTab"
+      :initial-service="service"
     />
   </div>
 </template>

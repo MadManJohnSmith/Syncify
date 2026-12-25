@@ -1,8 +1,6 @@
 //! #451: un MP3 entregado se lee entero desde fuera de Syncify. `ffprobe` hace
 //! de reproductor externo; los lectores propios no valen como prueba de eso.
 
-mod synthetic_media;
-
 use std::path::Path;
 use std::process::Command;
 
@@ -15,10 +13,10 @@ fn run(tool: &str, args: &[&str]) -> Vec<u8> {
         .args(args)
         .output()
         .unwrap_or_else(|error| panic!("{tool}: {error}"));
+    let complaints = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "{tool}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        output.status.success() && complaints.is_empty(),
+        "{tool}: {complaints}"
     );
     output.stdout
 }
@@ -69,13 +67,33 @@ fn un_reproductor_externo_lee_etiquetas_portada_y_audio_del_mp3() {
         isrc: Some("USRC17607839".to_string()),
         ..Default::default()
     };
-    let cover = Mp3Cover::from_bytes(synthetic_media::build_jpeg()).unwrap();
+    let jpeg = folder.path().join("cover.jpg");
+    run(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=32x32",
+            "-frames:v",
+            "1",
+            &jpeg.to_string_lossy(),
+        ],
+    );
+    let cover = Mp3Cover::from_bytes(std::fs::read(&jpeg).unwrap()).unwrap();
     apply_and_verify_mp3_tags(
         &mp3,
         &Mp3Tags::from_download_request(&request).with_cover(cover),
     )
     .expect("tag the MP3");
 
+    // Audio y portada se decodifican enteros, sin una sola queja.
+    run(
+        "ffmpeg",
+        &["-v", "error", "-i", &path, "-map", "0", "-f", "null", "-"],
+    );
     let seen = probe(&mp3);
     let tags = &seen["format"]["tags"];
     for (key, value) in [

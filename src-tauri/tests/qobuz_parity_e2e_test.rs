@@ -145,7 +145,7 @@ async fn test_qobuz_token_resolution_from_sqlite() {
             .unwrap();
 
     // Initialize keychain crypto for encryption/decryption
-    let _ = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let _ = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
 
     // Case 1: user_auth_token
     let creds = r#"{"user_auth_token":"qobuz_auth_token_secret_12345","user_id":"123"}"#;

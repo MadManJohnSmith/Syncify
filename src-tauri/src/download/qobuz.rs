@@ -1,5 +1,6 @@
 // Qobuz downloader - deterministic request signing, token resolution, and audio downloads
 
+use crate::download::complements::{Complements, CoverRequest, LyricsRequest};
 use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, CatalogProof};
 use crate::download::file_io::{embed_flac_lyrics, restore_flac_sidecars, tag_flac};
 use crate::download::http_client::{
@@ -15,6 +16,7 @@ use crate::download::progress::{
 use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
+use crate::services::account_subscription::record_delivery;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
@@ -191,18 +193,26 @@ pub fn map_quality_to_allowed_format_ids_with_lossy_fallback(
         .qobuz_cascade(allow_lossy_fallback)
 }
 
-/// Classifies a failed Qobuz HTTP response onto the shared error taxonomy, so the
+/// Marks an audio link that Qobuz's file server refused.
+const STREAM_REFUSED: &str = "Qobuz's audio server refused the link";
+
+/// Classifies a failed audio transfer onto the shared error taxonomy, so the
 /// retry decision (`is_retryable`), the retry budget (`max_attempts`), the wait
 /// (`retry_delay_sec`) and the user-facing text (`ui_message`) all come from the
 /// domain instead of being decided by hand here.
+///
+/// The audio link is signed and carries no session token, so a 401/403 here says
+/// nothing about the account: a new link can still work. Rejected credentials
+/// show up when that link is requested (`get_official_download_url`).
 ///
 /// The HTTP status is kept verbatim in every message: the download worker and the
 /// queue retry commands classify failures by scanning those messages.
 pub fn classify_qobuz_http_failure(status: reqwest::StatusCode, item_id: &str) -> ErrorTaxonomy {
     let provider = "qobuz".to_string();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return ErrorTaxonomy::AuthInvalid {
-            message: format!("Qobuz rejected the credentials (HTTP {})", status),
+        return ErrorTaxonomy::TemporaryNetworkFailure {
+            endpoint: format!("qobuz stream (HTTP {})", status),
+            message: format!("{} (HTTP {})", STREAM_REFUSED, status),
         };
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1855,11 +1865,21 @@ impl QobuzDownloader {
                         if let Some((downloader, track_id, quality, token_ref, allow_fallback)) =
                             stream_url_provider
                         {
-                            if let Ok(new_stream) = downloader
+                            match downloader
                                 .get_download_url(track_id, quality, token_ref, allow_fallback)
                                 .await
                             {
-                                current_url = new_stream.url;
+                                Ok(new_stream) => current_url = new_stream.url,
+                                // The link was refused and so is the session: this
+                                // time the account really has to reconnect.
+                                Err(e)
+                                    if status.is_client_error()
+                                        && e.to_string().contains("RequiresAuth") =>
+                                {
+                                    let _ = tokio::fs::remove_file(staging_path).await;
+                                    return Err(e);
+                                }
+                                Err(_) => {}
                             }
                         }
                         continue;
@@ -2234,6 +2254,8 @@ impl QobuzDownloader {
             };
 
             let mut last_error: Option<anyhow::Error> = None;
+            // Reported before any other account's failure: this account works.
+            let mut stream_refused: Option<anyhow::Error> = None;
             let mut resolved_stream_context: Option<(
                 i64,
                 String,
@@ -2358,6 +2380,9 @@ impl QobuzDownloader {
                                 error = %e,
                                 "Candidate Qobuz account failed stream resolution; checking sibling account"
                             );
+                            if is_account_scoped_payload_failure(&e) {
+                                record_delivery(pool, cand_account_id, track.id, true).await;
+                            }
                             last_error = Some(e);
                             continue;
                         }
@@ -2370,8 +2395,18 @@ impl QobuzDownloader {
                     // evidencia POR CUENTA: la siguiente cuenta candidata del
                     // plan prueba la MISMA edición en lugar de que el ítem falle
                     // con el primer intento.
-                    match self
-                        .download_and_validate_staged_payload(
+                    let mut complements = self
+                        .complements(
+                            request,
+                            &track,
+                            &stream_res,
+                            Some(cand_account_id),
+                            db_opt,
+                            cancel_token,
+                        )
+                        .await;
+                    match complements
+                        .during(self.download_and_validate_staged_payload(
                             request,
                             &track,
                             &stream_res,
@@ -2379,10 +2414,13 @@ impl QobuzDownloader {
                             &staging_path,
                             &mut phase_tracker,
                             cancel_token,
-                        )
+                        ))
                         .await
                     {
                         Ok(downloaded_bytes) => {
+                            phase_tracker.start_phase(DownloadPhase::ResolveLyrics);
+                            complements.finish(cancel_token).await;
+                            record_delivery(pool, cand_account_id, track.id, false).await;
                             resolved_stream_context =
                                 Some((cand_account_id, token, track, stream_res, downloaded_bytes));
                             break;
@@ -2393,7 +2431,17 @@ impl QobuzDownloader {
                                 error = %e,
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
+                            record_delivery(pool, cand_account_id, track.id, true).await;
                             last_error = Some(e);
+                            continue;
+                        }
+                        Err(e) if e.to_string().contains(STREAM_REFUSED) => {
+                            warn!(
+                                account_id = cand_account_id,
+                                error = %e,
+                                "Qobuz refused this account's audio link; checking sibling account"
+                            );
+                            stream_refused = Some(e);
                             continue;
                         }
                         Err(e) => return Err(e),
@@ -2460,8 +2508,11 @@ impl QobuzDownloader {
                     )
                     .await?;
 
-                let downloaded_bytes = self
-                    .download_and_validate_staged_payload(
+                let mut complements = self
+                    .complements(request, &track, &stream_res, None, db_opt, cancel_token)
+                    .await;
+                let downloaded_bytes = complements
+                    .during(self.download_and_validate_staged_payload(
                         request,
                         &track,
                         &stream_res,
@@ -2469,12 +2520,14 @@ impl QobuzDownloader {
                         &staging_path,
                         &mut phase_tracker,
                         cancel_token,
-                    )
+                    ))
                     .await?;
+                phase_tracker.start_phase(DownloadPhase::ResolveLyrics);
+                complements.finish(cancel_token).await;
 
                 (None, token, track, stream_res, downloaded_bytes)
             } else {
-                let err = last_error.unwrap_or_else(|| {
+                let err = stream_refused.or(last_error).unwrap_or_else(|| {
                 anyhow!("RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts).")
             });
                 let err_msg = err.to_string();
@@ -2482,18 +2535,7 @@ impl QobuzDownloader {
                 return Err(err);
             };
             let token_ref = Some(token.as_str());
-            let cover_identity = account_id.and_then(|account_id| {
-                track
-                    .album
-                    .as_ref()
-                    .and_then(|album| album.id.as_deref())
-                    .or(request.service_album_id.as_deref())
-                    .and_then(|edition_id| {
-                        crate::download::cover_art::CoverIdentity::new(
-                            "qobuz", account_id, edition_id,
-                        )
-                    })
-            });
+            let cover_identity = Self::track_cover_identity(request, &track, account_id);
 
             // 5. La transferencia y la validación del payload ya ocurrieron por
             // cuenta (o en la cuenta única del carril sin plan); aquí solo queda
@@ -2513,6 +2555,81 @@ impl QobuzDownloader {
             )
             .await
         })
+    }
+
+    /// Artista y álbum con los que se etiqueta y se buscan portada y letra.
+    fn catalog_names(request: &DownloadRequest, track: &QobuzTrack) -> (String, String) {
+        let artist = track.performer.as_ref().map(|p| p.name.clone());
+        let album = track.album.as_ref().map(|a| a.title.clone());
+        (
+            artist.unwrap_or_else(|| request.artist_name.clone()),
+            album.unwrap_or_else(|| request.album_name.clone()),
+        )
+    }
+
+    fn lyrics_duration_secs(request: &DownloadRequest, track: &QobuzTrack) -> f64 {
+        if track.duration > 0 {
+            track.duration as f64
+        } else {
+            (request.duration_ms / 1000) as f64
+        }
+    }
+
+    fn track_cover_candidates(request: &DownloadRequest, track: &QobuzTrack) -> Vec<String> {
+        let image = track.album.as_ref().and_then(|a| a.image.as_ref());
+        Self::qobuz_cover_candidates(&[
+            image.and_then(|i| i.large.as_deref()),
+            request.cover_url.as_deref(),
+            image.and_then(|i| i.small.as_deref()),
+        ])
+    }
+
+    fn track_cover_identity(
+        request: &DownloadRequest,
+        track: &QobuzTrack,
+        account_id: Option<i64>,
+    ) -> Option<crate::download::cover_art::CoverIdentity> {
+        let album_id = track.album.as_ref().and_then(|album| album.id.as_deref());
+        crate::download::cover_art::CoverIdentity::new(
+            "qobuz",
+            account_id?,
+            album_id.or(request.service_album_id.as_deref())?,
+        )
+    }
+
+    /// DLX-02 (#43): portada y letra de esta edición, para pedirlas mientras
+    /// llega el audio. Una entrega MP3 no las usa.
+    async fn complements<'a>(
+        &'a self,
+        request: &DownloadRequest,
+        track: &QobuzTrack,
+        stream_res: &StreamResolution,
+        account_id: Option<i64>,
+        db_opt: Option<&sqlx::SqlitePool>,
+        cancel_token: Option<&'a CancellationToken>,
+    ) -> Complements<'a> {
+        if stream_res.format_id == "5" {
+            return Complements::none();
+        }
+        let (artist, album) = Self::catalog_names(request, track);
+        Complements::new(
+            &self.client,
+            CoverRequest {
+                candidates: Self::track_cover_candidates(request, track),
+                identity: Self::track_cover_identity(request, track, account_id),
+            },
+            Some(LyricsRequest {
+                service: match db_opt {
+                    Some(pool) => crate::download::lyrics::pipeline_from_db(pool).await,
+                    None => crate::download::lyrics::pipeline_default(),
+                },
+                artist,
+                title: syncify_lyrics_domain::lyrics_title(&track.title, track.version.as_deref()),
+                album,
+                duration_secs: Self::lyrics_duration_secs(request, track),
+            }),
+            cancel_token,
+        )
     }
 
     /// #849/#862: candidatas de portada de Qobuz, sin repetir y en orden de
@@ -2645,16 +2762,7 @@ impl QobuzDownloader {
             let mut staged_booklet_path: Option<PathBuf> = None;
             let mut resolved_musicbrainz_id: Option<String> = None;
 
-            let artist_name = track
-                .performer
-                .as_ref()
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| request.artist_name.clone());
-            let album_title = track
-                .album
-                .as_ref()
-                .map(|a| a.title.clone())
-                .unwrap_or_else(|| request.album_name.clone());
+            let (artist_name, album_title) = Self::catalog_names(request, track);
             let album_artist = track
                 .album
                 .as_ref()
@@ -2766,21 +2874,7 @@ impl QobuzDownloader {
 
                 // 7a. ResolveCover phase
                 phase_tracker.start_phase(DownloadPhase::ResolveCover);
-                let large_url = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.image.as_ref())
-                    .and_then(|img| img.large.clone());
-                let small_url = track
-                    .album
-                    .as_ref()
-                    .and_then(|a| a.image.as_ref())
-                    .and_then(|img| img.small.clone());
-                let mut cover_candidates = QobuzDownloader::qobuz_cover_candidates(&[
-                    large_url.as_deref(),
-                    request.cover_url.as_deref(),
-                    small_url.as_deref(),
-                ]);
+                let mut cover_candidates = Self::track_cover_candidates(request, track);
 
                 let mut raw_jpeg_bytes: Option<Vec<u8>> = None;
                 let mut static_cover = QobuzDownloader::fetch_best_static_cover_for_qobuz(
@@ -2934,11 +3028,7 @@ impl QobuzDownloader {
                 if !lyrics_storage.write_sidecar {
                     lyrics_db_only = Some(lyrics_embed_allowed);
                 }
-                let duration_sec = if track.duration > 0 {
-                    track.duration as f64
-                } else {
-                    (request.duration_ms / 1000) as f64
-                };
+                let duration_sec = Self::lyrics_duration_secs(request, track);
 
                 resolved_lyrics_res = None;
 
@@ -3391,16 +3481,7 @@ impl QobuzDownloader {
 
             let layout = LibraryLayout::with_config(&out_dir, template_config);
 
-            let artist_name = track
-                .performer
-                .as_ref()
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| request.artist_name.clone());
-            let album_title = track
-                .album
-                .as_ref()
-                .map(|a| a.title.clone())
-                .unwrap_or_else(|| request.album_name.clone());
+            let (artist_name, album_title) = Self::catalog_names(request, track);
             let album_artist = track
                 .album
                 .as_ref()

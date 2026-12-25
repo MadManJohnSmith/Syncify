@@ -17,7 +17,7 @@ fn terminal(t: &ErrorTaxonomy) -> bool {
 
 #[test]
 fn qobuz_http_failures_drive_the_retry_decision_from_the_taxonomy() {
-    // Rate limiting and server errors are the retryable classes.
+    // Rate limiting, server errors and a refused signed link are retryable.
     let rate_limited = classify_qobuz_http_failure(reqwest::StatusCode::TOO_MANY_REQUESTS, "42");
     assert!(rate_limited.is_retryable());
     assert_eq!(rate_limited.max_attempts(), 3);
@@ -28,6 +28,8 @@ fn qobuz_http_failures_drive_the_retry_decision_from_the_taxonomy() {
     assert!(rate_limited.ui_message().contains("qobuz"));
 
     for status in [
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::FORBIDDEN,
         reqwest::StatusCode::BAD_GATEWAY,
         reqwest::StatusCode::SERVICE_UNAVAILABLE,
         reqwest::StatusCode::GATEWAY_TIMEOUT,
@@ -43,10 +45,8 @@ fn qobuz_http_failures_drive_the_retry_decision_from_the_taxonomy() {
         );
     }
 
-    // Credentials, missing items and other permanent 4xx are terminal.
+    // Missing items and other permanent 4xx are terminal.
     for status in [
-        reqwest::StatusCode::UNAUTHORIZED,
-        reqwest::StatusCode::FORBIDDEN,
         reqwest::StatusCode::NOT_FOUND,
         reqwest::StatusCode::BAD_REQUEST,
         reqwest::StatusCode::GONE,
@@ -61,13 +61,6 @@ fn qobuz_http_failures_drive_the_retry_decision_from_the_taxonomy() {
             t.ui_message()
         );
     }
-
-    // An auth rejection is exactly what requires the user to act: it must classify
-    // as AuthInvalid, the only taxonomy variant that invalidates stored credentials.
-    assert!(matches!(
-        classify_qobuz_http_failure(reqwest::StatusCode::UNAUTHORIZED, "42"),
-        ErrorTaxonomy::AuthInvalid { .. }
-    ));
 }
 
 async fn queue_db() -> sqlx::SqlitePool {
