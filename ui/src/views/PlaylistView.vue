@@ -2602,10 +2602,18 @@ async function downloadTrack(track: any) {
   }
 }
 
+/**
+ * P-06: Shuffle pone en cola TODA la playlist en orden aleatorio y empieza
+ * por la primera; antes sonaba una sola pista al azar y se acababa.
+ */
 async function shufflePlay() {
   await runWithAllPlaylistTracks(async (tracks) => {
-    const randomIndex = Math.floor(Math.random() * tracks.length)
-    await playTrackNow(tracks[randomIndex])
+    const shuffled = [...tracks]
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
+    await player.replaceQueueAndPlay(shuffled.map(toPlayerTrack))
   }, 'Could not shuffle playlist')
 }
 
