@@ -31,6 +31,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const ARTIST: &str = "Queue Artist";
 const ALBUM: &str = "Queue Album";
+const ACTIVE_SESSION: &str = "qobuz_e2e_token_0123456789";
 const FAVORITES: i64 = 3;
 /// Más de lo que el descargador guarda en memoria antes de escribir, para que
 /// media transferencia deje datos en disco.
@@ -58,6 +59,8 @@ fn service_track_id(track: i64) -> i64 {
 struct Faults {
     /// Pistas que el servicio se niega a entregar.
     refused: HashSet<i64>,
+    /// Sesión cuyos enlaces de audio rechaza el servidor de ficheros.
+    refused_session: Option<String>,
     /// Pistas de las que solo entrega el fragmento de 30 s.
     previews: HashSet<i64>,
     /// Pistas cuya transferencia se queda a la mitad.
@@ -137,8 +140,13 @@ impl Provider {
                 let id = params.get("track_id").unwrap_or(&"");
                 let faults = self.faults.lock().expect("faults");
                 let preview = faults.previews.contains(&requested(id));
+                let session = request
+                    .lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-user-auth-token"))
+                    .map_or("", |(_, token)| token);
                 let url = serde_json::json!({
-                    "url": format!("{}/stream/{id}", self.base),
+                    "url": format!("{}/stream/{id}?session={session}", self.base),
                     "mime_type": if preview { "audio/mpeg" } else { "audio/flac" },
                 });
                 (200, "application/json", url.to_string().into_bytes())
@@ -152,7 +160,8 @@ impl Provider {
                 let track = requested(&stream["/stream/".len()..]);
                 let faults = self.faults.lock().expect("faults");
                 stalled = faults.stalled.contains(&track);
-                if faults.refused.contains(&track) {
+                let session = params.get("session").map(|token| token.to_string());
+                if faults.refused.contains(&track) || session == faults.refused_session {
                     (403, "text/plain", Vec::new())
                 } else if faults.previews.contains(&track) {
                     (
@@ -234,8 +243,7 @@ async fn seed_library(db: &SqlitePool, music: &Path, favorites: i64, parallel: i
         .fetch_one(db)
         .await
         .expect("qobuz service");
-    let credentials =
-        serde_json::json!({"user_auth_token": "qobuz_e2e_token_0123456789", "user_id": "1"});
+    let credentials = serde_json::json!({"user_auth_token": ACTIVE_SESSION, "user_id": "1"});
     sqlx::query(
         "INSERT INTO accounts \
          (service_id, display_name, credentials_json, is_active, state, subscription_status) \
@@ -493,6 +501,12 @@ async fn favoritas_con_un_fallo_quedan_parciales_y_reintentar_las_completa() {
 
     let row = jobs::get_job(&app.db, job).await.expect("job");
     assert_eq!((row.completed_count, row.failed_count), (2, 1));
+    let error: String =
+        sqlx::query_scalar("SELECT error_message FROM download_queue WHERE status = 'failed'")
+            .fetch_one(&app.db)
+            .await
+            .expect("failed row");
+    assert!(!error.contains("RequiresAuth"), "{error}");
     assert_eq!(app.downloaded().await, [1, 3]);
 
     app.provider.set(|faults| faults.refused.clear());
@@ -502,6 +516,40 @@ async fn favoritas_con_un_fallo_quedan_parciales_y_reintentar_las_completa() {
 
     assert_eq!(app.downloaded().await, [1, 2, 3]);
     assert_eq!(app.queue().await.len(), 3, "reintentar no duplica filas");
+    app.worker.stop();
+}
+
+/// El servidor de ficheros rechaza los enlaces de una cuenta que funciona: la
+/// otra termina la descarga y a ninguna se le pide reconectar.
+#[tokio::test(flavor = "multi_thread")]
+async fn un_enlace_rechazado_se_baja_con_otra_cuenta_sin_marcar_ninguna() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    let credentials =
+        serde_json::json!({"user_auth_token": "qobuz_e2e_other_0123456789", "user_id": "2"});
+    sqlx::query(
+        "INSERT INTO accounts \
+         (service_id, display_name, credentials_json, is_active, state, subscription_status) \
+         SELECT service_id, 'Other', ?, 0, 'enabled', 'active' FROM accounts",
+    )
+    .bind(crypto::encrypt(&credentials.to_string()).expect("encrypt credentials"))
+    .execute(&app.db)
+    .await
+    .expect("second account");
+    app.provider
+        .set(|faults| faults.refused_session = Some(ACTIVE_SESSION.to_string()));
+
+    let job = app.download_favorites().await;
+    app.start_worker();
+    app.wait_for_job(job, "completed").await;
+
+    assert_eq!(app.downloaded().await, [1, 2, 3]);
+    let marked: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE credentials_invalid = 1")
+            .fetch_one(&app.db)
+            .await
+            .expect("accounts");
+    assert_eq!(marked, 0);
     app.worker.stop();
 }
 

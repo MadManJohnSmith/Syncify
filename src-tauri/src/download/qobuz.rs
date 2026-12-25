@@ -193,18 +193,26 @@ pub fn map_quality_to_allowed_format_ids_with_lossy_fallback(
         .qobuz_cascade(allow_lossy_fallback)
 }
 
-/// Classifies a failed Qobuz HTTP response onto the shared error taxonomy, so the
+/// Marks an audio link that Qobuz's file server refused.
+const STREAM_REFUSED: &str = "Qobuz's audio server refused the link";
+
+/// Classifies a failed audio transfer onto the shared error taxonomy, so the
 /// retry decision (`is_retryable`), the retry budget (`max_attempts`), the wait
 /// (`retry_delay_sec`) and the user-facing text (`ui_message`) all come from the
 /// domain instead of being decided by hand here.
+///
+/// The audio link is signed and carries no session token, so a 401/403 here says
+/// nothing about the account: a new link can still work. Rejected credentials
+/// show up when that link is requested (`get_official_download_url`).
 ///
 /// The HTTP status is kept verbatim in every message: the download worker and the
 /// queue retry commands classify failures by scanning those messages.
 pub fn classify_qobuz_http_failure(status: reqwest::StatusCode, item_id: &str) -> ErrorTaxonomy {
     let provider = "qobuz".to_string();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return ErrorTaxonomy::AuthInvalid {
-            message: format!("Qobuz rejected the credentials (HTTP {})", status),
+        return ErrorTaxonomy::TemporaryNetworkFailure {
+            endpoint: format!("qobuz stream (HTTP {})", status),
+            message: format!("{} (HTTP {})", STREAM_REFUSED, status),
         };
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1857,11 +1865,21 @@ impl QobuzDownloader {
                         if let Some((downloader, track_id, quality, token_ref, allow_fallback)) =
                             stream_url_provider
                         {
-                            if let Ok(new_stream) = downloader
+                            match downloader
                                 .get_download_url(track_id, quality, token_ref, allow_fallback)
                                 .await
                             {
-                                current_url = new_stream.url;
+                                Ok(new_stream) => current_url = new_stream.url,
+                                // The link was refused and so is the session: this
+                                // time the account really has to reconnect.
+                                Err(e)
+                                    if status.is_client_error()
+                                        && e.to_string().contains("RequiresAuth") =>
+                                {
+                                    let _ = tokio::fs::remove_file(staging_path).await;
+                                    return Err(e);
+                                }
+                                Err(_) => {}
                             }
                         }
                         continue;
@@ -2236,6 +2254,8 @@ impl QobuzDownloader {
             };
 
             let mut last_error: Option<anyhow::Error> = None;
+            // Reported before any other account's failure: this account works.
+            let mut stream_refused: Option<anyhow::Error> = None;
             let mut resolved_stream_context: Option<(
                 i64,
                 String,
@@ -2415,6 +2435,15 @@ impl QobuzDownloader {
                             last_error = Some(e);
                             continue;
                         }
+                        Err(e) if e.to_string().contains(STREAM_REFUSED) => {
+                            warn!(
+                                account_id = cand_account_id,
+                                error = %e,
+                                "Qobuz refused this account's audio link; checking sibling account"
+                            );
+                            stream_refused = Some(e);
+                            continue;
+                        }
                         Err(e) => return Err(e),
                     }
                 }
@@ -2498,7 +2527,7 @@ impl QobuzDownloader {
 
                 (None, token, track, stream_res, downloaded_bytes)
             } else {
-                let err = last_error.unwrap_or_else(|| {
+                let err = stream_refused.or(last_error).unwrap_or_else(|| {
                 anyhow!("RequiresAuth: Your Qobuz account is disconnected. Sign in again in Syncify (Settings > Accounts).")
             });
                 let err_msg = err.to_string();

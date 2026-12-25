@@ -483,6 +483,11 @@ cancela, se abandona.
   compartida hacen lo mismo: cierran su intento para no bloquear a los siguientes. Un
   intento de login que quedó `pending` al cerrar la app consta como `failed` al
   arrancar.
+- **El enlace rechazado.** El audio de Qobuz se baja con un enlace firmado que no
+  lleva la sesión, así que un 401/403 de ese servidor no dice nada de la cuenta: se
+  pide otro enlace hasta tres veces, luego se prueba la misma edición con las demás
+  cuentas del plan y, si nadie la entrega, la fila se reintenta más tarde. Solo se
+  pide reconectar cuando la API rechaza la sesión al pedir el enlace nuevo.
 - **Las escrituras.** `scripts/tests/test_silent_write_ratchet.py` tampoco admite
   `if let Ok(..) = sqlx::query("INSERT ..`, que perdía el error igual que `let _ =`.
 
