@@ -103,11 +103,13 @@ reglas en los casos dudosos y en cualquier idioma.
 ### Fallos de las reglas actuales (línea base)
 
 Comprobados ejecutando las funciones de
-`crates/syncify-core-domain/src/library_signals.rs` con casos inventados. No se
-corrigieron aquí. Importan también para el modelo: una línea base con fallos
+`crates/syncify-core-domain/src/library_signals.rs` con casos inventados. El
+dueño pidió corregirlos el mismo día: las filas de la tabla quedan corregidas y
+con pruebas, salvo la última (otros idiomas, «f**k» y «la verga del barco»).
+La tabla describe cómo estaba antes. Importan también para el modelo: una línea base con fallos
 evitables lo hace parecer mejor de lo que es.
 
-| Caso | Qué pasa hoy |
+| Caso | Qué pasaba |
 |---|---|
 | «Song (2019 Version)», «(Version)» | Propone quitarlo: puede borrar que es una regrabación, que el dueño quiere separada |
 | «Song (Explicit)» | Propone quitarlo y no marca la pista como explícita: se pierde el dato |
@@ -123,7 +125,8 @@ Por lectura del código, sin ejecutar: aceptar un título limpio en Reviews camb
 `tracks.title`, pero el enriquecimiento de un sync posterior vuelve a escribir
 el título del proveedor (`UPDATE_PISTA_SQL` en
 `src-tauri/src/services/enrichment.rs`, solo quita el «feat.») y la decisión ya
-guardada impide que la señal reaparezca.
+guardada impide que la señal reaparezca. Corregido: el sync y el
+enriquecimiento ya no pisan un título aceptado.
 
 ### Supuestos decisivos y mejoras opcionales
 
@@ -149,7 +152,7 @@ guardada impide que la señal reaparezca.
 
 ### Orden sugerido
 
-1. Corregir los fallos de la tabla y la reversión del título.
+1. ~~Corregir los fallos de la tabla y la reversión del título.~~ Hecho.
 2. `DT-C`, registro de descartes y muestra etiquetada por escritura.
 3. Definir zonas de duda y pre-registrar.
 4. Puerto, motor local y sombra (`DT-P1`).
