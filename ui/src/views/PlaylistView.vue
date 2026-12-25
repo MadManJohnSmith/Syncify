@@ -1685,17 +1685,30 @@ async function triggerSyncPlaylists() {
       accounts.map((account) => syncRunsApi.syncAccountScope(account.id, 'playlists')),
     )
     const failed: string[] = []
+    let needsReconnect = false
     let playlists = 0
     results.forEach((result, index) => {
       const name = accounts[index].display_name || accounts[index].service_name
       if (result.status === 'rejected' || !result.value.success) {
-        failed.push(name)
+        // P-24: el motivo de cada cuenta, y si es de sesión, que reconecte.
+        const reason = result.status === 'rejected'
+          ? (result.reason instanceof Error ? result.reason.message : String(result.reason))
+          : (result.value.errors?.find((e: string) => e.trim().length > 0) || result.value.message || 'unknown error')
+        const sessionProblem = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(reason)
+        needsReconnect ||= sessionProblem
+        failed.push(`${name}: ${reason}${sessionProblem ? ' (reconnect it in Accounts)' : ''}`)
         return
       }
       playlists += result.value.playlists_total ?? result.value.playlistsTotal ?? 0
     })
     if (failed.length > 0) {
-      toast.error('Playlist sync incomplete', `Failed: ${failed.join(', ')}. ${playlists} playlists synced from the other accounts.`)
+      toast.error(
+        'Playlist sync incomplete',
+        `Failed: ${failed.join('; ')}. ${playlists} playlists synced from the other accounts.`,
+        needsReconnect
+          ? [{ label: 'Open Accounts', route: '/accounts', kind: 'navigate', handler: () => { void router.push('/accounts') } }]
+          : undefined,
+      )
     } else {
       toast.success('Playlists synced', `${playlists} playlists from ${accounts.length} account(s).`)
     }
@@ -2002,6 +2015,19 @@ async function onConflictModeSelected(event: Event) {
   if (!playlist) return
   const select = event.target as HTMLSelectElement
   const mode = select.value as PlaylistConflictMode
+  const previousMode = conflictState.value?.conflict_mode ?? 'gana_proveedor'
+  // P-17: «Provider wins» pisa los cambios locales en la próxima sync; se
+  // confirma antes de aplicarlo.
+  if (mode === 'gana_proveedor' && previousMode !== 'gana_proveedor') {
+    const confirmed = await confirm(
+      `With “Provider wins”, the next sync replaces the tracks and name of “${playlist.name}” with the service's version. Edits you made in Syncify are lost.`,
+      { title: 'Let the service win?', variant: 'danger', confirmLabel: 'Use provider version' },
+    )
+    if (!confirmed) {
+      select.value = previousMode
+      return
+    }
+  }
   try {
     conflictState.value = await playlistsApi.setPlaylistConflictMode(playlist.id, mode)
     void loadPlaylistPushState(playlist.id)
@@ -2809,17 +2835,29 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
   tracks.splice(oldIndex, 1)
   tracks.splice(newIndex, 0, track)
   playlistTracks.value = tracks
+  const seq = playlistLoadSeq
+  const playlistId = selectedPlaylist.value.id
+  const stillShowing = () => seq === playlistLoadSeq && selectedPlaylist.value?.id === playlistId
   try {
     // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
     // ocurrencia; con repeticiones, el trackId se repite y el backend consume
     // las ocurrencias en el orden del payload.
     await playlistsApi.reorderPlaylistTracks(
-      selectedPlaylist.value.id,
+      playlistId,
       tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
     )
+    // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
+    // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
+    // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
+    if (!stillShowing()) return
+    playlistTracks.value = tracks.map((item, index) => ({
+      ...item,
+      position: index,
+      rowKey: `${item.id}:p${index}`,
+    }))
     updateLoadedPlaylistMosaic()
   } catch (error) {
-    playlistTracks.value = previous
+    if (stillShowing()) playlistTracks.value = previous
     toast.error('Failed to reorder playlist tracks', String(error))
   }
 }
