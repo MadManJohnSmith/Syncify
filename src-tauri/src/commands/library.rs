@@ -2378,9 +2378,30 @@ pub async fn create_playlist(
     account_id: Option<i64>,
     name: String,
     description: Option<String>,
+    is_public: Option<bool>,
 ) -> Result<i64, String> {
     let _ = account_id;
-    create_playlist_core(&state.db, name, description).await
+    let id = create_playlist_core(&state.db, name, description).await?;
+    // P-14: «Make playlist public» se guarda; lo aplica el envío al servicio.
+    if is_public == Some(true) {
+        set_playlist_public(&state.db, id, true).await?;
+    }
+    Ok(id)
+}
+
+/// P-14: guarda si la playlist es pública (`playlists.is_public`).
+pub async fn set_playlist_public(
+    db: &sqlx::SqlitePool,
+    id: i64,
+    is_public: bool,
+) -> Result<(), String> {
+    sqlx::query("UPDATE playlists SET is_public = ? WHERE id = ? AND deleted_at IS NULL")
+        .bind(i64::from(is_public))
+        .bind(id)
+        .execute(db)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Failed to save the public setting: {}", e))
 }
 
 /// Núcleo testeable de `create_playlist`: alta local con UUID y sin cuenta.

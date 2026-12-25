@@ -821,7 +821,7 @@
       </div>
       <template #footer="{ close }">
         <button type="button" class="btn btn--secondary" @click="close">Cancel</button>
-        <button type="button" class="btn btn--primary" @click="createPlaylist">Create</button>
+        <button type="button" class="btn btn--primary" data-testid="create-playlist-submit" :disabled="isCreatingPlaylist" @click="createPlaylist">{{ isCreatingPlaylist ? 'Creating…' : 'Create' }}</button>
       </template>
     </BaseModal>
 
@@ -2198,12 +2198,17 @@ async function removeTrack(track: any) {
   }
 }
 
+// P-14: un doble clic en Create ya no crea dos playlists.
+const isCreatingPlaylist = ref(false)
+
 async function createPlaylist() {
+  if (isCreatingPlaylist.value) return
   if (!newPlaylist.value.name.trim()) {
     toast.error('Playlist name is required')
     return
   }
 
+  isCreatingPlaylist.value = true
   try {
     const playlist = await playlistsApi.createPlaylist({
       name: newPlaylist.value.name.trim(),
@@ -2217,6 +2222,8 @@ async function createPlaylist() {
     selectPlaylist(playlist)
   } catch (error) {
     toast.error('Failed to create playlist', String(error))
+  } finally {
+    isCreatingPlaylist.value = false
   }
 }
 
