@@ -40,6 +40,28 @@ describe('AlbumDetailView', () => {
         ]
     };
 
+    // L-65 / C-01: el corazón fija el estado (no lo invierte a ciegas), va a
+    // los servicios y, si ninguno lo acepta, se marca «Local favorite».
+    it('sets the album favorite explicitly and labels it local when no service took it', async () => {
+        const sets: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_album') return { ...mockAlbum, is_favorite: false };
+            if (cmd === 'set_favorite') {
+                sets.push(args);
+                return { entityType: 'album', entityId: 77, isFavorite: true, localOnly: true, pushed: [], failed: [{ service: 'qobuz', message: 'offline' }], unsupported: [] };
+            }
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        expect(wrapper.find('[data-testid="local-favorite-label"]').exists()).toBe(false);
+        await wrapper.find('button[aria-label="Add to favorites"]').trigger('click');
+        await flushPromises();
+        expect(sets).toEqual([{ entityType: 'album', entityId: 77, isFavorite: true }]);
+        expect(wrapper.find('[data-testid="local-favorite-label"]').text()).toBe('Local favorite');
+        expect(wrapper.find('button[aria-label="Remove from favorites"]').exists()).toBe(true);
+    });
+
     it('enqueues album download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

@@ -1315,6 +1315,7 @@ fn main() {
             commands::toggle_album_favorite,
             commands::toggle_artist_favorite,
             commands::push_favorite_to_service,
+            commands::set_favorite,
             commands::enqueue_downloads,
             commands::estimate_download_job,
             commands::get_download_jobs,

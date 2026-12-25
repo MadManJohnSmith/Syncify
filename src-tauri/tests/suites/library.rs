@@ -18,6 +18,8 @@ mod duplicate_resolution_safety_test;
 mod duplicates_fuzzy_pairs_scale_test;
 #[path = "../duplicates_level2_3_merge_test.rs"]
 mod duplicates_level2_3_merge_test;
+#[path = "../favorite_push_test.rs"]
+mod favorite_push_test;
 #[path = "../integrity_audit_e2e_test.rs"]
 mod integrity_audit_e2e_test;
 #[path = "../library_actions_test.rs"]

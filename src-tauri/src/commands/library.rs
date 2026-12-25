@@ -990,6 +990,9 @@ pub struct LibraryArtistDetail {
     /// favorito existente.
     #[serde(default)]
     pub is_favorite: bool,
+    /// L-65: favorito que ningún servicio aceptó ("Local favorite").
+    #[serde(default)]
+    pub favorite_local_only: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1103,6 +1106,8 @@ pub async fn fetch_artist(
             .map_err(|e| format!("Database error fetching artist favorite: {}", e))?
             .unwrap_or(0)
             != 0;
+    let favorite_local_only =
+        is_favorite && super::favorite_is_local_only(db, "artist", artist_id).await;
 
     Ok(LibraryArtistDetail {
         id: artist.0,
@@ -1115,6 +1120,7 @@ pub async fn fetch_artist(
         tracks_total: first_page.total,
         appearances,
         is_favorite,
+        favorite_local_only,
     })
 }
 
@@ -1176,6 +1182,9 @@ pub struct LibraryAlbumDetail {
     /// C-01: estado real del favorito para el corazón del detalle.
     #[serde(default)]
     pub is_favorite: bool,
+    /// L-65: favorito que ningún servicio aceptó ("Local favorite").
+    #[serde(default)]
+    pub favorite_local_only: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow, Clone, Debug, PartialEq, Eq)]
@@ -1257,6 +1266,8 @@ pub async fn fetch_album(
             .map_err(|e| format!("Database error fetching album favorite: {}", e))?
             .unwrap_or(0)
             != 0;
+    let favorite_local_only =
+        is_favorite && super::favorite_is_local_only(db, "album", album_id).await;
 
     Ok(LibraryAlbumDetail {
         id: album.0,
@@ -1270,6 +1281,7 @@ pub async fn fetch_album(
         genre,
         tracks,
         is_favorite,
+        favorite_local_only,
     })
 }
 
@@ -2506,54 +2518,24 @@ pub async fn bulk_remove_tracks(
     Ok(removed)
 }
 
-/// Toggle the favorite status of a track (atomic via RETURNING with timestamp update)
+/// Invierte el favorito de una pista. Desde L-65 pasa por
+/// [`super::set_favorite`]: estado contrario al guardado, llevado a los servicios.
 #[tauri::command]
 pub async fn toggle_favorite(state: State<'_, AppState>, track_id: i64) -> Result<bool, String> {
-    tracing::info!("toggle_favorite called: track_id={}", track_id);
-
-    if track_id <= 0 {
-        return Err(format!("Invalid track_id: {}", track_id));
-    }
-
-    // Atomic toggle + timestamp update + read in one query (RETURNING requires SQLite 3.35+)
-    let result: Option<(i32,)> = sqlx::query_as(
-        "UPDATE tracks \
-         SET is_favorite = CASE WHEN is_favorite = 0 THEN 1 ELSE 0 END, \
-             favorite_at = CASE WHEN is_favorite = 0 THEN datetime('now') ELSE NULL END \
-         WHERE id = ? \
-         RETURNING is_favorite",
-    )
-    .bind(track_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| format!("Failed to toggle favorite: {}", e))?;
-
-    let is_favorite = result
-        .map(|(v,)| v != 0)
-        .ok_or_else(|| format!("Track {} not found", track_id))?;
-
-    tracing::info!("Track {} favorite toggled to {}", track_id, is_favorite);
-    Ok(is_favorite)
+    super::toggle_entity_favorite(state, "track", track_id).await
 }
 
-/// Explicitly set the favorite status of a track
+/// Fija el favorito de una pista (idempotente) y lo lleva a los servicios.
 #[tauri::command]
 pub async fn set_track_favorite(
     state: State<'_, AppState>,
     track_id: i64,
     is_favorite: bool,
 ) -> Result<bool, String> {
-    tracing::info!(
-        "set_track_favorite called: track_id={}, is_favorite={}",
-        track_id,
-        is_favorite
-    );
-
     if track_id <= 0 {
         return Err(format!("Invalid track_id: {}", track_id));
     }
-
-    // S168: Acquire CanonicalTrack lock
+    // S168: un solo escritor por pista canónica.
     let _track_guard = state
         .concurrency_manager
         .acquire(
@@ -2563,31 +2545,9 @@ pub async fn set_track_favorite(
         )
         .await
         .map_err(|e| format!("Concurrency lock error: {}", e))?;
-
-    let val = if is_favorite { 1 } else { 0 };
-    let fav_at_expr = if is_favorite {
-        "datetime('now')"
-    } else {
-        "NULL"
-    };
-
-    let query_str = format!(
-        "UPDATE tracks SET is_favorite = ?, favorite_at = {} WHERE id = ? RETURNING is_favorite",
-        fav_at_expr
-    );
-
-    let result: Option<(i32,)> = sqlx::query_as(&query_str)
-        .bind(val)
-        .bind(track_id)
-        .fetch_optional(&state.db)
+    super::set_favorite(state.clone(), "track".to_string(), track_id, is_favorite)
         .await
-        .map_err(|e| format!("Failed to set favorite: {}", e))?;
-
-    let res_fav = result
-        .map(|(v,)| v != 0)
-        .ok_or_else(|| format!("Track {} not found", track_id))?;
-
-    Ok(res_fav)
+        .map(|r| r.is_favorite)
 }
 
 /// Route 2 (2026-10-18): the favorites view expands each favorited provider item
