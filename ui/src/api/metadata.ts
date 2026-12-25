@@ -198,7 +198,10 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
     musicalKey: string;
     mbTrackId: string;
     label: string;
+    subgenre: string;
     coverArtUrl: string;
+    /** PL-18: campos que el usuario vació a propósito (se ponen a NULL). */
+    clear: string[];
 }>): Promise<LibraryTrack> {
     const updated = await invokeCommand<LibraryTrack>('update_track_metadata', {
         trackId,
