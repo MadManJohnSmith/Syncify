@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modo: [sin, con, basedirs]
+        modo: [sin, basedirs]
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/install_native_deps.sh
@@ -31,7 +31,7 @@ jobs:
           A=$RUNNER_TEMP/a; B=$RUNNER_TEMP/b
           for d in $A $B; do git worktree add -q --detach $d; cp -r ui/dist $d/ui/dist; done
           [ ${{ matrix.modo }} = sin ] || export RUSTC_WRAPPER=sccache
-          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A:$B
+          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A:$B SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
           for d in $A $B; do
             for C in "check --workspace --all-targets" "test --workspace --no-run"; do
             sccache --zero-stats >/dev/null 2>&1
@@ -42,3 +42,5 @@ jobs:
             done
           done
           du -sh $SCCACHE_DIR $RUNNER_TEMP/t-a 2>/dev/null || true
+          echo "RES rutas de a dentro de lo compilado en b: $(grep -rlF "$A/" $RUNNER_TEMP/t-b/debug/deps --include='libsyncify*.rlib' | wc -l)"
+          grep -rlF "$A/" $RUNNER_TEMP/t-b/debug/deps --include='libsyncify*.rlib' | sed 's/^/RES /' || true
