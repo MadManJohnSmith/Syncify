@@ -124,6 +124,14 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         expect(planDownloadNotification('success', { queue_id: 1, unsaved_files: [] }).critical).toBe(false);
     });
 
+    it('una pista con menos calidad de la pedida va con las completadas, no a las fallidas', () => {
+        for (const flag of ['quality_shortfall', 'quality_fallback']) {
+            const plan = planDownloadNotification('warning', { queue_id: 1, [flag]: true, unsaved_files: [] });
+            expect(plan.batchKey).toBe('download:completed');
+            expect(plan.actions.map(a => a.route)).toEqual(['/downloads']);
+        }
+    });
+
     it('classifies auth, expansion and network service notifications distinctly', () => {
         // A per-track download failure over the service channel maps to the same
         // batch as the AppNotification it rides with (no duplicate popup).

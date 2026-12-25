@@ -298,8 +298,12 @@ primero el plan sin él (`ResolutionExclusions`, por id de servicio e ítem) y,
 si el plan se queda sin candidatos, una búsqueda en catálogo (ISRC primero,
 servicios por prioridad) que salta los ítems ya rechazados
 (`resolve_catalog_source_skipping`). La búsqueda solo corre con las mismas
-condiciones que la resolución viva de siempre: con `allow_fallback = false` y
-proveedor fijado no se cambia de ítem. Cada intento baja el fichero completo,
+condiciones que la resolución viva de siempre, y tras un rechazo nunca con un
+ítem fijado y `allow_fallback = false`, tampoco en filas de Smart Studio: ese
+ítem no se cambia. Si el adaptador bajó un reemplazo verificado del ítem fijado
+(Qobuz y Tidal lo dicen en `DownloadResult.item_service_track_id`), el rechazo
+excluye el entregado y también el pedido, y cuenta como un solo intento. Cada
+intento baja el fichero completo,
 así que una fila prueba como mucho `MAX_DELIVERY_CANDIDATES` (3) candidatos; un
 ítem rechazado no se descarga dos veces en la misma fila y el rechazado sigue
 yendo a cuarentena como siempre. Sin otro candidato, la fila falla con el

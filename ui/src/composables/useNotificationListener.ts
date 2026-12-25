@@ -151,6 +151,17 @@ export function planDownloadNotification(
         };
     }
 
+    // Una pista que llegó con menos calidad de la pedida (worker.rs la manda
+    // como `warning`) sí se descargó: va con las completadas, no a las fallidas.
+    if (kind === 'warning' && (isShortfall || isFallback)) {
+        return {
+            category: 'download',
+            critical: false,
+            batchKey: 'download:completed',
+            actions: [{ label: 'Go to downloads', route: '/downloads', kind: 'navigate' }]
+        };
+    }
+
     if (kind === 'warning') {
         // B3 "manifest.json could not be written": a disk problem with a
         // concrete folder to look at, so (a) Go to the file system and
