@@ -274,6 +274,8 @@ export const TauriEvents = {
     // Lyrics & Artwork events
     LYRICS_FETCH_PROGRESS: 'lyrics-fetch-progress',
     KARAOKE_REFETCH_PROGRESS: 'karaoke-refetch-progress',
+    /** #885: progreso de los barridos de letras y portadas. */
+    LIBRARY_SWEEP_PROGRESS: 'library-sweep-progress',
     ANIMATED_COVER_SWEEP_PROGRESS: 'animated-cover-sweep-progress',
 
     // Migration & System events

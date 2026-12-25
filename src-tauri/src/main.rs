@@ -1414,6 +1414,7 @@ fn main() {
             commands::import_lyrics_file,
             commands::probe_track_lyrics,
             commands::harvest_missing_lyrics,
+            commands::cancel_library_sweep,
             commands::get_lastfm_api_key_status,
             commands::set_lastfm_api_key,
             commands::delete_lyrics,

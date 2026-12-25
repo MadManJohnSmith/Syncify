@@ -98,16 +98,25 @@ export function useAdvancedSettings() {
     }
 
     // Vacuum database
-    async function vacuumDatabase() {
+    // #885: Vacuum dice si está en curso y si terminó; no se lanza dos veces.
+    const isVacuuming = ref(false)
+    async function vacuumDatabase(): Promise<boolean> {
+        if (isVacuuming.value) return false
+        isVacuuming.value = true
         try {
             await settingsApi.vacuumDatabase()
+            return true
         } catch (e) {
             error.value = e instanceof Error ? e.message : 'Failed to vacuum database'
+            return false
+        } finally {
+            isVacuuming.value = false
         }
     }
 
-    // Run diagnostics
+    // Run diagnostics (#885: una pasada a la vez)
     async function runDiagnostics() {
+        if (isRunningDiagnostics.value) return
         isRunningDiagnostics.value = true
         try {
             diagnostics.value = await settingsApi.runDiagnostics()
@@ -160,6 +169,7 @@ export function useAdvancedSettings() {
         settings,
         diagnostics,
         isRunningDiagnostics,
+        isVacuuming,
         batchHealthReport,
         isRunningBatchHealthCheck,
         // Actions

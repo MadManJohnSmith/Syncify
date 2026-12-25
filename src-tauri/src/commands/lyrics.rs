@@ -3571,6 +3571,86 @@ pub struct LyricsHarvestResult {
     pub sidecar_found: i64,
     pub embedded_found: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido; lo procesado hasta ahí queda guardado.
+    pub cancelled: bool,
+}
+
+/// #885: barridos largos de la biblioteca (letras desde disco, portadas) con
+/// progreso y cancelación. Cada clase tiene su bandera; una corrida nueva la
+/// baja al empezar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySweep {
+    Lyrics,
+    Covers,
+}
+
+static LYRICS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static COVERS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl LibrarySweep {
+    fn flag(self) -> &'static std::sync::atomic::AtomicBool {
+        match self {
+            LibrarySweep::Lyrics => &LYRICS_SWEEP_CANCEL,
+            LibrarySweep::Covers => &COVERS_SWEEP_CANCEL,
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            LibrarySweep::Lyrics => "lyrics",
+            LibrarySweep::Covers => "covers",
+        }
+    }
+
+    pub fn start(self) {
+        self.flag()
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn request_cancel(self) {
+        self.flag().store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn cancelled(self) -> bool {
+        self.flag().load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Aviso de progreso de un barrido: `library-sweep-progress`.
+fn emit_sweep_progress(
+    app: Option<&tauri::AppHandle>,
+    sweep: LibrarySweep,
+    current: usize,
+    total: usize,
+    done: bool,
+) {
+    use tauri::Emitter;
+    if let Some(app) = app {
+        let _ = app.emit(
+            "library-sweep-progress",
+            serde_json::json!({
+                "kind": sweep.kind(),
+                "current": current,
+                "total": total,
+                "done": done,
+                "cancelled": sweep.cancelled(),
+            }),
+        );
+    }
+}
+
+/// #885: pide parar el barrido `kind` («lyrics» o «covers») tras el elemento
+/// en curso.
+#[tauri::command]
+pub async fn cancel_library_sweep(kind: String) -> Result<(), String> {
+    match kind.as_str() {
+        "lyrics" => LibrarySweep::Lyrics.request_cancel(),
+        "covers" => LibrarySweep::Covers.request_cancel(),
+        other => return Err(format!("Unknown sweep: {other}")),
+    }
+    Ok(())
 }
 
 /// One-shot probe for a single track: embedded FLAC lyrics first, then
@@ -3655,9 +3735,11 @@ pub async fn probe_track_lyrics(
 /// FLAC tags. Honest counts in/out; per-track failures never abort the sweep.
 #[tauri::command]
 pub async fn harvest_missing_lyrics(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<LyricsHarvestResult, String> {
+    LibrarySweep::Lyrics.start();
     let limit = limit.unwrap_or(500).clamp(1, 5_000);
     tracing::info!("harvest_missing_lyrics: limit={}", limit);
 
@@ -3684,9 +3766,20 @@ pub async fn harvest_missing_lyrics(
         sidecar_found: 0,
         embedded_found: 0,
         failed: 0,
+        cancelled: false,
     };
 
-    for (track_id, file_path) in rows {
+    let total = rows.len();
+    emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, 0, total, false);
+    for (index, (track_id, file_path)) in rows.into_iter().enumerate() {
+        if LibrarySweep::Lyrics.cancelled() {
+            result.cancelled = true;
+            result.scanned = index as i64;
+            break;
+        }
+        if index % 25 == 0 {
+            emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, index, total, false);
+        }
         let probe_path = std::path::PathBuf::from(&file_path);
         let embedded =
             tauri::async_runtime::spawn_blocking(move || read_embedded_flac_lyrics(&probe_path))
@@ -3749,6 +3842,7 @@ pub async fn harvest_missing_lyrics(
         }
     }
 
+    emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, total, total, true);
     Ok(result)
 }
 
@@ -5186,6 +5280,9 @@ pub struct CoverMaterializationResult {
     pub materialized_from_url: i64,
     pub missing_cover_url: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Helper function to materialize missing album covers using a database pool.
@@ -5193,6 +5290,17 @@ pub async fn materialize_missing_covers_pool(
     db: &sqlx::SqlitePool,
     limit: Option<i64>,
 ) -> Result<CoverMaterializationResult, String> {
+    materialize_missing_covers_with_progress(db, limit, None).await
+}
+
+/// [`materialize_missing_covers_pool`] con avisos de progreso y cancelación
+/// (#885).
+pub async fn materialize_missing_covers_with_progress(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<CoverMaterializationResult, String> {
+    LibrarySweep::Covers.start();
     let limit = limit.unwrap_or(5_000).clamp(1, 20_000);
     tracing::info!("materialize_missing_covers: limit={}", limit);
 
@@ -5243,11 +5351,21 @@ pub async fn materialize_missing_covers_pool(
         materialized_from_url: 0,
         missing_cover_url: 0,
         failed: 0,
+        cancelled: false,
     };
 
     let client = crate::download::http_client::shared_http_client();
 
-    for (album_dir, info) in dirs_map {
+    let total = dirs_map.len();
+    emit_sweep_progress(app, LibrarySweep::Covers, 0, total, false);
+    for (index, (album_dir, info)) in dirs_map.into_iter().enumerate() {
+        if LibrarySweep::Covers.cancelled() {
+            result.cancelled = true;
+            break;
+        }
+        if index % 10 == 0 {
+            emit_sweep_progress(app, LibrarySweep::Covers, index, total, false);
+        }
         if !album_dir.exists() || !album_dir.is_dir() {
             continue;
         }
@@ -5359,16 +5477,18 @@ pub async fn materialize_missing_covers_pool(
         }
     }
 
+    emit_sweep_progress(app, LibrarySweep::Covers, total, total, true);
     Ok(result)
 }
 
 /// Command: Materialize missing album covers from embedded tags or cover_art_url
 #[tauri::command]
 pub async fn materialize_missing_covers(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<CoverMaterializationResult, String> {
-    materialize_missing_covers_pool(&state.db, limit).await
+    materialize_missing_covers_with_progress(&state.db, limit, Some(&app)).await
 }
 
 #[cfg(test)]

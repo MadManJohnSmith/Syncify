@@ -46,8 +46,9 @@
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
-        Scan disk
+        {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
@@ -76,8 +77,9 @@
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
-        Cover sidecars
+        {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
     <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
@@ -1893,15 +1895,74 @@ async function loadTrackLyrics(trackId: number) {
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
+type SweepKind = 'lyrics' | 'covers'
+const SWEEP_TASK: Record<SweepKind, { id: string; name: string }> = {
+  lyrics: { id: 'library-sweep-lyrics', name: 'Scan disk for lyrics' },
+  covers: { id: 'library-sweep-covers', name: 'Write cover sidecars' },
+}
+const sweepProgress = ref<Record<SweepKind, { current: number; total: number }>>({
+  lyrics: { current: 0, total: 0 },
+  covers: { current: 0, total: 0 },
+})
+
+function sweepLabel(kind: SweepKind): string {
+  const { current, total } = sweepProgress.value[kind]
+  return total > 0 ? `${current.toLocaleString()} / ${total.toLocaleString()}` : '…'
+}
+
+/**
+ * #885: los barridos largos avisan de su progreso, salen en la barra global de
+ * tareas y se pueden parar. Lo procesado antes de Cancel queda guardado.
+ */
+async function runLibrarySweep<T extends { cancelled?: boolean }>(kind: SweepKind, run: () => Promise<T>): Promise<T> {
+  const task = SWEEP_TASK[kind]
+  sweepProgress.value[kind] = { current: 0, total: 0 }
+  globalTasks.addTask({ id: task.id, type: 'lyrics', name: task.name, description: 'Starting…', status: 'running', progress: 0, current: 0, total: 0 })
+  let unlisten: UnlistenFn | null = null
+  let ok = false
+  let cancelled = false
+  try {
+    unlisten = await listen<{ kind: string; current: number; total: number }>(TauriEvents.LIBRARY_SWEEP_PROGRESS, (event) => {
+      const p = event.payload
+      if (p.kind !== kind) return
+      sweepProgress.value[kind] = { current: p.current, total: p.total }
+      const pct = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0
+      globalTasks.updateTaskProgress(task.id, pct, p.current, p.total, `${p.current.toLocaleString()} of ${p.total.toLocaleString()}`)
+    })
+    activeListeners.add(unlisten)
+    const result = await run()
+    ok = true
+    cancelled = result.cancelled === true
+    return result
+  } finally {
+    if (unlisten) {
+      activeListeners.delete(unlisten)
+      unlisten()
+    }
+    globalTasks.completeTask(task.id, ok && !cancelled, cancelled ? 'Cancelled by the user' : ok ? undefined : 'Error during the scan')
+  }
+}
+
+async function cancelSweep(kind: SweepKind) {
+  try {
+    await lyricsApi.cancelLibrarySweep(kind)
+    notify('Stopping after the current item…', 'info')
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err), 'error')
+  }
+}
+
 const isHarvestingLyrics = ref(false)
 async function scanDiskForLyrics() {
   if (isHarvestingLyrics.value) return
   isHarvestingLyrics.value = true
   try {
-    const r = await lyricsApi.harvestMissingLyrics()
+    const r = await runLibrarySweep('lyrics', () => lyricsApi.harvestMissingLyrics())
     const found = r.sidecar_found + r.embedded_found
     notify(
-      found > 0
+      r.cancelled
+        ? `Scan stopped: ${found} lyrics recovered from ${r.scanned} tracks`
+        : found > 0
         ? `Scan: ${found} lyrics recovered (${r.sidecar_found} sidecar, ${r.embedded_found} embedded) from ${r.scanned} tracks`
         : `Scan complete: no new lyrics in ${r.scanned} tracks`,
       found > 0 ? 'success' : 'info'
@@ -1943,10 +2004,12 @@ async function materializeCoverSidecars() {
   if (isMaterializingCovers.value) return
   isMaterializingCovers.value = true
   try {
-    const r = await lyricsApi.materializeMissingCovers()
+    const r = await runLibrarySweep('covers', () => lyricsApi.materializeMissingCovers())
     const written = r.materialized_from_embedded + r.materialized_from_url
     notify(
-      written > 0
+      r.cancelled
+        ? `Cover sidecars stopped: ${written} written before Cancel`
+        : written > 0
         ? `Cover sidecars: ${written} written (${r.materialized_from_embedded} from FLAC, ${r.materialized_from_url} from URL), ${r.already_present} already present, ${r.failed} failed`
         : `Cover sidecars: nothing to write (${r.scanned_albums} albums checked, ${r.missing_cover_url} with no source)`,
       written > 0 ? 'success' : 'info'

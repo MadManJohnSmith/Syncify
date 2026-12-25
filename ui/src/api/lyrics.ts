@@ -303,6 +303,8 @@ export interface LyricsHarvestResult {
     sidecar_found: number;
     embedded_found: number;
     failed: number;
+    /** #885: el usuario paró el barrido. */
+    cancelled?: boolean;
 }
 
 /** Sweep every downloaded track with no lyrics and fill from disk. */
@@ -442,6 +444,13 @@ export interface CoverMaterializationResult {
     materialized_from_url: number;
     missing_cover_url: number;
     failed: number;
+    /** #885: el usuario paró el barrido. */
+    cancelled?: boolean;
+}
+
+/** #885: pide parar un barrido de la biblioteca tras el elemento en curso. */
+export async function cancelLibrarySweep(kind: 'lyrics' | 'covers'): Promise<void> {
+    await invokeCommand<void>('cancel_library_sweep', { kind });
 }
 
 /**
@@ -534,5 +543,6 @@ export const lyricsApi = {
     cancelAnimatedCoverSweep,
     materializeMissingLrcSidecars,
     materializeMissingCovers,
+    cancelLibrarySweep,
     resolveTrackLyrics,
 };

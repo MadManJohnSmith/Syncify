@@ -83,6 +83,31 @@ describe('LyricsView (fully wired tab)', () => {
         document.body.innerHTML = '';
     });
 
+    // #885: el barrido de letras en disco se ve en curso y se puede parar.
+    it('shows the disk scan running and cancels it', async () => {
+        let finish: (value: unknown) => void = () => {};
+        const cancels: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ lyrics_type: 'none' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            if (cmd === 'harvest_missing_lyrics') return new Promise((resolve) => { finish = resolve; });
+            if (cmd === 'cancel_library_sweep') { cancels.push(args); return null; }
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        await wrapper.findAll('button').find(b => b.text().trim().endsWith('Scan disk'))!.trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="sweep-cancel-lyrics"]').trigger('click');
+        await flushPromises();
+        expect(cancels).toEqual([{ kind: 'lyrics' }]);
+        finish({ scanned: 3, sidecar_found: 0, embedded_found: 0, failed: 0, cancelled: true });
+        await flushPromises();
+        expect(wrapper.find('[data-testid="sweep-cancel-lyrics"]').exists()).toBe(false);
+    });
+
     // #852: una letra que sigue tapada tras descensurar lleva la marca; una
     // limpia no.
     it.each([[2, true], [0, false]] as const)('marks lyrics that stay censored (%i masked words)', async (masked, shown) => {
