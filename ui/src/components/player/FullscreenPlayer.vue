@@ -1563,8 +1563,27 @@ watch(isFullscreenOpen, (isOpen) => {
     })
   } else {
     window.removeEventListener('keydown', handleKeydown)
+    // PL-25: la pantalla completa de la ventana la pidió el reproductor; al
+    // cerrarlo se sale de ella, para no dejar la app entera a pantalla completa.
+    void exitNativeFullscreen()
   }
 })
+
+async function exitNativeFullscreen() {
+  if (!isNativeFullscreen.value) return
+  try {
+    const win = await tauriWindow()
+    if (win) {
+      if (await win.isFullscreen().catch(() => true)) await win.setFullscreen(false)
+    } else if (typeof document !== 'undefined' && document.fullscreenElement) {
+      await document.exitFullscreen?.()
+    }
+  } catch (error) {
+    console.warn('[FullscreenPlayer] leaving window fullscreen failed:', error)
+  } finally {
+    isNativeFullscreen.value = false
+  }
+}
 
 // El contenedor de la cola se desmonta al cambiar de pestaña: al volver a
 // montarlo el scroll empieza en 0 y la ventana debe seguir esa posición, no
