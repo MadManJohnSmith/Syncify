@@ -41,5 +41,7 @@ metadata y fusionarlos a `main`. Este registro dice cómo se resolvieron #890
   segunda pasada de la auditoría en #890 lo señala como causa de recopilatorios
   falsos. Cambiarlo es decisión del dueño. Las filas ya marcadas tampoco se
   reescriben.
+- Los álbumes vacíos creados por UPC solo se proponen si tienen un gemelo por UPC
+  o por título; los demás no llegan a Reviews.
 - `total_tracks` igual al recuento local: causa sin establecer en el issue.
 - El disparador de 0079 sigue rechazando «Unknown Artist» (caso latente).
