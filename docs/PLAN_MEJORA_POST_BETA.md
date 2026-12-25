@@ -263,6 +263,16 @@ LABEL/RECORDLABEL "para compatibilidad total con reproductores Android"
 (`docs/auditoria/procesos-y-carpetas-bitacora.md:118`) existen precisamente por esto.
 Lo que no existe es ningún plan, ni checkout, ni configuración de build móvil.
 
+Afinado con Alan el 2026-12-25 (llamada): quiere **los dos modos**, que funcione
+independiente o como compañero de su computadora. Propuestas aún no aceptadas: empezar
+por el modo compañero y después el independiente. En modo compañero el teléfono navega la
+biblioteca de la computadora, controla la reproducción, manda descargas a la computadora
+y guarda sin conexión las playlists que se elijan. Para el independiente, pasar a Rust poco
+a poco solo lo que necesitan las descargas. Por verificar: las descargas dependen de
+puentes en Python que no corren tal cual en Android (conteo rápido: unas 3,200 líneas en
+los puentes y unas 7,000 en `scripts/services`; los requisitos incluyen playwright y
+librosa, que en Android necesitan otra solución). Solo plan, sin issue.
+
 _D-02 · `en espera` · **Almacenamiento y servicio en primer plano para móvil.** SAF /
 scoped storage, notificación de descarga persistente, y comportamiento en segundo plano.
 Es el trabajo real de D-01, no un extra: es lo que hace que un descargador funcione en
