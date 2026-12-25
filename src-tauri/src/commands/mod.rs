@@ -144,6 +144,8 @@ pub mod missing_downloads;
 pub use missing_downloads::*;
 pub mod rejected_downloads;
 pub use rejected_downloads::*;
+pub mod download_reviews;
+pub use download_reviews::*;
 
 pub mod search;
 pub use search::*;

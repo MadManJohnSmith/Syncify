@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::crypto;
+use syncify_tauri_lib::download::delivery_review;
 use syncify_tauri_lib::services::animated_cover::set_cached_animated_cover_bytes;
 use syncify_tauri_lib::services::musicbrainz::{
     set_cached_musicbrainz_recording, MusicBrainzClient, MusicBrainzRecording,
@@ -274,11 +275,21 @@ fn query_params(target: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// #939 (punto 3): el ítem malo sale en el mismo álbum que el catálogo (otra
+/// edición de la misma pista) en vez de en una recopilación.
+static BAD_ON_CATALOG_ALBUM: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn track_json(base: &str, id: i64) -> serde_json::Value {
+    let bad_album = if BAD_ON_CATALOG_ALBUM.load(std::sync::atomic::Ordering::SeqCst) {
+        ALBUM
+    } else {
+        BAD_ALBUM
+    };
     let (isrc, album, album_id) = if id == GOOD_ID {
         (ISRC, ALBUM, "9001")
     } else {
-        (BAD_ISRC, BAD_ALBUM, "9002")
+        (BAD_ISRC, bad_album, "9002")
     };
     serde_json::json!({
         "id": id,
@@ -831,6 +842,151 @@ async fn a_pinned_smart_studio_row_is_not_substituted_after_a_rejection() {
         BAD_ID.to_string(),
         "la fuente fijada no se reemplaza"
     );
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ---- #939 (puntos 3 y 4): otra edición, sin otro candidato, va a Reviews ----
+
+/// La única copia es otra edición de la misma pista: mismo álbum, otro ISRC y
+/// un fichero que dura lo que Qobuz declara pero no lo que dice el catálogo.
+async fn run_edition_variant_row() -> (SqlitePool, TempDir, MockServer, i64, i64) {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let output_dir = TempDir::new().expect("output dir");
+    let (track_id, queue_id) = seed(&pool, &output_dir).await;
+    sqlx::query("UPDATE tracks SET duration_ms = 9000 WHERE id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .expect("catalog duration of another edition");
+    BAD_ON_CATALOG_ALBUM.store(true, std::sync::atomic::Ordering::SeqCst);
+    let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
+    let mock = spawn_mock(build_flac(total_samples), build_jpeg(), false).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+    DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
+        .await;
+    BAD_ON_CATALOG_ALBUM.store(false, std::sync::atomic::Ordering::SeqCst);
+    (pool, output_dir, mock, track_id, queue_id)
+}
+
+async fn queue_state(pool: &SqlitePool, queue_id: i64) -> (String, Option<String>, Option<String>) {
+    sqlx::query_as("SELECT status, error_message, failure_class FROM download_queue WHERE id = ?")
+        .bind(queue_id)
+        .fetch_one(pool)
+        .await
+        .expect("queue row")
+}
+
+#[tokio::test]
+async fn another_edition_with_no_other_candidate_waits_in_reviews_and_keep_completes_it() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, _mock, track_id, queue_id) = run_edition_variant_row().await;
+
+    let (status, error, class) = queue_state(&pool, queue_id).await;
+    assert_eq!(status, "failed");
+    assert_eq!(class.as_deref(), Some("needs_review"), "{error:?}");
+    let error = error.unwrap_or_default();
+    assert!(
+        error.contains("SentToReviews") && error.contains("isrc mismatch"),
+        "la fila dice que espera en Reviews y por qué: {error}"
+    );
+
+    let reviews = delivery_review::list_pending(&pool).await.expect("reviews");
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    let review = &reviews[0];
+    assert_eq!(review.kind, "edition_variant");
+    assert_eq!(review.queue_id, queue_id);
+    assert!(review.file_present, "el fichero espera en la cuarentena");
+    assert!(review.evidence.contains("isrc mismatch"));
+    assert!(!std::path::Path::new(&review.destination_path).exists());
+
+    delivery_review::keep(&pool, &DownloadWorkerState::new(1), review.id)
+        .await
+        .expect("keep anyway");
+
+    let (status, _, _) = queue_state(&pool, queue_id).await;
+    assert_eq!(status, "complete");
+    assert!(std::path::Path::new(&review.destination_path).is_file());
+    assert!(!std::path::Path::new(&review.quarantined_path).exists());
+    let ledger: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .expect("ledger count");
+    assert_eq!(ledger, 1, "la entrega conservada queda en el ledger");
+    assert!(delivery_review::list_pending(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+    let resolved: String = sqlx::query_scalar("SELECT status FROM download_reviews WHERE id = ?")
+        .bind(review.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(resolved, "kept");
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+#[tokio::test]
+async fn reject_deletes_the_quarantined_file_and_leaves_the_row_failed() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, _mock, track_id, queue_id) = run_edition_variant_row().await;
+    let review = delivery_review::list_pending(&pool)
+        .await
+        .expect("reviews")
+        .pop()
+        .expect("one review");
+
+    delivery_review::reject(&pool, review.id)
+        .await
+        .expect("reject");
+
+    assert!(!std::path::Path::new(&review.quarantined_path).exists());
+    assert!(!std::path::Path::new(&review.destination_path).exists());
+    let (status, _, _) = queue_state(&pool, queue_id).await;
+    assert_eq!(status, "failed");
+    let ledger: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .expect("ledger count");
+    assert_eq!(ledger, 0);
+    assert!(delivery_review::list_pending(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+    // Una revisión cerrada no se vuelve a abrir.
+    assert!(
+        delivery_review::keep(&pool, &DownloadWorkerState::new(1), review.id)
+            .await
+            .is_err()
+    );
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+/// Un rechazo que no es de edición (otro álbum, otro ISRC) no va a Reviews.
+#[tokio::test]
+async fn a_plain_rejection_does_not_open_a_review() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (pool, _output_dir, _mock, _track_id, row) = run_row(false).await;
+    assert_eq!(row.status, "failed");
+    let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_reviews")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(open, 0, "{:?}", row.error);
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
 }

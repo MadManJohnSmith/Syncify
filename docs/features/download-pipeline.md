@@ -349,9 +349,48 @@ búsquedas por texto (descubrimiento de Tidal y Qobuz, y la búsqueda de catálo
 del preflight y del worker) ponen antes la copia con el ISRC del catálogo que
 la que solo coincide por álbum o posición (`edition_gate::prefer_catalog_isrc`);
 solo reordenan, porque otra edición con otro ISRC puede ser la misma grabación
-(#831, #881) y eso lo decide el gate. Los puntos 3 y 4 de #939 (variante de
-edición y conflicto de identidad a Reviews con Keep/Reject) siguen abiertos.
+(#831, #881) y eso lo decide el gate.
 Prueba de punta a punta: `tests/delivery_next_candidate_939_test.rs`.
+
+**Entregas dudosas a Reviews (#939, puntos 3 y 4).** Dos veredictos del gate
+no dicen que el fichero sea malo sino que no se puede confirmar, y una persona
+los decide en Reviews → Downloads con **Keep anyway** o **Reject**:
+
+- *Otra edición* (`DeliveryFailure::EditionVariant`, `kind = edition_variant`):
+  todos los incumplimientos son el ISRC del ítem o la duración frente al
+  catálogo (al menos uno de los dos), más, como mucho, otra posición de pista o
+  disco; así que artista, título calificado y álbum coinciden. Y el fichero
+  dura lo que la API declara para el ítem (±tolerancia): un truncado o un
+  avance de 30 s no lo cumplen y siguen siendo un rechazo sin revisión. Sin
+  duración declarada tampoco hay revisión. Es un rechazo a todos los efectos:
+  el worker prueba otro candidato antes (punto 1), y solo si ninguno pasa el
+  gate va a Reviews la primera entrega dudosa de la fila (la del plan).
+- *Conflicto de identidad* (`NeedsReview`, `kind = identity_conflict`): como
+  antes, sin reintentos, pero ahora con su fichero y sus acciones.
+
+En los dos casos el fichero sigue en la cuarentena de rechazos y la fila falla
+con la clase `needs_review` y el mensaje `SentToReviews: …` con el veredicto
+entero. La tabla `download_reviews` (migración 0157) guarda dónde está el
+fichero, adónde iba y el `DownloadResult` de la entrega; Reviews solo muestra
+las revisiones abiertas cuya fila sigue `failed` (si la fila se reintentó y se
+completó, la duda ya no aplica). Un nuevo intento que vuelve a acabar en
+revisión deja la anterior `superseded`.
+
+- **Keep anyway** (`resolve_download_review` con `keep`): mueve el fichero de la
+  cuarentena a su destino (nunca encima de un fichero que ya esté ahí), pasa la
+  fila de `failed` a `downloading` y la completa con el mismo `mark_complete` de
+  una entrega verificada (ledger, calidad, fila `complete`). Si algo lo impide,
+  el fichero vuelve a la cuarentena y la fila queda `failed`. Los ficheros
+  auxiliares que la cuarentena recogió (portada suelta, letra) no se devuelven.
+- **Reject** (`reject`): borra el fichero de la cuarentena (dos pasos en la
+  interfaz). La fila sigue `failed`. Solo se toca un fichero dentro de la
+  carpeta de cuarentena.
+
+Código: `src-tauri/src/download/delivery_review.rs`, `is_edition_variant` en
+`verification.rs`, `send_to_reviews` en `worker.rs`; interfaz en
+`ui/src/components/DownloadReviewsPanel.vue` (pestaña Downloads de Reviews).
+Pruebas: `tests/delivery_next_candidate_939_test.rs` (otra edición va a Reviews,
+Keep la completa, Reject borra el fichero, un rechazo normal no abre revisión).
 
 **Límites de evidencia (#338).** «Falta de lector» y «lectura fallida» son
 cosas distintas: un formato sin lector (p. ej. WAV) se salta, pero un
