@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::disambiguation_repair::{
     compute_file_sha256, execute_disambiguation_repair, plan_disambiguation_repair,
-    resolve_disambiguated_target_path, DisambiguationRepairReport,
+    plan_disambiguation_repair_with, resolve_disambiguated_target_path, DisambiguationRepairReport,
+    PlanCancellation, PLAN_CANCELLED,
 };
 use tempfile::TempDir;
 
@@ -558,4 +559,62 @@ async fn test_performer_credit_is_not_a_remixer() {
         "un performer no es remezclador: {:?}",
         plan.items
     );
+}
+
+/// #885: cancelar para los planes ya empezados; uno que empieza después no se
+/// ve afectado ni borra la cancelación del anterior.
+#[test]
+fn plan_cancellation_is_scoped_to_plans_already_started() {
+    let cancellation = PlanCancellation::new();
+    let a = cancellation.start();
+    cancellation.cancel();
+    let b = cancellation.start();
+    assert!(cancellation.is_cancelled(a), "el plan A se para");
+    assert!(!cancellation.is_cancelled(b), "el plan B sigue");
+    assert!(
+        cancellation.is_cancelled(a),
+        "empezar B no borra la cancelación de A"
+    );
+}
+
+/// #885: una cancelación con cero filas no publica un informe vacío.
+#[tokio::test]
+async fn cancelled_plan_with_no_rows_returns_cancelled() {
+    let (pool, _temp) = setup_test_db().await;
+    let result = plan_disambiguation_repair_with(&pool, || true).await;
+    assert_eq!(result.err().as_deref(), Some(PLAN_CANCELLED));
+}
+
+/// #885: una cancelación que llega durante la última fila tampoco publica el
+/// informe.
+#[tokio::test]
+async fn cancel_during_the_last_row_returns_cancelled() {
+    let (pool, temp) = setup_test_db().await;
+    let music_dir = temp.path().join("Gorillaz").join("Gorillaz");
+    tokio::fs::create_dir_all(&music_dir).await.unwrap();
+    let flac_path = music_dir.join("17 - 19-2000.flac");
+    tokio::fs::write(&flac_path, b"AUDIO").await.unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, track_number, isrc) VALUES (2507, '19-2000', 1, 17, 'GBAYE1400480')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format) VALUES (806, 2507, 2, ?, 'FLAC')",
+    )
+    .bind(flac_path.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // La comprobación antes de la única fila dice «no»; la de después, «sí».
+    let checks = std::cell::Cell::new(0);
+    let result = plan_disambiguation_repair_with(&pool, || {
+        checks.set(checks.get() + 1);
+        checks.get() > 1
+    })
+    .await;
+    assert!(checks.get() >= 2, "se volvió a mirar antes de publicar");
+    assert_eq!(result.err().as_deref(), Some(PLAN_CANCELLED));
 }

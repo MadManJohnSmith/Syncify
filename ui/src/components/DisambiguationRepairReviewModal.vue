@@ -20,6 +20,21 @@
           <span class="material-symbols-outlined text-4xl text-accent animate-spin">progress_activity</span>
           <p class="text-sm font-medium text-ink">Computing disambiguation repair plan...</p>
           <p class="text-xs text-ink-2">Hashing candidate files and correlating duplicate album tracks</p>
+          <button
+            type="button"
+            class="btn btn--secondary btn--compact"
+            data-testid="disambiguation-plan-cancel"
+            :disabled="isCancelling"
+            @click="cancelPlan"
+          >
+            {{ isCancelling ? 'Cancelling…' : 'Cancel' }}
+          </button>
+        </div>
+
+        <!-- Cancelled State (#885): sin resultado, ni error ni «nada que reparar» -->
+        <div v-else-if="wasCancelled" class="py-12 text-center space-y-2" data-testid="disambiguation-plan-cancelled">
+          <p class="text-sm font-medium text-ink">Plan cancelled</p>
+          <p class="text-xs text-ink-2">Nothing was changed. Use Re-run plan to compute it again.</p>
         </div>
 
         <!-- Error State -->
@@ -182,7 +197,7 @@ import { ICONS } from '@/design/icons';
 import { computed, ref, watch } from 'vue';
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast';
-import { executeDisambiguationRepair, planDisambiguationRepair } from '@/api/metadata';
+import { cancelDisambiguationPlan, executeDisambiguationRepair, planDisambiguationRepair } from '@/api/metadata';
 import { useToast } from '@/composables/useToast';
 import type { DisambiguationRepairReport } from '@/api/types';
 
@@ -209,6 +224,11 @@ const items = computed(() => plan.value?.items ?? []);
 const readyCount = computed(() => items.value.filter((item) => item.status === 'ready').length);
 
 function closeModal() {
+  // Cerrar mientras se calcula el plan lo para: nadie va a mirar el resultado.
+  if (isLoading.value) {
+    void cancelPlan();
+    return;
+  }
   emit('update:modelValue', false);
 }
 
@@ -244,17 +264,55 @@ function statusBadgeClass(status: string): string {
   }
 }
 
+const isCancelling = ref(false);
+const wasCancelled = ref(false);
+/** Solo la respuesta del último plan pedido toca el estado del modal. */
+let planRequest = 0;
+
 async function fetchPlan() {
+  const request = ++planRequest;
+  wasCancelled.value = false;
   isLoading.value = true;
+  isCancelling.value = false;
   errorMessage.value = null;
   try {
-    plan.value = await planDisambiguationRepair();
+    const result = await planDisambiguationRepair();
+    if (request !== planRequest) return;
+    plan.value = result;
   } catch (err) {
+    if (request !== planRequest) return;
     plan.value = null;
-    errorMessage.value = typeof err === 'string' ? err : String(err);
+    const message = err instanceof Error ? err.message : String(err);
+    // #885: una cancelación pedida por el usuario no es un error que mostrar.
+    errorMessage.value = message.startsWith('Cancelled') ? null : message;
   } finally {
-    isLoading.value = false;
+    if (request === planRequest) {
+      isLoading.value = false;
+      isCancelling.value = false;
+    }
   }
+}
+
+/**
+ * #885: para el cálculo del plan (lee y hashea; no hay nada que deshacer) y
+ * cierra el modal: un plan cancelado no tiene resultado que enseñar.
+ */
+async function cancelPlan() {
+  if (!isLoading.value || isCancelling.value) return;
+  isCancelling.value = true;
+  // La respuesta del plan cancelado ya no se muestra.
+  planRequest += 1;
+  plan.value = null;
+  wasCancelled.value = true;
+  isLoading.value = false;
+  try {
+    await cancelDisambiguationPlan();
+  } catch (err) {
+    console.warn('[DisambiguationRepair] could not cancel the plan:', err);
+  } finally {
+    isCancelling.value = false;
+  }
+  emit('update:modelValue', false);
 }
 
 async function applyRepair() {
