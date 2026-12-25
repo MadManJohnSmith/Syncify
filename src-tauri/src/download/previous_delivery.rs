@@ -86,6 +86,13 @@ impl PreviousDelivery {
         })
     }
 
+    /// Dónde estaba el audio anterior en la biblioteca.
+    pub fn audio_path(&self) -> Option<String> {
+        self.files
+            .first()
+            .map(|(original, _)| original.to_string_lossy().into_owned())
+    }
+
     /// Devuelve a la biblioteca lo que ya no está en su sitio. `true` si
     /// devolvió algo.
     pub fn restore_files_blocking(&self) -> bool {

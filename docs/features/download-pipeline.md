@@ -276,7 +276,27 @@ del fichero de la pista y el gate verifica después. Antes de descargar,
 `previous_delivery::PreviousDelivery` guarda en `.staging/previous-<uuid>/` un
 enlace duro (o una copia, si el volumen no los admite) del audio y su `.lrc`, y la
 fila de `downloads`. Si la entrega se rechaza o falla, todo vuelve a su sitio antes
-de recoger los restos; si se acepta, la copia se borra.
+de recoger los restos; si se acepta, la copia se borra. Tidal apunta su fichero en
+`downloads` antes del gate, así que la copia es también la que recuerda el fichero
+anterior: si la extensión cambió (AAC → FLAC), se retira al completar.
+
+**Una pista, una descarga a la vez (#891).** `claim_next_item` no reclama una pista
+que otra fila está descargando, y los reintentos (`job::retryable_rows_sql`: uno,
+por causa, todos, los de un trabajo y los de un login) devuelven a la cola la fila
+fallida más reciente de cada pista, o ninguna si la pista ya está en curso. Las
+filas fallidas más antiguas de esa pista se quedan como estaban.
+
+**Completar es una sola transacción (#891).** `mark_complete` escribe `complete` en
+la cola y la fila de `downloads` juntas. Si la segunda falla, la descarga queda
+`failed` con la causa y se puede reintentar; antes constaba como completa y la
+biblioteca no la veía. Una medida que el esquema no admite (un FLAC de 20 bits) se
+guarda como desconocida.
+
+**El manifest se agrupa (#891).** Escribir `manifest.json` recorre todas las filas de
+la cola. Se escribe al terminar una descarga y después descansa nueve veces lo que
+tardó (mínimo 1 s); las que terminan entretanto comparten la escritura siguiente
+(`manifest_writer::ManifestTurns`). Si la app se cierra durante ese descanso, el
+manifest se pone al día con la próxima descarga.
 
 La cuarentena se conserva entera mientras el usuario no elija otra cosa: es la
 única copia de esos ficheros. Los límites viven en Ajustes → Folder Structure → «Rejected
@@ -400,6 +420,12 @@ staging (`operation_recovery::is_staging_file`).
 - **Los pánicos.** `run_dispatch_loop` atrapa el pánico de una descarga, cierra la
   fila y su entrada del journal con la causa y sigue con la siguiente. No se
   reintenta sola: el mismo pánico volvería a salir.
+  Los runners de login (`account_login::spawn_attempt`) y la descarga de una portada
+  compartida hacen lo mismo: cierran su intento para no bloquear a los siguientes. Un
+  intento de login que quedó `pending` al cerrar la app consta como `failed` al
+  arrancar.
+- **Las escrituras.** `scripts/tests/test_silent_write_ratchet.py` tampoco admite
+  `if let Ok(..) = sqlx::query("INSERT ..`, que perdía el error igual que `let _ =`.
 
 ### Tagging MP3/ID3 compartido (D16 — issue #128)
 

@@ -40,6 +40,9 @@ by `.config/nextest.toml`; CI runs it again on its own with `--test-threads=1`. 
 parallel load, reproduce it with
 `cargo test --locked --test batch_50_audit_test -- --test-threads=1`.
 
+New files in `src-tauri/tests/` must be declared in one of the suites in
+`src-tauri/tests/suites/`; see [`src-tauri/tests/README.md`](src-tauri/tests/README.md).
+
 ### One gotcha worth knowing
 
 On `push`, CI ignores changes confined to `**.md` and `docs/**`, so a
@@ -105,6 +108,9 @@ CI corre todos; correrlos en local ahorra una vuelta.
 serializado por `.config/nextest.toml`; CI lo repite por separado con `--test-threads=1`. Si solo falla bajo carga
 paralela, reprodúcelo con
 `cargo test --locked --test batch_50_audit_test -- --test-threads=1`.
+
+Los ficheros nuevos de `src-tauri/tests/` se declaran en una de las suites de
+`src-tauri/tests/suites/`; ver [`src-tauri/tests/README.md`](src-tauri/tests/README.md).
 
 ### Un detalle que conviene saber
 

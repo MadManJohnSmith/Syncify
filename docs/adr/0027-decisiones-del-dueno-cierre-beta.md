@@ -263,3 +263,10 @@ sistema elige y el backend luego rechaza.
 - `docs/adr/0003-seleccion-de-edicion.md` y `docs/adr/0017-motor-de-letras-v2.md`
   remiten aquí con una enmienda de una línea: las reglas viven en un solo
   sitio.
+
+## Enmienda 2026-12-23 — Enviar playlists a las cuentas (#888)
+
+«Agrégalo.» (llamada, 23:17 UTC), en respuesta a si Syncify debía poder enviar
+playlists a las cuentas de Spotify, Tidal o Qobuz «siempre con vista previa y tu
+confirmación antes de cada envío». Entra antes de cerrar la beta. Las reglas del
+envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`.

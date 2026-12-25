@@ -12,6 +12,7 @@
 //!    poner delante en la siguiente pista del mismo servicio.
 
 use sqlx::sqlite::SqlitePoolOptions;
+use syncify_tauri_lib::commands::queue;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
@@ -211,4 +212,66 @@ async fn sibling_success_persists_rejected_primary_account() {
             .await
             .unwrap();
     assert_eq!(totals, (2, 1));
+}
+
+async fn seed_track(pool: &sqlx::SqlitePool, title: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+        .bind(title)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn seed_row(pool: &sqlx::SqlitePool, track_id: i64, status: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO download_queue (track_id, status) VALUES (?, ?) RETURNING id")
+        .bind(track_id)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// #891: «Retry all» dejaba dos filas activas de la misma pista.
+#[tokio::test]
+async fn retrying_queues_one_row_per_track() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "retry_dup.db").await;
+    let twice = seed_track(&pool, "Failed twice").await;
+    let old = seed_row(&pool, twice, "failed").await;
+    let new = seed_row(&pool, twice, "failed").await;
+    let busy = seed_track(&pool, "Already queued").await;
+    let stale = seed_row(&pool, busy, "failed").await;
+    seed_row(&pool, busy, "queued").await;
+
+    let retried = queue::perform_retry_all_failed(&pool).await.unwrap();
+
+    assert_eq!(retried, 1);
+    assert_eq!(status_of(&pool, new).await, "queued");
+    assert_eq!(status_of(&pool, old).await, "failed");
+    assert_eq!(status_of(&pool, stale).await, "failed");
+    let error = queue::perform_retry_queue_item(&pool, stale)
+        .await
+        .unwrap_err();
+    assert_eq!(error, "This track is already in the download queue");
+}
+
+/// #891: dos filas de la misma pista no escriben el mismo fichero a la vez.
+#[tokio::test]
+async fn a_track_being_downloaded_is_not_claimed_again() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "claim_dup.db").await;
+    let track = seed_track(&pool, "In flight").await;
+    let live = seed_row(&pool, track, "downloading").await;
+    let waiting = seed_row(&pool, track, "queued").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(2));
+
+    assert_eq!(worker.claim_next_item().await, None);
+
+    sqlx::query("UPDATE download_queue SET status = 'complete' WHERE id = ?")
+        .bind(live)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claimed = worker.claim_next_item().await.map(|(id, ..)| id);
+    assert_eq!(claimed, Some(waiting));
 }

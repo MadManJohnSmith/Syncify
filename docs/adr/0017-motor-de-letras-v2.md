@@ -64,10 +64,11 @@ el motor. Las colas batch no son cancelables: cerrar el diálogo no detiene el b
 - **Implementado en el árbol al cierre:** crate y fachada fina (#179),
   selección secuencial con mejora (#183), caché negativa persistente (#184),
   Marcas de borrado en las cuatro rutas (#180), karaoke por palabra en pantalla
-  completa (#181), cola batch cancelable (#186, follow-up #378) y candidato
-  nativo de Tidal caracterizado (#192).
-- **Pendiente, y por eso este ADR sigue `propuesto`:** auto-fetch y barrido
-  de reintentos (#190, #191) y spike del endpoint nativo de Tidal (#182).
+  completa (#181), cola batch cancelable (#186, follow-up #378), candidato
+  nativo de Tidal caracterizado (#192) y auto-fetch y reintentos en segundo
+  plano (#190, #191, por #761).
+- **Pendiente, y por eso este ADR sigue `propuesto`:** spike del endpoint
+  nativo de Tidal (#182).
 
 ## Alternativas descartadas
 
@@ -99,3 +100,13 @@ Implementado en el motor el 2026-12-23 (#852). El comportamiento vigente está e
 - Las letras guardadas no se reescriben. Las que se guardaron antes desde LRCLIB
   Plain, Musixmatch Plain o Tekstowo pueden llevar tiempos inventados cada 3 s y
   constar como sincronizadas; se corrigen al volver a buscarlas.
+
+## Enmienda 2026-12-24 — Cómo quedó el barrido (decisión 7)
+
+El auto-fetch y los reintentos no van por la cola batch del usuario ni
+reutilizan `lyrics-fetch-progress`: son un bucle propio, pista a pista
+(`services/lyrics_sweep.rs`), que cede ante los lotes del usuario para no
+ocupar su ranura ni mezclarse con su diálogo. Se cancela apagando el ajuste y
+avisa de cuántas pistas quedan por `lyrics-sweep-progress`, que muestra
+Ajustes → Letras. El auto-fetch cubre toda pista nunca buscada, no solo las
+recién importadas (decisión del dueño, 2026-12-11, #761).

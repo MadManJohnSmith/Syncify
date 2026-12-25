@@ -193,6 +193,13 @@
                   <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
                   <div class="flex items-center gap-2 text-xs text-ink-2">
                     <span>{{ playlist.track_count }} tracks</span>
+                    <AppBadge
+                      v-if="incompleteLabel(playlist)"
+                      tone="warn"
+                      :data-testid="`playlist-incomplete-${playlist.id}`"
+                    >
+                      {{ incompleteLabel(playlist) }}
+                    </AppBadge>
                     <span v-if="playlist.last_synced" class="flex items-center gap-1 text-ok">
                       <AppIcon :name="ICONS.sync.sync" size="xs" />
                       Synced
@@ -337,6 +344,14 @@
               </span>
               <span aria-hidden="true">·</span>
               <span>{{ selectedPlaylist.track_count }} tracks</span>
+              <AppBadge
+                v-if="incompleteLabel(selectedPlaylist)"
+                tone="warn"
+                data-testid="playlist-incomplete"
+                title="The service lists more tracks than the last sync could read. Refresh this playlist to try again."
+              >
+                {{ incompleteLabel(selectedPlaylist) }}
+              </AppBadge>
               <span aria-hidden="true">·</span>
               <span>{{ (selectedPlaylist as any).duration || '0m' }}</span>
               <span aria-hidden="true">·</span>
@@ -415,6 +430,17 @@
             >
               <AppIcon :name="ICONS.nav.downloads" size="sm" /> Download Playlist
             </QualitySplitButton>
+            <!-- #888: nada se envía sin la vista previa y su confirmación. -->
+            <button
+              v-if="canDeleteSelectedPlaylist"
+              type="button"
+              class="btn btn--secondary btn--compact target-min flex items-center gap-2"
+              data-testid="playlist-send-button"
+              @click="openSendDialog(selectedPlaylist)"
+            >
+              <AppIcon :name="ICONS.sync.export" size="sm" />
+              Send to account
+            </button>
             <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
                  desde su proveedor, sin barrer la cuenta. -->
             <button
@@ -531,25 +557,28 @@
               </template>
             </div>
 
-            <!-- #422: push opt-in y estado; en gana_proveedor es solo lectura -->
+            <!-- #422, #888: cuentas con copia y si les faltan cambios locales.
+                 Nada de aquí escribe en el servicio: «Review and send» abre la
+                 vista previa. -->
             <section
-              v-if="selectedPushState?.is_remote"
+              v-if="selectedPushState?.sources.length"
               data-testid="playlist-push-panel"
               class="mt-4 p-3 rounded-lg border border-line bg-elevated"
             >
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
                   <p class="text-sm font-medium text-ink flex items-center gap-1">
-                    <AppIcon :name="ICONS.sync.export" size="sm" />
-                    Push to provider
+                    <AppIcon :name="ICONS.sync.synced" size="sm" />
+                    Copies in your accounts
                   </p>
                   <p class="text-xs text-ink-2">
-                    Write local changes back to the provider. The playlist and each source must both be on.
+                    Syncify only changes them when you review and send.
                   </p>
                 </div>
                 <label
-                  v-if="!selectedPushState.read_only"
+                  v-if="selectedPushState.is_remote && !selectedPushState.read_only"
                   class="flex items-center gap-2 text-xs text-ink shrink-0 cursor-pointer"
+                  title="Marks the accounts that don't have your latest changes. It never sends them."
                 >
                   <input
                     type="checkbox"
@@ -559,6 +588,7 @@
                     :disabled="isSavingPush"
                     @change="onPlaylistPushToggle"
                   >
+                  Flag unsent changes:
                   <span data-testid="playlist-push-mode">{{ selectedPushState.playlist_mode === 'push' ? 'On' : 'Off' }}</span>
                 </label>
               </div>
@@ -569,53 +599,46 @@
                 class="mt-3"
               >
                 <ShellBanner tone="warn">
-                  Provider wins is read-only: this playlist follows the provider, so Syncify will
-                  not write to it. Change Conflict mode to Editable or Local wins to enable push.
+                  Provider wins is read-only: every sync replaces this playlist with the
+                  provider's copy, so your changes can't be sent back. Change Conflict mode to
+                  Editable or Local wins to send them.
                 </ShellBanner>
               </div>
 
-              <div v-else class="mt-3 space-y-2">
+              <div class="mt-3 space-y-2">
                 <div
                   v-for="source in selectedPushState.sources"
                   :key="source.account_id"
                   :data-testid="`playlist-push-source-${source.account_id}`"
-                  class="flex items-start justify-between gap-3 rounded-lg bg-surface border border-line px-3 py-2"
+                  class="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-surface border border-line px-3 py-2"
                 >
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <p class="text-xs font-medium text-ink truncate">
-                      {{ source.service_name }} · {{ source.account_label }}
+                      {{ formatPlaylistServiceName(source.service_name) }} · {{ source.account_label }}
                     </p>
                     <p class="text-xs mt-0.5">
                       <span :class="pushStatusClass(source.status)" :data-testid="`playlist-push-source-status-${source.account_id}`">
                         {{ pushStatusLabel(source.status) }}
                       </span>
                       <span v-if="source.last_synced_at" class="text-ink-2">
-                        · last sync {{ source.last_synced_at }}
-                      </span>
-                      <span v-else-if="source.status === 'pending' || source.status === 'in_progress'" class="text-ink-2">
-                        · waiting for the sync worker
+                        · last sent {{ parseSqliteUtc(source.last_synced_at)?.toLocaleString() ?? source.last_synced_at }}
                       </span>
                     </p>
-                    <p
+                    <ErrorMessage
                       v-if="source.last_error"
                       :data-testid="`playlist-push-source-error-${source.account_id}`"
-                      class="text-xs mt-1 text-error break-words"
-                    >
-                      {{ source.last_error }}
-                    </p>
+                      class="mt-1"
+                      variant="inline"
+                      :title="source.orphaned ? 'This copy is no longer on the service' : 'The last send failed'"
+                      :message="source.last_error"
+                    />
                   </div>
-                  <div class="flex items-center gap-2 shrink-0">
-                    <button
-                      v-if="source.can_retry"
-                      type="button"
-                      :data-testid="`playlist-push-retry-${source.account_id}`"
-                      class="btn btn--secondary btn--compact target-min text-xs text-error border-error/40 hover:bg-error/10"
-                      :disabled="isRetryingPush"
-                      @click="retrySourcePush(source)"
+                  <div class="flex items-center gap-3 shrink-0">
+                    <label
+                      v-if="source.linked && !selectedPushState.read_only"
+                      class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer"
+                      title="Flag unsent changes for this account"
                     >
-                      Retry
-                    </button>
-                    <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
                       <input
                         type="checkbox"
                         :data-testid="`playlist-push-source-toggle-${source.account_id}`"
@@ -626,15 +649,17 @@
                       >
                       {{ source.push_mode === 'push' ? 'On' : 'Off' }}
                     </label>
+                    <button
+                      v-if="!(source.linked && selectedPushState.read_only)"
+                      type="button"
+                      :data-testid="`playlist-push-review-${source.account_id}`"
+                      class="btn btn--secondary btn--compact target-min text-xs"
+                      @click="openSendDialog(selectedPlaylist, source.account_id)"
+                    >
+                      Review and send
+                    </button>
                   </div>
                 </div>
-                <p
-                  v-if="selectedPushState.playlist_mode !== 'push'"
-                  data-testid="playlist-push-off-hint"
-                  class="text-xs text-ink-2"
-                >
-                  Turn playlist push on to start writing local changes.
-                </p>
               </div>
             </section>
         </div>
@@ -853,6 +878,7 @@
           data-autofocus
         >
         <p class="form-hint">Imports playlists from the Spotify, Qobuz, Tidal, or Deezer account identified by the URL.</p>
+        <p class="form-hint">A Tidal mix link imports only that mix. Import it again to update it.</p>
       </div>
       <template #footer="{ close }">
         <button type="button" class="btn btn--secondary" :disabled="isImporting" @click="close">Cancel</button>
@@ -944,6 +970,16 @@
           <AppIcon :name="ICONS.action.edit" size="sm" />
           <span>Rename</span>
         </button>
+        <button
+          type="button"
+          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min disabled:opacity-40 disabled:pointer-events-none"
+          :disabled="!canDeleteMenuPlaylist"
+          data-testid="playlist-menu-send"
+          @click="menuSendPlaylist"
+        >
+          <AppIcon :name="ICONS.sync.export" size="sm" />
+          <span>Send to account…</span>
+        </button>
         <div class="my-1 border-t border-line"></div>
         <button
           type="button"
@@ -965,6 +1001,17 @@
       :busy="isSavingConflictMode"
       @choose="onConflictModeChosen"
       @cancel="onConflictModeCancelled"
+    />
+
+    <!-- #888: elegir cuenta, revisar y confirmar el envío -->
+    <SendPlaylistDialog
+      :open="!!sendTarget"
+      :playlist-id="sendTarget?.id ?? null"
+      :playlist-name="sendTarget?.name ?? ''"
+      :account-id="sendTarget?.accountId ?? null"
+      @sent="onPlaylistSent"
+      @close="closeSendDialog"
+      @open-accounts="openAccountsFromSend"
     />
 
     <!-- #75: revisión manual de casi duplicados -->
@@ -1018,7 +1065,7 @@ import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composab
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
-import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
@@ -1037,6 +1084,7 @@ import type {
   PlaylistPushSourceState,
   PlaylistPushState,
   PlaylistPushStatus,
+  PlaylistSendResult,
   SmartPlaylistRulesDocument,
 } from '@/api/types'
 // R13: unified `confirm`/`prompt` (in-app dialog) instead of
@@ -1053,6 +1101,7 @@ import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
 import PlaylistDuplicatesDialog from '@/components/PlaylistDuplicatesDialog.vue'
+import SendPlaylistDialog from '@/components/playlists/SendPlaylistDialog.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
     aggregatePlaylists,
@@ -1063,6 +1112,7 @@ import {
     type PlaylistCoverTrack,
     type PlaylistPresentation,
 } from '@/utils/playlistCatalog'
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import {
     emptySmartPlaylistRules,
     parseSmartPlaylistRules,
@@ -1099,10 +1149,12 @@ const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
 let conflictModeResolver: ((allowed: boolean) => void) | null = null
 
-// #422: push opt-in por playlist y por fuente, con su estado visible.
+// #422: aviso de cambios sin enviar por playlist y por cuenta, con su estado.
 const pushState = ref<PlaylistPushState | null>(null)
 const isSavingPush = ref(false)
-const isRetryingPush = ref(false)
+
+// #888: playlist que se está enviando; `accountId` salta la elección de cuenta.
+const sendTarget = ref<{ id: number; name: string; accountId: number | null } | null>(null)
 
 // #75: casi duplicados de la playlist seleccionada (pendientes y fusionados).
 const playlistDuplicates = ref<PlaylistDuplicateCandidate[]>([])
@@ -1270,11 +1322,11 @@ const selectedPushState = computed(() => {
 
 function pushStatusLabel(status: PlaylistPushStatus): string {
   switch (status) {
-    case 'pending': return 'Pending'
-    case 'in_progress': return 'In progress'
-    case 'error': return 'Error'
-    case 'synced': return 'Synced'
-    default: return 'Idle'
+    case 'pending': return 'Changes not sent'
+    case 'in_progress': return 'Sending'
+    case 'error': return 'Not sent'
+    case 'synced': return 'Sent'
+    default: return 'Nothing sent from Syncify'
   }
 }
 
@@ -1724,6 +1776,18 @@ function describePlaylistRefresh(result: PlaylistRefreshResult): { ok: boolean; 
   return { ok: false, message: detail }
 }
 
+/** Un refresco puede completar la playlist: relee cuántas pistas declara el servicio. */
+async function reloadIncompleteTotal(playlistId: number) {
+  const detail = await playlistsApi.getPlaylist(playlistId)
+  if (!detail) return
+  const total = detail.provider_track_total ?? null
+  if (selectedPlaylist.value?.id === playlistId) {
+    selectedPlaylist.value = { ...selectedPlaylist.value, provider_track_total: total }
+  }
+  const row = playlists.value.find(item => item.id === playlistId)
+  if (row) row.provider_track_total = total
+}
+
 async function refreshSelectedPlaylist() {
   const playlist = selectedPlaylist.value
   if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0 || isRefreshingPlaylist.value) return
@@ -1738,6 +1802,7 @@ async function refreshSelectedPlaylist() {
     }
     if (selectedPlaylist.value?.id === playlist.id) {
       await selectPlaylist(selectedPlaylist.value)
+      await reloadIncompleteTotal(playlist.id)
     }
   } catch (error) {
     toast.error('Failed to refresh playlist', String(error))
@@ -1804,8 +1869,8 @@ async function loadPlaylistPushState(playlistId: number) {
 }
 
 /**
- * #422: el control de push escribe el opt-in y devuelve la ficha completa, así
- * que el estado que se ve es el persistido, no una suposición local.
+ * #422: el interruptor devuelve la ficha completa, así que el estado que se ve
+ * es el persistido. Solo activa el aviso: no envía nada (#888).
  */
 async function onPlaylistPushToggle(event: Event) {
   const playlist = selectedPlaylist.value
@@ -1816,10 +1881,10 @@ async function onPlaylistPushToggle(event: Event) {
   isSavingPush.value = true
   try {
     pushState.value = await playlistsApi.setPlaylistPushMode(playlist.id, mode)
-    toast.success(mode === 'push' ? 'Push enabled for this playlist' : 'Push disabled for this playlist')
+    toast.success(mode === 'push' ? 'Unsent changes will be flagged for this playlist' : 'Unsent changes won\'t be flagged for this playlist')
   } catch (error) {
     input.checked = mode !== 'push'
-    toast.error('Failed to update playlist push', String(error))
+    toast.error('Failed to change the unsent changes flag', String(error))
   } finally {
     isSavingPush.value = false
   }
@@ -1833,27 +1898,44 @@ async function onSourcePushToggle(source: PlaylistPushSourceState, event: Event)
   isSavingPush.value = true
   try {
     pushState.value = await playlistsApi.setPlaylistSourcePushMode(playlist.id, source.account_id, mode)
-    toast.success(mode === 'push' ? 'Push enabled for this source' : 'Push disabled for this source')
+    toast.success(mode === 'push' ? 'Unsent changes will be flagged for this account' : 'Unsent changes won\'t be flagged for this account')
   } catch (error) {
     input.checked = mode !== 'push'
-    toast.error('Failed to update source push', String(error))
+    toast.error('Failed to change the unsent changes flag for this account', String(error))
   } finally {
     isSavingPush.value = false
   }
 }
 
-async function retrySourcePush(source: PlaylistPushSourceState) {
-  const playlist = selectedPlaylist.value
-  if (!playlist || isRetryingPush.value) return
-  isRetryingPush.value = true
-  try {
-    pushState.value = await playlistsApi.retryPlaylistPush(playlist.id, source.account_id)
-    toast.success('Push retry queued')
-  } catch (error) {
-    toast.error('Failed to retry push', String(error))
-  } finally {
-    isRetryingPush.value = false
-  }
+function openSendDialog(playlist: { id: number; name: string }, accountId: number | null = null) {
+  sendTarget.value = { id: playlist.id, name: playlist.name, accountId }
+}
+
+/** El envío pudo enlazar la cuenta: relee la ficha y el modo de conflicto. */
+async function onPlaylistSent(result: PlaylistSendResult) {
+  if (selectedPlaylist.value?.id !== result.playlist_id) return
+  await Promise.all([
+    loadPlaylistPushState(result.playlist_id),
+    loadPlaylistConflictState(result.playlist_id),
+  ])
+}
+
+function closeSendDialog() {
+  const playlistId = sendTarget.value?.id
+  sendTarget.value = null
+  if (playlistId && selectedPlaylist.value?.id === playlistId) void loadPlaylistPushState(playlistId)
+}
+
+function openAccountsFromSend() {
+  sendTarget.value = null
+  void router?.push('/accounts')
+}
+
+/** «Incomplete (N of M)» cuando el servicio declara más pistas de las leídas. */
+function incompleteLabel(playlist: Playlist): string | null {
+  const total = playlist.provider_track_total
+  if (!total || total <= playlist.track_count) return null
+  return `Incomplete (${playlist.track_count.toLocaleString()} of ${total.toLocaleString()})`
 }
 
 /**
@@ -2038,7 +2120,7 @@ async function deleteSelectedPlaylist() {
   if (!canDeleteSelectedPlaylist.value) return
   const playlist = selectedPlaylist.value
   // R13: unified in-app confirmation (previously native window.confirm).
-  const confirmed = await confirm(`Delete playlist “${playlist.name}”?`, {
+  const confirmed = await confirm(`Delete playlist “${playlist.name}”? The .m3u8 file Syncify wrote for it goes too. Your music files and any copies in your accounts stay.`, {
     title: 'Delete Playlist',
     variant: 'danger',
     confirmLabel: 'Delete'
@@ -2181,7 +2263,7 @@ function serviceFromPlaylistUrl(rawUrl: string): string | null {
     const host = new URL(withProto).hostname.toLowerCase().replace(/^www\./, '')
     if (host === 'open.spotify.com' || host.endsWith('.spotify.com')) return 'spotify'
     if (host === 'play.qobuz.com' || host.endsWith('.qobuz.com')) return 'qobuz'
-    if (host === 'listen.tidal.com' || host.endsWith('.tidal.com')) return 'tidal'
+    if (host === 'tidal.com' || host.endsWith('.tidal.com')) return 'tidal'
     if (host === 'deezer.com' || host.endsWith('.deezer.com')) return 'deezer'
   } catch {
     return null
@@ -2189,7 +2271,29 @@ function serviceFromPlaylistUrl(rawUrl: string): string | null {
   return null
 }
 
+async function importMix(url: string) {
+  isImporting.value = true
+  try {
+    const mix = await importTidalMix(url)
+    const count = `${mix.track_count} track${mix.track_count === 1 ? '' : 's'}`
+    if (mix.problems.length > 0) toast.error(`Some items in “${mix.name}” were not imported`, mix.problems.join('; '))
+    else if (!mix.already_imported) toast.success(`Imported “${mix.name}” (${count})`)
+    else if (mix.changed) toast.success(`Updated “${mix.name}” (${count})`)
+    else toast.info('Mix already up to date', `“${mix.name}” has no changes.`)
+    showImportModal.value = false
+    importUrl.value = ''
+    await loadPlaylists()
+    const imported = playlists.value.find(playlist => playlist.id === mix.playlist_id)
+    if (imported) await selectPlaylist(imported)
+  } catch (error) {
+    toast.error('Failed to import the Tidal mix', String(error))
+  } finally {
+    isImporting.value = false
+  }
+}
+
 async function importPlaylist() {
+  if (isTidalMixUrl(importUrl.value)) return importMix(importUrl.value.trim())
   const service = serviceFromPlaylistUrl(importUrl.value)
   if (!service) {
     toast.error('Unsupported playlist URL', 'Use a Spotify, Qobuz, Tidal, or Deezer URL.')
@@ -2603,6 +2707,12 @@ async function menuEditSmartPlaylist() {
   if (!playlist) return
   await selectPlaylist(playlist)
   openSmartBuilder(playlist)
+}
+
+function menuSendPlaylist() {
+  const playlist = playlistMenu.value?.playlist
+  closePlaylistMenu()
+  if (playlist) openSendDialog(playlist)
 }
 
 async function menuDeletePlaylist() {

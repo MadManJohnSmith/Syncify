@@ -296,7 +296,7 @@ La sonda ejecutable queda en `src-tauri/tests/tidal_native_lyrics_live_test.rs`,
 ```bash
 SYNCIFY_TIDAL_ACCESS_TOKEN='...' SYNCIFY_TIDAL_TRACK_ID=24167 \
 SYNCIFY_TIDAL_COUNTRY_CODE=MX \
-cargo test --locked --test tidal_native_lyrics_live_test -- --ignored --nocapture
+cargo test --locked --test live tidal_native_lyrics_live_test:: -- --ignored --nocapture
 ```
 
 Imprime status, claves del payload y primeras líneas, y falla con el status y el cuerpo exactos si el
