@@ -2034,6 +2034,35 @@ mod stub_album_link_tests {
         assert_eq!(kept, 1, "desde un clic no se borra el stub");
     }
 
+    /// L-75: desde la ficha también se procesa un álbum vacío que no es
+    /// favorito (antes la pasada lo saltaba y la ficha culpaba a MusicBrainz).
+    #[tokio::test]
+    async fn rellenar_un_album_no_favorito_tambien_lo_procesa() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let populated: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title, upc) VALUES ('X', '777') RETURNING id")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO tracks (title, album_id) VALUES ('t', ?)")
+            .bind(populated)
+            .execute(&db)
+            .await
+            .unwrap();
+        let not_favorite: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, upc, is_favorite) VALUES ('X', '777', 0) RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_album(&db, not_favorite)
+            .await
+            .unwrap();
+        assert_eq!(report.total_processed, 1);
+        assert_eq!(report.same_album_id, Some(populated));
+    }
+
     /// L-75: un álbum cuyas pistas están todas plegadas en otras (fusión
     /// vigente) no cuenta como «ya tiene pistas».
     #[tokio::test]

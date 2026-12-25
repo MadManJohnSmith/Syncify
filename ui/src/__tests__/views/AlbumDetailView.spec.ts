@@ -115,6 +115,23 @@ describe('AlbumDetailView', () => {
         expect(useToast().toasts.value.some((t) => t.title === 'No tracklist found yet')).toBe(true);
     });
 
+    it('Refresh Album does not blame MusicBrainz when nothing was processed', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_album') return { ...mockAlbum, tracks: [] };
+            if (cmd === 'hydrate_stub_album') return { duplicate_stubs_merged: 0, albums_hydrated: 0, tracks_inserted: 0, total_processed: 0 };
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        const toast = useToast();
+        for (const t of [...toast.toasts.value]) toast.dismiss(t.id);
+        await wrapper.find('[data-testid="album-refresh-tracklist"]').trigger('click');
+        await flushPromises();
+        const titles = toast.toasts.value.map((t) => t.title);
+        expect(titles.includes('Nothing to refresh')).toBe(true);
+        expect(titles.includes('No tracklist found yet')).toBe(false);
+    });
+
     it('enqueues album download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
