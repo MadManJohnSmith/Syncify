@@ -245,7 +245,7 @@ describe('PlaylistView conflict reviews (#410)', () => {
             }
             if (cmd === 'sync_account_scope') {
                 if ((args as any).accountId === 1) throw new Error('Missing access token for Tidal');
-                return { service: 'qobuz', success: false, message: 'Qobuz API timed out' };
+                return { service: 'qobuz', success: false, message: 'Sync failed for qobuz: 1 item(s) could not be imported', errors: ['', 'Qobuz API timed out'] };
             }
             if (cmd === 'list_playlist_conflict_reviews') return [];
             return null;
@@ -255,7 +255,7 @@ describe('PlaylistView conflict reviews (#410)', () => {
         await wrapper.get('[data-testid="playlists-sync"]').trigger('click');
         await flushPromises();
         const t = useToast().toasts.value.find((x) => x.title === 'Playlist sync incomplete');
-        expect(t?.description?.includes('tidal (reconnect it in Accounts)')).toBe(true);
+        expect(t?.description?.includes('tidal: Missing access token for Tidal (reconnect it in Accounts)')).toBe(true);
         expect(t?.description?.includes('qobuz: Qobuz API timed out')).toBe(true);
         expect(t?.actions?.[0]?.route).toBe('/accounts');
     });

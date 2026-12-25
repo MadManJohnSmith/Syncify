@@ -1693,10 +1693,10 @@ async function triggerSyncPlaylists() {
         // P-24: el motivo de cada cuenta, y si es de sesión, que reconecte.
         const reason = result.status === 'rejected'
           ? (result.reason instanceof Error ? result.reason.message : String(result.reason))
-          : (result.value.message || 'unknown error')
+          : (result.value.errors?.find((e: string) => e.trim().length > 0) || result.value.message || 'unknown error')
         const sessionProblem = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(reason)
         needsReconnect ||= sessionProblem
-        failed.push(sessionProblem ? `${name} (reconnect it in Accounts)` : `${name}: ${reason}`)
+        failed.push(`${name}: ${reason}${sessionProblem ? ' (reconnect it in Accounts)' : ''}`)
         return
       }
       playlists += result.value.playlists_total ?? result.value.playlistsTotal ?? 0
@@ -2835,17 +2835,21 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
   tracks.splice(oldIndex, 1)
   tracks.splice(newIndex, 0, track)
   playlistTracks.value = tracks
+  const seq = playlistLoadSeq
+  const playlistId = selectedPlaylist.value.id
+  const stillShowing = () => seq === playlistLoadSeq && selectedPlaylist.value?.id === playlistId
   try {
     // PL02 (#155): el payload es el orden completo y cada entrada mueve UNA
     // ocurrencia; con repeticiones, el trackId se repite y el backend consume
     // las ocurrencias en el orden del payload.
     await playlistsApi.reorderPlaylistTracks(
-      selectedPlaylist.value.id,
+      playlistId,
       tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
     )
     // P-11: el backend deja las posiciones en 0..n-1 en este orden; sin esto,
     // el siguiente Remove buscaba la posición vieja y fallaba (o quitaba otra
-    // repetición).
+    // repetición). Si mientras tanto se abrió otra playlist, no se pisan sus filas.
+    if (!stillShowing()) return
     playlistTracks.value = tracks.map((item, index) => ({
       ...item,
       position: index,
@@ -2853,7 +2857,7 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
     }))
     updateLoadedPlaylistMosaic()
   } catch (error) {
-    playlistTracks.value = previous
+    if (stillShowing()) playlistTracks.value = previous
     toast.error('Failed to reorder playlist tracks', String(error))
   }
 }
