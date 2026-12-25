@@ -4,6 +4,8 @@
 //! Son reglas locales, sin modelo ni red. Ninguna modifica nada: dicen qué se
 //! ve raro y el código que llama (o una persona) decide.
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::metadata::clean_title_and_extract_featured;
 
 // ── DT-04: impostores ───────────────────────────────────────────────────────
@@ -15,6 +17,9 @@ pub enum ImpostorMarker {
     Tribute,
     SpedOrSlowed,
     Clean,
+    /// Versión de otro intérprete (incluye 8-bit y arreglos de cuna).
+    Cover,
+    Instrumental,
 }
 
 impl ImpostorMarker {
@@ -24,6 +29,8 @@ impl ImpostorMarker {
             Self::Tribute => "tribute",
             Self::SpedOrSlowed => "sped_or_slowed",
             Self::Clean => "clean",
+            Self::Cover => "cover",
+            Self::Instrumental => "instrumental",
         }
     }
 }
@@ -41,7 +48,10 @@ pub struct TrackText<'a> {
 /// Minúsculas, solo palabras, con un espacio a cada lado para buscar frases
 /// enteras.
 fn words(text: &str) -> String {
+    // NFC: una tilde descompuesta partiría la palabra en dos.
     let joined = text
+        .nfc()
+        .collect::<String>()
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -102,30 +112,84 @@ fn markers_of(t: TrackText<'_>) -> Vec<ImpostorMarker> {
             "made famous by",
             "backing track",
         ],
-    ) {
+    ) || everything.contains("カラオケ")
+    {
         found.push(ImpostorMarker::Karaoke);
     }
-    if has_any(&everything, &["tribute", "tributo", "cover band"]) {
+    // Un disco propio puede llamarse «Tribute»: en el álbum solo cuenta la
+    // fórmula de homenaje.
+    let performer = words(&format!(
+        "{} {} {}",
+        t.title,
+        t.version.unwrap_or_default(),
+        t.artist
+    ));
+    let tribute_album = t.album.is_some_and(|a| {
+        has_any(
+            &words(a),
+            &[
+                "tribute to",
+                "a tribute",
+                "tribute band",
+                "tribute album",
+                "tributo a",
+                "homenaje a",
+                "cover band",
+            ],
+        )
+    });
+    if has_any(
+        &performer,
+        &["tribute", "tributo", "homenaje a", "cover band"],
+    ) || tribute_album
+    {
         found.push(ImpostorMarker::Tribute);
     }
     if has_any(
         &everything,
-        &["sped up", "speed up", "nightcore", "slowed", "slowed down"],
+        &[
+            "sped up",
+            "spedup",
+            "speed up",
+            "nightcore",
+            "slowed",
+            "slowed down",
+        ],
     ) {
         found.push(ImpostorMarker::SpedOrSlowed);
     }
-    // «Clean» es también un título de canción: solo cuenta como calificador.
-    let clean_qualifier = qualifiers(t.title)
+    // «Clean», «Cover» o «Instrumental» son también títulos de canción: solo
+    // cuentan como calificador.
+    let qualifiers: Vec<String> = qualifiers(t.title)
         .iter()
         .map(String::as_str)
         .chain(t.version)
         .map(words)
-        .any(|q| q == " clean " || has_any(&q, &["clean version", "clean edit"]));
+        .collect();
+    let clean_qualifier = qualifiers.iter().any(|q| {
+        q == " clean "
+            || has_any(q, &["censored", "censurada", "censurado"])
+            || (has_any(q, &["clean"]) && has_any(q, &["version", "edit", "radio"]))
+    });
     let clean_album = t
         .album
         .is_some_and(|a| has_any(&words(a), &["clean version"]));
     if clean_qualifier || clean_album {
         found.push(ImpostorMarker::Clean);
+    }
+    let cover_qualifier = qualifiers
+        .iter()
+        .any(|q| q.ends_with(" cover ") || has_any(q, &["cover version", "version cover"]));
+    if cover_qualifier
+        || has_any(
+            &everything,
+            &["8 bit", "lullaby version", "lullaby rendition"],
+        )
+    {
+        found.push(ImpostorMarker::Cover);
+    }
+    if qualifiers.iter().any(|q| has_any(q, &["instrumental"])) {
+        found.push(ImpostorMarker::Instrumental);
     }
     found
 }
@@ -159,8 +223,11 @@ fn is_neutral_tag_qualifier(q: &str) -> bool {
                 "remaster" | "remastered" | "explicit" | "version" | "album"
             ) || w.parse::<u16>().is_ok_and(|y| (1900..2100).contains(&y))
         })
-        && w.iter()
-            .any(|w| matches!(*w, "remaster" | "remastered" | "explicit" | "version"))
+        // «Version» a secas o con un año puede ser una regrabación.
+        && (w
+            .iter()
+            .any(|w| matches!(*w, "remaster" | "remastered" | "explicit"))
+            || w == ["album", "version"])
 }
 
 fn strip_neutral_qualifiers(title: &str) -> String {
@@ -186,10 +253,41 @@ fn is_all_caps(title: &str) -> bool {
         && !title.chars().any(char::is_lowercase)
 }
 
-fn title_case(title: &str) -> String {
+/// El título declara entre paréntesis que es la versión explícita.
+pub fn title_declares_explicit(title: &str) -> bool {
+    qualifiers(title)
+        .iter()
+        .any(|q| has_any(&words(q), &["explicit"]))
+}
+
+/// Siglas habituales que tienen vocales y no se distinguen de una palabra.
+const ACRONYMS: &[&str] = &[
+    "abba", "ac", "bts", "dj", "dna", "ii", "iii", "iv", "mia", "uk", "usa", "vi", "vii",
+];
+
+fn keeps_capitals(word: &str, credited: &[&str]) -> bool {
+    let letters: String = word
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    ACRONYMS.contains(&letters.as_str())
+        || word.chars().any(|c| c.is_ascii_digit() || c == '/')
+        || word.trim_end_matches('.').contains('.')
+        || (letters.is_ascii() && !letters.contains(['a', 'e', 'i', 'o', 'u', 'y']))
+        // Un artista que se escribe así, en mayúsculas.
+        || credited
+            .iter()
+            .any(|a| a.split_whitespace().any(|part| part == word && !part.chars().any(char::is_lowercase)))
+}
+
+fn title_case(title: &str, credited: &[&str]) -> String {
     title
         .split(' ')
         .map(|word| {
+            if keeps_capitals(word, credited) {
+                return word.to_string();
+            }
             let mut first = true;
             word.chars()
                 .flat_map(|c| {
@@ -252,7 +350,11 @@ pub fn tag_issues(title: &str, credited: &[&str]) -> Vec<TagIssue> {
         issues.push(issue("qualifier_in_title", Some(stripped)));
     }
     if is_all_caps(title) {
-        issues.push(issue("all_caps_title", Some(title_case(title))));
+        let proposed = title_case(title, credited);
+        // Solo siglas: no hay nada que corregir.
+        if proposed != title {
+            issues.push(issue("all_caps_title", Some(proposed)));
+        }
     }
     issues
 }
@@ -298,6 +400,11 @@ fn lrc_tag<'a>(content: &'a str, tag: &str) -> Option<&'a str> {
     })
 }
 
+fn has_non_latin(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_alphabetic() && !matches!(u32::from(c), 0..=0x24F | 0x1E00..=0x1EFF))
+}
+
 /// Códigos de lo que parece mal en una letra: `lyrics_filler` (anuncio, aviso o
 /// relleno), `lyrics_translation` y `lyrics_other_song`.
 pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
@@ -318,7 +425,10 @@ pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
             "lorem ipsum",
         ],
     );
-    let repeated = lines.len() >= 8 && lines.iter().all(|l| l.eq_ignore_ascii_case(&lines[0]));
+    // Una canción puede ser solo su título repetido.
+    let repeated = lines.len() >= 8
+        && lines.iter().all(|l| l.eq_ignore_ascii_case(&lines[0]))
+        && !has_any(&words(title), &[words(&lines[0]).trim()]);
     if advert || repeated {
         issues.push("lyrics_filler");
     }
@@ -340,7 +450,12 @@ pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
     }
 
     if let Some(tagged) = lrc_tag(content, "ti") {
-        if !crate::metadata::title_matches(title, tagged) {
+        // Un título romanizado no se puede comparar con el original, y el
+        // apóstrofo tipográfico es el mismo apóstrofo.
+        let plain = |s: &str| s.nfc().collect::<String>().replace('’', "'");
+        if has_non_latin(title) == has_non_latin(tagged)
+            && !crate::metadata::title_matches(&plain(title), &plain(tagged))
+        {
             issues.push("lyrics_other_song");
         }
     }
@@ -485,6 +600,76 @@ mod tests {
             lyrics_issues("English Translation\nLook at the stars", "Amarillo"),
             vec!["lyrics_translation"]
         );
+    }
+
+    #[test]
+    fn covers_instrumentals_and_translated_markers_are_impostors() {
+        let wanted = text("Yellow", "Coldplay", None);
+        for (title, artist, marker) in [
+            ("Yellow (Metal Cover)", "X", ImpostorMarker::Cover),
+            ("Yellow (8-Bit Version)", "X", ImpostorMarker::Cover),
+            ("Yellow (Lullaby Rendition)", "X", ImpostorMarker::Cover),
+            (
+                "Yellow (Pista Instrumental)",
+                "X",
+                ImpostorMarker::Instrumental,
+            ),
+            ("Yellow", "Homenaje a Coldplay", ImpostorMarker::Tribute),
+            ("Yellow (カラオケ)", "X", ImpostorMarker::Karaoke),
+            ("Yellow (Spedup)", "X", ImpostorMarker::SpedOrSlowed),
+            ("Yellow (Censurada)", "X", ImpostorMarker::Clean),
+            ("Yellow (Clean Radio Edit)", "X", ImpostorMarker::Clean),
+        ] {
+            assert_eq!(
+                impostor_markers(wanted, text(title, artist, None)),
+                vec![marker],
+                "{title} / {artist}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_original_album_called_tribute_is_not_an_impostor() {
+        let wanted = text("Crazy Train", "Ozzy Osbourne", None);
+        let candidate = text("Crazy Train", "Ozzy Osbourne", Some("Tribute"));
+        assert!(impostor_markers(wanted, candidate).is_empty());
+        let other = text("Crazy Train", "Ozzy Osbourne", Some("A Tribute to Ozzy"));
+        assert_eq!(
+            impostor_markers(wanted, other),
+            vec![ImpostorMarker::Tribute]
+        );
+        let cover = text("Cover Me", "Bruce Springsteen", None);
+        assert!(impostor_markers(wanted, cover).is_empty());
+    }
+
+    #[test]
+    fn a_version_may_be_a_rerecording_and_acronyms_stay() {
+        assert!(tag_issues("Song (2019 Version)", &["A"]).is_empty());
+        assert!(tag_issues("Song (Version)", &["A"]).is_empty());
+        assert_eq!(
+            tag_issues("Song (Album Version)", &["A"])[0]
+                .proposed_title
+                .as_deref(),
+            Some("Song")
+        );
+        assert!(title_declares_explicit("Song (Explicit)"));
+        assert!(!title_declares_explicit("Explicit Content"));
+        assert_eq!(
+            tag_issues("ABBA MAMMA MIA", &["A"])[0]
+                .proposed_title
+                .as_deref(),
+            Some("ABBA Mamma MIA")
+        );
+        assert!(tag_issues("AC DC TNT", &["A"]).is_empty());
+    }
+
+    #[test]
+    fn repetitive_songs_romaji_and_decomposed_accents_are_not_errors() {
+        let repeated = ["Around the world"; 12].join("\n");
+        assert!(lyrics_issues(&repeated, "Around the World").is_empty());
+        assert!(lyrics_issues("[ti:Yoru ni Kakeru]\nx", "夜に駆ける").is_empty());
+        assert!(lyrics_issues("[ti:Don’t Stop]\nx", "Don't Stop").is_empty());
+        assert_eq!(explicit_word_count("cabro\u{301}n"), 1);
     }
 
     #[test]
