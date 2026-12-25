@@ -246,6 +246,18 @@ _B-06 · `cubierto` · **Características de motor de reproducción:** gapless, 
 ecualizador y normalización en reproducción. Ninguno existe. B-03 es el prerrequisito
 natural de la normalización.
 
+_B-07 · `idea` · **Historial de escucha como base de mixes, favoritas olvidadas, radar y
+estadísticas.** Alan dijo que sí en llamada el 2026-12-25 a guardar su historial en local y,
+de forma opcional, mandarlo a ListenBrainz o Last.fm, con estadísticas como un resumen del
+año; pidió mejorarlo. Hoy ya existe una parte: `tracks.play_count`, `tracks.last_played` y
+`playback_listens` (migración 0091) cuentan una escucha por sesión a partir de 30 s, solo
+de pistas locales. Last.fm solo se usa para etiquetas; no hay envío de escuchas ni
+ListenBrainz. Mejoras propuestas, aún no aceptadas: distinguir escuchas completas de
+saltos; contar juntas las ediciones de una misma canción; importar el historial pasado
+(por verificar qué permiten Spotify, Last.fm y ListenBrainz; la API de Spotify puede dar
+solo lo muy reciente y hacer falta su archivo de exportación); el historial se queda en
+local, con modo privado y opción de borrarlo. Solo plan, sin issue.
+
 ---
 
 ## Grupo C — Más fuentes y ecosistema de plugins
