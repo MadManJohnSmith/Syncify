@@ -99,8 +99,12 @@ describe('DisambiguationRepairReviewModal', () => {
     await wrapper.find('[data-testid="disambiguation-plan-cancel"]').trigger('click');
     await flushPromises();
     expect(calls).toContain('cancel_disambiguation_plan');
-    expect(wrapper.find('[data-testid="disambiguation-plan-cancel"]').exists()).toBe(false);
+    // Un plan cancelado no tiene resultado: el modal se cierra, sin error ni
+    // el mensaje de «no hay pistas ambiguas».
+    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(wrapper.text().includes('No ambiguous tracks detected')).toBe(false);
+    expect(wrapper.find('[data-testid="disambiguation-plan-cancelled"]').exists()).toBe(true);
   });
 
   it('aborts without calling the execute command when the confirmation dialog is dismissed', async () => {
