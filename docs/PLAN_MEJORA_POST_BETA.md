@@ -290,9 +290,14 @@ con 500 GB y 300 usables, una biblioteca de más de 700 GB, y otro equipo con 1 
 libres. Esto cambia la propuesta anterior de que una computadora sea la fuente que guarda
 todo: puede que ningún equipo tenga la biblioteca entera.
 
-Propuestas aún no aceptadas: avisar del espacio antes de empezar; destino por playlist o
-por artista; un solo catálogo que diga en qué equipo está cada pista; cola de espera cuando
-el equipo destino está apagado; cada equipo ve en vivo biblioteca, favoritos, playlists,
+Aceptado («sí», 2026-12-25): avisar del espacio antes de empezar; destino por playlist
+o por artista; ver en qué equipo está cada pista; cola de espera cuando el equipo destino
+está apagado. Alan agregó la opción de **mover todo a un solo equipo**, y pidió aprovechar
+más opciones y funciones de T3 Code. Ideas aún no aceptadas (de páginas de terceros sobre
+T3 Code, sin cotejar con su repo): aviso en el teléfono cuando una descarga termina, falla
+o necesita una decisión en Reviews; buscar en todos los equipos a la vez; espacio libre de
+cada equipo a la vista; trabajos programados que corren cuando vuelve un equipo apagado.
+Propuestas anteriores aún no aceptadas: cada equipo ve en vivo biblioteca, favoritos, playlists,
 historial y cola de descargas; los cambios hechos sin conexión se aplican al reconectar
 (hace falta una regla de conflictos); fuera de casa por una VPN como Tailscale, sin
 servidor propio en la nube. Solo plan, sin issue.
