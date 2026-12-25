@@ -28,3 +28,12 @@ CREATE TABLE playlist_sends (
 CREATE INDEX idx_playlist_sends_account ON playlist_sends(account_id);
 
 ALTER TABLE playlists ADD COLUMN library_m3u8 TEXT;
+
+-- El nombre apuntado vale solo en la biblioteca donde se escribió: en otra
+-- carpeta, un fichero con ese nombre puede ser del usuario.
+CREATE TRIGGER playlists_forget_m3u8_on_new_library
+AFTER UPDATE OF base_folder ON folder_settings
+WHEN OLD.base_folder IS NOT NEW.base_folder
+BEGIN
+    UPDATE playlists SET library_m3u8 = NULL WHERE library_m3u8 IS NOT NULL;
+END;
