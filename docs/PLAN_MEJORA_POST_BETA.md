@@ -134,6 +134,15 @@ nuevos lanzamientos. La condición natural es: sigue a X → sale álbum → se 
 descarga o se notifica. Depende de A-04 (mismo motor de disparo) y de A-01 (para saber
 qué artistas se siguen de verdad, no solo los guardados en la app).
 
+Afinado con Alan el 2026-12-25 (llamada; dijo que es «un muy buen inicio»). Cómo se
+haría: revisar la discografía de los artistas seguidos y compararla con lo que ya se
+conoce; la calidad sale de Ajustes; todo apagado al inicio, con opción por artista; aviso
+cuando baje algo; el motor de ediciones evita duplicar un sencillo que luego sale en un
+álbum (se junta). Alan pidió elegir **el nivel** (tipos de lanzamiento: solo álbumes,
+álbumes y EPs, o todo, con sencillos y colaboraciones) y **la frecuencia** (diaria,
+semanal o manual), las dos ajustables por artista. Solo plan: no se construye ni se abre
+issue hasta que Alan termine de afinar el plan.
+
 _A-06 · `parcial` · **Auto-descarga por cambios en playlist.** Al igual que A-05 pero
 por playlist: seguidas, automáticas, o de terceros que cambian solas. Nota de diseño:
 hoy las playlists propias y las seguidas **son indistinguibles**; `owner_id` se guarda
