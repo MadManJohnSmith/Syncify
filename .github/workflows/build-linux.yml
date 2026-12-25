@@ -31,8 +31,8 @@ jobs:
           A=$RUNNER_TEMP/a; B=$RUNNER_TEMP/b
           for d in $A $B; do git worktree add -q --detach $d; cp -r ui/dist $d/ui/dist; done
           [ ${{ matrix.modo }} = sin ] || export RUSTC_WRAPPER=sccache
-          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A:$B SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-          for d in $A $B; do
+          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+          for d in $A $B; do [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$d
             for C in "check --workspace --all-targets" "test --workspace --no-run"; do
             sccache --zero-stats >/dev/null 2>&1
             s=$(date +%s)
