@@ -8,7 +8,7 @@
 //!    `RequiresAuth` sin fallback, y un stream lossy servido para un FLAC pedido
 //!    como evidencia por cuenta (`QobuzPreviewPayload`) que sigue a la siguiente
 //!    calidad.
-//! 2. **Transferencia a staging**: 403 no se reintenta, 429 respeta `Retry-After`
+//! 2. **Transferencia a staging**: un 403 se reintenta sin culpar a la cuenta, 429 respeta `Retry-After`
 //!    y reintenta, y la cancelación no abre conexión.
 //! 3. **Resolución de token**: sin pool, orden de la cuenta activa (id DESC,
 //!    solo Qobuz) y un id explícito que no es Qobuz.
@@ -29,6 +29,7 @@ use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::progress::DownloadRequest;
 use syncify_tauri_lib::download::qobuz::{QobuzAuthStatus, QobuzDownloader};
 use syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV;
+use syncify_tauri_lib::worker::classify_session_auth_failure;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -425,8 +426,10 @@ async fn dispatch_with_blank_token_and_no_fallback_requires_auth_without_the_pro
 // 2. Transferencia a staging
 // ============================================================
 
+/// El enlace del audio no lleva la sesión: un 403 no puede acabar en «reconecta
+/// la cuenta».
 #[tokio::test]
-async fn staging_403_is_terminal_and_attempted_once() {
+async fn staging_403_is_retried_and_never_blames_the_account() {
     // `QobuzDownloader::new()` inicializa el cliente HTTP compartido; el lock
     // evita que esa inicialización lea el entorno mientras otro test lo muta.
     let _permit = env_lock().lock().await;
@@ -437,10 +440,37 @@ async fn staging_403_is_terminal_and_attempted_once() {
     let error = QobuzDownloader::new()
         .download_to_staging(&format!("{}/stream", server.base), &staging, "item-403")
         .await
-        .expect_err("403 no se reintenta");
-    assert!(error.to_string().contains("Download failed:"), "{error}");
-    assert!(error.to_string().contains("HTTP 403"), "{error}");
-    assert_eq!(server.targets().len(), 1, "un solo intento");
+        .expect_err("el servidor siempre rechaza el enlace")
+        .to_string();
+    assert!(error.starts_with("NetworkExhausted:"), "{error}");
+    assert!(error.contains("HTTP 403"), "{error}");
+    assert!(!classify_session_auth_failure(&error), "{error}");
+    assert_eq!(server.targets().len(), 3);
+    assert!(!staging.exists());
+}
+
+/// Si al pedir otro enlace Qobuz rechaza la sesión, ahí sí hay que reconectar.
+#[tokio::test]
+async fn staging_403_with_a_dead_session_asks_to_reconnect() {
+    let server = spawn_server(Arc::new(|_| (403, "text/plain", Vec::new()))).await;
+    let _base = lock_api_base(&server.base).await;
+    let dir = TempDir::new().unwrap();
+    let staging = dir.path().join("item.part");
+    let downloader = QobuzDownloader::new();
+
+    let error = downloader
+        .download_to_staging_internal(
+            &format!("{}/stream", server.base),
+            &staging,
+            "item-dead-session",
+            Some((&downloader, 1, "LOSSLESS", Some("dead-token"), false)),
+            None,
+        )
+        .await
+        .expect_err("la sesión también está rechazada")
+        .to_string();
+    assert!(error.starts_with("RequiresAuth:"), "{error}");
+    assert_eq!(server.targets().len(), 2, "el audio y el enlace nuevo");
     assert!(!staging.exists());
 }
 

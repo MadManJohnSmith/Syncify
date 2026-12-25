@@ -66,6 +66,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A sign-in that crashes no longer blocks every other sign-in until the app is restarted (#660).
 - A cover whose download crashed can be requested again (#660).
 - The notice about a manifest.json that could not be written sent you to the failed downloads, although the downloads had finished. It now opens Downloads.
+- When Qobuz's file server refused a song, the app asked you to reconnect an account that was working and could mark it as signed out. It now asks for a new link, then tries your other Qobuz accounts, and retries later. You are only asked to reconnect when Qobuz rejects the session itself.
 - Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
