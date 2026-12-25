@@ -214,18 +214,28 @@ pub enum DeliveryFailure {
     Rejected(Vec<String>),
     /// Falta evidencia para aceptar o rechazar: revisión manual.
     NeedsReview(Vec<String>),
+    /// #939 (punto 3): misma pista en otra edición o master. El artista y el
+    /// título calificado coinciden y el fichero dura lo que la API declara para
+    /// el ítem, pero su ISRC o su duración no son los del catálogo. Se rechaza
+    /// igual que `Rejected` (el worker prueba otro candidato), y si no queda
+    /// ninguno una persona decide con Keep/Reject en Reviews.
+    EditionVariant(Vec<String>),
 }
 
 impl DeliveryFailure {
     pub fn failures(&self) -> &[String] {
         match self {
-            Self::Rejected(failures) | Self::NeedsReview(failures) => failures,
+            Self::Rejected(failures)
+            | Self::NeedsReview(failures)
+            | Self::EditionVariant(failures) => failures,
         }
     }
 
     pub fn into_failures(self) -> Vec<String> {
         match self {
-            Self::Rejected(failures) | Self::NeedsReview(failures) => failures,
+            Self::Rejected(failures)
+            | Self::NeedsReview(failures)
+            | Self::EditionVariant(failures) => failures,
         }
     }
 }
@@ -369,9 +379,49 @@ pub fn verify_delivery_snapshot(
             physical,
             parser_reads,
         })
+    } else if is_edition_variant(
+        &failures,
+        item,
+        physical_ref.and_then(|p| p.duration_secs),
+        DURATION_TOLERANCE_SECS + extra_tolerance_secs,
+    ) {
+        Err(DeliveryFailure::EditionVariant(failures))
     } else {
         Err(DeliveryFailure::Rejected(failures))
     }
+}
+
+/// Prefijos de los dos incumplimientos que una edición distinta de la misma
+/// grabación produce. Cualquier otro (título, artista, portada, tags ilegibles,
+/// ISRC del fichero contra el del ítem…) deja el rechazo como rechazo.
+const EDITION_VARIANT_FAILURES: [&str; 2] = ["isrc mismatch: delivered item", "duration out of tolerance"];
+
+/// #939 (punto 3): el rechazo es de otra edición, no de un fichero malo.
+///
+/// Todos los incumplimientos son de ISRC frente al catálogo o de duración
+/// frente al catálogo, así que título y artista coincidieron. Y el fichero dura
+/// lo que la API declara para el ítem entregado (±tolerancia): un truncado o un
+/// avance de 30 s no lo cumplen y siguen siendo un rechazo sin revisión.
+fn is_edition_variant(
+    failures: &[String],
+    item: Option<&DeliveredItemEvidence>,
+    physical_secs: Option<f64>,
+    tolerance: f64,
+) -> bool {
+    let only_edition_failures = !failures.is_empty()
+        && failures.iter().all(|failure| {
+            EDITION_VARIANT_FAILURES
+                .iter()
+                .any(|prefix| failure.starts_with(prefix))
+        });
+    let lasts_what_the_api_declares = match (
+        physical_secs,
+        item.and_then(|item| item.duration_secs),
+    ) {
+        (Some(physical), Some(declared)) => declared > 0.0 && (physical - declared).abs() <= tolerance,
+        _ => false,
+    };
+    only_edition_failures && lasts_what_the_api_declares
 }
 
 /// Una sola lectura del parser produce los tags y las métricas físicas. El

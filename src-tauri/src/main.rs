@@ -1694,6 +1694,8 @@ fn main() {
             commands::get_rejected_downloads_status,
             commands::save_rejected_downloads_limits,
             commands::delete_rejected_downloads,
+            commands::list_download_reviews,
+            commands::resolve_download_review,
             commands::get_top_artists,
             commands::get_top_genres,
             commands::get_listening_overview,

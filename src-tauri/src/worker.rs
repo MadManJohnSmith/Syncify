@@ -284,6 +284,10 @@ fn failure_class_for(taxonomy: &ErrorTaxonomy) -> &'static str {
 fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'static str {
     if error.contains("NetworkExhausted") {
         "network_exhausted"
+    } else if error.contains(crate::download::delivery_review::SENT_TO_REVIEWS) {
+        // #939: la entrega quedó en Reviews con Keep/Reject; no es un fallo que
+        // se arregle reintentando.
+        "needs_review"
     } else if error.starts_with("NoDownloadableSource:") {
         "no_downloadable_source"
     } else if error.contains("AmbiguousSource")
@@ -326,6 +330,17 @@ const MAX_DELIVERY_CANDIDATES: usize = 3;
 struct GateRejection {
     error: String,
     route: AttemptedRoute,
+    /// #939 (punto 3): la entrega rechazada era otra edición y quedó en
+    /// cuarentena; si ningún candidato pasa el gate, va a Reviews.
+    review: Option<crate::download::delivery_review::HeldReview>,
+}
+
+/// #939: un rechazo de `verify_then_complete` con lo que Reviews necesita
+/// cuando el veredicto es una duda y el fichero quedó en cuarentena.
+#[derive(Debug)]
+struct GateFailure {
+    reason: String,
+    review: Option<crate::download::delivery_review::HeldReview>,
 }
 
 /// #939: memoria de una fila entre candidatos. Los ítems rechazados se
@@ -339,6 +354,9 @@ struct DeliveryRetry {
     /// reemplazo que el adaptador bajó en su lugar), así que no es `rejected`.
     tried: usize,
     last: Option<GateRejection>,
+    /// La primera entrega dudosa de la fila (la del plan, la más cercana a lo
+    /// pedido), por si al final no queda otra.
+    held_review: Option<crate::download::delivery_review::HeldReview>,
 }
 
 impl DeliveryRetry {
@@ -383,6 +401,9 @@ impl DeliveryRetry {
             }
         }
         self.tried += 1;
+        if self.held_review.is_none() {
+            self.held_review = rejection.review.clone();
+        }
         self.last = Some(rejection);
     }
 }
@@ -1277,8 +1298,17 @@ impl DownloadWorker {
             // ED-04: una diferencia de identidad va a revisión con su
             // evidencia, no a un error genérico que se reintenta solo.
             crate::download::verification::DeliveryFailure::NeedsReview(evidence) => format!(
-                "IdentityConflict: delivery needs manual review: {}",
+                "{}{}",
+                crate::download::delivery_review::NEEDS_REVIEW_PREFIX,
                 evidence.join("; ")
+            ),
+            // #939 (punto 3): otra edición de la misma grabación. Se rechaza
+            // (el worker prueba otro candidato); el prefijo deja que, sin otro,
+            // el fichero en cuarentena vaya a Reviews.
+            crate::download::verification::DeliveryFailure::EditionVariant(failures) => format!(
+                "{}{}",
+                crate::download::delivery_review::EDITION_VARIANT_PREFIX,
+                failures.join("; ")
             ),
             crate::download::verification::DeliveryFailure::Rejected(failures) => {
                 failures.join("; ")
@@ -1365,6 +1395,43 @@ impl DownloadWorker {
         Ok(gate)
     }
 
+    /// #939 (puntos 3 y 4): abre la revisión de una entrega dudosa y devuelve el
+    /// error final de la fila marcado para la clase `needs_review`. Si la
+    /// revisión no se puede guardar, el fallo queda como estaba (el fichero
+    /// sigue en la cuarentena).
+    async fn send_to_reviews(
+        &self,
+        queue_id: i64,
+        track_id: i64,
+        title: &str,
+        artist: &str,
+        held: &crate::download::delivery_review::HeldReview,
+        err_msg: String,
+    ) -> String {
+        match crate::download::delivery_review::open_review(
+            &self.db, queue_id, track_id, title, artist, held,
+        )
+        .await
+        {
+            Ok(review_id) => {
+                tracing::warn!(
+                    queue_id,
+                    review_id,
+                    kind = held.kind.as_str(),
+                    "[939] Delivery sent to Reviews (Keep anyway / Reject)"
+                );
+                format!(
+                    "{}: kept in Rejected downloads for your decision in Reviews. {err_msg}",
+                    crate::download::delivery_review::SENT_TO_REVIEWS
+                )
+            }
+            Err(error) => {
+                tracing::error!(queue_id, %error, "[939] Cannot open the download review");
+                err_msg
+            }
+        }
+    }
+
     /// #939: la fila probó todos los candidatos que pudo y no queda ninguno
     /// sin rechazar: falla con el último veredicto del gate y su ruta, no con
     /// «sin fuente» (que contaría la pista como no disponible).
@@ -1380,6 +1447,13 @@ impl DownloadWorker {
             return;
         };
         let err_msg = with_candidates_tried(&last.error, retry.tried, true);
+        let err_msg = match retry.held_review.as_ref() {
+            Some(held) => {
+                self.send_to_reviews(queue_id, track_id, title, artist, held, err_msg)
+                    .await
+            }
+            None => err_msg,
+        };
         tracing::error!(queue_id, "{}", err_msg);
         self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &last.route)
             .await;
@@ -1424,6 +1498,35 @@ impl DownloadWorker {
         ),
         String,
     > {
+        self.verify_then_complete_detailed(
+            queue_id,
+            res,
+            expected,
+            require_cover,
+            strict_quality,
+            extra_tolerance_secs,
+        )
+        .await
+        .map_err(|failure| failure.reason)
+    }
+
+    /// [`Self::verify_then_complete`] con la ruta de cuarentena del fichero
+    /// rechazado y, si el veredicto es una duda, lo que Reviews necesita.
+    async fn verify_then_complete_detailed(
+        &self,
+        queue_id: i64,
+        res: &crate::download::DownloadResult,
+        expected: crate::download::verification::ExpectedDelivery,
+        require_cover: bool,
+        strict_quality: bool,
+        extra_tolerance_secs: f64,
+    ) -> Result<
+        (
+            crate::download::verification::VerifiedDelivery,
+            CompletionOutcome,
+        ),
+        GateFailure,
+    > {
         match self
             .verify_delivery_before_complete(
                 queue_id,
@@ -1448,13 +1551,28 @@ impl DownloadWorker {
                 if let Some(previous) = &self.previous {
                     previous.restore_ledger(&self.db).await;
                 }
-                match quarantined {
-                    Some(path) => Err(format!(
+                // #939: solo una duda con su fichero en cuarentena puede ir a
+                // Reviews; sin fichero no hay nada que conservar.
+                let review = match (
+                    crate::download::delivery_review::reviewable_kind(&reason),
+                    &quarantined,
+                ) {
+                    (Some(kind), Some(path)) => Some(crate::download::delivery_review::HeldReview {
+                        kind,
+                        evidence: reason.clone(),
+                        quarantined_path: path.clone(),
+                        result: res.clone(),
+                    }),
+                    _ => None,
+                };
+                let reason = match quarantined {
+                    Some(path) => format!(
                         "{reason} (rejected file quarantined at {})",
                         path.display()
-                    )),
-                    None => Err(reason),
-                }
+                    ),
+                    None => reason,
+                };
+                Err(GateFailure { reason, review })
             }
         }
     }
@@ -3869,7 +3987,7 @@ impl DownloadWorker {
                     expected_delivery
                 };
                 let delivery_gate = this
-                    .verify_then_complete(
+                    .verify_then_complete_detailed(
                         queue_id,
                         &download_result,
                         expected_delivery,
@@ -3880,7 +3998,7 @@ impl DownloadWorker {
                     .await;
                 let delivery_outcome = match delivery_gate {
                     Ok((_, outcome)) => outcome,
-                    Err(reason) => {
+                    Err(GateFailure { reason, review }) => {
                         let err_msg = format!("DeliveryVerificationFailed: {}", reason);
                         let route = AttemptedRoute::from_result(&download_result);
                         // #939 (punto 1): si el veredicto dice que ESTE fichero
@@ -3932,10 +4050,21 @@ impl DownloadWorker {
                                 rejection: GateRejection {
                                     error: err_msg,
                                     route,
+                                    review,
                                 },
                             };
                         }
                         let err_msg = with_candidates_tried(&err_msg, retry.tried + 1, false);
+                        // #939 (puntos 3 y 4): sin otro candidato, una entrega
+                        // dudosa en cuarentena va a Reviews. Manda la primera
+                        // (la del plan) sobre la de este intento.
+                        let err_msg = match retry.held_review.as_ref().or(review.as_ref()) {
+                            Some(held) => {
+                                self.send_to_reviews(queue_id, track_id, title, artist, held, err_msg)
+                                    .await
+                            }
+                            None => err_msg,
+                        };
                         tracing::error!(queue_id, "{}", err_msg);
                         self.mark_permanent_failure_with_route(
                             queue_id, "failed", &err_msg, &route,
@@ -5915,6 +6044,7 @@ mod delivery_next_candidate_tests {
         GateRejection {
             error: error.to_string(),
             route: AttemptedRoute::default(),
+            review: None,
         }
     }
 
