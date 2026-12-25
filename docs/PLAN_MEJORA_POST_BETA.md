@@ -252,11 +252,14 @@ de forma opcional, mandarlo a ListenBrainz o Last.fm, con estadísticas como un 
 año; pidió mejorarlo. Hoy ya existe una parte: `tracks.play_count`, `tracks.last_played` y
 `playback_listens` (migración 0091) cuentan una escucha por sesión a partir de 30 s, solo
 de pistas locales. Last.fm solo se usa para etiquetas; no hay envío de escuchas ni
-ListenBrainz. Mejoras propuestas, aún no aceptadas: distinguir escuchas completas de
-saltos; contar juntas las ediciones de una misma canción; importar el historial pasado
+ListenBrainz. Mejoras que Alan escuchó y a las que respondió «Sigue mejorándolo» (rumbo
+aceptado, sin cerrar): distinguir escuchas completas de saltos; contar juntas las ediciones de una misma canción; importar el historial pasado
 (por verificar qué permiten Spotify, Last.fm y ListenBrainz; la API de Spotify puede dar
 solo lo muy reciente y hacer falta su archivo de exportación); el historial se queda en
-local, con modo privado y opción de borrarlo. Solo plan, sin issue.
+local, con modo privado y opción de borrarlo. Propuestas siguientes, aún no aceptadas:
+traer lo que se escucha en Symfonium a través de ListenBrainz o Last.fm (por verificar si
+Symfonium lo admite); excluir canciones o sesiones enteras de los mixes; exportar el
+historial. Solo plan, sin issue.
 
 ---
 
