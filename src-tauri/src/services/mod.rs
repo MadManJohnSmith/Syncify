@@ -23,6 +23,7 @@ pub mod incremental_enrichment;
 pub mod lastfm;
 pub mod library_dedup;
 pub mod library_membership;
+pub mod library_signals;
 pub mod logging;
 pub mod lyrics_negative_cache;
 pub mod lyrics_sweep;
