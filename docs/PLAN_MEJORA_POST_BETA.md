@@ -149,11 +149,38 @@ hoy las playlists propias y las seguidas **son indistinguibles**; `owner_id` se 
 pero nunca se compara con la identidad de la cuenta. La derivación ya es posible
 (`is_owned = owner_id == external_user_id`), solo falta el campo calculado.
 
+Afinado con Alan el 2026-12-25 (llamada). Se activa por playlist, propia o de alguien más,
+cada una con su frecuencia, y lo nuevo se baja solo. Si quitan una canción de la playlist,
+sale del .m3u8 pero el archivo no se borra del disco. Alan agregó poder activarlo para
+**todas las playlists a la vez**, con un solo interruptor y pudiendo excluir alguna, y que
+antes de prenderlo muestre cuánto va a pesar. Si las playlists nuevas entran solas lo
+**elige el usuario**. Solo plan: no se construye ni se abre issue todavía.
+
 _A-07 · `parcial` · **Avisos de novedades / pantalla de descubrimiento.** No existe
 ninguna pantalla de "explorar" ni avisos de lanzamientos. Como referencia de formato (no
 de producto): SpotiFLAC resuelve esto con un feed de lanzamientos semanales
 (`lib/providers/weekly_releases_provider.dart`) más pantalla de artistas favoritos
 (`lib/screens/favorite_artists_screen.dart`), ambos con pull-to-refresh manual.
+
+Afinado con Alan el 2026-12-25 (llamada; dijo que sí a la pantalla de novedades y
+«Adelante» a sumar lo siguiente). Pantalla con lo que va saliendo de sus artistas:
+- Lista por fecha, lo más nuevo arriba, con escuchar, agregar y descargar desde ahí.
+- Un relanzamiento o una deluxe no sale como algo nuevo: el motor de ediciones lo pega al
+  álbum que ya tiene, como «nueva edición».
+- Filtros por tipo (álbum, EP, sencillo), igual que los niveles por artista de A-05.
+- Marcar lo ya visto y lo ya descargado, para no revisar lo mismo dos veces.
+- Sección de próximos lanzamientos: lo ya anunciado, con su fecha.
+- Recopilaciones, en vivo y remixes apagados por defecto.
+- Lo que no esté en sus servicios o en su región sale atenuado, con el servicio donde sí está.
+- Contador pequeño en el menú con lo nuevo sin ver.
+Por verificar antes de diseñar: si algún servicio o MusicBrainz expone de verdad fechas de
+lanzamientos anunciados y disponibilidad entre servicios y regiones. Solo plan.
+
+_A-09 · `idea` · **Reproductor sobre el catálogo completo y playlists semanales.** Visión
+que Alan describió en llamada el 2026-12-25 (anotada por el asistente de voz, no es cita
+textual): un reproductor sobre todo el catálogo, no solo lo importado, que combine lo
+mejor de cada servicio, con auto-descarga (A-04 a A-06) y playlists semanales
+personalizadas al estilo «For You». Sin diseño todavía; solo plan, sin issue.
 
 _A-08 · `parcial` · **Registro de capacidades por proveedor.** El botón "Sincronizar"
 miente en los proveedores que no permiten escritura o carecen del concepto: Qobuz y
