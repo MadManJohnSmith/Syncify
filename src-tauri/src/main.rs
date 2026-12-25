@@ -1527,6 +1527,9 @@ fn main() {
             // #815/#816: álbumes y artistas repetidos (vista previa y fusión)
             commands::preview_library_dedup,
             commands::apply_library_dedup,
+            // #81/#890: reparación de datos guardados (vista previa y aplicar)
+            commands::preview_library_repair,
+            commands::apply_library_repair,
             // #422: push opt-in por playlist y fuente (modo, estado y reintento)
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,

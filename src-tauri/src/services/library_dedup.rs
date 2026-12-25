@@ -13,8 +13,12 @@
 //! edición. Un UPC distinto, un id de proveedor en conflicto o una
 //! compilación (Various Artists) nunca se proponen por título.
 //!
-//! **Artistas.** Nombres que solo difieren en mayúsculas, puntos, espacios o
-//! guiones. Eso por sí solo NO basta: `Air` y `A.I.R.` tienen la misma clave y
+//! Las importaciones parciales (#890) no declaran total de pistas y cada
+//! servicio trajo un trozo distinto: se proponen aparte si el título es el
+//! mismo letra por letra y ninguna posición (disco, número) se contradice.
+//!
+//! **Artistas.** Nombres que solo difieren en mayúsculas, puntos, espacios,
+//! guiones, tildes, un «The» inicial o «&»/«and». Eso por sí solo NO basta: `Air` y `A.I.R.` tienen la misma clave y
 //! son artistas distintos. Hace falta evidencia: un id externo compartido,
 //! una pista en la que figuran los dos, una grabación o un álbum del mismo
 //! título en ambos. Un id externo distinto (Spotify, Tidal, Qobuz, MBID) lo
@@ -32,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::services::track_duplicates::not_merged_sql;
 
@@ -39,12 +44,32 @@ use crate::services::track_duplicates::not_merged_sql;
 // Normalización
 // ---------------------------------------------------------------------------
 
-/// Clave de nombre de artista: solo letras y dígitos, en minúsculas.
+/// Clave de nombre de artista: solo letras y dígitos, en minúsculas, sin
+/// tildes latinas, sin «The» inicial y con «&» (o `\u0026` sin decodificar)
+/// igual a «and» (#890). Coincidir en la clave no basta para fusionar.
 pub fn artist_name_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let spelled = name.replace("\\u0026", "&").replace('&', " and ");
+    // Solo se quitan los diacríticos de una base latina: en cirílico o kana
+    // la marca cambia la letra.
+    let mut latin_base = false;
+    let mut folded = String::with_capacity(spelled.len());
+    for c in spelled.nfd() {
+        if ('\u{0300}'..='\u{036f}').contains(&c) {
+            if latin_base {
+                continue;
+            }
+        } else {
+            latin_base = c.is_ascii_alphabetic();
+        }
+        folded.push(c);
+    }
+    let lower = folded.to_lowercase();
+    let trimmed = lower.trim();
+    let bare = trimmed
+        .strip_prefix("the ")
+        .filter(|rest| rest.chars().any(char::is_alphanumeric))
+        .unwrap_or(trimmed);
+    bare.nfc().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// Calificadores de edición que no cambian de qué lanzamiento se habla.
@@ -158,7 +183,7 @@ pub struct AlbumRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumGroupView {
-    /// `upc` o `title_artist_tracks`.
+    /// `upc`, `title_artist_tracks` o `title_artist_partial`.
     pub basis: String,
     pub keep: AlbumRef,
     pub merge: Vec<AlbumRef>,
@@ -272,6 +297,14 @@ impl AlbumFacts {
         .count()
     }
 
+    fn sizes_declared(&self, other: &AlbumFacts) -> bool {
+        self.declared.is_some_and(|n| n > 0) && other.declared.is_some_and(|n| n > 0)
+    }
+
+    fn years_fit(&self, other: &AlbumFacts) -> bool {
+        !matches!((self.release_year, other.release_year), (Some(a), Some(b)) if a != b)
+    }
+
     /// Cuanto mayor, mejor para ser el álbum que queda.
     fn rank(&self) -> (i64, bool, usize, bool, Reverse<i64>) {
         (
@@ -306,7 +339,9 @@ impl AlbumFacts {
             return false;
         }
         match (self.tracks(), keeper.tracks()) {
-            (Some(a), Some(b)) => a == b,
+            // Sin total declarado de algún lado, contar lo mismo no basta: un
+            // año distinto es otra edición (las posiciones se miran aparte).
+            (Some(a), Some(b)) => a == b && (self.sizes_declared(keeper) || self.years_fit(keeper)),
             // Sin tamaño de un lado (un favorito importado sin pistas): vale
             // el mismo año o el mismo título escrito igual.
             _ => {
@@ -322,6 +357,51 @@ impl AlbumFacts {
     }
 }
 
+/// Posiciones conocidas de un álbum: (disco, número) → título comparable.
+type Positions = BTreeMap<(i64, i64), String>;
+
+/// ¿Las dos mitades caben en un mismo lanzamiento? Ninguna posición con dos
+/// títulos y ningún título en dos posiciones.
+fn positions_fit(a: &Positions, b: &Positions) -> bool {
+    b.iter().all(|(position, title)| match a.get(position) {
+        Some(other) => other == title,
+        None => !a.values().any(|other| other == title),
+    })
+}
+
+/// Sin total declarado, «los dos tienen N pistas» no dice nada: además de no
+/// contradecirse tienen que compartir alguna posición (o no traer ninguna).
+fn same_copy(a: &Positions, b: &Positions) -> bool {
+    a.is_empty()
+        || b.is_empty()
+        || (positions_fit(a, b)
+            && b.iter()
+                .any(|(position, title)| a.get(position) == Some(title)))
+}
+
+impl AlbumFacts {
+    /// ¿Otra importación parcial del lanzamiento de `keeper`? El llamador ya
+    /// garantiza el mismo título literal y el mismo artista.
+    fn partial_of(&self, keeper: &AlbumFacts) -> bool {
+        if differs(&self.upc, &keeper.upc) || self.ids_conflict(keeper) {
+            return false;
+        }
+        if self.track_count == 0 || keeper.track_count == 0 {
+            return false;
+        }
+        if !self.years_fit(keeper) {
+            return false;
+        }
+        let declared = |row: &AlbumFacts| row.declared.filter(|n| *n > 0);
+        match (declared(self), declared(keeper)) {
+            (Some(a), Some(b)) => a == b,
+            (Some(total), None) => keeper.track_count <= total,
+            (None, Some(total)) => self.track_count <= total,
+            (None, None) => true,
+        }
+    }
+}
+
 /// Grupo crudo: el que queda, los que se pliegan y la base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RawAlbumGroup {
@@ -330,7 +410,7 @@ struct RawAlbumGroup {
     basis: &'static str,
 }
 
-fn group_albums(rows: &[AlbumFacts]) -> Vec<RawAlbumGroup> {
+fn group_albums(rows: &[AlbumFacts], positions: &HashMap<i64, Positions>) -> Vec<RawAlbumGroup> {
     let mut ordered: Vec<&AlbumFacts> = rows.iter().collect();
     ordered.sort_by_key(|row| Reverse(row.rank()));
 
@@ -381,13 +461,72 @@ fn group_albums(rows: &[AlbumFacts]) -> Vec<RawAlbumGroup> {
             .or_default()
             .push(row);
     }
+    let none = Positions::new();
     for mut remaining in buckets.into_values().filter(|b| b.len() > 1) {
         while remaining.len() > 1 {
             let keeper = remaining.remove(0);
+            let mut union = positions.get(&keeper.id).unwrap_or(&none).clone();
             let mut merge: Vec<&AlbumFacts> = Vec::new();
             let mut rest: Vec<&AlbumFacts> = Vec::new();
             for other in remaining {
-                if other.same_release_as(keeper) && merge.iter().all(|m| !m.ids_conflict(other)) {
+                let theirs = positions.get(&other.id).unwrap_or(&none);
+                if other.same_release_as(keeper)
+                    && merge.iter().all(|m| !m.ids_conflict(other))
+                    && (other.sizes_declared(keeper) || same_copy(&union, theirs))
+                {
+                    union.extend(theirs.clone());
+                    merge.push(other);
+                } else {
+                    rest.push(other);
+                }
+            }
+            if !merge.is_empty() {
+                taken.insert(keeper.id);
+                taken.extend(merge.iter().map(|row| row.id));
+                groups.push(RawAlbumGroup {
+                    keep: keeper.id,
+                    merge: merge.iter().map(|row| row.id).collect(),
+                    basis: "title_artist_tracks",
+                });
+            }
+            remaining = rest;
+        }
+    }
+
+    // 3. Importaciones parciales: mismo título escrito igual y mismo artista.
+    let mut halves: BTreeMap<(String, String), Vec<&AlbumFacts>> = BTreeMap::new();
+    for row in ordered.iter().copied() {
+        if taken.contains(&row.id) || row.is_various() {
+            continue;
+        }
+        let artist = row
+            .artist
+            .as_deref()
+            .map(artist_name_key)
+            .unwrap_or_default();
+        if artist.is_empty() {
+            continue;
+        }
+        halves
+            .entry((row.title.trim().to_lowercase(), artist))
+            .or_default()
+            .push(row);
+    }
+    for mut remaining in halves.into_values().filter(|b| b.len() > 1) {
+        while remaining.len() > 1 {
+            let keeper = remaining.remove(0);
+            let mut union = positions.get(&keeper.id).unwrap_or(&none).clone();
+            let mut merge: Vec<&AlbumFacts> = Vec::new();
+            let mut rest: Vec<&AlbumFacts> = Vec::new();
+            for other in remaining {
+                let theirs = positions.get(&other.id).unwrap_or(&none);
+                if other.partial_of(keeper)
+                    && merge
+                        .iter()
+                        .all(|m| !m.ids_conflict(other) && !differs(&m.upc, &other.upc))
+                    && positions_fit(&union, theirs)
+                {
+                    union.extend(theirs.clone());
                     merge.push(other);
                 } else {
                     rest.push(other);
@@ -397,7 +536,7 @@ fn group_albums(rows: &[AlbumFacts]) -> Vec<RawAlbumGroup> {
                 groups.push(RawAlbumGroup {
                     keep: keeper.id,
                     merge: merge.iter().map(|row| row.id).collect(),
-                    basis: "title_artist_tracks",
+                    basis: "title_artist_partial",
                 });
             }
             remaining = rest;
@@ -415,7 +554,7 @@ async fn album_facts(conn: &mut SqliteConnection) -> Result<Vec<AlbumFacts>, sql
     let sql = format!(
         "SELECT al.id, al.title, \
                 NULLIF(LTRIM(TRIM(al.upc), '0'), '') AS upc, \
-                COALESCE(NULLIF(al.total_tracks, 0), NULLIF(al.declared_total_tracks, 0)) AS declared, \
+                NULLIF(al.declared_total_tracks, 0) AS declared, \
                 NULLIF(CAST(SUBSTR(al.release_date, 1, 4) AS INTEGER), 0) AS release_year, \
                 al.is_favorite, al.is_stub, al.is_compilation, \
                 al.spotify_id, al.tidal_id, al.qobuz_id, al.musicbrainz_id, \
@@ -431,11 +570,35 @@ async fn album_facts(conn: &mut SqliteConnection) -> Result<Vec<AlbumFacts>, sql
     sqlx::query_as(&sql).fetch_all(conn).await
 }
 
+async fn album_positions(
+    conn: &mut SqliteConnection,
+) -> Result<HashMap<i64, Positions>, sqlx::Error> {
+    let sql = format!(
+        "SELECT t.album_id, COALESCE(t.disc_number, 1), t.track_number, t.title \
+           FROM tracks t WHERE t.album_id IS NOT NULL AND t.track_number > 0 AND {live} \
+         UNION ALL \
+         SELECT l.album_id, COALESCE(l.disc_number, 1), l.track_number, t.title \
+           FROM track_album_links l JOIN tracks t ON t.id = l.track_id \
+          WHERE l.track_number > 0",
+        live = not_merged_sql("t"),
+    );
+    let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&sql).fetch_all(conn).await?;
+    let mut positions: HashMap<i64, Positions> = HashMap::new();
+    for (album, disc, number, title) in rows {
+        positions
+            .entry(album)
+            .or_default()
+            .insert((disc, number), album_title_key(&title));
+    }
+    Ok(positions)
+}
+
 async fn find_album_groups(
     conn: &mut SqliteConnection,
 ) -> Result<(Vec<RawAlbumGroup>, Vec<AlbumFacts>), sqlx::Error> {
-    let facts = album_facts(conn).await?;
-    let groups = group_albums(&facts);
+    let facts = album_facts(&mut *conn).await?;
+    let positions = album_positions(conn).await?;
+    let groups = group_albums(&facts, &positions);
     Ok((groups, facts))
 }
 
