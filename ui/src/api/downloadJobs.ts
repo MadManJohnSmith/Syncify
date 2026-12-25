@@ -25,6 +25,10 @@ export interface DownloadJobFilter {
     playlistId?: number
     trackId?: number
     itemType?: 'tracks' | 'albums' | 'artists' | 'all'
+    /** Only with kind 'selection': 'library' asks for the whole library. */
+    scope?: 'library'
+    /** Leave out tracks that already have a downloaded file. */
+    skipDownloaded?: boolean
 }
 
 export interface DownloadJobRequest {
@@ -189,4 +193,39 @@ export async function onDownloadJobProgress(
     return listen<DownloadJobProgress>(TauriEvents.DOWNLOAD_JOB_PROGRESS, (e) => {
         callback(e.payload)
     })
+}
+
+/** A playlist with at least one favorite track (favorites download, optional step). */
+export interface FavoritePlaylistOption {
+    playlistId: number
+    name: string
+    serviceName: string | null
+    trackCount: number
+    favoriteTracks: number
+    /** Tracks of the playlist without a downloaded file. */
+    missingTracks: number
+}
+
+export async function getFavoriteTrackPlaylists(): Promise<FavoritePlaylistOption[]> {
+    const raw = await invokeCommand<FavoritePlaylistOption[] | null>('get_favorite_track_playlists')
+    return Array.isArray(raw) ? raw : []
+}
+
+export interface DownloadFreeSpace {
+    path: string
+    /** 0 when the disk could not be found. */
+    availableBytes: number
+}
+
+export async function getDownloadFreeSpace(): Promise<DownloadFreeSpace> {
+    const raw = await invokeCommand<Partial<DownloadFreeSpace> | null>('get_download_free_space')
+    return { path: raw?.path ?? '', availableBytes: Number(raw?.availableBytes ?? 0) }
+}
+
+export async function getAutoDownloadNewFavorites(): Promise<boolean> {
+    return (await invokeCommand<boolean | null>('get_auto_download_new_favorites')) === true
+}
+
+export async function setAutoDownloadNewFavorites(enabled: boolean): Promise<boolean> {
+    return (await invokeCommand<boolean | null>('set_auto_download_new_favorites', { enabled })) === true
 }

@@ -332,12 +332,24 @@
         <!-- Download Favorites Button -->
         <button
           type="button"
-          @click="showDownloadFavoritesModal = true; showMoreMenu = false"
+          @click="bulkDownloadScope = 'favorites'; showMoreMenu = false"
           class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
-          title="Batch download favorite tracks, albums, and artists"
+          data-testid="library-download-favorites"
+          title="Download your favorite tracks that are not downloaded yet"
         >
           <span class="material-symbols-outlined text-[18px] text-heart material-symbols-filled" aria-hidden="true">favorite</span>
           <span>Download Favorites</span>
+        </button>
+
+        <button
+          type="button"
+          @click="bulkDownloadScope = 'library'; showMoreMenu = false"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
+          data-testid="library-download-all"
+          title="Download every track in your library that is not downloaded yet"
+        >
+          <span class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">download</span>
+          <span>Download whole library</span>
         </button>
 
         <!-- MF-BULK-15: no complete account/playlist inventory or safe preview API is exposed yet. -->
@@ -1449,6 +1461,12 @@
         </button>
       </div>
 
+      <BulkDownloadDialog
+        v-if="bulkDownloadScope"
+        v-model="bulkDownloadOpen"
+        :scope="bulkDownloadScope"
+        @advanced="showDownloadFavoritesModal = true"
+      />
       <!-- Download Favorites Modal -->
       <DownloadFavoritesModal
         v-model="showDownloadFavoritesModal"
@@ -1722,6 +1740,7 @@ import {
 } from '@/composables/libraryUrlState'
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
+import BulkDownloadDialog from '@/components/BulkDownloadDialog.vue'
 import TrackCover from '@/components/TrackCover.vue'
 import { getArtGradient } from '@/utils/artGradient'
 import { deriveActiveLyricsType } from '@/utils/lyricsType'
@@ -1778,6 +1797,11 @@ const hasSyncingTask = computed(() => {
 })
 
 const showDownloadFavoritesModal = ref(false)
+const bulkDownloadScope = ref<'favorites' | 'library' | null>(null)
+const bulkDownloadOpen = computed({
+  get: () => bulkDownloadScope.value !== null,
+  set: (open: boolean) => { if (!open) bulkDownloadScope.value = null },
+})
 
 function handleFavoritesEnqueued(res: { message: string }) {
   toast.success('Favorites Enqueued', res.message)
