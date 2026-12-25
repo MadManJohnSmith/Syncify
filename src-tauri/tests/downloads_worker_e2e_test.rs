@@ -621,15 +621,17 @@ async fn la_portada_no_se_suma_al_tiempo_del_audio() {
     );
 }
 
-/// #47: el tiempo lo pone el servicio. Con cuatro descargas a la vez el lote
-/// tarda menos de la mitad que de una en una, así que la app no es el cuello.
+/// #47: el tiempo lo pone el servicio. De una en una se esperan ocho segundos de
+/// audio y de cuatro en cuatro, dos: el lote tiene que ahorrar al menos la mitad
+/// de esos seis. Se compara la diferencia y no la proporción porque el trabajo
+/// propio de cada pista depende de la máquina.
 #[tokio::test(flavor = "multi_thread")]
 async fn mas_descargas_a_la_vez_reparten_el_lote() {
     let _process_state = PROCESS_STATE.lock().await;
     let one = batch_time(8, 1, 1_000, 0).await;
     let four = batch_time(8, 4, 1_000, 0).await;
     assert!(
-        four * 2 < one,
+        four + Duration::from_secs(3) < one,
         "de una en una {one:?}, de cuatro en cuatro {four:?}"
     );
 }
