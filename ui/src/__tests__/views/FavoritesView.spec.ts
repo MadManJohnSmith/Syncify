@@ -235,6 +235,42 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         check();
     });
 
+    it('L-87: las tarjetas de álbum y artista se abren con el teclado', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5)];
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
+            return null;
+        });
+        const { wrapper, router } = await mountFavorites();
+        const card = wrapper.find('[data-testid="favorites-album-card"]');
+        expect(card.attributes('tabindex')).toBe('0');
+        await card.trigger('keydown', { key: 'Enter' });
+        await flushPromises();
+        expect(router.currentRoute.value.fullPath).toBe('/album/5');
+    });
+
+    it('L-81: reproducir un álbum usa el artista de cada pista', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { artist: 'Various Artists' })];
+            if (cmd === 'get_album') {
+                return {
+                    id: 5, title: 'Album 5', artist_name: 'Various Artists', release_year: null, cover_art_url: null,
+                    track_count: 2, total_duration_ms: 0, genre: null,
+                    tracks: [
+                        { id: 51, title: 'One', artist_name: 'Singer A', duration_ms: null, track_number: 1 },
+                        { id: 52, title: 'Two', artist_name: null, duration_ms: null, track_number: 2 },
+                    ],
+                };
+            }
+            return null;
+        });
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
+        await flushPromises();
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ artist: string }>;
+        expect(queued.map((t) => t.artist)).toEqual(['Singer A', 'Various Artists']);
+    });
+
     it('el filtro de servicio viaja al backend y recarga ambas rejillas desde offset 0', async () => {
         const albumCalls: any[] = [];
         const artistCalls: any[] = [];
@@ -251,6 +287,14 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
                 return [
                     { id: 1, name: 'spotify', supports_download: 1, max_quality: null },
                     { id: 2, name: 'qobuz', supports_download: 1, max_quality: null },
+                    { id: 3, name: 'local', supports_download: 0, max_quality: null },
+                ];
+            }
+            if (cmd === 'get_accounts') {
+                return [
+                    { id: 1, service_id: 2, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 2, service_id: 1, service_name: 'spotify', display_name: null, email: null, is_active: false, last_synced: null, created_at: null },
+                    { id: 3, service_id: 3, service_name: 'local', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                 ];
             }
             return null;
@@ -258,7 +302,12 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
 
         const { wrapper } = await mountFavorites();
         // La píldora muestra el nombre del servicio; al backend viaja su clave («qobuz», abajo).
-        expect(wrapper.find('[data-testid="favorites-filter-service"]').text()).toContain('Qobuz');
+        const filterText = wrapper.find('[data-testid="favorites-filter-service"]').text();
+        expect(filterText).toContain('Qobuz');
+        // L-79: sin píldora para un servicio sin cuenta activa, y «Local» una sola vez.
+        expect(filterText.includes('Spotify')).toBe(false);
+        expect(filterText.match(/Local/g)?.length).toBe(1);
+        // La pestaña de Spotify no existe, así que el resto del test usa Qobuz.
 
         // El servicio es una píldora del filtro estándar (06 · Downloads).
         await wrapper.get('[data-testid="favorites-service-qobuz"]').trigger('click');
@@ -565,6 +614,43 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         await flushPromises()
         const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
         expect(queued.map((t) => t.id)).toEqual([2, 3])
+    })
+
+    it('L-86: Play all carga las páginas que faltan y reproduce todos los favoritos', async () => {
+        const offsets: unknown[] = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                offsets.push(args?.offset)
+                if (args?.offset === 0) return Array.from({ length: 100 }, (_, i) => favoriteTrack(i + 1))
+                if (args?.offset === 100) return [favoriteTrack(101), favoriteTrack(102)]
+                return []
+            }
+            return []
+        })
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-tracks-play-all"]').trigger('click')
+        await flushPromises()
+        expect(offsets).toEqual([0, 100])
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
+        expect(queued).toHaveLength(102)
+        expect(queued[0].id).toBe(1)
+    })
+
+    it('L-86: Shuffle pone en cola todos los favoritos visibles', async () => {
+        mockInvoke((cmd) => (cmd === 'get_favorites_tracks' ? [favoriteTrack(1), favoriteTrack(2), favoriteTrack(3)] : []))
+        const { wrapper } = await mountFavorites()
+        await wrapper.find('[data-testid="favorites-tracks-shuffle"]').trigger('click')
+        await flushPromises()
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ id: number }>
+        expect(queued.map((t) => t.id).sort()).toEqual([1, 2, 3])
+    })
+
+    it('L-80: sin filtro, el estado vacío no habla de un filtro', async () => {
+        mockInvoke(() => [])
+        const { wrapper } = await mountFavorites()
+        const empty = wrapper.find('[data-testid="favorites-tracks-empty"]').text()
+        expect(empty.includes('No favorite tracks yet.')).toBe(true)
+        expect(empty.includes('match this filter')).toBe(false)
     })
 
     it('«Sync favorites» sincroniza cada cuenta activa y sigue si una falla', async () => {

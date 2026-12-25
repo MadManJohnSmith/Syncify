@@ -75,10 +75,15 @@ const tracks = ref<FavoriteTrackItem[]>([])
 const albums = ref<FavoriteAlbumItem[]>([])
 const artists = ref<FavoriteArtistItem[]>([])
 const services = ref<Service[]>([])
+/** L-79: servicios con una cuenta activa; «Local» ya tiene su propia pestaña. */
+const connectedServiceNames = ref<Set<string>>(new Set())
 const serviceTabs = computed<FilterOption[]>(() => [
   { value: '', label: 'All services', icon: ICONS.system.batches, testid: 'favorites-service-all' },
   { value: 'local', label: 'Local', icon: ICONS.system.storage, testid: 'favorites-service-local' },
-  ...services.value.map(s => ({ value: s.name, label: formatServiceName(s.name), icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
+  ...services.value
+    .filter((s) => s.name.toLowerCase() !== 'local')
+    .filter((s) => connectedServiceNames.value.has(s.name.toLowerCase()) || s.name === service.value)
+    .map(s => ({ value: s.name, label: formatServiceName(s.name), icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
 ])
 
 const service = ref('')
@@ -110,6 +115,13 @@ async function loadServices(): Promise<void> {
     services.value = await getServices()
   } catch {
     services.value = []
+  }
+  try {
+    connectedServiceNames.value = new Set(
+      (await getAccounts()).filter((a) => a.is_active).map((a) => a.service_name.toLowerCase()),
+    )
+  } catch {
+    connectedServiceNames.value = new Set()
   }
 }
 
@@ -275,6 +287,34 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
   }
 }
 
+/**
+ * L-86: Play all / Shuffle con todos los favoritos del filtro, no solo la
+ * primera página: primero se cargan las páginas que faltan (tope de 50).
+ */
+const playingAllTracks = ref(false)
+async function playAllTracks(shuffle: boolean): Promise<void> {
+  if (playingAllTracks.value) return
+  playingAllTracks.value = true
+  try {
+    for (let pages = 0; tracksMayHaveMore.value && !tracksError.value && pages < 50; pages++) {
+      await loadTracks(false)
+    }
+    const rows = visibleTracks.value.map(toTrackPlayerTrack)
+    if (rows.length === 0) return
+    if (shuffle) {
+      for (let i = rows.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[rows[i], rows[j]] = [rows[j], rows[i]]
+      }
+    }
+    await player.replaceQueueAndPlay(rows)
+  } catch (err) {
+    toast.error(shuffle ? 'Could not shuffle favorites' : 'Could not play favorites', err instanceof Error ? err.message : String(err))
+  } finally {
+    playingAllTracks.value = false
+  }
+}
+
 async function queueTrack(track: FavoriteTrackItem): Promise<void> {
   try {
     const outcome = await player.enqueue(toTrackPlayerTrack(track))
@@ -344,17 +384,18 @@ async function syncAllFavorites(): Promise<void> {
   }
 }
 
-function toPlayerTrack(track: { id: number; title: string }, album: FavoriteAlbumItem): PlayerTrack {
+/** L-81: cada pista lleva su propio artista; el del álbum solo si falta. */
+function toPlayerTrack(track: { id: number; title: string; artist_name?: string | null }, album: FavoriteAlbumItem): PlayerTrack {
   return {
     id: track.id,
     title: track.title,
-    artist: album.artist || 'Unknown Artist',
+    artist: track.artist_name || album.artist || 'Unknown Artist',
     album: album.title || null,
     coverUrl: album.cover_art_url ?? null,
   }
 }
 
-async function withAlbumTracks(album: FavoriteAlbumItem): Promise<{ id: number; title: string }[] | null> {
+async function withAlbumTracks(album: FavoriteAlbumItem): Promise<{ id: number; title: string; artist_name?: string | null }[] | null> {
   try {
     const detail = await getAlbum(album.id)
     const tracks = detail?.tracks ?? []
@@ -602,6 +643,26 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               <option value="title">Title</option>
               <option value="artist">Artist</option>
             </select>
+            <button
+              type="button"
+              class="btn btn--compact btn--secondary target-min"
+              data-testid="favorites-tracks-play-all"
+              title="Play all favorite tracks in this filter"
+              :disabled="playingAllTracks || visibleTracks.length === 0"
+              @click="playAllTracks(false)"
+            >
+              <AppIcon :name="ICONS.media.play" size="sm" /> Play all
+            </button>
+            <button
+              type="button"
+              class="btn btn--compact btn--ghost target-min"
+              data-testid="favorites-tracks-shuffle"
+              title="Shuffle all favorite tracks in this filter"
+              :disabled="playingAllTracks || visibleTracks.length === 0"
+              @click="playAllTracks(true)"
+            >
+              <AppIcon :name="ICONS.media.shuffle" size="sm" /> Shuffle
+            </button>
           </template>
           <div v-else class="inline-flex rounded-lg border border-line bg-lowest p-0.5 shrink-0" role="group" aria-label="View mode">
             <button
@@ -664,7 +725,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <EmptyState
             :kind="service || trackQuery ? 'filtered' : 'empty'"
             :icon="service || trackQuery ? undefined : ICONS.media.track"
-            title="No favorite tracks match this filter."
+            :title="service || trackQuery ? 'No favorite tracks match this filter.' : 'No favorite tracks yet.'"
             hint="Favorite tracks from your library or sync them from a service."
           />
         </div>
@@ -759,7 +820,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <EmptyState
             :kind="service ? 'filtered' : 'empty'"
             :icon="service ? undefined : ICONS.media.album"
-            title="No favorite albums match this filter."
+            :title="service ? 'No favorite albums match this filter.' : 'No favorite albums yet.'"
             hint="Favorite albums from your library or sync them from a service."
           />
         </div>
@@ -778,7 +839,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :class="viewMode === 'grid'
                 ? 'group cursor-pointer rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
+              role="link"
+              tabindex="0"
+              :aria-label="`Open album ${album.title || 'Untitled album'}`"
               @click="openAlbum(album.id, $event)"
+              @keydown.enter.self="openAlbum(album.id, $event)"
+              @keydown.space.self.prevent="openAlbum(album.id, $event)"
             >
               <div :class="viewMode === 'grid' ? 'relative' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
@@ -879,7 +945,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
           <EmptyState
             :kind="service ? 'filtered' : 'empty'"
             :icon="service ? undefined : ICONS.media.artist"
-            title="No favorite artists match this filter."
+            :title="service ? 'No favorite artists match this filter.' : 'No favorite artists yet.'"
+            hint="Favorite artists from your library or sync them from a service."
           />
         </div>
 
@@ -897,7 +964,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :class="viewMode === 'grid'
                 ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
+              role="link"
+              tabindex="0"
+              :aria-label="`Open artist ${artist.name || 'Unknown artist'}`"
               @click="openArtist(artist.id, $event)"
+              @keydown.enter.self="openArtist(artist.id, $event)"
+              @keydown.space.self.prevent="openArtist(artist.id, $event)"
             >
               <div :class="viewMode === 'grid' ? '' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
