@@ -129,9 +129,15 @@
             >
               <template #actions>
                 <div class="flex justify-center gap-3">
-                  <button type="button" class="btn btn--primary target-min flex items-center gap-2" @click="loadAlbum">
-                    <AppIcon :name="ICONS.sync.retry" size="md" />
-                    Refresh Album
+                  <button
+                    type="button"
+                    class="btn btn--primary target-min flex items-center gap-2"
+                    data-testid="album-refresh-tracklist"
+                    :disabled="isRefreshingTracklist"
+                    @click="refreshTracklist"
+                  >
+                    <AppIcon :name="ICONS.sync.retry" size="md" :class="{ 'animate-spin': isRefreshingTracklist }" />
+                    {{ isRefreshingTracklist ? 'Refreshing…' : 'Refresh Album' }}
                   </button>
                   <button type="button" class="btn btn--secondary target-min" @click="goBack">
                     Back to Library
@@ -216,7 +222,7 @@ import { defaultDownloadQuality } from '@/api/settings'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getAlbum, getTrackMetadata, setFavorite } from '@/api/library'
+import { getAlbum, getTrackMetadata, hydrateStubAlbum, setFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -414,6 +420,38 @@ async function loadAlbum() {
     console.error('Failed to load album:', e)
   } finally {
     isLoading.value = false
+  }
+}
+
+/**
+ * L-75: «Refresh Album» pide la lista de pistas (MusicBrainz o el álbum con el
+ * mismo UPC) en vez de solo releer la base de datos.
+ */
+const isRefreshingTracklist = ref(false)
+async function refreshTracklist() {
+  const albumId = albumIdRef.value
+  if (isRefreshingTracklist.value || isNaN(albumId) || albumId === 0) return
+  isRefreshingTracklist.value = true
+  try {
+    const report = await hydrateStubAlbum(albumId)
+    if (albumId !== albumIdRef.value) return
+    if (report.same_album_id !== null && report.same_album_id !== albumId) {
+      toast.success('Album found', 'The same album (same barcode) is already in your library with its tracks.')
+      await router.replace({ name: 'AlbumDetail', params: { id: String(report.same_album_id) } })
+      return
+    }
+    await loadAlbum()
+    if (!album.value?.tracks?.length) {
+      if (report.total_processed === 0) {
+        toast.info('Nothing to refresh', 'This album already gets its tracks from another album in your library.')
+      } else {
+        toast.info('No tracklist found yet', 'MusicBrainz has no matching release for this album. Try again after the next favorites sync.')
+      }
+    }
+  } catch (e) {
+    toast.error('Could not refresh album', e instanceof Error ? e.message : String(e))
+  } finally {
+    isRefreshingTracklist.value = false
   }
 }
 

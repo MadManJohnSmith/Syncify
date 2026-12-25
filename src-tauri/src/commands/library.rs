@@ -6264,6 +6264,16 @@ pub async fn hydrate_stub_albums(
     client.hydrate_stub_albums(&state.db).await
 }
 
+/// L-75: «Refresh Album» en la ficha de un álbum favorito sin pistas.
+#[tauri::command]
+pub async fn hydrate_stub_album(
+    state: State<'_, AppState>,
+    album_id: i64,
+) -> Result<crate::services::musicbrainz::StubAlbumHydrationReport, String> {
+    let client = crate::services::MusicBrainzClient::with_db(state.db.clone());
+    client.hydrate_stub_album(&state.db, album_id).await
+}
+
 /// Report on total_tracks recalculation and reconciliation across albums (TASK-138)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AlbumTotalTracksReconcileReport {
