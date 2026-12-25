@@ -1952,6 +1952,9 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "playlists",
     // Descargas
     "download_jobs",
+    // #939: las revisiones apuntan a filas de la cola y a ficheros de la
+    // cuarentena; sin cola no hay nada que conservar.
+    "download_reviews",
     "download_queue",
     "downloads",
     "download_entitlements",
