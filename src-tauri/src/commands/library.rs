@@ -916,12 +916,14 @@ pub async fn get_top_genres(
     limit: Option<i64>,
 ) -> Result<Vec<TopGenre>, String> {
     let limit = limit.unwrap_or(10);
+    // DT-06 (#528): se agrupa por familia; lo que no tiene una sigue con su nombre.
+    crate::services::library_signals::refresh_genre_families(&state.db).await?;
     let genres = sqlx::query_as::<_, TopGenre>(
         r#"
-        SELECT genre as name, COUNT(*) as count
+        SELECT COALESCE(genre_family, genre) as name, COUNT(*) as count
         FROM tracks
         WHERE genre IS NOT NULL AND genre != ''
-        GROUP BY genre
+        GROUP BY name
         ORDER BY count DESC
         LIMIT $1
         "#,
@@ -1957,6 +1959,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "download_queue",
     "downloads",
     "download_entitlements",
+    "download_reviews",
     "repair_history",
     // Metadatos, letras y enriquecimiento
     "lyrics_versions",
@@ -1964,6 +1967,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "lyrics_deletion_marks",
     "lyrics_resolution_failures",
     "lyrics_restored_formats",
+    "library_signal_decisions",
     "metadata_reviews",
     "enrichment_progress",
     "mb_library_index",

@@ -28,6 +28,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
+use syncify_core_domain::library_signals::{impostor_markers, TrackText};
 use syncify_core_domain::quality::FormatId;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_flac_writer::FlacMetadata;
@@ -1295,6 +1296,27 @@ impl QobuzDownloader {
                         if !artist_matches(artist_name, &performer.name) {
                             return false;
                         }
+                    }
+                    // DT-04 (#526): un impostor no se descarga solo.
+                    let wanted = TrackText {
+                        title: track_name,
+                        artist: artist_name,
+                        album: catalog_album,
+                        version: None,
+                    };
+                    let candidate = TrackText {
+                        title: &track.title,
+                        version: track.version.as_deref(),
+                        artist: track.performer.as_ref().map_or("", |p| p.name.as_str()),
+                        album: track.album.as_ref().map(|a| a.title.as_str()),
+                    };
+                    let markers = impostor_markers(wanted, candidate);
+                    if !markers.is_empty() {
+                        warn!(
+                            "[Qobuz] Candidate {} for '{}' skipped as possible impostor: {:?}",
+                            track.id, track_name, markers
+                        );
+                        return false;
                     }
                     expected_duration_sec <= 0
                         || (track.duration - expected_duration_sec).abs() <= 3

@@ -31,6 +31,7 @@ import { listMetadataReviews } from '@/api/metadataReviews'
 import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
 import { listDownloadReviews, type DownloadReview } from '@/api/downloadReviews'
 import DownloadReviewsPanel from '@/components/DownloadReviewsPanel.vue'
+import { listLibrarySignals, resolveLibrarySignal, type LibrarySignal } from '@/api/librarySignals'
 import {
   getPendingTrackIdentityReviews,
   resolveTrackIdentityReview,
@@ -47,16 +48,16 @@ const reviews = ref<TrackIdentityReview[]>([])
 
 // Cola unificada (Stitch 05): identidades se resuelven aquí; el resto de tipos
 // se listan y se resuelven en su pantalla, que ya trae sus acciones.
-type ReviewKind = 'all' | 'identity' | 'download' | 'conflict' | 'duplicate' | 'metadata'
+type ReviewKind = 'all' | 'identity' | 'download' | 'conflict' | 'duplicate' | 'metadata' | 'quality'
 interface QueueItem {
   key: string
-  kind: Exclude<ReviewKind, 'all' | 'identity' | 'download'>
+  kind: Exclude<ReviewKind, 'all' | 'identity' | 'download' | 'quality'>
   title: string
   detail: string
 }
 // C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
 const route = useRoute()
-const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'download', 'conflict', 'duplicate', 'metadata']
+const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'download', 'conflict', 'duplicate', 'metadata', 'quality']
 function kindFromQuery(value: unknown): ReviewKind {
   return typeof value === 'string' && (REVIEW_KINDS as readonly string[]).includes(value) ? value as ReviewKind : 'all'
 }
@@ -67,6 +68,21 @@ const identityFailed = ref(false)
 const queueSources = ref({ conflict: true, duplicate: true, metadata: true, download: true })
 // #939: descargas que esperan Keep anyway / Reject; se resuelven aquí mismo.
 const downloadReviews = ref<DownloadReview[]>([])
+// Señales de calidad: se aceptan o descartan aquí mismo.
+const SIGNAL_LABEL: Record<string, string> = {
+  placeholder_title: 'Placeholder title',
+  unknown_artist: 'Unknown artist',
+  featured_in_title: 'Featured artist in the title',
+  qualifier_in_title: 'Extra qualifier in the title',
+  all_caps_title: 'Title in capitals',
+  lyrics_filler: 'Lyrics look like filler',
+  lyrics_translation: 'Lyrics look like a translation',
+  lyrics_other_song: 'Lyrics may belong to another song',
+  explicit_unflagged: 'Explicit words, not marked explicit',
+}
+const signals = ref<LibrarySignal[]>([])
+const signalTotal = ref(0)
+const signalsFailed = ref(false)
 const KIND_LABEL: Record<QueueItem['kind'], string> = {
   conflict: 'Playlist conflict',
   duplicate: 'Duplicate',
@@ -85,14 +101,16 @@ const tabs = computed(() => [
   { id: 'conflict' as const, label: 'Playlist conflicts', count: countOf('conflict') },
   { id: 'duplicate' as const, label: 'Duplicates', count: countOf('duplicate') },
   { id: 'metadata' as const, label: 'Metadata', count: countOf('metadata') },
+  { id: 'quality' as const, label: 'Quality', count: signalTotal.value },
 ])
+const showSignals = computed(() => (kind.value === 'all' || kind.value === 'quality') && signals.value.length > 0)
 const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
 const showDownloads = computed(() => (kind.value === 'all' || kind.value === 'download') && downloadReviews.value.length > 0)
 const visibleQueue = computed(() =>
   kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
 )
 const partial = computed(
-  () => identityFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download,
+  () => identityFailed.value || signalsFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download,
 )
 const emptyTitle = computed(() => {
   switch (kind.value) {
@@ -100,15 +118,47 @@ const emptyTitle = computed(() => {
     case 'conflict': return 'No playlist conflicts'
     case 'duplicate': return 'No duplicates'
     case 'metadata': return 'No metadata reviews'
+    case 'quality': return 'No quality signals'
     case 'all': return 'No pending reviews'
     default: return 'No ambiguous identities'
   }
 })
-const nothingVisible = computed(() => !showIdentity.value && !showDownloads.value && visibleQueue.value.length === 0)
-const totalPending = computed(() => reviews.value.length + downloadReviews.value.length + queueItems.value.length)
+const nothingVisible = computed(
+  () => !showIdentity.value && !showDownloads.value && !showSignals.value && visibleQueue.value.length === 0,
+)
+const totalPending = computed(
+  () => reviews.value.length + downloadReviews.value.length + queueItems.value.length + signalTotal.value,
+)
 
 function openQueueItem(item: QueueItem): void {
   void router.push({ name: KIND_ROUTE[item.kind].name })
+}
+
+async function loadSignals(): Promise<void> {
+  try {
+    const result = await listLibrarySignals()
+    signals.value = result.signals
+    signalTotal.value = result.total
+    signalsFailed.value = false
+  } catch {
+    signals.value = []
+    signalTotal.value = 0
+    signalsFailed.value = true
+  }
+}
+
+async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<void> {
+  if (resolving.value) return
+  resolving.value = true
+  resolutionError.value = null
+  try {
+    await resolveLibrarySignal(signal, accept)
+    await loadSignals()
+  } catch (cause) {
+    resolutionError.value = errorMessage(cause)
+  } finally {
+    resolving.value = false
+  }
 }
 
 /** Cada fuente falla por separado: una caída no esconde las demás colas. */
@@ -259,9 +309,9 @@ async function load(): Promise<void> {
       reviews.value = []
     }
     // Las demás colas cargan aunque falle la de identidades.
-    await loadQueue()
+    await Promise.all([loadQueue(), loadSignals()])
     identityFailed.value = identityError !== null
-    if (identityError !== null && queueItems.value.length === 0 && downloadReviews.value.length === 0) {
+    if (identityError !== null && queueItems.value.length === 0 && downloadReviews.value.length === 0 && signals.value.length === 0) {
       error.value = errorMessage(identityError)
     }
   } catch (cause) {
@@ -660,6 +710,50 @@ onMounted(load)
             {{ KIND_ROUTE[item.kind].label }}
           </button>
         </div>
+      </section>
+      <section
+        v-if="showSignals"
+        class="mt-3 rounded-xl border border-line bg-surface divide-y divide-line/60"
+        aria-label="Library quality signals"
+        data-testid="reviews-signals"
+      >
+        <div
+          v-for="signal in signals"
+          :key="`${signal.track_id}-${signal.code}-${signal.evidence}`"
+          class="flex flex-wrap items-center gap-3 px-4 py-3"
+          data-testid="reviews-signal"
+          :data-code="signal.code"
+        >
+          <AppBadge tone="warn">{{ SIGNAL_LABEL[signal.code] ?? signal.code }}</AppBadge>
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-medium text-ink truncate">{{ signal.title }}</p>
+            <p class="text-xs text-ink-2 truncate">
+              {{ signal.proposed_title ? `New title: ${signal.proposed_title}` : evidence(signal.artist) }}
+            </p>
+          </div>
+          <button
+            v-if="signal.can_accept"
+            type="button"
+            class="btn btn--compact btn--secondary"
+            data-testid="reviews-signal-accept"
+            :disabled="resolving"
+            @click="decideSignal(signal, true)"
+          >
+            {{ signal.proposed_title ? 'Apply title' : 'Mark explicit' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            data-testid="reviews-signal-dismiss"
+            :disabled="resolving"
+            @click="decideSignal(signal, false)"
+          >
+            Dismiss
+          </button>
+        </div>
+        <p v-if="signalTotal > signals.length" class="px-4 py-3 text-xs text-ink-2">
+          Showing {{ signals.length }} of {{ signalTotal }}. Resolve some to see the rest.
+        </p>
       </section>
       <p
         v-if="partial"

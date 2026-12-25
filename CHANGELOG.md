@@ -19,6 +19,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Downloads tells you when downloaded files are gone from disk and lets you download them again, remove their records, or leave them. Nothing changes until you choose, and an unplugged drive never counts as missing (#674).
 - Reviews, Downloads: a download that failed verification only because it is another edition of the same track (different ISRC or length, same artist, title and album, full length) or because its details need checking now waits there with Keep anyway or Reject, instead of being thrown away. Other candidates are still tried first. Keep anyway puts the file in its place and completes the download; Reject deletes it from Rejected downloads (#939).
 - MP3 downloads now carry genre, label, MusicBrainz IDs and credits by role (composer, lyricist, producer, engineers, performers), like FLAC and M4A. Enrichment also fills the gaps in existing MP3 files (#777).
+- Reviews, "Quality" tab: points at messy titles, junk lyrics and explicit lyrics that are not marked explicit. Nothing changes until you accept or dismiss each one (#527, #529, #532).
+- Genres are grouped into a fixed set of families, stored next to the provider's genre, which is left as it was. No screen shows them yet (#528).
+- Text searches no longer pick a karaoke, tribute, sped-up or clean copy you did not ask for (#526).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.

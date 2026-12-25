@@ -24,6 +24,7 @@ pub mod lastfm;
 pub mod library_data_repair;
 pub mod library_dedup;
 pub mod library_membership;
+pub mod library_signals;
 pub mod library_values;
 pub mod logging;
 pub mod lyrics_negative_cache;
