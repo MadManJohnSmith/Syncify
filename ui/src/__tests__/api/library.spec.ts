@@ -27,7 +27,8 @@ import {
     getArtist,
     previewLibraryMetadataEdit,
     runLibraryMetadataEdit,
-    resetLibraryDatabase
+    resetLibraryDatabase,
+    hydrateStubAlbum,
 } from '@/api/library';
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
 import { resetMocks, mockInvoke } from '../setup';
@@ -173,5 +174,19 @@ describe('libraryApi', () => {
             expect(message).toBe('Library data has been reset.');
             expect(reasons).toEqual(['library-reset']);
         });
+    });
+
+    // L-75: una pista puede entrar aunque el contador no la cuente (p. ej. si
+    // falla el alta del artista), así que la caché se invalida siempre.
+    it('hydrateStubAlbum invalidates library pages even when it reports no tracks', async () => {
+        mockInvoke((cmd) => (cmd === 'hydrate_stub_album'
+            ? { duplicate_stubs_merged: 0, albums_hydrated: 0, tracks_inserted: 0, total_processed: 1 }
+            : null));
+        const reasons: string[] = [];
+        const stop = onLibraryPagesInvalidated(reason => reasons.push(reason));
+        const report = await hydrateStubAlbum(5);
+        stop();
+        expect(report.same_album_id).toBeNull();
+        expect(reasons).toEqual(['library-action']);
     });
 });
