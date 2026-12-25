@@ -275,13 +275,11 @@ librosa, que en Android necesitan otra solución). Aceptado también («Sí, est
 emparejar teléfono y computadora con un código QR y aceptar solo equipos
 emparejados; elegir la calidad de lo que se copia al teléfono; como Alan ya reproduce en
 Symfonium, centrar el compañero en descargas, catálogo y Reviews más que en ser otro
-reproductor. Alan pidió tomar ideas de T3 Code (`docs/user/remote-access.md` de
-pingdotgg/t3code). Propuestas aún no aceptadas: varias rutas (red local, VPN como
+reproductor. Propuestas sobre la conexión, aún no aceptadas: varias rutas (red local, VPN como
 Tailscale) usando la más rápida; lista de equipos emparejados, con aprobación de los nuevos
 y opción de revocar; varias computadoras, sin que una apagada bloquee la app. No se propone
 un relé en la nube propio para Syncify. Alan dijo que sí y que lo quiere «casi más
-completo», porque le gusta cómo T3 Code sincroniza todos los dispositivos: se busca
-sincronización completa entre equipos.
+completo»: se busca sincronización completa entre todos sus equipos.
 
 **Una biblioteca repartida entre equipos** (Alan, 2026-12-25): si al descargar en una
 computadora no hay espacio suficiente, que ofrezca pasarlo a otra computadora o al
@@ -293,22 +291,18 @@ todo: puede que ningún equipo tenga la biblioteca entera.
 Aceptado («sí», 2026-12-25): avisar del espacio antes de empezar; destino por playlist
 o por artista; ver en qué equipo está cada pista; cola de espera cuando el equipo destino
 está apagado. Alan agregó la opción de **mover todo a un solo equipo**, y pidió aprovechar
-más opciones y funciones de T3 Code. Aceptado («Sí, continúa aprendiendo lecciones de
-T3 Code»): aviso en el teléfono cuando una descarga termina, falla
+más opciones y funciones de ese estilo. Aceptado («Sí», 2026-12-25): aviso en el teléfono cuando una descarga termina, falla
 o necesita una decisión en Reviews; buscar en todos los equipos a la vez; espacio libre de
 cada equipo a la vista; trabajos programados que corren cuando vuelve un equipo apagado.
-Lecciones de la documentación oficial de T3 Code (`docs/internals/09_connection-runtime.md`,
-`docs/user/remote-access.md`, `background-service.md`, `mobile-notifications.md` de
-pingdotgg/t3code), aún no aceptadas: correr en segundo plano como servicio (bandeja);
-reconectar por la última ruta que funcionó y pasar a una mejor sin cortar; datos en caché
-legibles sin conexión y marcados como no actuales; retomar la sync desde un cursor ligado
+Aceptado («Adelante, continuemos», 2026-12-25): correr en segundo plano como servicio
+(bandeja); datos en caché legibles sin conexión y marcados como no actuales; que una pista
+falte en un equipo nunca prueba que se borró, así que nunca se borra en otro. Aún no
+aceptadas: reconectar por la última ruta que funcionó y pasar a una mejor sin cortar; retomar la sync desde un cursor ligado
 al id de la base de datos, para detectar una copia restaurada; nunca repetir acciones
-solas al reconectar, que sean idempotentes; que una pista falte en un equipo nunca prueba
-que se borró; detectar equipos que suelen estar apagados y no esperarlos; avisar de disco
+solas al reconectar, que sean idempotentes; detectar equipos que suelen estar apagados y no esperarlos; avisar de disco
 bajo; preferencia por equipo (preferido, normal, solo manual) para el destino de las
-descargas. Por decidir: los avisos en segundo plano de T3 Code usan su propia nube (T3
-Connect); con conexión directa o Tailscale no hay avisos push, así que los avisos en el
-teléfono pueden llegar tarde sin un servidor de push (inferido).
+descargas. Por decidir: sin un servidor de avisos push en la nube, con conexión directa o
+Tailscale los avisos en el teléfono bloqueado pueden llegar tarde (inferido).
 Propuestas anteriores aún no aceptadas: cada equipo ve en vivo biblioteca, favoritos, playlists,
 historial y cola de descargas; los cambios hechos sin conexión se aplican al reconectar
 (hace falta una regla de conflictos); fuera de casa por una VPN como Tailscale, sin
