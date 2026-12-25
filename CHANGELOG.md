@@ -20,6 +20,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
 
 ### Fixed
+- The notification that closes a download job is in English, like the rest of the app (#451).
 - Songs whose file is gone from disk no longer show as downloaded, or with the lost file's quality, in search, playlists, Favorites and the dashboard (#674).
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
 - After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.

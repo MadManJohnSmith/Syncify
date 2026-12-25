@@ -3025,11 +3025,18 @@ pub async fn update_queue_priority(
 /// Cancel a download (canonical command with staging cleanup)
 #[tauri::command]
 pub async fn cancel_download(queue_id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let db = state.db.clone();
+    perform_cancel_download(&state.db, &state.worker_state, queue_id).await
+}
+
+pub async fn perform_cancel_download(
+    db: &crate::DbPool,
+    worker: &crate::worker::DownloadWorkerState,
+    queue_id: i64,
+) -> Result<(), String> {
     // Primero se corta la transferencia; borrar antes su staging la dejaría
     // escribiendo en un fichero suelto.
-    cancel_queue_item(queue_id, state).await?;
-    remove_cancelled_staging(&db, queue_id).await
+    perform_cancel_queue_item(db, worker, queue_id).await?;
+    remove_cancelled_staging(db, queue_id).await
 }
 
 /// Borra el staging de una fila ya cancelada. Solo ficheros de staging: la ruta
@@ -3055,9 +3062,17 @@ async fn remove_cancelled_staging(db: &crate::DbPool, queue_id: i64) -> Result<(
 /// Cancel a queued or downloading item
 #[tauri::command]
 pub async fn cancel_queue_item(queue_id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    perform_cancel_queue_item(&state.db, &state.worker_state, queue_id).await
+}
+
+async fn perform_cancel_queue_item(
+    db: &crate::DbPool,
+    worker: &crate::worker::DownloadWorkerState,
+    queue_id: i64,
+) -> Result<(), String> {
     let result = sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE id = ? AND status IN ('queued', 'downloading')")
         .bind(queue_id)
-        .execute(&state.db)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -3065,7 +3080,7 @@ pub async fn cancel_queue_item(queue_id: i64, state: State<'_, AppState>) -> Res
     // `cancel` devuelve false cuando el job aún no estaba registrado; la
     // comprobación de estado del worker evita iniciarlo entonces.
     if result.rows_affected() > 0 {
-        state.worker_state.cancellations().cancel(queue_id);
+        worker.cancellations().cancel(queue_id);
     }
 
     Ok(())
