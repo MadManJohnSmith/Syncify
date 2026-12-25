@@ -95,7 +95,8 @@ async fn setup_test_db() -> sqlx::Pool<sqlx::Sqlite> {
             file_path TEXT NOT NULL,
             file_format TEXT,
             effective_service TEXT,
-            file_disambiguator TEXT
+            file_disambiguator TEXT,
+            missing_since DATETIME
         );
         CREATE TABLE download_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

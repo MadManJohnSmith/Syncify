@@ -27,6 +27,8 @@ struct FakeService {
     skipped: Vec<String>,
     /// Pista que el usuario añade a la playlist mientras el envío escribe.
     edit_during_add: Option<(SqlitePool, i64, i64)>,
+    /// SQL de otro proceso que se ejecuta mientras se lee el servicio.
+    on_read: Option<(SqlitePool, String)>,
 }
 
 impl FakeService {
@@ -41,6 +43,7 @@ impl FakeService {
             searches: AtomicUsize::new(0),
             skipped: Vec::new(),
             edit_during_add: None,
+            on_read: None,
         }
     }
 
@@ -123,6 +126,12 @@ impl PlaylistWriteProvider for FakeService {
 
 impl PlaylistReader for FakeService {
     async fn read_playlist(&self, id: String) -> Result<RemotePlaylist, PlaylistWriteError> {
+        if let Some((db, sql)) = &self.on_read {
+            sqlx::raw_sql(sql)
+                .execute(db)
+                .await
+                .expect("cambio simultáneo");
+        }
         self.playlists.read_playlist(id).await
     }
 }
@@ -781,6 +790,7 @@ async fn a_track_the_service_skipped_is_offered_again() {
 
     let result = f.send(&service, playlist).await;
     assert_eq!((result.remote_total, result.expected_total), (Some(2), 3));
+    assert_eq!(f.status(playlist).await, PushStatus::Pending);
 
     let again = f.plan(&service, playlist).await.unwrap();
     assert_eq!(again.removed_on_service, 0);
@@ -891,4 +901,81 @@ async fn switching_to_provider_wins_after_the_preview_stops_the_send() {
 
     assert!(execute_playlist_send(&f.db, &service, &plan).await.is_err());
     assert!(service.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_edit_saved_during_the_preview_stays_flagged() {
+    let f = Fixture::new().await;
+    let mut service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let playlist = f.local_playlist("Mix", &[a]).await;
+    f.send(&service, playlist).await;
+    service.on_read = Some((
+        f.db.clone(),
+        format!(
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
+             VALUES ({playlist}, {b}, 1);
+             UPDATE playlist_push_state SET status = 'pending';"
+        ),
+    ));
+
+    assert!(!f.plan(&service, playlist).await.unwrap().has_changes());
+    assert_eq!(f.status(playlist).await, PushStatus::Pending);
+}
+
+/// Un sync que leyó el servicio durante el envío ya apuntó lo que llegó.
+#[tokio::test]
+async fn a_sync_during_the_send_does_not_count_the_tracks_twice() {
+    let f = Fixture::new().await;
+    let mut service = FakeService::new();
+    let a = f.track("A", Some("10")).await;
+    let c = f.track("C", Some("30")).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    f.set_tracks(playlist, &[a, c]).await;
+    service.playlists.seed_playlist("remote-1", "Mix", &["10"]);
+    let plan = f.plan(&service, playlist).await.unwrap();
+    service.on_read = Some((
+        f.db.clone(),
+        format!("UPDATE playlist_sources SET provider_track_ids = '[{a}, {c}]'"),
+    ));
+
+    execute_playlist_send(&f.db, &service, &plan).await.unwrap();
+
+    let baseline: String = sqlx::query_scalar("SELECT provider_track_ids FROM playlist_sources")
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(baseline, format!("[{a}, {c}]"));
+}
+
+/// En otra carpeta, un `.m3u8` con el mismo nombre puede ser del usuario.
+#[tokio::test]
+async fn changing_the_library_folder_forgets_the_written_m3u8() {
+    let f = Fixture::new().await;
+    let playlist = f.local_playlist("Mix", &[]).await;
+    let recorded = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT library_m3u8 FROM playlists WHERE id = ?")
+            .bind(playlist)
+            .fetch_one(&f.db)
+            .await
+            .unwrap()
+    };
+    sqlx::raw_sql(
+        "UPDATE folder_settings SET base_folder = '/a' WHERE id = 1;
+         UPDATE playlists SET library_m3u8 = 'Mix.m3u8';
+         UPDATE folder_settings SET base_folder = '/a' WHERE id = 1;",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(recorded().await.as_deref(), Some("Mix.m3u8"));
+
+    sqlx::query("UPDATE folder_settings SET base_folder = '/b' WHERE id = 1")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(recorded().await, None);
 }

@@ -159,6 +159,14 @@ async fn set_setting(db: &SqlitePool, key: &str, value: &str) -> Result<(), Stri
 
 /// Ruta de la copia junto a la base viva, o `None` si la base no es un archivo.
 pub async fn default_backup_path(db: &SqlitePool) -> Option<std::path::PathBuf> {
+    backup_path_beside(db, "empty_album_cleanup").await
+}
+
+/// Igual, con el nombre de la operación que la pide.
+pub(crate) async fn backup_path_beside(
+    db: &SqlitePool,
+    operation: &str,
+) -> Option<std::path::PathBuf> {
     let row: Option<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
         .fetch_optional(db)
         .await
@@ -173,8 +181,8 @@ pub async fn default_backup_path(db: &SqlitePool) -> Option<std::path::PathBuf> 
         return None;
     }
     let name = format!(
-        "syncify_before_empty_album_cleanup_{}.db.bak",
-        chrono::Utc::now().format("%Y%m%d_%H%M%S")
+        "syncify_before_{operation}_{}.db.bak",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f")
     );
     Some(
         path.parent()
@@ -185,7 +193,10 @@ pub async fn default_backup_path(db: &SqlitePool) -> Option<std::path::PathBuf> 
 
 /// Copia completa con `VACUUM INTO` y verificación: el archivo existe, pasa
 /// `quick_check` y tiene el mismo número de álbumes que la base viva.
-async fn backup_and_verify(db: &SqlitePool, target: &std::path::Path) -> Result<(), String> {
+pub(crate) async fn backup_and_verify(
+    db: &SqlitePool,
+    target: &std::path::Path,
+) -> Result<(), String> {
     let escaped = target.to_string_lossy().replace('\'', "''");
     sqlx::query(&format!("VACUUM INTO '{escaped}'"))
         .execute(db)

@@ -939,11 +939,14 @@ impl DeezerClient {
         album_id: Option<i64>,
     ) -> Result<i64, String> {
         // Try to find by ISRC
-        if let Some(ref isrc) = track.isrc {
-            if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ?")
-                .bind(isrc)
-                .fetch_one(db)
-                .await
+        let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
+        if let Some(ref isrc) = isrc {
+            if let Ok(row) =
+                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
+                    .bind(isrc)
+                    .bind(track.isrc.as_deref())
+                    .fetch_one(db)
+                    .await
             {
                 // Update album_id if not set
                 if album_id.is_some() {
@@ -972,7 +975,7 @@ impl DeezerClient {
         .bind(&track.title)
         .bind(album_id)
         .bind(duration_ms)
-        .bind(&track.isrc)
+        .bind(&isrc)
         .fetch_one(db)
         .await
         .map_err(|e| format!("Insert failed: {}", e))?;

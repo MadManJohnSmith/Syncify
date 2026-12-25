@@ -46,8 +46,9 @@
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
-        Scan disk
+        {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
@@ -76,17 +77,20 @@
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
-        Cover sidecars
+        {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
     <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
     
     <!-- Left Panel: Track List (35%) -->
-    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line">
+    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line relative">
       
-      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas. -->
-      <div v-if="selectedTracks.length > 0" class="px-4 py-3 border-b border-line shrink-0">
+      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
+           #884: va encima de la lista (como Library), no en el flujo, para que
+           marcar la primera pista no empuje las filas bajo el cursor. -->
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
@@ -279,6 +283,17 @@
                 :lyrics-type="currentTrack?.lyrics_type ?? null"
                 :has-content="activeLyrics ? activeLyrics.content.trim().length > 0 : null"
               />
+              <!-- #852: ninguna Fuente trae esta letra sin censura y no se pudo
+                   descensurar por alineación; se conserva y se marca. -->
+              <span
+                v-if="(activeLyrics?.censored_words ?? 0) > 0"
+                data-testid="active-lyrics-censored"
+                class="flex items-center gap-1 px-2 py-1 bg-warn/10 text-warn text-xs font-medium rounded"
+                :title="`${activeLyrics?.censored_words} masked ${activeLyrics?.censored_words === 1 ? 'word' : 'words'}. No source had these lyrics uncensored.`"
+              >
+                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">visibility_off</span>
+                Censored
+              </span>
               <!-- Persisted active version: the pin (or the rule) is read from
                    the backend listing, never from session-only state. -->
               <span
@@ -1366,7 +1381,10 @@ const lyricsStats = ref({
   total_tracks: 0,
   with_lyrics: 0,
   synced_lyrics: 0,
-  embedded_lyrics: 0
+  embedded_lyrics: 0,
+  syllable_tracks: 0,
+  word_tracks: 0,
+  line_tracks: 0,
 })
 
 // Derived coverage counters for the stats strip
@@ -1877,15 +1895,74 @@ async function loadTrackLyrics(trackId: number) {
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
+type SweepKind = 'lyrics' | 'covers'
+const SWEEP_TASK: Record<SweepKind, { id: string; name: string }> = {
+  lyrics: { id: 'library-sweep-lyrics', name: 'Scan disk for lyrics' },
+  covers: { id: 'library-sweep-covers', name: 'Write cover sidecars' },
+}
+const sweepProgress = ref<Record<SweepKind, { current: number; total: number }>>({
+  lyrics: { current: 0, total: 0 },
+  covers: { current: 0, total: 0 },
+})
+
+function sweepLabel(kind: SweepKind): string {
+  const { current, total } = sweepProgress.value[kind]
+  return total > 0 ? `${current.toLocaleString()} / ${total.toLocaleString()}` : '…'
+}
+
+/**
+ * #885: los barridos largos avisan de su progreso, salen en la barra global de
+ * tareas y se pueden parar. Lo procesado antes de Cancel queda guardado.
+ */
+async function runLibrarySweep<T extends { cancelled?: boolean }>(kind: SweepKind, run: () => Promise<T>): Promise<T> {
+  const task = SWEEP_TASK[kind]
+  sweepProgress.value[kind] = { current: 0, total: 0 }
+  globalTasks.addTask({ id: task.id, type: 'lyrics', name: task.name, description: 'Starting…', status: 'running', progress: 0, current: 0, total: 0 })
+  let unlisten: UnlistenFn | null = null
+  let ok = false
+  let cancelled = false
+  try {
+    unlisten = await listen<{ kind: string; current: number; total: number }>(TauriEvents.LIBRARY_SWEEP_PROGRESS, (event) => {
+      const p = event.payload
+      if (p.kind !== kind) return
+      sweepProgress.value[kind] = { current: p.current, total: p.total }
+      const pct = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0
+      globalTasks.updateTaskProgress(task.id, pct, p.current, p.total, `${p.current.toLocaleString()} of ${p.total.toLocaleString()}`)
+    })
+    activeListeners.add(unlisten)
+    const result = await run()
+    ok = true
+    cancelled = result.cancelled === true
+    return result
+  } finally {
+    if (unlisten) {
+      activeListeners.delete(unlisten)
+      unlisten()
+    }
+    globalTasks.completeTask(task.id, ok && !cancelled, cancelled ? 'Cancelled by the user' : ok ? undefined : 'Error during the scan')
+  }
+}
+
+async function cancelSweep(kind: SweepKind) {
+  try {
+    await lyricsApi.cancelLibrarySweep(kind)
+    notify('Stopping after the current item…', 'info')
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err), 'error')
+  }
+}
+
 const isHarvestingLyrics = ref(false)
 async function scanDiskForLyrics() {
   if (isHarvestingLyrics.value) return
   isHarvestingLyrics.value = true
   try {
-    const r = await lyricsApi.harvestMissingLyrics()
+    const r = await runLibrarySweep('lyrics', () => lyricsApi.harvestMissingLyrics())
     const found = r.sidecar_found + r.embedded_found
     notify(
-      found > 0
+      r.cancelled
+        ? `Scan stopped: ${found} lyrics recovered from ${r.scanned} tracks`
+        : found > 0
         ? `Scan: ${found} lyrics recovered (${r.sidecar_found} sidecar, ${r.embedded_found} embedded) from ${r.scanned} tracks`
         : `Scan complete: no new lyrics in ${r.scanned} tracks`,
       found > 0 ? 'success' : 'info'
@@ -1927,10 +2004,12 @@ async function materializeCoverSidecars() {
   if (isMaterializingCovers.value) return
   isMaterializingCovers.value = true
   try {
-    const r = await lyricsApi.materializeMissingCovers()
+    const r = await runLibrarySweep('covers', () => lyricsApi.materializeMissingCovers())
     const written = r.materialized_from_embedded + r.materialized_from_url
     notify(
-      written > 0
+      r.cancelled
+        ? `Cover sidecars stopped: ${written} written before Cancel`
+        : written > 0
         ? `Cover sidecars: ${written} written (${r.materialized_from_embedded} from FLAC, ${r.materialized_from_url} from URL), ${r.already_present} already present, ${r.failed} failed`
         : `Cover sidecars: nothing to write (${r.scanned_albums} albums checked, ${r.missing_cover_url} with no source)`,
       written > 0 ? 'success' : 'info'
@@ -2490,21 +2569,16 @@ async function requestCancelBatchFetch(): Promise<void> {
   }
 }
 
-/** Persists the user's sync preference and starts the batch fetch. */
+/**
+ * PL-44: el modo elegido vale solo para esta corrida; el mínimo de
+ * Settings > Lyrics queda como estaba.
+ */
 async function applyFetchMode(mode: FetchMode) {
   showFetchDropdown.value = false
-  const levels: Record<FetchMode, string> = { prefer_synced: 'line', any: 'none', synced_only: 'word' }
-  if (providerForm.value) {
-    providerForm.value.min_sync_level = levels[mode]
-    try {
-      const saved = await settingsApi.updateLyricsConfig(providerForm.value)
-      providerForm.value = { ...saved }
-    } catch (err) {
-      console.warn('Failed to persist lyrics preference:', err)
-    }
-  }
   await batchFetchSelectedLyrics(mode)
 }
+
+const FETCH_MODE_LEVEL: Record<FetchMode, 'line' | 'none' | 'word'> = { prefer_synced: 'line', any: 'none', synced_only: 'word' }
 
 async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
   if (isBatchRunning.value) return
@@ -2552,7 +2626,7 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
     // if it lands before the command does.
     showBatchProgress.value = true
 
-    const result = await lyricsApi.batchFetchLyricsWithProgress(targets, runId)
+    const result = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, FETCH_MODE_LEVEL[mode])
     batchProgress.value.success = result.fetched
     batchProgress.value.failed = result.failed
     batchProgress.value.skipped = result.skipped
@@ -2822,9 +2896,6 @@ const reportData = computed(() => {
   const none = Math.max(0, total - withLyrics)
   const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0)
 
-  const levelOf = (l: Lyrics) => l.sync_level ?? 'line'
-  const syncedRecords = allLyrics.value.filter(l => l.format === 'lrc' || l.format === 'ttml')
-
   return {
     total,
     withLyrics,
@@ -2834,9 +2905,11 @@ const reportData = computed(() => {
     syncedPct: pct(synced),
     unsyncedPct: pct(unsynced),
     nonePct: pct(none),
-    syllable: syncedRecords.filter(l => levelOf(l) === 'syllable').length,
-    word: syncedRecords.filter(l => levelOf(l) === 'word').length,
-    line: syncedRecords.filter(l => levelOf(l) === 'line' || levelOf(l) === 'none').length,
+    // PL-64: pistas por su mejor Nivel, contadas en el backend sin tope
+    // (antes, versiones de las primeras 5.000 filas).
+    syllable: lyricsStats.value.syllable_tracks,
+    word: lyricsStats.value.word_tracks,
+    line: lyricsStats.value.line_tracks,
     invalidTs: invalidTimestampTrackIds.value.size,
     missingTs: missingTimestampTrackIds.value.size,
     notEmbedded: notEmbeddedTrackIds.value.size,

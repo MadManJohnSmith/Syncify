@@ -2675,7 +2675,8 @@ async fn resolve_apple_music_track_id(
     duration_ms: i64,
     isrc: Option<&str>,
 ) -> Result<i64, String> {
-    let isrc = isrc.map(str::trim).filter(|value| !value.is_empty());
+    let canonical = crate::services::library_values::canonical_isrc(isrc);
+    let isrc = canonical.as_deref();
 
     if let Some((track_id,)) = sqlx::query_as::<_, (i64,)>(
         "INSERT OR IGNORE INTO tracks (title, duration_ms, isrc) VALUES (?, ?, ?) RETURNING id",
@@ -2925,9 +2926,14 @@ async fn run_apple_music_library_import_for_account(
                     .await
                     .map_err(|e| format!("DB error: {e}"))?;
                     let source_track_id = track.source_track_id();
-                    let source_slot_conflict = existing_apple_source
-                        .as_deref()
-                        .is_some_and(|item| item != source_track_id);
+                    // Un id de biblioteca (`i.…`, puesto por la reparación de datos o
+                    // por una importación sin id de catálogo) cede ante el de
+                    // catálogo; nunca al revés.
+                    let source_slot_conflict =
+                        existing_apple_source.as_deref().is_some_and(|item| {
+                            item != source_track_id
+                                && (!item.starts_with("i.") || source_track_id.starts_with("i."))
+                        });
 
                     let existing_item_owner: Option<i64> = sqlx::query_scalar(
                         "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ?",
@@ -7441,10 +7447,10 @@ where
                     let (release_date_val, release_year_val) =
                         match track.album.as_ref().and_then(|a| a.released_at) {
                             Some(ts) => {
-                                let date_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y-%m-%d").to_string());
-                                let year_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y").to_string());
+                                let date_str = crate::services::library_values::date_from_unix(ts);
+                                let year_str = date_str
+                                    .as_deref()
+                                    .map(|d| d.chars().take(4).collect::<String>());
                                 (date_str, year_str)
                             }
                             None => (None, None),
@@ -7865,10 +7871,10 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         }
                         let (release_date_val, release_year_val) = match full_album.released_at {
                             Some(ts) => {
-                                let date_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y-%m-%d").to_string());
-                                let year_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y").to_string());
+                                let date_str = crate::services::library_values::date_from_unix(ts);
+                                let year_str = date_str
+                                    .as_deref()
+                                    .map(|d| d.chars().take(4).collect::<String>());
                                 (date_str, year_str)
                             }
                             None => (None, None),
@@ -8150,10 +8156,10 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                             .and_then(|img| img.large.clone().or_else(|| img.small.clone()));
                         let (release_date_val, release_year_val) = match full_album.released_at {
                             Some(ts) => {
-                                let date_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y-%m-%d").to_string());
-                                let year_str = chrono::DateTime::from_timestamp(ts, 0)
-                                    .map(|dt| dt.format("%Y").to_string());
+                                let date_str = crate::services::library_values::date_from_unix(ts);
+                                let year_str = date_str
+                                    .as_deref()
+                                    .map(|d| d.chars().take(4).collect::<String>());
                                 (date_str, year_str)
                             }
                             None => (None, None),
@@ -8479,20 +8485,20 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                             img.large.clone().or_else(|| img.small.clone())
                                         })
                                     });
-                                    let (release_date_val, release_year_val) = match track
-                                        .album
-                                        .as_ref()
-                                        .and_then(|a| a.released_at)
-                                    {
-                                        Some(ts) => {
-                                            let date_str = chrono::DateTime::from_timestamp(ts, 0)
-                                                .map(|dt| dt.format("%Y-%m-%d").to_string());
-                                            let year_str = chrono::DateTime::from_timestamp(ts, 0)
-                                                .map(|dt| dt.format("%Y").to_string());
-                                            (date_str, year_str)
-                                        }
-                                        None => (None, None),
-                                    };
+                                    let (release_date_val, release_year_val) =
+                                        match track.album.as_ref().and_then(|a| a.released_at) {
+                                            Some(ts) => {
+                                                let date_str =
+                                                    crate::services::library_values::date_from_unix(
+                                                        ts,
+                                                    );
+                                                let year_str = date_str
+                                                    .as_deref()
+                                                    .map(|d| d.chars().take(4).collect::<String>());
+                                                (date_str, year_str)
+                                            }
+                                            None => (None, None),
+                                        };
                                     let quality_score = client.compute_quality_score(track);
 
                                     let sync_input = crate::services::enrichment::SyncTrackInput {

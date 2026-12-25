@@ -67,7 +67,11 @@ pub use library_artists::*;
 /// L05 (issue #102): selección por ids / «todo el filtro», vista previa y
 /// runner de acciones por lotes en bloques de 500 con eventos agregados.
 pub mod library_actions;
+
+// ── Señales de biblioteca (#527, #529, #532) ──
+pub mod library_signals;
 pub use library_actions::*;
+pub use library_signals::*;
 
 /// Resumen de escucha local del Dashboard (más escuchado, reciente,
 /// redescubrir), leído de `tracks.play_count`/`last_played`.
@@ -140,8 +144,12 @@ pub mod queue;
 pub use queue::*;
 
 // #891/#675: cuarentena de descargas rechazadas y sus límites.
+pub mod missing_downloads;
+pub use missing_downloads::*;
 pub mod rejected_downloads;
 pub use rejected_downloads::*;
+pub mod download_reviews;
+pub use download_reviews::*;
 
 pub mod search;
 pub use search::*;

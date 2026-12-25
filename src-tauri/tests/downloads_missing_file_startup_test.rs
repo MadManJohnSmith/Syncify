@@ -16,6 +16,9 @@ use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_query::{
     query_library, query_library_counts, DownloadStatusFilter, LibraryQuery,
 };
+use syncify_tauri_lib::commands::missing_downloads::{
+    perform_forget_missing_downloads, perform_get_missing_downloads,
+};
 use syncify_tauri_lib::services::operation_recovery::reconcile_downloads_on_startup;
 use tempfile::TempDir;
 
@@ -252,4 +255,56 @@ async fn una_raiz_desmontada_no_marca_nada() {
         missing_ids(&f.pool).await.is_empty(),
         "la raíz solo tiene carpetas de la app"
     );
+}
+
+/// #674: quitar las que faltan no toca las de un disco desmontado, ni las pistas.
+#[tokio::test]
+async fn olvidar_las_ausentes_solo_quita_las_demostradas() {
+    let f = seed().await;
+
+    let missing = perform_get_missing_downloads(&f.pool, true).await.unwrap();
+    assert_eq!(missing.track_ids, [2]);
+    assert_eq!(missing.listed[0].title, "Deleted");
+    assert!(missing.latest.is_some());
+
+    // Solo las que el usuario confirmó.
+    assert_eq!(
+        perform_forget_missing_downloads(&f.pool, &[])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        perform_forget_missing_downloads(&f.pool, &[1, 2, 3, 4])
+            .await
+            .unwrap(),
+        1
+    );
+
+    let left: Vec<i64> = sqlx::query_scalar("SELECT track_id FROM downloads ORDER BY track_id")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [1, 3, 4]);
+    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(tracks, 4);
+}
+
+/// Lo que volvió al disco entre el aviso y la decisión se queda.
+#[tokio::test]
+async fn un_fichero_que_vuelve_no_se_olvida() {
+    let f = seed().await;
+    reconcile_downloads_on_startup(&f.pool).await;
+    write(&f.deleted);
+
+    assert_eq!(
+        perform_forget_missing_downloads(&f.pool, &[2])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(missing_ids(&f.pool).await, Vec::<i64>::new());
 }

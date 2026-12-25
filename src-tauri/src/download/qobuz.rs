@@ -28,6 +28,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_core_domain::errors::ErrorTaxonomy;
+use syncify_core_domain::library_signals::{impostor_markers, TrackText};
 use syncify_core_domain::quality::FormatId;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_flac_writer::FlacMetadata;
@@ -1295,6 +1296,27 @@ impl QobuzDownloader {
                         if !artist_matches(artist_name, &performer.name) {
                             return false;
                         }
+                    }
+                    // DT-04 (#526): un impostor no se descarga solo.
+                    let wanted = TrackText {
+                        title: track_name,
+                        artist: artist_name,
+                        album: catalog_album,
+                        version: None,
+                    };
+                    let candidate = TrackText {
+                        title: &track.title,
+                        version: track.version.as_deref(),
+                        artist: track.performer.as_ref().map_or("", |p| p.name.as_str()),
+                        album: track.album.as_ref().map(|a| a.title.as_str()),
+                    };
+                    let markers = impostor_markers(wanted, candidate);
+                    if !markers.is_empty() {
+                        warn!(
+                            "[Qobuz] Candidate {} for '{}' skipped as possible impostor: {:?}",
+                            track.id, track_name, markers
+                        );
+                        return false;
                     }
                     expected_duration_sec <= 0
                         || (track.duration - expected_duration_sec).abs() <= 3
@@ -3322,6 +3344,38 @@ impl QobuzDownloader {
                 }
             }
 
+            // #777: el MP3 lleva género, sello, MBID y créditos como el FLAC. Lo
+            // básico (título, artista, portada) lo escribe el orquestador, que
+            // conserva estos frames.
+            if !is_flac {
+                let tag_prefs = if let Some(db) = db_opt {
+                    crate::services::tag_writer::load_tag_policy(db).await
+                } else {
+                    crate::models::MetadataPreferences::default()
+                };
+                let tags = qobuz_mp3_extra_tags(
+                    track,
+                    request.musicbrainz_recording_id.as_deref(),
+                    resolved_genre.as_deref(),
+                    resolved_label.as_deref(),
+                    composer.as_deref(),
+                    &tag_prefs,
+                );
+                // Sin nada que añadir no se toca el fichero (no se crea un ID3 vacío).
+                if tags != Default::default() {
+                    let target = staging_path.to_path_buf();
+                    let written = tokio::task::spawn_blocking(move || {
+                        crate::download::id3_writer::patch_and_verify_mp3_tags(&target, &tags)
+                    })
+                    .await;
+                    match written {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => warn!(%error, "[Qobuz] MP3 extended tags not written"),
+                        Err(error) => warn!(%error, "[Qobuz] MP3 tagging task failed"),
+                    }
+                }
+            }
+
             // 8. Promotion phase
             phase_tracker.start_phase(DownloadPhase::Promotion);
             let ext = if is_flac { "flac" } else { "mp3" };
@@ -3946,9 +4000,74 @@ fn lyrics_blocked_without_db_identity() -> bool {
     false
 }
 
+/// #777: etiquetas del MP3 que la petición de descarga no lleva. Los mismos
+/// ajustes `write_*` que filtran el FLAC.
+fn qobuz_mp3_extra_tags(
+    track: &QobuzTrack,
+    musicbrainz_recording_id: Option<&str>,
+    genre: Option<&str>,
+    label: Option<&str>,
+    composer: Option<&str>,
+    prefs: &crate::models::MetadataPreferences,
+) -> crate::download::id3_writer::Mp3Tags {
+    let owned = |value: Option<&str>| value.filter(|v| !v.trim().is_empty()).map(str::to_string);
+    let mut tags = crate::download::id3_writer::Mp3Tags {
+        genre: owned(genre),
+        label: owned(label).filter(|_| prefs.write_label),
+        composer: owned(composer),
+        musicbrainz_recording_id: owned(musicbrainz_recording_id)
+            .filter(|_| prefs.write_musicbrainz_ids),
+        ..Default::default()
+    };
+    if let Some(performers) = track.performers.as_deref() {
+        tags = tags.with_credits(performers);
+    }
+    // Como en FLAC, `write_work_composer` gobierna el compositor venga de donde venga.
+    if !prefs.write_work_composer {
+        tags.composer = None;
+    }
+    tags
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #777: un MP3 de Qobuz lleva género, sello, MBID y créditos, sujetos a los
+    /// mismos ajustes que el FLAC.
+    #[test]
+    fn mp3_extra_tags_follow_the_write_preferences() {
+        let track: QobuzTrack = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "title": "Tema",
+            "duration": 100,
+            "track_number": 1,
+            "performers": "Ana Prueba, Composer - Beto Ejemplo, Producer"
+        }))
+        .expect("fixture");
+        let on = crate::models::MetadataPreferences::default();
+        let tags = qobuz_mp3_extra_tags(&track, Some("mbid"), Some("Rock"), Some("RCA"), None, &on);
+        assert_eq!(tags.genre.as_deref(), Some("Rock"));
+        assert_eq!(tags.label.as_deref(), Some("RCA"));
+        assert_eq!(tags.musicbrainz_recording_id.as_deref(), Some("mbid"));
+        assert_eq!(tags.composer.as_deref(), Some("Ana Prueba"));
+        assert_eq!(
+            tags.involved_people,
+            vec![("producer".to_string(), "Beto Ejemplo".to_string())]
+        );
+
+        let off = crate::models::MetadataPreferences {
+            write_label: false,
+            write_musicbrainz_ids: false,
+            write_work_composer: false,
+            ..Default::default()
+        };
+        let tags =
+            qobuz_mp3_extra_tags(&track, Some("mbid"), Some("Rock"), Some("RCA"), None, &off);
+        assert_eq!(tags.label, None);
+        assert_eq!(tags.musicbrainz_recording_id, None);
+        assert_eq!(tags.composer, None);
+    }
     use crate::download::promotion::promote_by_verified_copy;
 
     /// RSQ-01: synthetic catalogue entries shaped like `track/search` returns.

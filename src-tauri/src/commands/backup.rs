@@ -195,16 +195,13 @@ pub fn validate_safe_backup_export_path_with_bases(
 ) -> Result<std::path::PathBuf, String> {
     // 1. Must be an absolute path
     if !target_path.is_absolute() {
-        return Err("Acceso denegado: la ruta debe ser absoluta (sandbox violation)".to_string());
+        return Err("Access denied: the path must be absolute".to_string());
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in target_path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err(
-                "Acceso denegado: secuencias de escape ('..') detectadas (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the path can't contain '..'".to_string());
         }
     }
 
@@ -212,12 +209,10 @@ pub fn validate_safe_backup_export_path_with_bases(
     let file_name = target_path
         .file_name()
         .and_then(|f| f.to_str())
-        .ok_or_else(|| {
-            "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
-        })?;
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
 
     if file_name.starts_with('.') {
-        return Err("Acceso denegado: no se permite escribir archivos ocultos o de configuración (sandbox violation)".to_string());
+        return Err("Access denied: hidden or configuration files can't be written".to_string());
     }
 
     // 4. Strict extension check: .json (case-insensitive)
@@ -229,13 +224,13 @@ pub fn validate_safe_backup_export_path_with_bases(
     let ext_str = match &ext {
         Some(e) => e.as_str(),
         None => {
-            return Err("Acceso denegado: el archivo debe tener extensión obligatoria .json (sandbox violation)".to_string());
+            return Err("Access denied: the file must have a .json extension".to_string());
         }
     };
 
     if !ALLOWED_BACKUP_EXTENSIONS.contains(&ext_str) {
         return Err(format!(
-            "Acceso denegado: extensión '.{}' no permitida. El backup debe ser un archivo .json (sandbox violation)",
+            "Access denied: '.{}' files aren't allowed. The backup must be a .json file",
             ext_str
         ));
     }
@@ -251,17 +246,11 @@ pub fn validate_safe_backup_export_path_with_bases(
         || path_str.contains("/.gnupg")
         || path_str.contains("/.aws")
     {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: this is a protected system folder".to_string());
     }
 
     if allowed_bases.is_empty() {
-        return Err(
-            "Acceso denegado: no se definieron directorios base permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: no allowed folders are set".to_string());
     }
 
     // 6. Lexical containment check against allowed bases
@@ -269,16 +258,13 @@ pub fn validate_safe_backup_export_path_with_bases(
         .iter()
         .any(|base| target_path.starts_with(base));
     if !matches_lexical {
-        return Err(
-            "Acceso denegado: la ruta está fuera de los directorios permitidos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: the path is outside the allowed folders".to_string());
     }
 
     // 7. Parent directory resolution and creation
-    let parent = target_path.parent().ok_or_else(|| {
-        "Acceso denegado: ruta sin directorio padre válido (sandbox violation)".to_string()
-    })?;
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
 
     if !parent.exists() {
         std::fs::create_dir_all(parent)
@@ -306,7 +292,9 @@ pub fn validate_safe_backup_export_path_with_bases(
         .iter()
         .any(|base| canonical_parent.starts_with(base))
     {
-        return Err("Acceso denegado: el directorio destino canonicalizado está fuera del sandbox permitido (sandbox violation)".to_string());
+        return Err(
+            "Access denied: the destination folder is outside the allowed folders".to_string(),
+        );
     }
 
     let safe_target = canonical_parent.join(file_name);
@@ -317,10 +305,7 @@ pub fn validate_safe_backup_export_path_with_bases(
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false)
     {
-        return Err(
-            "Acceso denegado: no se permite sobreescribir enlaces simbólicos (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: symbolic links can't be overwritten".to_string());
     }
 
     if safe_target.exists() {
@@ -330,7 +315,9 @@ pub fn validate_safe_backup_export_path_with_bases(
             .iter()
             .any(|base| canonical_target.starts_with(base))
         {
-            return Err("Acceso denegado: el archivo destino existente resuelve fuera del sandbox permitido (sandbox violation)".to_string());
+            return Err(
+                "Access denied: the existing file points outside the allowed folders".to_string(),
+            );
         }
     }
 
@@ -716,10 +703,7 @@ pub async fn export_library_with_bases(
         Some(p) => {
             let trimmed = p.trim();
             if trimmed.is_empty() {
-                return Err(
-                    "Acceso denegado: la ruta de destino no puede estar vacía (sandbox violation)"
-                        .to_string(),
-                );
+                return Err("Access denied: the destination path can't be empty".to_string());
             }
             std::path::PathBuf::from(trimmed)
         }

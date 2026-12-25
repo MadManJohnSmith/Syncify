@@ -84,10 +84,12 @@
     <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
 
     <!-- Left Panel: Track Selector (40%) -->
-    <div class="track-selector w-2/5 flex flex-col border-r border-line">
+    <div class="track-selector w-2/5 flex flex-col border-r border-line relative">
 
-      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas. -->
-      <div v-if="selectedTracks.length > 0" class="px-4 py-3 border-b border-line shrink-0">
+      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
+           #884: va encima de la lista (como Library), no en el flujo, para que
+           marcar la primera pista no empuje las filas bajo el cursor. -->
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
@@ -1443,6 +1445,7 @@ import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
 import { useToast } from '@/composables/useToast'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
+import type { MetadataIssueFilter } from '@/api/types/library'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
 import MusicBrainzMatchModal from '@/components/MusicBrainzMatchModal.vue'
 import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
@@ -1754,6 +1757,17 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
 // virtual pide la página siguiente al acercarse al final. «Missing» usa su
 // endpoint especializado, que solo acepta un límite: se pide hasta el final
 // de la página y se recorta.
+/** PL-13: filtros de la vista que el servidor evalúa sobre toda la biblioteca. */
+const METADATA_ISSUE_FILTERS: Record<string, MetadataIssueFilter | undefined> = {
+  needs_work: 'needs_work',
+  'low-quality': 'low_score',
+  'no-art': 'missing_art',
+  'no-isrc': 'missing_isrc',
+  'no-mb': 'missing_mbid',
+  'no-genre': 'missing_genre',
+  'no-year': 'missing_year',
+}
+
 async function fetchMetadataPage(offset: number, limit: number): Promise<BrowserSourcePage<LibraryTrack>> {
   if (filterType.value === 'missing') {
     const rawTracks = await metadataApi.getTracksNeedingMetadata(offset + limit)
@@ -1767,11 +1781,13 @@ async function fetchMetadataPage(offset: number, limit: number): Promise<Browser
   }
   // #24/#26: el buscador consulta toda la biblioteca en el servidor (mismo
   // `query_library` y mismo texto libre que Library > Tracks), no solo las
-  // filas ya cargadas.
+  // filas ya cargadas. PL-13: los filtros de huecos también.
   const text = searchQuery.value.trim()
-  const page = text
+  const issue = METADATA_ISSUE_FILTERS[filterType.value]
+  const page = text || issue
     ? await libraryApi.queryLibrary({
-      text,
+      text: text || null,
+      metadataIssues: issue ? [issue] : [],
       serviceIds: [],
       accountIds: [],
       collections: [],
@@ -2187,7 +2203,8 @@ watch(searchQuery, () => {
   }, 250)
 })
 watch(filterType, (next, previous) => {
-  if (next === 'missing' || previous === 'missing') void loadTracks()
+  const serverSide = (kind: string) => kind === 'missing' || METADATA_ISSUE_FILTERS[kind] !== undefined
+  if (serverSide(next) || serverSide(previous)) void loadTracks()
 })
 onUnmounted(() => {
   if (searchReloadTimer) clearTimeout(searchReloadTimer)
@@ -2843,6 +2860,27 @@ async function applyAlbumArt() {
   }
 }
 
+/**
+ * PL-18: campos que tenían valor y el usuario vació. Antes un campo vacío
+ * se omitía y el valor viejo volvía; ahora el servidor los pone a NULL.
+ */
+function clearedFields(before: { genre?: string | null; subgenre?: string | null; isrc?: string | null; year?: number | null; bpm?: number | null; musicalKey?: string | null; musicbrainzId?: string | null; trackNumber?: number | null; discNumber?: number | null }): string[] {
+  const had = (value: unknown) => value !== null && value !== undefined && String(value).trim() !== '' && value !== 0
+  const empty = (value: unknown) => value === null || value === undefined || String(value).trim() === ''
+  const pairs: Array<[string, unknown, unknown]> = [
+    ['genre', before.genre, editForm.genre],
+    ['subgenre', before.subgenre, editForm.subgenre],
+    ['isrc', before.isrc, editForm.isrc],
+    ['year', before.year, editForm.year],
+    ['bpm', before.bpm, editForm.bpm],
+    ['musicalKey', before.musicalKey, editForm.musicalKey],
+    ['mbTrackId', before.musicbrainzId, editForm.mbTrackId],
+    ['trackNumber', before.trackNumber, editForm.trackNumber],
+    ['discNumber', before.discNumber, editForm.discNumber],
+  ]
+  return pairs.filter(([, prev, next]) => had(prev) && empty(next)).map(([field]) => field)
+}
+
 // Save single track metadata
 async function saveTrackMetadata() {
   if (!currentTrack.value) return
@@ -2871,6 +2909,8 @@ async function saveTrackMetadata() {
       explicit: editForm.explicit,
       mbTrackId: editForm.mbTrackId || undefined,
       label: editForm.label || undefined,
+      subgenre: changed(editForm.subgenre, before.subgenre) && editForm.subgenre.trim() ? editForm.subgenre : undefined,
+      clear: clearedFields(before),
     })
 
     // PL-10: la respuesta del guardado no trae archivo, descarga ni origen;

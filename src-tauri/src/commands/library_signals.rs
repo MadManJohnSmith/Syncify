@@ -1,0 +1,21 @@
+//! IPC de las señales de biblioteca (`services/library_signals.rs`).
+
+use crate::services::library_signals::{self, LibrarySignals};
+use crate::AppState;
+use tauri::State;
+
+#[tauri::command]
+pub async fn list_library_signals(state: State<'_, AppState>) -> Result<LibrarySignals, String> {
+    library_signals::list_signals(&state.db).await
+}
+
+#[tauri::command]
+pub async fn resolve_library_signal(
+    state: State<'_, AppState>,
+    track_id: i64,
+    code: String,
+    evidence: String,
+    accept: bool,
+) -> Result<(), String> {
+    library_signals::resolve_signal(&state.db, track_id, &code, &evidence, accept).await
+}

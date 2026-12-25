@@ -344,7 +344,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
 
         const metadataButton = document.querySelector('[data-testid="track-detail-open-metadata"]') as HTMLButtonElement | null;
         expect(metadataButton).not.toBeNull();
-        expect(metadataButton!.textContent).toContain('Abrir ficha');
+        expect(metadataButton!.textContent?.trim().endsWith('Open in Metadata')).toBe(true);
         metadataButton!.click();
         await flushPromises();
         await flushPromises();

@@ -1612,7 +1612,9 @@ impl QobuzClient {
             .as_ref()
             .and_then(|i| i.large.clone().or(i.small.clone()));
 
-        let release_date = album.released_at.map(|ts| ts.to_string());
+        let release_date = album
+            .released_at
+            .and_then(crate::services::library_values::date_from_unix);
 
         let label_name = album.label.as_ref().and_then(|l| l.name.as_deref());
 
@@ -1689,11 +1691,14 @@ impl QobuzClient {
         }
 
         // 2. Try to find by ISRC
-        if let Some(ref isrc) = track.isrc {
-            if let Ok(row) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ?")
-                .bind(isrc)
-                .fetch_one(db)
-                .await
+        let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
+        if let Some(ref isrc) = isrc {
+            if let Ok(row) =
+                sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
+                    .bind(isrc)
+                    .bind(track.isrc.as_deref())
+                    .fetch_one(db)
+                    .await
             {
                 // Update qobuz_id and other metadata
                 let _ = crate::db::write_or_log(
@@ -1740,7 +1745,7 @@ impl QobuzClient {
         .bind(&clean_title)
         .bind(album_id)
         .bind(track.duration * 1000)
-        .bind(&track.isrc)
+        .bind(&isrc)
         .bind(track.track_number)
         .bind(track.media_number)
         .bind(&qobuz_id)

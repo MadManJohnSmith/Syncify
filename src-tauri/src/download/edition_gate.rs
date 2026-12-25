@@ -13,6 +13,7 @@ use super::resolver::{
     select_edition, DiscoveryCoverage, EditionCandidate, EditionDecision, EditionFacts,
     EditionRejection, EditionScope, EditionSelectionIntent, ProviderItemLock, ReleaseKind,
 };
+use syncify_core_domain::library_signals::{impostor_markers, TrackText};
 use syncify_core_domain::quality::AudioTier;
 
 /// Una copia devuelta por la búsqueda de un proveedor.
@@ -40,6 +41,20 @@ pub fn coverage_of(returned: usize, page_size: usize) -> DiscoveryCoverage {
     }
 }
 
+/// DT-04 (#526): karaoke, tributo, versión acelerada o censurada que no se
+/// pidió. Solo cuenta sin ISRC: con él manda la identidad.
+fn is_impostor(expected: &IdentityCandidate, candidate: &IdentityCandidate) -> bool {
+    fn text(c: &IdentityCandidate) -> TrackText<'_> {
+        TrackText {
+            title: &c.title,
+            version: None,
+            artist: &c.artist,
+            album: c.album.as_deref(),
+        }
+    }
+    !impostor_markers(text(expected), text(candidate)).is_empty()
+}
+
 /// Índices de las copias que pueden fijarse como fuente de `expected`, la mejor
 /// primero. El `Err` dice por qué ninguna puede.
 pub fn rank_editions(
@@ -52,7 +67,9 @@ pub fn rank_editions(
         .filter(|&i| {
             let candidate = &editions[i].identity;
             !identity_conflicts(&expected.title, expected.duration_ms, candidate)
-                && (proof == CatalogProof::Isrc || same_recording_by_metadata(expected, candidate))
+                && (proof == CatalogProof::Isrc
+                    || (same_recording_by_metadata(expected, candidate)
+                        && !is_impostor(expected, candidate)))
         })
         .collect();
 

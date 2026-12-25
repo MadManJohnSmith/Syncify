@@ -115,6 +115,8 @@ async fn test_sqli_payloads_in_all_fields_stored_literally() {
         _composer: None,
         cover_art_url: None,
         label: Some("Label' OR 1=1; DELETE FROM tracks; --".to_string()),
+        subgenre: Some("Sub'; DROP TABLE tracks; --".to_string()),
+        clear: Vec::new(),
     };
 
     let result = update_track_metadata(app_state, track_1, malicious_payload).await;

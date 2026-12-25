@@ -71,6 +71,8 @@ async fn test_update_track_metadata_prevents_sql_injection() {
         _composer: None,
         cover_art_url: None,
         label: Some("Label' UNION SELECT * FROM users --".to_string()),
+        subgenre: None,
+        clear: Vec::new(),
     };
 
     let result = update_track_metadata(app_state, track_id, malicious_payload).await;

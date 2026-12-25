@@ -608,7 +608,7 @@ async fn get_library_inner(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         GROUP BY t.id
         ORDER BY t.title ASC
@@ -916,12 +916,14 @@ pub async fn get_top_genres(
     limit: Option<i64>,
 ) -> Result<Vec<TopGenre>, String> {
     let limit = limit.unwrap_or(10);
+    // DT-06 (#528): se agrupa por familia; lo que no tiene una sigue con su nombre.
+    crate::services::library_signals::refresh_genre_families(&state.db).await?;
     let genres = sqlx::query_as::<_, TopGenre>(
         r#"
-        SELECT genre as name, COUNT(*) as count
+        SELECT COALESCE(genre_family, genre) as name, COUNT(*) as count
         FROM tracks
         WHERE genre IS NOT NULL AND genre != ''
-        GROUP BY genre
+        GROUP BY name
         ORDER BY count DESC
         LIMIT $1
         "#,
@@ -948,6 +950,7 @@ pub async fn get_audio_quality_distribution(
                 ELSE 'Lossy'
             END as label
             FROM downloads
+            WHERE missing_since IS NULL
         ) sub
         GROUP BY label
         ORDER BY CASE label
@@ -1570,7 +1573,7 @@ pub async fn fetch_local_playlist_tracks_page(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
@@ -1956,6 +1959,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "download_queue",
     "downloads",
     "download_entitlements",
+    "download_reviews",
     "repair_history",
     // Metadatos, letras y enriquecimiento
     "lyrics_versions",
@@ -1963,6 +1967,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "lyrics_deletion_marks",
     "lyrics_resolution_failures",
     "lyrics_restored_formats",
+    "library_signal_decisions",
     "metadata_reviews",
     "enrichment_progress",
     "mb_library_index",
@@ -2201,7 +2206,7 @@ async fn search_tracks_inner(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         -- X-03: orden por relevancia (bm25, como Library), no alfabético.
         LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
@@ -2714,7 +2719,7 @@ pub(crate) async fn query_favorite_tracks(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         GROUP BY t.id, p.display_album, p.edition_item_id
         ORDER BY t.favorite_at DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC
@@ -2787,7 +2792,7 @@ const OPENABLE_SIDECAR_EXTENSIONS: [&str; 7] = ["pdf", "jpg", "jpeg", "png", "we
 pub async fn open_local_sidecar(path: String) -> Result<(), String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
-        return Err("Ruta vacía: no hay archivo que abrir".to_string());
+        return Err("There is no file to open".to_string());
     }
 
     let candidate = std::path::Path::new(&trimmed);
