@@ -256,7 +256,7 @@ ListenBrainz. Mejoras que Alan escuchó y a las que respondió «Sigue mejoránd
 aceptado, sin cerrar): distinguir escuchas completas de saltos; contar juntas las ediciones de una misma canción; importar el historial pasado
 (por verificar qué permiten Spotify, Last.fm y ListenBrainz; la API de Spotify puede dar
 solo lo muy reciente y hacer falta su archivo de exportación); el historial se queda en
-local, con modo privado y opción de borrarlo. Propuestas siguientes, aún no aceptadas:
+local, con modo privado y opción de borrarlo. Aceptado por Alan («Adelante», 2026-12-25):
 traer lo que se escucha en Symfonium a través de ListenBrainz o Last.fm (por verificar si
 Symfonium lo admite); excluir canciones o sesiones enteras de los mixes; exportar el
 historial. Solo plan, sin issue.
