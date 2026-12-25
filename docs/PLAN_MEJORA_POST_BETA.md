@@ -271,11 +271,16 @@ y guarda sin conexión las playlists que se elijan. Para el independiente, pasar
 a poco solo lo que necesitan las descargas. Por verificar: las descargas dependen de
 puentes en Python que no corren tal cual en Android (conteo rápido: unas 3,200 líneas en
 los puentes y unas 7,000 en `scripts/services`; los requisitos incluyen playwright y
-librosa, que en Android necesitan otra solución). Propuestas siguientes, aún no
-aceptadas: emparejar teléfono y computadora con un código QR y aceptar solo equipos
+librosa, que en Android necesitan otra solución). Aceptado también («Sí, está bien»):
+emparejar teléfono y computadora con un código QR y aceptar solo equipos
 emparejados; elegir la calidad de lo que se copia al teléfono; como Alan ya reproduce en
 Symfonium, centrar el compañero en descargas, catálogo y Reviews más que en ser otro
-reproductor. Abierto: cómo se conecta fuera de casa. Solo plan, sin issue.
+reproductor. Alan pidió tomar ideas de T3 Code (`docs/user/remote-access.md` de
+pingdotgg/t3code). Propuestas aún no aceptadas: varias rutas (red local, VPN como
+Tailscale) usando la más rápida; lista de equipos emparejados, con aprobación de los nuevos
+y opción de revocar; varias computadoras, sin que una apagada bloquee la app. No se propone
+un relé en la nube propio para Syncify. Abierto: cómo se conecta fuera de casa. Solo plan,
+sin issue.
 
 _D-02 · `en espera` · **Almacenamiento y servicio en primer plano para móvil.** SAF /
 scoped storage, notificación de descarga persistente, y comportamiento en segundo plano.
