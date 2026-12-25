@@ -117,3 +117,6 @@ servidor en localhost) o alojado, pagando con una API key.
   puede borrar decisiones resueltas fuera del reset explícito (`DT-C`).
 - El trabajo diferido queda registrado en `docs/PLAN_MEJORA_POST_BETA.md`,
   grupo F.
+- La auditoría del 2026-12-25 (en el spec) señala cuatro huecos antes de
+  integrar un modelo: regla de complemento, criterio de medida, etiquetas e
+  idiomas. Sus cambios son propuestas pendientes de decisión.
