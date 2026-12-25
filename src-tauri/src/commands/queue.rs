@@ -573,6 +573,25 @@ async fn perform_add_to_queue_inner(
         }
     }
 
+    // #891: dos clics en «Download again» son la misma petición.
+    if force_redownload {
+        let same_request: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM download_queue WHERE track_id = ? \
+             AND status IN ('queued', 'downloading') AND quality_preference IS ? \
+             AND (? IS NULL OR LOWER(service_name) = LOWER(?)) ORDER BY id DESC LIMIT 1",
+        )
+        .bind(track_id)
+        .bind(normalize_queue_quality_preference(eff_quality.clone()))
+        .bind(&eff_service)
+        .bind(&eff_service)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some(queue_id) = same_request {
+            return Ok(queue_id);
+        }
+    }
+
     // Resolve source identity
     let (
         final_service_id,
@@ -2945,16 +2964,26 @@ pub async fn perform_count_failure_classes(
     Ok(rows.into_iter().collect())
 }
 
+/// ManualRetry (ADR-0022) de las filas que cumplen `closed`: vuelven a empezar
+/// de cero, una por pista (#891).
+fn manual_retry_sql(closed: &str) -> String {
+    format!(
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, \
+         decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, \
+         retry_count = 0, next_attempt_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(closed)
+    )
+}
+
 /// ManualRetry de las filas `failed` de unas clases concretas (#766,
 /// «reintentar los de esta causa»).
 pub async fn perform_retry_failed_by_class(
     db: &crate::DbPool,
     classes: &[String],
 ) -> Result<i64, String> {
-    let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL \
-         WHERE status = 'failed' AND COALESCE(failure_class, ?) IN (SELECT value FROM json_each(?))",
-    )
+    let updated = sqlx::query(&manual_retry_sql(
+        "f.status = 'failed' AND COALESCE(f.failure_class, ?) IN (SELECT value FROM json_each(?))",
+    ))
     .bind(UNCLASSIFIED_FAILURE)
     .bind(serde_json::json!(classes).to_string())
     .execute(db)
@@ -3057,15 +3086,28 @@ pub async fn retry_queue_item(queue_id: i64, state: State<'_, AppState>) -> Resu
 /// o la conexión). Limpia el error, el contador y la ventana de reintento para
 /// que el job vuelva a empezar de cero; nunca toca una fila ya reencolada.
 pub async fn perform_retry_queue_item(db: &crate::DbPool, queue_id: i64) -> Result<i64, String> {
-    let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
-    )
-    .bind(queue_id)
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let updated = sqlx::query(&manual_retry_sql("f.id = ? AND f.status = 'failed'"))
+        .bind(queue_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if updated == 0 {
+        let in_progress: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM download_queue f JOIN download_queue live \
+                 ON live.track_id = f.track_id AND live.status IN ('queued', 'downloading') \
+             WHERE f.id = ? AND f.status = 'failed')",
+        )
+        .bind(queue_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if in_progress {
+            return Err("This track is already in the download queue".to_string());
+        }
+    }
 
-    Ok(updated.rows_affected() as i64)
+    Ok(updated as i64)
 }
 
 /// Retry failed downloads (canonical command, single or all).
@@ -3086,12 +3128,10 @@ pub async fn retry_failed(
 
 /// ManualRetry masivo: una sola transición para todas las filas `failed`.
 pub async fn perform_retry_all_failed(db: &crate::DbPool) -> Result<i64, String> {
-    let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
-    )
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let updated = sqlx::query(&manual_retry_sql("f.status = 'failed'"))
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(updated.rows_affected() as i64)
 }

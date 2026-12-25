@@ -634,6 +634,17 @@ pub async fn startup_profile_hygiene(
 ) -> Result<ProfileHygieneReport, String> {
     let mut report = ProfileHygieneReport::default();
 
+    // 0. #660 (F17): un intento 'pending' de otra sesión ya no lo cierra nadie.
+    let _ = crate::db::write_or_log(
+        "startup_profile_hygiene",
+        sqlx::query(
+            "UPDATE login_attempts SET status = 'failed', \
+             finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'pending'",
+        )
+        .execute(db),
+    )
+    .await;
+
     // 1. Huérfanos de texto plano.
     std::fs::create_dir_all(temp_base).map_err(|e| {
         format!(

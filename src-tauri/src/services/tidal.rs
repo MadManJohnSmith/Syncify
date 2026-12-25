@@ -1674,11 +1674,7 @@ impl TidalClient {
                     let final_feat_id = match feat_aid {
                         Some(id) => id,
                         None => {
-                            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                .bind(&clean_feat_name)
-                                .fetch_one(&mut *tx)
-                                .await
-                                .unwrap_or(0)
+                            crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                         }
                     };
                     if final_feat_id > 0 && final_feat_id != artist_id {
@@ -2336,11 +2332,7 @@ impl TidalClient {
                             let final_feat_id = match feat_aid {
                                 Some(id) => id,
                                 None => {
-                                    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                        .bind(&clean_feat_name)
-                                        .fetch_one(&mut *tx)
-                                        .await
-                                        .unwrap_or(0)
+                                    crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                                 }
                             };
                             if final_feat_id > 0 && final_feat_id != artist_id {
@@ -2753,11 +2745,7 @@ impl TidalClient {
                     let final_feat_id = match feat_aid {
                         Some(id) => id,
                         None => {
-                            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                .bind(&clean_feat_name)
-                                .fetch_one(&mut *tx)
-                                .await
-                                .unwrap_or(0)
+                            crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                         }
                     };
                     if final_feat_id > 0 && final_feat_id != artist_id {

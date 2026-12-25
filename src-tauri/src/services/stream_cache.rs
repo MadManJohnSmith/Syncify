@@ -934,7 +934,9 @@ where
         }
         // Frontera durable del parcial (Fase C): el crash deja el marcador un
         // segmento por detrás del fichero, nunca por delante.
-        let _ = write_partial_marker(session);
+        if let Err(error) = write_partial_marker(session) {
+            tracing::warn!(path = %session.path.display(), %error, "[StreamCache] A partial stream could not be marked; it will not be resumed");
+        }
 
         let audio_secs = if info.sample_rate > 0 {
             samples_total as f64 / info.sample_rate as f64
@@ -951,12 +953,16 @@ where
         }
     }
 
-    let _ = file.flush().await;
+    file.flush().await.map_err(|e| {
+        DashFailure::from_message(format!("Error escribiendo la caché del stream: {}", e))
+    })?;
     session.complete.store(true, Ordering::SeqCst);
     if !primed {
         on_prime().map_err(DashFailure::from_message)?;
     }
-    let _ = write_done_marker(session);
+    if let Err(error) = write_done_marker(session) {
+        tracing::warn!(path = %session.path.display(), %error, "[StreamCache] A finished stream could not be marked; it will be fetched again");
+    }
     // El marcador de parcial ya no describe nada: la caché está completa.
     let _ = std::fs::remove_file(partial_marker_path(&session.path));
     on_progress();

@@ -42,6 +42,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Rejected downloads no longer leave covers, lyrics or empty album folders behind when the audio itself was already gone or the folder is on another drive (#891, #675).
 - Finishing a download no longer freezes the player or the interface on a slow disk: tagging, checking the file and writing the manifest now run in the background (#586).
 - Downloads that arrive without their lyrics, cover, or booklet now say so: the notice and the download's details name each missing file and why it could not be saved (#660).
+- Retrying failed downloads no longer queues the same track twice, and a track is never downloaded by two rows at once (#891).
+- A finished download that could not be added to the library showed as complete and never appeared. It now fails with the reason and can be retried (#891).
+- When Tidal delivers a track in another format, the file it replaces is removed instead of staying in the library as a leftover (#891).
+- Long download queues no longer slow down as they grow: manifest.json is written for several downloads at once instead of after each one (#891).
+- A sign-in that crashes no longer blocks every other sign-in until the app is restarted (#660).
+- A cover whose download crashed can be requested again (#660).
+- Featured artists, credits, favorites and cached streams that could not be saved are now logged instead of lost without a trace (#660).
 - A download that crashed, or whose result the database could not read or save, stayed "downloading" for up to an hour. It now fails right away with the cause and can be retried (#660).
 - Tagging a FLAC now fails instead of delivering a file whose audio signature could not be restored (#660).
 - Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).

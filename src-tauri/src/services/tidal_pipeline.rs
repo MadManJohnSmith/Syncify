@@ -3711,11 +3711,14 @@ where
                     .flatten();
             let final_feat_id = match feat_aid {
                 Some(id) => id,
-                None => sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
-                    .bind(&feat_name)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .unwrap_or(0),
+                None => crate::db::write_or_log(
+                    "tidal_featured_artist",
+                    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+                        .bind(&feat_name)
+                        .fetch_one(&mut *tx),
+                )
+                .await
+                .unwrap_or(0),
             };
             if final_feat_id > 0 && final_feat_id != artist_id {
                 if let Err(err) = sqlx::query(

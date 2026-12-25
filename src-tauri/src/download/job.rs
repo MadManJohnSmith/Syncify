@@ -151,6 +151,19 @@ pub async fn recover_interrupted_jobs(pool: &DbPool) -> u64 {
     }
 }
 
+/// #891: filas de `download_queue` que un reintento puede devolver a la cola,
+/// como condición de un `UPDATE`. `closed` dice qué filas son reintentables
+/// (sus columnas se nombran con `f.`). Una pista tiene un solo fichero, así que
+/// se reintenta su fila más reciente y ninguna si ya hay otra en curso.
+pub fn retryable_rows_sql(closed: &str) -> String {
+    format!(
+        "id IN (SELECT MAX(f.id) FROM download_queue f WHERE {closed} \
+         AND NOT EXISTS (SELECT 1 FROM download_queue live \
+             WHERE live.track_id = f.track_id AND live.status IN ('queued', 'downloading')) \
+         GROUP BY f.track_id)"
+    )
+}
+
 /// Recuperación original, una sola UPDATE sin escalonado: el respaldo cuando el
 /// camino escalonado no puede completarse. Deja las filas reclamables de
 /// inmediato, el comportamiento que la puerta S222 caracterizó.
