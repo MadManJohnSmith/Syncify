@@ -2,6 +2,9 @@
 //!
 //! Cada módulo es un fichero de `src-tauri/tests/`; ver `tests/README.md`.
 
+// Varias pruebas cargan `synthetic_media` como módulo propio.
+#![allow(clippy::duplicate_mod)]
+
 #[path = "../amazon_quality_test.rs"]
 mod amazon_quality_test;
 #[path = "../animated_cover_mp4_sidecar_test.rs"]
