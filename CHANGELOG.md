@@ -8,6 +8,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- MP3 downloads now carry genre, label, MusicBrainz IDs and credits by role (composer, lyricist, producer, engineers, performers), like FLAC and M4A. Enrichment also fills the gaps in existing MP3 files (#777).
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
