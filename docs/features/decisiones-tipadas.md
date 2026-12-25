@@ -154,6 +154,11 @@ el título del proveedor (`UPDATE_PISTA_SQL` en
 guardada impide que la señal reaparezca. Corregido: el sync y el
 enriquecimiento ya no pisan un título aceptado.
 
+Límites que quedan de esa corrección: un verso repetido solo se perdona si es el
+título exacto; no se comparan dos `[ti:]` de escrituras distintas, así que una
+letra ajena en otra escritura no se señala; y al fusionar duplicados, un título
+aceptado en la pista absorbida también congela el título de la que queda.
+
 ### Supuestos decisivos y mejoras opcionales
 
 - **Motor local.** El plan lo da por hecho sin nombrar modelo. Hoy hay
