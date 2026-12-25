@@ -1581,7 +1581,8 @@ export async function hydrateStubAlbums(): Promise<StubAlbumHydrationReport> {
 export async function hydrateStubAlbum(albumId: number): Promise<StubAlbumHydrationReport & { same_album_id: number | null }> {
     const raw = await invokeCommand<Record<string, unknown> | null>('hydrate_stub_album', { albumId });
     const counts = countRecord(raw, ['duplicate_stubs_merged', 'albums_hydrated', 'tracks_inserted', 'total_processed']) as unknown as StubAlbumHydrationReport;
-    if (counts.tracks_inserted > 0) invalidateLibraryPages('library-action');
+    // Puede haber pistas nuevas aunque el contador no las cuente: siempre.
+    invalidateLibraryPages('library-action');
     const same = raw?.same_album_id;
     return { ...counts, same_album_id: typeof same === 'number' ? same : null };
 }
