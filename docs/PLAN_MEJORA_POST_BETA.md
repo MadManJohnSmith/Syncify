@@ -215,6 +215,11 @@ actual es una única dependencia externa Python (`src-tauri/src/download/amazon.
 Esto multiplica el valor de cada descargador nuevo: cada fuente sumada se convierte en
 respaldo de todas las demás.
 
+Orden decidido con Alan el 2026-12-25 (llamada, «Sí»): en este grupo va primero C-01 junto
+con C-02, es decir, si una descarga falla, buscar la misma canción en otro servicio y
+usarlo de respaldo, **sin cambiar nunca la explícita por la limpia**. Los plugins (C-04) y
+los descargadores nuevos (C-03) quedan para después. Solo plan, sin issue.
+
 _C-03 · `parcial` · **Seis descargadores nuevos** (en orden de valor estudiado;
 **la descarga de Deezer salió del plan el 2026-12-24**, ver la enmienda de
 ADR-0009: aporta unas 83 pistas exclusivas en la biblioteca del dueño):
