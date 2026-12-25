@@ -57,6 +57,11 @@ pub struct Lyrics {
     pub language: Option<String>,
     pub embedded_in_file: i64, // 0 or 1
     pub created_at: Option<String>,
+    /// #852: palabras que siguen tapadas («f***», «[__]») tras descensurar.
+    /// La vista Lyrics marca la letra como censurada cuando es mayor que 0.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub censored_words: i64,
 }
 
 /// One row of the persisted version listing (`get_lyrics_versions`).
@@ -805,7 +810,9 @@ pub async fn get_lyrics(
 }
 
 fn unified_to_lyrics(version: crate::services::lyrics_versions::UnifiedLyricsVersion) -> Lyrics {
+    let censored_words = syncify_lyrics_domain::censored_word_count(&version.content) as i64;
     Lyrics {
+        censored_words,
         id: version.wire_id(),
         track_id: version.track_id,
         format: version.format,

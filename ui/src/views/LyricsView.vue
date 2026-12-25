@@ -279,6 +279,17 @@
                 :lyrics-type="currentTrack?.lyrics_type ?? null"
                 :has-content="activeLyrics ? activeLyrics.content.trim().length > 0 : null"
               />
+              <!-- #852: ninguna Fuente trae esta letra sin censura y no se pudo
+                   descensurar por alineación; se conserva y se marca. -->
+              <span
+                v-if="(activeLyrics?.censored_words ?? 0) > 0"
+                data-testid="active-lyrics-censored"
+                class="flex items-center gap-1 px-2 py-1 bg-warn/10 text-warn text-xs font-medium rounded"
+                :title="`${activeLyrics?.censored_words} masked ${activeLyrics?.censored_words === 1 ? 'word' : 'words'}. No source had these lyrics uncensored.`"
+              >
+                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">visibility_off</span>
+                Censored
+              </span>
               <!-- Persisted active version: the pin (or the rule) is read from
                    the backend listing, never from session-only state. -->
               <span
@@ -2490,21 +2501,16 @@ async function requestCancelBatchFetch(): Promise<void> {
   }
 }
 
-/** Persists the user's sync preference and starts the batch fetch. */
+/**
+ * PL-44: el modo elegido vale solo para esta corrida; el mínimo de
+ * Settings > Lyrics queda como estaba.
+ */
 async function applyFetchMode(mode: FetchMode) {
   showFetchDropdown.value = false
-  const levels: Record<FetchMode, string> = { prefer_synced: 'line', any: 'none', synced_only: 'word' }
-  if (providerForm.value) {
-    providerForm.value.min_sync_level = levels[mode]
-    try {
-      const saved = await settingsApi.updateLyricsConfig(providerForm.value)
-      providerForm.value = { ...saved }
-    } catch (err) {
-      console.warn('Failed to persist lyrics preference:', err)
-    }
-  }
   await batchFetchSelectedLyrics(mode)
 }
+
+const FETCH_MODE_LEVEL: Record<FetchMode, 'line' | 'none' | 'word'> = { prefer_synced: 'line', any: 'none', synced_only: 'word' }
 
 async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
   if (isBatchRunning.value) return
@@ -2552,7 +2558,7 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
     // if it lands before the command does.
     showBatchProgress.value = true
 
-    const result = await lyricsApi.batchFetchLyricsWithProgress(targets, runId)
+    const result = await lyricsApi.batchFetchLyricsWithProgress(targets, runId, FETCH_MODE_LEVEL[mode])
     batchProgress.value.success = result.fetched
     batchProgress.value.failed = result.failed
     batchProgress.value.skipped = result.skipped
