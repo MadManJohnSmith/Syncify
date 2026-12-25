@@ -532,6 +532,21 @@ engancha en el orquestador, no en cada adaptador:
   es 0,3 s de silencio LAME embebido en el test (no se versiona un binario) y
   el test parsea la cabecera ID3v2.3 con un lector independiente del crate.
 
+### Aceptación de punta a punta (D15 — issues #127, #451)
+
+`tests/downloads_worker_e2e_test.rs` corre el job, la cola y el worker de
+producción contra un Qobuz simulado en loopback y mira el resultado como lo ve
+el usuario (estado del job, registro y ficheros etiquetados en disco): favoritos,
+parcial, reintentar, cancelar a media transferencia y morir a media
+transferencia. `tests/mp3_external_reader_test.rs` lee con `ffprobe` un MP3 que
+pasó por el escritor ID3 común, el que usará todo servicio que entregue MP3. La
+descarga de Deezer se retiró del plan (ADR-0009); el MP3 real de SoundCloud lo
+prueba su adaptador (#124).
+
+Con 30.000 pistas, en 4 núcleos y SQLite en memoria (2026-12-25): estimar tarda
+0,25 s (presupuesto 5 s) y encolar 0,42 s en 60 lotes (presupuesto 30 s). Los
+presupuestos están en `tests/scale_enqueue_fixture/mod.rs`.
+
 ### Interacción con la sesión de reproducción (P6 — ADR-0024)
 
 La reproducción prefiere el fichero local: `PlayerState::open`

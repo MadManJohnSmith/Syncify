@@ -62,6 +62,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
 - Songs whose file is gone from disk no longer show as downloaded, or with the lost file's quality, in search, playlists, Favorites and the dashboard (#674).
 - Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder. A file written by an earlier version is only recognized if its tracks have not changed since (#888).
+- The notification that closes a download job is in English, like the rest of the app (#451).
 
 ### Removed
 - The legacy Python lyrics bridge and its `syncedlyrics` dependency. Nothing in the app used them (#188).
