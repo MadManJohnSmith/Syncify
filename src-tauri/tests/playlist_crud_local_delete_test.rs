@@ -414,3 +414,61 @@ async fn create_playlist_saves_visibility_in_the_same_insert() {
     assert_eq!(flag(public).await, 1);
     assert_eq!(flag(private).await, 0);
 }
+
+/// P-04: la lista de playlists trae duración total, tamaño descargado, última
+/// sincronización y servicios enlazados; las pistas traen cuándo se añadieron.
+#[tokio::test]
+async fn playlists_carry_duration_size_sync_and_added_date() {
+    let pool = migrated_pool().await;
+    let id = create_playlist_core(&pool, "Datos".into(), None)
+        .await
+        .expect("create");
+    sqlx::query(
+        "INSERT INTO tracks (id, title, duration_ms) VALUES (701, 'A', 180000), (702, 'B', 120000); \
+         INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES \
+           (?1, 701, 0, '2026-12-01 10:00:00'), (?1, 702, 1, '2026-12-02 11:00:00'); \
+         INSERT INTO downloads (track_id, file_path, file_size_bytes) VALUES (701, '/m/a.flac', 30000000); \
+         UPDATE playlists SET last_synced = '2026-12-20 09:00:00' WHERE id = ?1;",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("fixture");
+    let tidal: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .expect("tidal");
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name) VALUES (?, 'x') RETURNING id",
+    )
+    .bind(tidal)
+    .fetch_one(&pool)
+    .await
+    .expect("account");
+    sqlx::query(
+        "INSERT INTO playlist_sources (playlist_id, account_id, service_id, service_playlist_id) VALUES (?, ?, ?, 'td-1')",
+    )
+    .bind(id)
+    .bind(account)
+    .bind(tidal)
+    .execute(&pool)
+    .await
+    .expect("source");
+
+    let playlists = syncify_tauri_lib::commands::get_playlists_core(&pool)
+        .await
+        .expect("playlists");
+    let p = playlists.iter().find(|p| p.id == id).expect("playlist");
+    assert_eq!(p.total_duration_ms, 300000);
+    assert_eq!(p.downloaded_size_bytes, 30000000);
+    assert_eq!(p.last_synced.as_deref(), Some("2026-12-20 09:00:00"));
+    assert_eq!(p.linked_services.as_deref(), Some("tidal"));
+
+    let rows = syncify_tauri_lib::commands::fetch_local_playlist_tracks_page(&pool, id, 0, 50)
+        .await
+        .expect("rows");
+    assert_eq!(
+        rows[0].playlist_added_at.as_deref(),
+        Some("2026-12-01 10:00:00")
+    );
+}
