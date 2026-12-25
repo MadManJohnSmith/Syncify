@@ -136,11 +136,40 @@ existan ahí, para conseguirlas por otra vía, y enlazar a Qobuz o Tidal las
 unas 10,000 pistas sin fuente que la muestra indica que sí están ahí. Ninguna
 de las dos se ha pedido todavía.
 
+## Actualización 2026-12-25 — D12 (#124, #460, #467): adaptador de SoundCloud
+
+**Pedido del dueño** (2026-12-24 19:20 y 19:25 UTC): implementar lo pendiente de
+descargas, incluido SoundCloud, y fusionarlo en `main`.
+
+**Qué se baja.** El original de `/tracks/{id}/download` cuando el autor activó la
+descarga, se pide lossless y el fichero es FLAC o WAV; si no, el transcoding
+`hls`/`progressive` sin cifrar (AAC 160 en fMP4, o MP3 128).
+
+**Qué no.** Transcodings `*-encrypted-hls`, playlists con `EXT-X-KEY`,
+previsualizaciones (`snipped`, `policy=SNIP`) y pistas `BLOCK`. No se rompe
+ninguna protección y no se extrae el `client_id` de la web de SoundCloud.
+
+**Riesgo conocido.** Los términos de SoundCloud prohíben copiar contenido salvo
+cuando quien lo subió permite la descarga. Guardar el stream de una pista sin
+descarga activada queda fuera de ese permiso y puede costar la cuenta.
+
+**Enrutado.** Con lossless pedido se intentan antes las fuentes lossless vía
+SongLink; SoundCloud queda de último y solo entrega con pérdida si se permite
+degradar. La migración 0156 pone `supports_download = 1`.
+
+**Spike (#460), sin cuenta real.** Probado solo con servidores locales:
+
+| Incógnita | Estado |
+|---|---|
+| ¿Basta OAuth, o hace falta `client_id`/`app_version`? | **Desconocido.** Se envía OAuth (como la importación) y el `client_id` solo si las credenciales lo traen. |
+| Prefijo `OAuth OAuth` | Resuelto: el token se normaliza en descarga, importación y catálogo. |
+| Forma del m3u8 | **Desconocido** contra el servicio; se aceptan maestra y de medios, URIs relativas o absolutas. |
+| Cuántas pistas solo tienen stream protegido | **Desconocido.** |
+| Formatos de `/download` | **Desconocido**; se comprueba la cabecera del fichero. |
+
 ## Preguntas abiertas
 
-- Matriz exacta de formatos y calidades de Deezer y SoundCloud; la fija el puerto.
+- Matriz exacta de formatos y calidades de Deezer; la fija el puerto.
 - ¿El último chunk parcial de Deezer va cifrado? ¿`gw-light` exige `input` y `cid`?
-- ¿El m3u8 de SoundCloud es master o media y usa `EXT-X-KEY`?
-- ¿El original de SoundCloud entrega FLAC/WAV/MP3 y con qué bitrate?
 - ¿Amazon se queda en beta o detrás de un flag si la verificación no es fiable?
 - Orden por defecto de destinos: prioridad configurada, con Qobuz y Tidal delante.

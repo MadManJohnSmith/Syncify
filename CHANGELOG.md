@@ -8,6 +8,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- SoundCloud tracks can be downloaded directly: originals the uploader made downloadable (when lossless is requested) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. Settings shows whether the connected account can download (#124).
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).

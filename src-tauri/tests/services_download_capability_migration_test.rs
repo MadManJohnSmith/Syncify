@@ -51,11 +51,16 @@ async fn el_upgrade_a_0138_retira_la_descarga_de_deezer_y_soundcloud() {
         "semilla previa"
     );
 
-    apply_migrations(&pool, |version| version >= NEW_VERSION).await;
+    apply_migrations(&pool, |version| (NEW_VERSION..156).contains(&version)).await;
 
     assert_eq!(supports_download(&pool, "deezer").await, 0);
     assert_eq!(supports_download(&pool, "soundcloud").await, 0);
     // Los proveedores con adaptador siguen descargables.
     assert_eq!(supports_download(&pool, "qobuz").await, 1);
     assert_eq!(supports_download(&pool, "tidal").await, 1);
+
+    // 0156 (D12, #124): el adaptador de SoundCloud aterriza y solo él vuelve.
+    apply_migrations(&pool, |version| version >= 156).await;
+    assert_eq!(supports_download(&pool, "soundcloud").await, 1);
+    assert_eq!(supports_download(&pool, "deezer").await, 0);
 }

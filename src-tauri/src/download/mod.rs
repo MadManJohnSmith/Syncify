@@ -45,6 +45,7 @@ pub mod rejection_retention;
 #[allow(dead_code)]
 pub mod resolver;
 pub mod songlink;
+pub mod soundcloud;
 // #829/#830: corrección de la fuente del plan (prioridad de proveedor y
 // lanzamiento original frente a compilación).
 pub mod source_refinement;

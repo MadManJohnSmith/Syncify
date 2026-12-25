@@ -1554,6 +1554,7 @@ fn main() {
             // Account Management
             commands::get_services,
             commands::get_accounts,
+            commands::get_soundcloud_download_status,
             // #445: vigencia de suscripción por cuenta (lectura aditiva).
             commands::get_accounts_subscription_validity,
             // #449: pausa/backoff por cuenta (lectura aditiva).
