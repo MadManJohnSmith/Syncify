@@ -845,7 +845,10 @@ fn compare_candidates(
     preferred_language: Option<&str>,
     settings: &[ProviderSetting],
 ) -> std::cmp::Ordering {
-    match (is_user_source(&a.provider_id), is_user_source(&b.provider_id)) {
+    match (
+        is_user_source(&a.provider_id),
+        is_user_source(&b.provider_id),
+    ) {
         (true, false) => return std::cmp::Ordering::Less,
         (false, true) => return std::cmp::Ordering::Greater,
         (true, true) => {

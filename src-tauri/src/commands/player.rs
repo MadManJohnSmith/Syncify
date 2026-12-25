@@ -84,10 +84,10 @@ pub async fn player_load_queue_entry<R: tauri::Runtime>(
     } else {
         let service_id = entry
             .service_id
-            .ok_or_else(|| "la entrada efímera no tiene service_id".to_string())?;
+            .ok_or_else(|| "This queue entry has no provider".to_string())?;
         let service_track_id = entry
             .service_track_id
-            .ok_or_else(|| "la entrada efímera no tiene service_track_id".to_string())?;
+            .ok_or_else(|| "This queue entry has no provider track id".to_string())?;
         state
             .open_provider_item(
                 &app,

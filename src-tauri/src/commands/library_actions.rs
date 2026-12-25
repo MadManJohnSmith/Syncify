@@ -1061,7 +1061,7 @@ fn parse_metadata_field_value(
                 .ok_or_else(|| format!("el campo '{key}' debe ser texto"))?
                 .trim();
             if text.is_empty() {
-                return Err(format!("el campo '{key}' no puede quedar vacío"));
+                return Err(format!("The field '{key}' can't be empty"));
             }
             Ok(MetadataFieldValue::Text(text.to_string()))
         }
@@ -1069,7 +1069,7 @@ fn parse_metadata_field_value(
             let year = metadata_integer(value)
                 .ok_or_else(|| format!("el campo '{key}' debe ser un año numérico"))?;
             if !(1000..=9999).contains(&year) {
-                return Err(format!("el año {year} está fuera de 1000..=9999"));
+                return Err(format!("The year {year} must be between 1000 and 9999"));
             }
             Ok(MetadataFieldValue::Number(year))
         }
@@ -1077,7 +1077,7 @@ fn parse_metadata_field_value(
             let number = metadata_integer(value)
                 .ok_or_else(|| format!("el campo '{key}' debe ser un número entero"))?;
             if !(0..=i32::MAX as i64).contains(&number) {
-                return Err(format!("el campo '{key}' está fuera de rango: {number}"));
+                return Err(format!("The field '{key}' is out of range: {number}"));
             }
             Ok(MetadataFieldValue::Number(number))
         }
@@ -1541,7 +1541,7 @@ async fn apply_action(
         LibraryBatchAction::DeleteAudio
         | LibraryBatchAction::Restore
         | LibraryBatchAction::QuarantineTouch => {
-            Err("acción destructiva: solo por pista y con confirmación".to_string())
+            Err("This destructive action works one track at a time, after confirmation".to_string())
         }
     }
 }
@@ -1785,7 +1785,7 @@ async fn ensure_playlist(db: &SqlitePool, playlist_id: i64) -> Result<(), String
             .map_err(|e| format!("comprobando la playlist: {e}"))?;
     match deleted_at {
         None => Err(format!("La playlist {playlist_id} no existe")),
-        Some(Some(_)) => Err(format!("La playlist {playlist_id} está borrada")),
+        Some(Some(_)) => Err(format!("Playlist {playlist_id} was deleted")),
         Some(None) => Ok(()),
     }
 }

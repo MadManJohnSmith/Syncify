@@ -2784,7 +2784,7 @@ const OPENABLE_SIDECAR_EXTENSIONS: [&str; 7] = ["pdf", "jpg", "jpeg", "png", "we
 pub async fn open_local_sidecar(path: String) -> Result<(), String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
-        return Err("Ruta vacía: no hay archivo que abrir".to_string());
+        return Err("There is no file to open".to_string());
     }
 
     let candidate = std::path::Path::new(&trimmed);

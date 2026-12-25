@@ -1377,7 +1377,10 @@ const lyricsStats = ref({
   total_tracks: 0,
   with_lyrics: 0,
   synced_lyrics: 0,
-  embedded_lyrics: 0
+  embedded_lyrics: 0,
+  syllable_tracks: 0,
+  word_tracks: 0,
+  line_tracks: 0,
 })
 
 // Derived coverage counters for the stats strip
@@ -2828,9 +2831,6 @@ const reportData = computed(() => {
   const none = Math.max(0, total - withLyrics)
   const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0)
 
-  const levelOf = (l: Lyrics) => l.sync_level ?? 'line'
-  const syncedRecords = allLyrics.value.filter(l => l.format === 'lrc' || l.format === 'ttml')
-
   return {
     total,
     withLyrics,
@@ -2840,9 +2840,11 @@ const reportData = computed(() => {
     syncedPct: pct(synced),
     unsyncedPct: pct(unsynced),
     nonePct: pct(none),
-    syllable: syncedRecords.filter(l => levelOf(l) === 'syllable').length,
-    word: syncedRecords.filter(l => levelOf(l) === 'word').length,
-    line: syncedRecords.filter(l => levelOf(l) === 'line' || levelOf(l) === 'none').length,
+    // PL-64: pistas por su mejor Nivel, contadas en el backend sin tope
+    // (antes, versiones de las primeras 5.000 filas).
+    syllable: lyricsStats.value.syllable_tracks,
+    word: lyricsStats.value.word_tracks,
+    line: lyricsStats.value.line_tracks,
     invalidTs: invalidTimestampTrackIds.value.size,
     missingTs: missingTimestampTrackIds.value.size,
     notEmbedded: notEmbeddedTrackIds.value.size,

@@ -983,12 +983,11 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
         .await
         .map_err(|e| e.to_string())?;
 
-    let level_rows: Vec<(i64, i64)> = sqlx::query_as(
-        &crate::services::lyrics_versions::unified_best_level_counts_sql(),
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let level_rows: Vec<(i64, i64)> =
+        sqlx::query_as(&crate::services::lyrics_versions::unified_best_level_counts_sql())
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
     let level_count = |rank: i64| {
         level_rows
             .iter()
@@ -1504,35 +1503,30 @@ pub fn validate_safe_lyrics_read_path_with_bases(
 ) -> Result<std::path::PathBuf, String> {
     // 1. Must be an absolute path
     if !path.is_absolute() {
-        return Err("Acceso denegado: la ruta debe ser absoluta (sandbox violation)".to_string());
+        return Err("Access denied: the path must be absolute".to_string());
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err(
-                "Acceso denegado: secuencias de escape ('..') detectadas (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the path can't contain '..'".to_string());
         }
     }
 
     // Carpetas de sistema y de credenciales: nunca, aunque las elija el
     // diálogo (la carpeta elegida es la base desde el 22 dic).
     if crate::commands::tools::is_protected_system_path(path) {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: this is a protected system folder".to_string());
     }
 
     // 3. Reject hidden files
-    let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
-        "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
-    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
 
     if file_name.starts_with('.') {
-        return Err("Acceso denegado: no se permite leer archivos ocultos o de configuración (sandbox violation)".to_string());
+        return Err("Access denied: hidden or configuration files can't be read".to_string());
     }
 
     // 4. Strict extension check: .lrc or .txt (case-insensitive)
@@ -1544,40 +1538,29 @@ pub fn validate_safe_lyrics_read_path_with_bases(
     let ext_str = match &ext {
         Some(e) => e.as_str(),
         None => {
-            return Err(
-                "Acceso denegado: el archivo debe tener extensión .lrc o .txt (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the file must be .lrc or .txt".to_string());
         }
     };
 
     if !ALLOWED_LYRICS_EXTENSIONS.contains(&ext_str) {
         return Err(format!(
-            "Acceso denegado: extensión '.{}' no permitida para importación de letras. Solo se permite .lrc o .txt (sandbox violation)",
+            "Access denied: '.{}' files can't be imported as lyrics. Use .lrc or .txt",
             ext_str
         ));
     }
 
     // 5. Check existence
     if !path.exists() {
-        return Err(format!(
-            "El archivo de letras no existe: {}",
-            path.display()
-        ));
+        return Err(format!("The lyrics file doesn't exist: {}", path.display()));
     }
 
     // 6. Check size limit before full canonicalization/reading (1 MB limit)
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        format!(
-            "Error al obtener metadatos del archivo {}: {}",
-            path.display(),
-            e
-        )
-    })?;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Couldn't read the file {}: {}", path.display(), e))?;
 
     if meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
         return Err(format!(
-            "Acceso denegado: el archivo de letras supera el tamaño máximo permitido de 1 MB (tamaño: {} bytes) (sandbox violation)",
+            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
             meta.len()
         ));
     }
@@ -1596,7 +1579,7 @@ pub fn validate_safe_lyrics_read_path_with_bases(
 
     if target_meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
         return Err(format!(
-            "Acceso denegado: el archivo de letras supera el tamaño máximo permitido de 1 MB (tamaño: {} bytes) (sandbox violation)",
+            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
             target_meta.len()
         ));
     }
@@ -1612,10 +1595,7 @@ pub fn validate_safe_lyrics_read_path_with_bases(
         || canonical_str.contains("/.gnupg")
         || canonical_str.contains("/.aws")
     {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: this is a protected system folder".to_string());
     }
 
     if allowed_bases.is_empty() {
