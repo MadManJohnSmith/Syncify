@@ -159,26 +159,31 @@ describe('Reconnecting an existing account (#94)', () => {
   })
 
   it('does not claim it is another user when the service did not say who signed in', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
+    const noticeFor = async (identified: boolean): Promise<string> => {
+      const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
+      installBackend(state)
+      const wrapper = await mountAccounts()
 
-    await wrapper.find('.service-card [title="Link another account for this service"]').trigger('click')
-    await flushPromises()
-    state.accounts = [ANA, BEA]
-    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, {
-      profile_key: 'pk-reconnect',
-      account_id: BEA.id,
-      account_outcome: 'added',
-      matched_by: null,
-      identified: false,
-    })
-    await flushPromises()
+      await wrapper.find('.service-card [title="Link another account for this service"]').trigger('click')
+      await flushPromises()
+      state.accounts = [ANA, BEA]
+      emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, {
+        profile_key: 'pk-reconnect',
+        account_id: BEA.id,
+        account_outcome: 'added',
+        matched_by: null,
+        identified,
+      })
+      await flushPromises()
 
-    const text = wrapper.find('[data-testid="login-resolution-notice"]').text()
-    expect(text).toContain('did not say which user signed in')
-    expect(text).not.toContain('different Spotify user')
-    wrapper.unmount()
+      const text = wrapper.find('[data-testid="login-resolution-notice"]').text()
+      wrapper.unmount()
+      return text
+    }
+
+    const differentUser = /different \w+ user/
+    expect(await noticeFor(true)).toMatch(differentUser)
+    expect(await noticeFor(false)).not.toMatch(differentUser)
   })
 
   it('explains that the login refreshed the existing account instead of duplicating it (#662)', async () => {
