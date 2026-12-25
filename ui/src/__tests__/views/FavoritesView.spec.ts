@@ -128,19 +128,37 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
 
     it('recarga las rejillas cuando termina una sincronización de favoritos', async () => {
         let albums = [favoriteAlbum(1)];
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return albums;
+        const albumCalls: Array<Record<string, unknown> | undefined> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_albums') {
+                albumCalls.push(args);
+                return albums;
+            }
             if (cmd === 'get_favorites_artists') return [];
             return null;
         });
         const { wrapper } = await mountFavorites();
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
+        albumCalls.length = 0;
 
-        albums = [favoriteAlbum(1), favoriteAlbum(2)];
-        emitMockEvent('syncify:favorites_sync_completed', { service: 'tidal' });
-        await flushPromises();
+        // L-83: tres cuentas que terminan casi a la vez dan un solo refresco
+        // silencioso (sin esqueletos).
+        vi.useFakeTimers();
+        try {
+            albums = [favoriteAlbum(1), favoriteAlbum(2)];
+            emitMockEvent('syncify:favorites_sync_completed', { service: 'tidal' });
+            emitMockEvent('syncify:favorites_sync_completed', { service: 'qobuz' });
+            emitMockEvent('syncify:favorites_sync_completed', { service: 'spotify' });
+            await vi.advanceTimersByTimeAsync(400);
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(wrapper.find('[data-testid="favorites-albums-loading"]').exists()).toBe(false);
         await flushPromises();
 
+        expect(albumCalls).toHaveLength(1);
+        expect(albumCalls[0]?.offset).toBe(0);
+        expect(albumCalls[0]?.limit).toBe(100);
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
     });
 
