@@ -219,6 +219,7 @@
             </div>
             <input
               type="checkbox"
+              data-testid="job-sync-first"
               v-model="syncBeforeDownload"
             />
           </div>
@@ -301,6 +302,10 @@ const props = defineProps<{
   modelValue: boolean
   /** Calidad elegida en la flecha del botón; sin ella, la de Ajustes. */
   initialQuality?: JobQuality
+  /** L-73: la pestaña abierta en Favorites (tracks, albums o artists). */
+  initialType?: 'tracks' | 'albums' | 'artists'
+  /** L-73: el servicio filtrado en Favorites; vacío o «local» es «All services». */
+  initialService?: string
 }>()
 
 const emit = defineEmits<{
@@ -317,7 +322,8 @@ const selectedType = ref<string>('all')
 /** `''` es «Default»: no se envía calidad y manda lo que digan los Ajustes. */
 const selectedQuality = ref<JobQuality | ''>('')
 const qualityCeiling = ref<string>('any')
-const selectedLimit = ref<number | undefined>(5)
+// L-73: por defecto todo lo que muestra Favorites, no una muestra de 5.
+const selectedLimit = ref<number | undefined>(undefined)
 const highPriority = ref<boolean>(true)
 const syncBeforeDownload = ref<boolean>(false)
 
@@ -404,12 +410,13 @@ function formatSizeMb(sizeMb: number): string {
 }
 
 function resetForm() {
-  selectedService.value = 'all'
+  const service = (props.initialService ?? '').toLowerCase()
+  selectedService.value = sourceOptions.some(o => o.value === service) ? service : 'all'
   selectedDestination.value = ''
   selectedAccountId.value = undefined
-  selectedType.value = 'all'
+  selectedType.value = props.initialType ?? 'all'
   selectedQuality.value = props.initialQuality ?? ''
-  selectedLimit.value = 5
+  selectedLimit.value = undefined
   highPriority.value = true
   syncBeforeDownload.value = false
   isEstimating.value = false
@@ -444,23 +451,42 @@ function buildRequest(): DownloadJobRequest {
   }
 }
 
+/** Servicios con sync de favoritos en `sync_favorites` (favorites.rs). */
+const FAVORITES_SYNC_SERVICES = new Set(['tidal', 'qobuz', 'spotify', 'deezer', 'soundcloud', 'apple_music'])
+
+/**
+ * L-71: «Sync cloud favorites first» sincroniza cada cuenta activa del
+ * servicio elegido (o de todos), con tipo «all» cuando no hay filtro (antes
+ * mandaba '' y el backend no entraba en ninguna rama), y avisa de los fallos
+ * en vez de dejarlos en la consola.
+ */
 async function syncFavoritesIfRequested(serviceParam: string | undefined, typeParam: string): Promise<void> {
   if (!syncBeforeDownload.value) return
   isSyncing.value = true
   try {
-    if (serviceParam) {
-      await syncFavorites(serviceParam, typeParam)
-      return
-    }
-    for (const service of ['qobuz', 'spotify', 'tidal']) {
+    const favType = typeParam || 'all'
+    const targets = accounts.value.filter(a =>
+      a.is_active
+      && FAVORITES_SYNC_SERVICES.has(a.service_name.toLowerCase())
+      && (!serviceParam || a.service_name.toLowerCase() === serviceParam))
+    const failed: string[] = []
+    if (targets.length === 0 && serviceParam) {
       try {
-        await syncFavorites(service, typeParam)
+        await syncFavorites(serviceParam, favType)
       } catch (syncError) {
-        console.warn(`Optional sync for ${service} skipped:`, syncError)
+        failed.push(`${serviceParam}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
       }
     }
-  } catch (syncError) {
-    console.warn('Pre-download sync encountered notice:', syncError)
+    for (const account of targets) {
+      try {
+        await syncFavorites(account.service_name, favType, account.id)
+      } catch (syncError) {
+        failed.push(`${account.service_name}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+      }
+    }
+    if (failed.length > 0) {
+      toast.warning('Some favorites could not be synced first', `${failed.join('; ')}. The download uses what is already in your library.`)
+    }
   } finally {
     isSyncing.value = false
   }

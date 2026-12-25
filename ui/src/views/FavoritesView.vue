@@ -302,12 +302,17 @@ function openDownloadFavorites(quality?: JobQuality): void {
   downloadModalOpen.value = true
 }
 
+/** Servicios con sync de favoritos en `sync_favorites` (favorites.rs). */
+const FAVORITES_SYNC_SERVICES = new Set(['tidal', 'qobuz', 'spotify', 'deezer', 'soundcloud', 'apple_music'])
+
 /** Sincroniza los favoritos de cada cuenta activa; un fallo no frena al resto. */
 async function syncAllFavorites(): Promise<void> {
   if (syncingFavorites.value) return
   syncingFavorites.value = true
   try {
-    const accounts = (await getAccounts()).filter((a) => a.is_active)
+    // L-70: solo los servicios que tienen sync de favoritos; la Local Library
+    // no tiene y siempre acababa en «Failed: local».
+    const accounts = (await getAccounts()).filter((a) => a.is_active && FAVORITES_SYNC_SERVICES.has(a.service_name.toLowerCase()))
     if (accounts.length === 0) {
       toast.warning('No connected accounts', 'Connect a service in Accounts to sync its favorites.')
       return
@@ -318,12 +323,15 @@ async function syncAllFavorites(): Promise<void> {
       try {
         const res = await syncFavorites(account.service_name, 'all', account.id)
         imported += res.imported ?? 0
-      } catch {
-        failed.push(account.service_name)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        // L-70: una cuenta sin credenciales válidas se arregla reconectándola.
+        const needsReconnect = /token|credential|auth|unauthori[sz]ed|401|expired|login/i.test(message)
+        failed.push(needsReconnect ? `${account.service_name} (reconnect it in Accounts)` : `${account.service_name}: ${message}`)
       }
     }
     if (failed.length > 0) {
-      toast.error('Favorites sync incomplete', `Failed: ${failed.join(', ')}. Imported ${imported} items.`)
+      toast.error('Favorites sync incomplete', `Failed: ${failed.join('; ')}. Imported ${imported} items.`)
     } else {
       toast.success('Favorites synced', `${imported} items imported from ${accounts.length} account(s).`)
     }
@@ -929,6 +937,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
     <DownloadFavoritesModal
       v-model="downloadModalOpen"
       :initial-quality="downloadModalQuality"
+      :initial-type="activeTab"
+      :initial-service="service"
     />
   </div>
 </template>

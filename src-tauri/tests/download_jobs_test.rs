@@ -788,3 +788,68 @@ async fn favorite_albums_and_artists_match_by_provider_id_not_local_id() {
         "solo la pista de la artista con qobuz_id '2'"
     );
 }
+
+/// L-72: Download favorites baja lo mismo que muestra Favorites: pistas con
+/// corazón, artistas con corazón local, sin pistas solo «liked» en una
+/// biblioteca y sin cruzar ids locales con ids del servicio.
+#[tokio::test]
+async fn favorites_job_matches_what_the_favorites_view_shows() {
+    let pool = migrated_pool().await;
+    let tidal = service_id(&pool, "tidal").await;
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name) VALUES (?, 'fixture') RETURNING id",
+    )
+    .bind(tidal)
+    .fetch_one(&pool)
+    .await
+    .expect("account fixture");
+    let ids = insert_tracks(&pool, 6).await;
+    mark_favorites(&pool, &ids[0..1]).await;
+    sqlx::query(
+        "INSERT INTO artists (id, name, is_favorite) VALUES (1, 'Local', 1); \
+         INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary');",
+    )
+    .bind(ids[1])
+    .execute(&pool)
+    .await
+    .expect("artist fixture");
+    // Pista 3: solo «liked» en la biblioteca; Favorites no la muestra.
+    sqlx::query("INSERT INTO library_entries (account_id, track_id, is_liked) VALUES (?, ?, 1)")
+        .bind(account)
+        .bind(ids[2])
+        .execute(&pool)
+        .await
+        .expect("liked fixture");
+    // Favorito de Tidal cuyo id coincide con el id local de la pista 4 pero
+    // pertenece a la pista 5 en el servicio.
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
+    )
+    .bind(ids[4])
+    .bind(tidal)
+    .bind(ids[3].to_string())
+    .execute(&pool)
+    .await
+    .expect("source fixture");
+    sqlx::query(
+        "INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title) \
+         VALUES (?, ?, 'track', ?, 'fixture')",
+    )
+    .bind(account)
+    .bind(tidal)
+    .bind(ids[3].to_string())
+    .execute(&pool)
+    .await
+    .expect("favorites fixture");
+
+    let (_, mut queued) = enqueue_job(&pool, &favorites_request()).await;
+    queued.sort();
+    assert_eq!(queued, vec![ids[0], ids[1], ids[4]]);
+
+    let mut albums_only = favorites_request();
+    albums_only.filter.item_type = Some("albums".into());
+    let estimate = jobs::estimate(&pool, &albums_only)
+        .await
+        .expect("estimate albums only");
+    assert_eq!(estimate.total, 0, "solo álbumes no trae pistas sueltas");
+}
