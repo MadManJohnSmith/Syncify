@@ -83,10 +83,12 @@
     <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
     
     <!-- Left Panel: Track List (35%) -->
-    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line">
+    <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line relative">
       
-      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas. -->
-      <div v-if="selectedTracks.length > 0" class="px-4 py-3 border-b border-line shrink-0">
+      <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
+           #884: va encima de la lista (como Library), no en el flujo, para que
+           marcar la primera pista no empuje las filas bajo el cursor. -->
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
