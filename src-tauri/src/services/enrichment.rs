@@ -3521,11 +3521,9 @@ impl EnrichmentEngine {
             let final_feat_id = match feat_aid {
                 Some(id) => id,
                 None => {
-                    if let Ok(r) = sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
+                    if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
                         .bind(clean_feat)
-                        .fetch_one(&mut *tx)
-                        .await
-                    {
+                        .fetch_one(&mut *tx)).await {
                         use sqlx::Row;
                         r.get(0)
                     } else {
@@ -3566,8 +3564,8 @@ impl EnrichmentEngine {
                         .bind(&c_name_clean).fetch_optional(&mut *tx).await.ok().flatten() {
                         Some(id) => id,
                         None => {
-                            if let Ok(r) = sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
-                                .bind(&c_name_clean).fetch_one(&mut *tx).await {
+                            if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
+                                .bind(&c_name_clean).fetch_one(&mut *tx)).await {
                                 use sqlx::Row;
                                 r.get(0)
                             } else {
@@ -3601,8 +3599,8 @@ impl EnrichmentEngine {
                         .bind(&p_name_clean).fetch_optional(&mut *tx).await.ok().flatten() {
                         Some(id) => id,
                         None => {
-                            if let Ok(r) = sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
-                                .bind(&p_name_clean).fetch_one(&mut *tx).await {
+                            if let Some(r) = crate::db::write_or_log("enrich_credit_artist", sqlx::query("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name COLLATE NOCASE) DO UPDATE SET id=id RETURNING id")
+                                .bind(&p_name_clean).fetch_one(&mut *tx)).await {
                                 use sqlx::Row;
                                 r.get(0)
                             } else {
@@ -4247,8 +4245,10 @@ pub async fn backfill_social_metadata(
     report.albums_dates_inferred = albums_updated.rows_affected() as usize;
 
     // 1b. Also infer from matching duplicate album titles
-    if let Ok(res) = sqlx::query(
-        r#"
+    if let Some(res) = crate::db::write_or_log(
+        "backfill_social_metadata",
+        sqlx::query(
+            r#"
         UPDATE albums
         SET release_date = (
             SELECT a2.release_date
@@ -4266,8 +4266,9 @@ pub async fn backfill_social_metadata(
               AND a2.release_date IS NOT NULL AND a2.release_date != ''
           )
         "#,
+        )
+        .execute(db),
     )
-    .execute(db)
     .await
     {
         report.albums_dates_inferred += res.rows_affected() as usize;
@@ -4285,7 +4286,7 @@ pub async fn backfill_social_metadata(
     )
     .fetch_all(db)
     .await
-    .unwrap_or_default();
+    .map_err(|e| format!("Failed to read ISRCs of albums without release_date: {e}"))?;
 
     let mut isrc_map: std::collections::HashMap<i64, i32> = std::collections::HashMap::new();
     for (aid, isrc) in isrc_rows {
@@ -4302,11 +4303,11 @@ pub async fn backfill_social_metadata(
 
     for (aid, yr) in isrc_map {
         let formatted = format!("{:04}-01-01", yr);
-        let _ = crate::db::write_or_log("backfill_social_metadata", sqlx::query("UPDATE albums SET release_date = ? WHERE id = ? AND (release_date IS NULL OR release_date = '')")
+        let written = crate::db::write_or_log("backfill_social_metadata", sqlx::query("UPDATE albums SET release_date = ? WHERE id = ? AND (release_date IS NULL OR release_date = '')")
             .bind(&formatted)
             .bind(aid)
             .execute(db)).await;
-        report.albums_dates_inferred += 1;
+        report.albums_dates_inferred += usize::from(written.is_some());
     }
 
     // 2. Canonical derivation of track release_year:

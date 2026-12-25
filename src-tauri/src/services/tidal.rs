@@ -373,7 +373,7 @@ pub struct TidalPlaylist {
     pub uuid: String,
     pub title: String,
     pub description: Option<String>,
-    #[serde(rename = "numberOfTracks")]
+    #[serde(default, rename = "numberOfTracks")]
     pub track_count: i32,
     pub creator: Option<TidalPlaylistCreator>,
     pub public_playlist: Option<bool>,
@@ -381,8 +381,7 @@ pub struct TidalPlaylist {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TidalPlaylistCreator {
-    #[allow(dead_code)]
-    // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
+    #[serde(default)]
     pub id: i64,
     pub name: Option<String>,
 }
@@ -535,7 +534,7 @@ impl TidalUserProfile {
 pub struct TidalClient {
     client: Client,
     access_token: String,
-    user_id: Option<String>,
+    pub(crate) user_id: Option<String>,
     country_code: String,
     /// S187: API base URL. Defaults to the production endpoint; overridable so
     /// regression tests can point the client at a local mock Tidal server.
@@ -792,6 +791,24 @@ impl TidalClient {
 
             return Ok(response);
         }
+    }
+
+    /// GET a JSON resource of the v1 API for the account's country, with the
+    /// `Retry-After` handling of `send_get_with_429_retry`.
+    pub(super) async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        flow: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
+        let url = format!("{}/{}", self.base_url, path);
+        let mut full_query = vec![("countryCode", self.country_code.as_str())];
+        full_query.extend_from_slice(query);
+        self.send_get_with_429_retry(flow, &url, &full_query)
+            .await?
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Tidal {}: {}", flow, e))
     }
 
     /// Get user's favorite tracks (paginated)
@@ -1131,30 +1148,115 @@ impl TidalClient {
         id.ok_or_else(|| format!("No playlist id in Tidal create response: {}", payload))
     }
 
+    /// Playlist y su ETag (`GET /playlists/{uuid}`). Tidal exige ese ETag en
+    /// `If-None-Match` para aceptar cambios sobre la playlist.
+    pub async fn get_playlist(
+        &self,
+        playlist_id: &str,
+    ) -> Result<(TidalPlaylist, Option<String>), String> {
+        let url = format!("{}/playlists/{}", self.base_url, playlist_id);
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.access_token)
+            .query(&[("countryCode", self.country_code.as_str())])
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Self::handle_api_error(status, &body, &url));
+        }
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let playlist = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse playlist: {}", e))?;
+        Ok((playlist, etag))
+    }
+
+    /// Ids de las pistas de una página de la playlist y el total de elementos.
+    /// Los vídeos se omiten: Syncify no los gestiona.
+    pub async fn get_playlist_item_ids(
+        &self,
+        playlist_id: &str,
+        offset: i32,
+        limit: i32,
+    ) -> Result<(Vec<String>, i32), String> {
+        let url = format!("{}/playlists/{}/items", self.base_url, playlist_id);
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.access_token)
+            .query(&[
+                ("countryCode", self.country_code.as_str()),
+                ("offset", &offset.to_string()),
+                ("limit", &limit.to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Self::handle_api_error(status, &body, &url));
+        }
+        let page: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse playlist items: {}", e))?;
+        let ids = page["items"]
+            .as_array()
+            .ok_or("Failed to parse playlist items: no items")?
+            .iter()
+            .filter(|entry| entry["type"].as_str() != Some("video"))
+            .filter_map(|entry| entry["item"]["id"].as_i64())
+            .map(|id| id.to_string())
+            .collect();
+        let total = page["totalNumberOfItems"].as_i64().unwrap_or(0) as i32;
+        Ok((ids, total))
+    }
+
     /// Add tracks to a Tidal playlist
     /// (POST `/playlists/{playlist_id}/items`, the same collection
     /// `get_playlist_tracks` reads, form-encoded `trackIds`).
+    ///
+    /// Tidal rechaza la petición sin el ETag vigente de la playlist. Con
+    /// `allow_duplicates` una pista repetida conserva sus ocurrencias; sin él,
+    /// Tidal omite las que ya están.
     pub async fn add_playlist_tracks(
         &self,
         playlist_id: &str,
         track_ids: &[String],
+        allow_duplicates: bool,
     ) -> Result<(), String> {
         if track_ids.is_empty() {
             return Ok(());
         }
 
+        let (_, etag) = self.get_playlist(playlist_id).await?;
         let url = format!("{}/playlists/{}/items", self.base_url, playlist_id);
         let joined = track_ids.join(",");
 
-        let response = self
+        let mut request = self
             .client
             .post(&url)
             .bearer_auth(&self.access_token)
             .query(&[("countryCode", self.country_code.as_str())])
             .form(&[
                 ("trackIds", joined.as_str()),
-                ("onDuplicateChoices", "SKIP"),
-            ])
+                ("onArtifactNotFound", "SKIP"),
+                ("onDupes", if allow_duplicates { "ADD" } else { "SKIP" }),
+            ]);
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = request
             .send()
             .await
             .map_err(|e| format!("Request failed: {}", e))?;
@@ -1572,11 +1674,7 @@ impl TidalClient {
                     let final_feat_id = match feat_aid {
                         Some(id) => id,
                         None => {
-                            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                .bind(&clean_feat_name)
-                                .fetch_one(&mut *tx)
-                                .await
-                                .unwrap_or(0)
+                            crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                         }
                     };
                     if final_feat_id > 0 && final_feat_id != artist_id {
@@ -2234,11 +2332,7 @@ impl TidalClient {
                             let final_feat_id = match feat_aid {
                                 Some(id) => id,
                                 None => {
-                                    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                        .bind(&clean_feat_name)
-                                        .fetch_one(&mut *tx)
-                                        .await
-                                        .unwrap_or(0)
+                                    crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                                 }
                             };
                             if final_feat_id > 0 && final_feat_id != artist_id {
@@ -2651,11 +2745,7 @@ impl TidalClient {
                     let final_feat_id = match feat_aid {
                         Some(id) => id,
                         None => {
-                            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id")
-                                .bind(&clean_feat_name)
-                                .fetch_one(&mut *tx)
-                                .await
-                                .unwrap_or(0)
+                            crate::db::write_or_log("import_featured_artist", sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id").bind(&clean_feat_name).fetch_one(&mut *tx)).await.unwrap_or(0)
                         }
                     };
                     if final_feat_id > 0 && final_feat_id != artist_id {

@@ -1024,7 +1024,10 @@ fn main() {
             // LYRICS BACKGROUND SWEEP (#761): auto-fetch for new tracks and
             // retry of expired failed lookups, driven by lyrics_config.
             // ═══════════════════════════════════════════════════════
-            crate::services::lyrics_sweep::spawn_background_sweep(db_pool_clone.clone());
+            crate::services::lyrics_sweep::spawn_background_sweep(
+                db_pool_clone.clone(),
+                app.handle().clone(),
+            );
 
             // ═══════════════════════════════════════════════════════
             // POST-CRASH OPERATION RECONCILIATION (Sprint 167)
@@ -1297,6 +1300,7 @@ fn main() {
             // Granularidad del sync manual (issue #78, ADR-0006 decisión 25)
             commands::sync_account_scope,
             commands::refresh_playlist,
+            commands::import_tidal_mix,
             commands::get_sync_profile,
             commands::update_sync_profile,
             // Scheduler de auto-sync (#464): estado, pausa y reanudación.
@@ -1529,7 +1533,11 @@ fn main() {
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,
             commands::set_playlist_source_push_mode,
-            commands::retry_playlist_push,
+            // #888: envío a una cuenta, siempre vista previa y confirmación.
+            commands::list_playlist_send_accounts,
+            commands::preview_playlist_send,
+            commands::cancel_playlist_send_preview,
+            commands::confirm_playlist_send,
             // Dependency Management
             commands::check_dependencies,
             commands::install_dependency,

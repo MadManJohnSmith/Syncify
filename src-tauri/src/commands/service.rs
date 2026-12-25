@@ -660,7 +660,8 @@ pub async fn spotify_auth_callback(
     let credentials = serde_json::json!({
         "access_token": token.access_token,
         "refresh_token": token.refresh_token,
-        "expires_at": expires_at
+        "expires_at": expires_at,
+        "scope": token.scope
     })
     .to_string();
 
@@ -2745,6 +2746,7 @@ async fn run_apple_music_library_import(
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     };
     run_apple_music_library_import_for_account(db, account_id, &creds, &prefs, |progress| {
         on_progress(progress.processed_total)
@@ -6137,6 +6139,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
     // `mut` habilita el hot-swap de token tras un refresh forzado post-401.
     let mut client = crate::services::TidalClient::new(access_token.to_string())
         .with_user(user_id.to_string(), country.to_string());
+    if let Ok(base_url) = std::env::var("TIDAL_API_BASE_URL") {
+        if !base_url.trim().is_empty() {
+            client = client.with_base_url(base_url);
+        }
+    }
     let tidal_service_id = client.get_service_id(db, "tidal").await.unwrap_or(3);
 
     // Phase 1: Favorite Tracks
@@ -6771,9 +6778,64 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
         let limit = 50;
         // S187: provider-reported grand total, for honest X-of-Y reporting.
         let mut playlists_provider_total: i64 = 0;
+        // Los mixes pedidos (`mix:<id>`) no salen en el listado de la cuenta:
+        // cada uno entra como una página de una sola playlist, con sus pistas
+        // ya leídas, y sigue la misma expansión.
+        let (mut pending_mixes, wants_account_playlists) = prefs.requested_tidal_mixes();
+        let mut mix_session_renewed = false;
         loop {
             let t_api = std::time::Instant::now();
-            match client.get_playlists_with_retry(offset, limit).await {
+            let mut mix_tracks = None;
+            let requested_mix = pending_mixes.last().cloned();
+            let listing = match &requested_mix {
+                Some(mix_id) => match client.get_mix(mix_id).await {
+                    Ok(mix) => {
+                        pending_mixes.pop();
+                        if mix.skipped > 0 {
+                            arm.warnings.push(format!(
+                                "Tidal mix '{}': skipped {} videos or unavailable items",
+                                mix.playlist.title, mix.skipped
+                            ));
+                        }
+                        if prefs.reopen_deleted_mixes {
+                            crate::services::tidal_mix::reopen_deleted_mix(
+                                db,
+                                account_id,
+                                &mix.playlist.uuid,
+                            )
+                            .await
+                            .map_err(|e| {
+                                format!("Failed to reopen the deleted Tidal mix: {}", e)
+                            })?;
+                        }
+                        mix_tracks = Some(mix.tracks);
+                        Ok(crate::services::tidal::TidalPlaylistsResponse {
+                            items: vec![mix.playlist],
+                            total: 1,
+                        })
+                    }
+                    Err(e) => {
+                        // Un 401 se reintenta una vez con la sesión renovada; el
+                        // propio refresco marca la cuenta si Tidal lo rechaza.
+                        if is_tidal_auth_error(&e) && !mix_session_renewed {
+                            if let Some(fresh_tok) =
+                                tidal_force_refresh_after_401(db, account_id).await
+                            {
+                                client.set_access_token(fresh_tok);
+                                mix_session_renewed = true;
+                                continue;
+                            }
+                        }
+                        tracing::warn!("Tidal mix {} could not be read: {}", mix_id, e);
+                        arm.errors.push(e);
+                        pending_mixes.pop();
+                        continue;
+                    }
+                },
+                None if !wants_account_playlists => break,
+                None => client.get_playlists_with_retry(offset, limit).await,
+            };
+            match listing {
                 Ok(page) => {
                     arm.api_fetch_ms += t_api.elapsed().as_millis() as u64;
                     let page_total = page.total as u64;
@@ -6861,14 +6923,24 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             let mut provider_track_ids: Vec<i64> = Vec::new();
                             loop {
                                 let t_exp = std::time::Instant::now();
-                                match client
-                                    .get_playlist_tracks_with_retry(
-                                        &pl.uuid,
-                                        track_offset,
-                                        track_limit,
-                                    )
-                                    .await
-                                {
+                                let tracks_page = match mix_tracks.take() {
+                                    Some(items) => {
+                                        Ok(crate::services::tidal::TidalPlaylistTracksResponse {
+                                            total: pl.track_count,
+                                            items,
+                                        })
+                                    }
+                                    None => {
+                                        client
+                                            .get_playlist_tracks_with_retry(
+                                                &pl.uuid,
+                                                track_offset,
+                                                track_limit,
+                                            )
+                                            .await
+                                    }
+                                };
+                                match tracks_page {
                                     Ok(tracks_page) => {
                                         arm.entity_expansion_ms +=
                                             t_exp.elapsed().as_millis() as u64;
@@ -7080,6 +7152,9 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 ));
                             }
                         }
+                    }
+                    if requested_mix.is_some() {
+                        continue;
                     }
                     // S187: advance by the REAL page length; short pages continue.
                     offset += page.items.len() as i32;
@@ -10131,6 +10206,7 @@ mod sync_arm_contracts {
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }
     }
 
@@ -11042,6 +11118,7 @@ mod sync_qobuz_favorites_phase_characterization {
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }
     }
 
