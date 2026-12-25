@@ -35,7 +35,9 @@ const total = computed(
 )
 
 function basisLabel(basis: string): string {
-  return basis === 'upc' ? 'Same UPC' : 'Same title, artist and track count'
+  if (basis === 'upc') return 'Same UPC'
+  if (basis === 'title_artist_partial') return 'Same title and artist, partial imports'
+  return 'Same title, artist and track count'
 }
 
 async function find(): Promise<void> {
@@ -97,7 +99,7 @@ async function confirm(): Promise<void> {
         <h2 class="text-base font-semibold text-ink">Albums and artists</h2>
         <p class="text-xs text-ink-2">
           The same album imported from several services, and artist names that only differ in
-          dots or case. Nothing changes until you confirm.
+          dots, case, accents or a leading "The". Nothing changes until you confirm.
         </p>
       </div>
       <button
@@ -209,7 +211,8 @@ async function confirm(): Promise<void> {
     >
       <p class="text-ink-2">
         Tracks, favorites, library memberships, credits and provider ids end up on the row that
-        stays. Audio files are never deleted. Everything is merged together or not at all.
+        stays. Audio files are never deleted. Everything is merged together or not at all, and the
+        database is backed up first.
       </p>
       <template #footer>
         <button

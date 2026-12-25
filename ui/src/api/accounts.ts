@@ -68,6 +68,15 @@ export async function getServiceStatuses(): Promise<ServiceStatus[]> {
     return statuses;
 }
 
+export type SoundCloudDownloadState = 'ready' | 'not_connected' | 'reconnect' | 'unreachable';
+
+/** Live state of the native SoundCloud download adapter. */
+export async function getSoundCloudDownloadStatus(): Promise<SoundCloudDownloadState> {
+    const raw = asRecord(await invokeCommand<unknown>('get_soundcloud_download_status'));
+    const state = asString(raw?.state);
+    return state === 'ready' || state === 'not_connected' || state === 'reconnect' ? state : 'unreachable';
+}
+
 // ==============================================
 // ACCOUNTS
 // ==============================================

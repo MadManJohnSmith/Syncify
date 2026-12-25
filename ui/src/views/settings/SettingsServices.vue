@@ -144,6 +144,11 @@
              <!-- D09 (#121): preferencia blanda de cuenta por servicio. El job
                   puede sobrescribirla sin tocar esta fila. -->
              <template #preferred>
+               <p
+                 v-if="service.name.toLowerCase() === 'soundcloud' && soundcloudDownload"
+                 class="mb-3 text-xs text-ink-2"
+                 data-testid="soundcloud-download-status"
+               >{{ soundcloudDownloadText }}</p>
                <div
                  v-if="supportsDownload(service.name) && preferredAccountOptions(service.name).length > 0"
                  class="mb-3 flex items-center gap-2 text-xs"
@@ -257,6 +262,8 @@ import {
   toggleAccountActive,
   setActiveAccount,
   getSpotifyApiConfig,
+  getSoundCloudDownloadStatus,
+  type SoundCloudDownloadState,
 } from '@/api/accounts'
 import type { Service, Account, ServiceStatus } from '@/api/types'
 import {
@@ -353,6 +360,33 @@ const serviceConfigs: Record<string, { displayName: string; icon: string; color:
 }
 
 const serviceAutoImportOverrides = ref<Record<string, boolean>>({})
+
+// D12 (#467): what the backend measured; nothing is shown until it answers.
+const soundcloudDownload = ref<SoundCloudDownloadState | null>(null)
+const soundcloudDownloadText = computed(() => {
+  switch (soundcloudDownload.value) {
+    case 'ready':
+      return 'Downloads ready: uploader-enabled originals and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped.'
+    case 'reconnect':
+      return 'Downloads unavailable: reconnect this account.'
+    case 'not_connected':
+      return 'Downloads unavailable: no account connected.'
+    default:
+      return "Download status unknown: SoundCloud didn't respond."
+  }
+})
+
+async function loadSoundCloudDownloadStatus() {
+  if (!getCurrentAccount('soundcloud')) {
+    soundcloudDownload.value = null
+    return
+  }
+  try {
+    soundcloudDownload.value = await getSoundCloudDownloadStatus()
+  } catch {
+    soundcloudDownload.value = 'unreachable'
+  }
+}
 
 const orderedServicePreferences = computed(() => {
   // Apple Music no descarga: su fila solo guarda «Auto-import library».
@@ -551,6 +585,7 @@ async function loadServicesAndAccounts() {
       ])
     );
     serviceDownloadEnabled.value = {};
+    void loadSoundCloudDownloadStatus();
   } catch (err) {
     console.error('Failed to load accounts:', err)
   } finally {

@@ -83,6 +83,51 @@ describe('LyricsView (fully wired tab)', () => {
         document.body.innerHTML = '';
     });
 
+    // #885: el barrido de letras en disco se ve en curso y se puede parar.
+    it('shows the disk scan running and cancels it', async () => {
+        let finish: (value: unknown) => void = () => {};
+        const cancels: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ lyrics_type: 'none' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            if (cmd === 'harvest_missing_lyrics') return new Promise((resolve) => { finish = resolve; });
+            if (cmd === 'cancel_library_sweep') { cancels.push(args); return null; }
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        await wrapper.findAll('button').find(b => b.text().trim().endsWith('Scan disk'))!.trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="sweep-cancel-lyrics"]').trigger('click');
+        await flushPromises();
+        expect(cancels).toEqual([{ kind: 'lyrics' }]);
+        finish({ scanned: 3, sidecar_found: 0, embedded_found: 0, failed: 0, cancelled: true });
+        await flushPromises();
+        expect(wrapper.find('[data-testid="sweep-cancel-lyrics"]').exists()).toBe(false);
+    });
+
+    // #852: una letra que sigue tapada tras descensurar lleva la marca; una
+    // limpia no.
+    it.each([[2, true], [0, false]] as const)('marks lyrics that stay censored (%i masked words)', async (masked, shown) => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics') return { ...lrcLyrics(1), censored_words: masked };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+        const badge = wrapper.find('[data-testid="active-lyrics-censored"]');
+        expect(badge.exists()).toBe(shown);
+        if (shown) expect(badge.text()).toBe('visibility_off Censored');
+    });
+
     it.each(['word', 'syllable'] as const)('edits %s tokens, rejects invalid timestamps, saves at original granularity and cancels without writes', async (level) => {
         const content = level === 'word'
             ? '[00:01.00][00:02.00] <00:01.00>你好 <00:01.50>café'
@@ -205,8 +250,10 @@ describe('LyricsView (fully wired tab)', () => {
         expect(document.querySelector('[data-testid="batch-cancel"]')).toBeNull();
     });
 
-    it('"Synced only" fetch mode persists min_sync_level and enforces it after the batch', async () => {
+    // PL-44: el modo vale solo para la corrida; Settings > Lyrics no se toca.
+    it('"Synced only" fetch mode applies to this run only and enforces it after the batch', async () => {
         const configUpdates: Array<Record<string, unknown>> = [];
+        const batchLevels: unknown[] = [];
         const deletedTracks: number[] = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'get_library') return {
@@ -215,7 +262,10 @@ describe('LyricsView (fully wired tab)', () => {
             };
             // After the fetch the stored lyric is unsynced → must be dropped.
             if (cmd === 'get_lyrics') return plainLyrics(5);
-            if (cmd === 'batch_fetch_lyrics_with_progress') return { fetched: 1, failed: 0, skipped: 0, cancelled: false };
+            if (cmd === 'batch_fetch_lyrics_with_progress') {
+                batchLevels.push((args as { minSyncLevel: unknown }).minSyncLevel);
+                return { fetched: 1, failed: 0, skipped: 0, cancelled: false };
+            }
             if (cmd === 'delete_lyrics') { deletedTracks.push(Number((args as { trackId: number }).trackId)); return null; }
             if (cmd === 'update_lyrics_config') {
                 configUpdates.push((args as { config: Record<string, unknown> }).config);
@@ -243,8 +293,8 @@ describe('LyricsView (fully wired tab)', () => {
         await syncedOnly!.trigger('click');
         await flushPromises();
 
-        expect(configUpdates.length).toBe(1);
-        expect(configUpdates[0].min_sync_level).toBe('word');
+        expect(configUpdates.length).toBe(0);
+        expect(batchLevels).toEqual(['word']);
         // The unsynced payload was deleted per the "synced only" preference
         expect(deletedTracks).toEqual([5]);
     });

@@ -57,6 +57,11 @@ pub struct Lyrics {
     pub language: Option<String>,
     pub embedded_in_file: i64, // 0 or 1
     pub created_at: Option<String>,
+    /// #852: palabras que siguen tapadas («f***», «[__]») tras descensurar.
+    /// La vista Lyrics marca la letra como censurada cuando es mayor que 0.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub censored_words: i64,
 }
 
 /// One row of the persisted version listing (`get_lyrics_versions`).
@@ -92,6 +97,10 @@ pub struct LyricsStats {
     pub with_lyrics: i64,
     pub synced_lyrics: i64,
     pub embedded_lyrics: i64,
+    /// PL-64: pistas cuyo Nivel más fino es sílaba, palabra o línea.
+    pub syllable_tracks: i64,
+    pub word_tracks: i64,
+    pub line_tracks: i64,
 }
 
 /// Parameters for saving lyrics
@@ -505,7 +514,15 @@ pub async fn resolve_track_lyrics(
     duration_sec: Option<f64>,
     file_path: Option<String>,
     track_id: Option<i64>,
+    force: Option<bool>,
 ) -> Result<LyricsResolutionPayload, String> {
+    // PL-43: «Refresh lyrics» y «Search for lyrics now» piden una búsqueda de
+    // verdad: sin esto la caché negativa podía saltar todas las Fuentes.
+    if force.unwrap_or(false) {
+        if let Some(track_id) = track_id {
+            crate::services::lyrics_negative_cache::clear_for_track(&state.db, track_id).await?;
+        }
+    }
     // La pide el reproductor para la pista que suena: cuenta el tiempo.
     let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db)
         .await
@@ -793,7 +810,9 @@ pub async fn get_lyrics(
 }
 
 fn unified_to_lyrics(version: crate::services::lyrics_versions::UnifiedLyricsVersion) -> Lyrics {
+    let censored_words = syncify_lyrics_domain::censored_word_count(&version.content) as i64;
     Lyrics {
+        censored_words,
         id: version.wire_id(),
         track_id: version.track_id,
         format: version.format,
@@ -964,11 +983,26 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
         .await
         .map_err(|e| e.to_string())?;
 
+    let level_rows: Vec<(i64, i64)> =
+        sqlx::query_as(&crate::services::lyrics_versions::unified_best_level_counts_sql())
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let level_count = |rank: i64| {
+        level_rows
+            .iter()
+            .find(|(best, _)| *best == rank)
+            .map_or(0, |(_, count)| *count)
+    };
+
     Ok(LyricsStats {
         total_tracks: total.0,
         with_lyrics: with_lyrics.0,
         synced_lyrics: synced.0,
         embedded_lyrics: embedded.0,
+        syllable_tracks: level_count(0),
+        word_tracks: level_count(1),
+        line_tracks: level_count(2),
     })
 }
 
@@ -1117,6 +1151,7 @@ pub(crate) fn response_storage(
 async fn fetch_lyrics_params(
     db: &crate::DbPool,
     track_id: i64,
+    min_sync_level: Option<&str>,
 ) -> Result<Option<SaveLyricsParams>, String> {
     // Get track info (including album title for disambiguation in LyricsPlus V2).
     let track: Option<(String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
@@ -1145,7 +1180,8 @@ async fn fetch_lyrics_params(
     // A standing total deletion mark is the user's will, not a resolution failure:
     // the fetch is still attempted (existing behaviour) but never recorded in the
     // negative cache before the save gate blocks it.
-    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(db).await;
+    let lyrics_client =
+        crate::download::lyrics::lyrics_client_from_db_with_min_level(db, min_sync_level).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
     let deletion_mark_standing = lyrics_track_blocked(db, track_id).await?;
 
@@ -1198,7 +1234,16 @@ pub(crate) async fn auto_fetch_and_save_lyrics(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<AutoFetchOutcome, String> {
-    match fetch_lyrics_params(db, track_id).await? {
+    auto_fetch_and_save_lyrics_with(db, track_id, None).await
+}
+
+/// [`auto_fetch_and_save_lyrics`] con un Nivel mínimo propio de la corrida.
+pub(crate) async fn auto_fetch_and_save_lyrics_with(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<AutoFetchOutcome, String> {
+    match fetch_lyrics_params(db, track_id, min_sync_level).await? {
         Some(params) => save_auto_fetched(db, params).await,
         None => Ok(AutoFetchOutcome::NotFound),
     }
@@ -1221,6 +1266,15 @@ pub(crate) async fn batch_fetch_track(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<BatchTrackOutcome, String> {
+    batch_fetch_track_with(db, track_id, None).await
+}
+
+/// [`batch_fetch_track`] con un Nivel mínimo propio de la corrida (PL-44).
+pub(crate) async fn batch_fetch_track_with(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<BatchTrackOutcome, String> {
     // Check if lyrics already exist in either store (LY08b union). `?1` es el
     // mismo bind en las dos piernas del UNION, no dos parámetros posicionales.
     let exists_sql = format!(
@@ -1242,7 +1296,7 @@ pub(crate) async fn batch_fetch_track(
         return Ok(BatchTrackOutcome::BlockedByMark);
     }
 
-    match auto_fetch_and_save_lyrics(db, track_id).await? {
+    match auto_fetch_and_save_lyrics_with(db, track_id, min_sync_level).await? {
         AutoFetchOutcome::Saved(_) => Ok(BatchTrackOutcome::Saved),
         AutoFetchOutcome::Blocked => Ok(BatchTrackOutcome::BlockedByMark),
         AutoFetchOutcome::NotFound => Ok(BatchTrackOutcome::NotFound),
@@ -1449,35 +1503,30 @@ pub fn validate_safe_lyrics_read_path_with_bases(
 ) -> Result<std::path::PathBuf, String> {
     // 1. Must be an absolute path
     if !path.is_absolute() {
-        return Err("Acceso denegado: la ruta debe ser absoluta (sandbox violation)".to_string());
+        return Err("Access denied: the path must be absolute".to_string());
     }
 
     // 2. Reject path traversal sequences (.. or ParentDir)
     for component in path.components() {
         if matches!(component, std::path::Component::ParentDir) {
-            return Err(
-                "Acceso denegado: secuencias de escape ('..') detectadas (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the path can't contain '..'".to_string());
         }
     }
 
     // Carpetas de sistema y de credenciales: nunca, aunque las elija el
     // diálogo (la carpeta elegida es la base desde el 22 dic).
     if crate::commands::tools::is_protected_system_path(path) {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: this is a protected system folder".to_string());
     }
 
     // 3. Reject hidden files
-    let file_name = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| {
-        "Acceso denegado: nombre de archivo no válido (sandbox violation)".to_string()
-    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "Access denied: invalid file name".to_string())?;
 
     if file_name.starts_with('.') {
-        return Err("Acceso denegado: no se permite leer archivos ocultos o de configuración (sandbox violation)".to_string());
+        return Err("Access denied: hidden or configuration files can't be read".to_string());
     }
 
     // 4. Strict extension check: .lrc or .txt (case-insensitive)
@@ -1489,40 +1538,29 @@ pub fn validate_safe_lyrics_read_path_with_bases(
     let ext_str = match &ext {
         Some(e) => e.as_str(),
         None => {
-            return Err(
-                "Acceso denegado: el archivo debe tener extensión .lrc o .txt (sandbox violation)"
-                    .to_string(),
-            );
+            return Err("Access denied: the file must be .lrc or .txt".to_string());
         }
     };
 
     if !ALLOWED_LYRICS_EXTENSIONS.contains(&ext_str) {
         return Err(format!(
-            "Acceso denegado: extensión '.{}' no permitida para importación de letras. Solo se permite .lrc o .txt (sandbox violation)",
+            "Access denied: '.{}' files can't be imported as lyrics. Use .lrc or .txt",
             ext_str
         ));
     }
 
     // 5. Check existence
     if !path.exists() {
-        return Err(format!(
-            "El archivo de letras no existe: {}",
-            path.display()
-        ));
+        return Err(format!("The lyrics file doesn't exist: {}", path.display()));
     }
 
     // 6. Check size limit before full canonicalization/reading (1 MB limit)
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        format!(
-            "Error al obtener metadatos del archivo {}: {}",
-            path.display(),
-            e
-        )
-    })?;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Couldn't read the file {}: {}", path.display(), e))?;
 
     if meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
         return Err(format!(
-            "Acceso denegado: el archivo de letras supera el tamaño máximo permitido de 1 MB (tamaño: {} bytes) (sandbox violation)",
+            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
             meta.len()
         ));
     }
@@ -1541,7 +1579,7 @@ pub fn validate_safe_lyrics_read_path_with_bases(
 
     if target_meta.len() > MAX_LYRICS_FILE_SIZE_BYTES {
         return Err(format!(
-            "Acceso denegado: el archivo de letras supera el tamaño máximo permitido de 1 MB (tamaño: {} bytes) (sandbox violation)",
+            "Access denied: the lyrics file is larger than 1 MB ({} bytes)",
             target_meta.len()
         ));
     }
@@ -1557,10 +1595,7 @@ pub fn validate_safe_lyrics_read_path_with_bases(
         || canonical_str.contains("/.gnupg")
         || canonical_str.contains("/.aws")
     {
-        return Err(
-            "Acceso denegado: ruta en directorio protegido del sistema (sandbox violation)"
-                .to_string(),
-        );
+        return Err("Access denied: this is a protected system folder".to_string());
     }
 
     if allowed_bases.is_empty() {
@@ -1898,7 +1933,7 @@ pub async fn batch_fetch_lyrics(
 
     // No dialog of its own: it shares the single-run slot with the progress
     // route (neither can run beside the other) but nobody can cancel it.
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, |_, _, _, _| {}).await
+    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
 }
 
 /// Fetch all missing lyrics
@@ -1916,7 +1951,7 @@ pub async fn fetch_missing_lyrics(
 
     tracing::info!("Found {} tracks missing lyrics", total);
 
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, |_, _, _, _| {}).await
+    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
 }
 
 /// One track as the batch queue sees it: the label shown in progress plus the
@@ -2150,7 +2185,11 @@ where
 /// whole run, on purpose: before the queue extraction the lookup propagated the
 /// DB error with `?`, and that abort is restored here so a broken database is
 /// not masked as N per-track failures behind numeric labels (#378 H3).
-async fn batch_track_step(db: &crate::DbPool, track_id: i64) -> Result<BatchTrackStep, String> {
+async fn batch_track_step(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<BatchTrackStep, String> {
     let track_name: Option<(String,)> = sqlx::query_as("SELECT title FROM tracks WHERE id = ?")
         .bind(track_id)
         .fetch_optional(db)
@@ -2164,7 +2203,7 @@ async fn batch_track_step(db: &crate::DbPool, track_id: i64) -> Result<BatchTrac
     // missing row or one failing provider path.
     Ok(BatchTrackStep {
         label,
-        outcome: batch_fetch_track(db, track_id).await,
+        outcome: batch_fetch_track_with(db, track_id, min_sync_level).await,
     })
 }
 
@@ -2176,6 +2215,7 @@ async fn run_lyrics_batch<E>(
     track_ids: &[i64],
     db: crate::DbPool,
     run_id: u64,
+    min_sync_level: Option<String>,
     emit: E,
 ) -> Result<BatchLyricsResult, String>
 where
@@ -2192,7 +2232,8 @@ where
         &cancel,
         move |track_id| {
             let db = db.clone();
-            async move { batch_track_step(&db, track_id).await }
+            let min_sync_level = min_sync_level.clone();
+            async move { batch_track_step(&db, track_id, min_sync_level.as_deref()).await }
         },
         emit,
     )
@@ -2210,17 +2251,27 @@ pub async fn batch_fetch_lyrics_with_progress(
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
     run_id: u64,
+    min_sync_level: Option<String>,
 ) -> Result<BatchLyricsResult, String> {
     tracing::info!(
-        "batch_fetch_lyrics_with_progress: {} tracks (run {})",
+        "batch_fetch_lyrics_with_progress: {} tracks (run {}, min level {:?})",
         track_ids.len(),
-        run_id
+        run_id,
+        min_sync_level
     );
+    // PL-44: el modo del lote vale solo para esta corrida; un valor fuera del
+    // vocabulario se rechaza en vez de llegar al motor.
+    if let Some(level) = min_sync_level.as_deref() {
+        if !matches!(level, "none" | "line" | "word" | "syllable") {
+            return Err(format!("Unknown minimum sync level: {level}"));
+        }
+    }
 
     run_lyrics_batch(
         &track_ids,
         state.db.clone(),
         run_id,
+        min_sync_level,
         |status, current, total, label| {
             emit_lyrics_progress(&window, status, current, total, label)
         },
@@ -3520,6 +3571,86 @@ pub struct LyricsHarvestResult {
     pub sidecar_found: i64,
     pub embedded_found: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido; lo procesado hasta ahí queda guardado.
+    pub cancelled: bool,
+}
+
+/// #885: barridos largos de la biblioteca (letras desde disco, portadas) con
+/// progreso y cancelación. Cada clase tiene su bandera; una corrida nueva la
+/// baja al empezar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySweep {
+    Lyrics,
+    Covers,
+}
+
+static LYRICS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static COVERS_SWEEP_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl LibrarySweep {
+    fn flag(self) -> &'static std::sync::atomic::AtomicBool {
+        match self {
+            LibrarySweep::Lyrics => &LYRICS_SWEEP_CANCEL,
+            LibrarySweep::Covers => &COVERS_SWEEP_CANCEL,
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            LibrarySweep::Lyrics => "lyrics",
+            LibrarySweep::Covers => "covers",
+        }
+    }
+
+    pub fn start(self) {
+        self.flag()
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn request_cancel(self) {
+        self.flag().store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn cancelled(self) -> bool {
+        self.flag().load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Aviso de progreso de un barrido: `library-sweep-progress`.
+fn emit_sweep_progress(
+    app: Option<&tauri::AppHandle>,
+    sweep: LibrarySweep,
+    current: usize,
+    total: usize,
+    done: bool,
+) {
+    use tauri::Emitter;
+    if let Some(app) = app {
+        let _ = app.emit(
+            "library-sweep-progress",
+            serde_json::json!({
+                "kind": sweep.kind(),
+                "current": current,
+                "total": total,
+                "done": done,
+                "cancelled": sweep.cancelled(),
+            }),
+        );
+    }
+}
+
+/// #885: pide parar el barrido `kind` («lyrics» o «covers») tras el elemento
+/// en curso.
+#[tauri::command]
+pub async fn cancel_library_sweep(kind: String) -> Result<(), String> {
+    match kind.as_str() {
+        "lyrics" => LibrarySweep::Lyrics.request_cancel(),
+        "covers" => LibrarySweep::Covers.request_cancel(),
+        other => return Err(format!("Unknown sweep: {other}")),
+    }
+    Ok(())
 }
 
 /// One-shot probe for a single track: embedded FLAC lyrics first, then
@@ -3604,9 +3735,11 @@ pub async fn probe_track_lyrics(
 /// FLAC tags. Honest counts in/out; per-track failures never abort the sweep.
 #[tauri::command]
 pub async fn harvest_missing_lyrics(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<LyricsHarvestResult, String> {
+    LibrarySweep::Lyrics.start();
     let limit = limit.unwrap_or(500).clamp(1, 5_000);
     tracing::info!("harvest_missing_lyrics: limit={}", limit);
 
@@ -3633,9 +3766,20 @@ pub async fn harvest_missing_lyrics(
         sidecar_found: 0,
         embedded_found: 0,
         failed: 0,
+        cancelled: false,
     };
 
-    for (track_id, file_path) in rows {
+    let total = rows.len();
+    emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, 0, total, false);
+    for (index, (track_id, file_path)) in rows.into_iter().enumerate() {
+        if LibrarySweep::Lyrics.cancelled() {
+            result.cancelled = true;
+            result.scanned = index as i64;
+            break;
+        }
+        if index % 25 == 0 {
+            emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, index, total, false);
+        }
         let probe_path = std::path::PathBuf::from(&file_path);
         let embedded =
             tauri::async_runtime::spawn_blocking(move || read_embedded_flac_lyrics(&probe_path))
@@ -3698,6 +3842,7 @@ pub async fn harvest_missing_lyrics(
         }
     }
 
+    emit_sweep_progress(Some(&app), LibrarySweep::Lyrics, total, total, true);
     Ok(result)
 }
 
@@ -5135,6 +5280,9 @@ pub struct CoverMaterializationResult {
     pub materialized_from_url: i64,
     pub missing_cover_url: i64,
     pub failed: i64,
+    /// #885: el usuario paró el barrido.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Helper function to materialize missing album covers using a database pool.
@@ -5142,6 +5290,17 @@ pub async fn materialize_missing_covers_pool(
     db: &sqlx::SqlitePool,
     limit: Option<i64>,
 ) -> Result<CoverMaterializationResult, String> {
+    materialize_missing_covers_with_progress(db, limit, None).await
+}
+
+/// [`materialize_missing_covers_pool`] con avisos de progreso y cancelación
+/// (#885).
+pub async fn materialize_missing_covers_with_progress(
+    db: &sqlx::SqlitePool,
+    limit: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<CoverMaterializationResult, String> {
+    LibrarySweep::Covers.start();
     let limit = limit.unwrap_or(5_000).clamp(1, 20_000);
     tracing::info!("materialize_missing_covers: limit={}", limit);
 
@@ -5192,11 +5351,21 @@ pub async fn materialize_missing_covers_pool(
         materialized_from_url: 0,
         missing_cover_url: 0,
         failed: 0,
+        cancelled: false,
     };
 
     let client = crate::download::http_client::shared_http_client();
 
-    for (album_dir, info) in dirs_map {
+    let total = dirs_map.len();
+    emit_sweep_progress(app, LibrarySweep::Covers, 0, total, false);
+    for (index, (album_dir, info)) in dirs_map.into_iter().enumerate() {
+        if LibrarySweep::Covers.cancelled() {
+            result.cancelled = true;
+            break;
+        }
+        if index % 10 == 0 {
+            emit_sweep_progress(app, LibrarySweep::Covers, index, total, false);
+        }
         if !album_dir.exists() || !album_dir.is_dir() {
             continue;
         }
@@ -5308,16 +5477,18 @@ pub async fn materialize_missing_covers_pool(
         }
     }
 
+    emit_sweep_progress(app, LibrarySweep::Covers, total, total, true);
     Ok(result)
 }
 
 /// Command: Materialize missing album covers from embedded tags or cover_art_url
 #[tauri::command]
 pub async fn materialize_missing_covers(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<CoverMaterializationResult, String> {
-    materialize_missing_covers_pool(&state.db, limit).await
+    materialize_missing_covers_with_progress(&state.db, limit, Some(&app)).await
 }
 
 #[cfg(test)]

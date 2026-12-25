@@ -97,6 +97,8 @@
         </FilterBar>
     </div>
 
+    <MissingDownloadsNotice class="page-body shrink-0" @changed="fetchData" />
+
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
     <section class="page-body shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 fluid-gap" aria-label="Queue metrics">
       <div class="rounded-xl border border-line bg-surface fluid-card-pad flex flex-col justify-center gap-1 min-w-0">
@@ -449,6 +451,7 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
+import MissingDownloadsNotice from '@/components/MissingDownloadsNotice.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import DownloadJobPanel from '@/components/DownloadJobPanel.vue'
 import DownloadDetailPanel from '@/components/DownloadDetailPanel.vue'

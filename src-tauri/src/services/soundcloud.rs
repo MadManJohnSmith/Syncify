@@ -220,12 +220,25 @@ pub const SOUNDCLOUD_API_BASE_ENV: &str = "SYNCIFY_SOUNDCLOUD_API_BASE";
 
 /// Base URL every client starts from: the mock server when the test seam is set,
 /// the public API otherwise.
-fn default_api_base() -> String {
+pub(crate) fn default_api_base() -> String {
     std::env::var(SOUNDCLOUD_API_BASE_ENV)
         .ok()
         .map(|base| base.trim().trim_end_matches('/').to_string())
         .filter(|base| !base.is_empty())
         .unwrap_or_else(|| SOUNDCLOUD_API_V2.to_string())
+}
+
+/// Token OAuth sin el prefijo `OAuth ` (#124). Las credenciales guardadas lo
+/// traen ya puesto y la cabecera salía `OAuth OAuth …`.
+pub fn normalize_oauth_token(raw: &str) -> String {
+    let mut token = raw.trim();
+    while let Some((scheme, rest)) = token.split_once(char::is_whitespace) {
+        if !scheme.eq_ignore_ascii_case("oauth") {
+            break;
+        }
+        token = rest.trim();
+    }
+    token.to_string()
 }
 
 /// SoundCloud track from API
@@ -449,7 +462,7 @@ impl SoundCloudClient {
     pub fn new(oauth_token: String) -> Self {
         Self {
             client: Client::new(),
-            oauth_token,
+            oauth_token: normalize_oauth_token(&oauth_token),
             user_id: None,
             api_base: default_api_base(),
             likes_quota: SoundCloudLikesQuota::shared(),

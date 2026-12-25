@@ -62,14 +62,16 @@ function lyricsFromPayload(payload: LyricsResolutionPayload): Lyrics | null {
     };
 }
 
-async function lookUpLyrics(track: PlayerTrack): Promise<Lyrics | null> {
+async function lookUpLyrics(track: PlayerTrack, force = false): Promise<Lyrics | null> {
     if (track.id <= 0) {
         if (!track.artist || !track.title) return null;
         const { artist, title, album } = track;
-        return lyricsFromPayload(await resolveTrackLyrics({ artist, title, album }));
+        return lyricsFromPayload(await resolveTrackLyrics({ artist, title, album, force }));
     }
-    const stored = asLyrics(await getLyrics(track.id));
-    if (stored) return stored;
+    if (!force) {
+        const stored = asLyrics(await getLyrics(track.id));
+        if (stored) return stored;
+    }
     // La duración sale de la ficha: la del motor aún puede ser de la anterior.
     // Sin `filePath`: escuchar una pista no reescribe su archivo.
     const meta = await getTrackMetadata(track.id);
@@ -79,21 +81,26 @@ async function lookUpLyrics(track: PlayerTrack): Promise<Lyrics | null> {
         album: meta.album_name ?? track.album,
         durationSec: meta.duration_ms ? meta.duration_ms / 1000 : null,
         trackId: track.id,
+        force,
     });
     return asLyrics(await getLyrics(track.id));
 }
 
-/** Lee la letra guardada y, si no hay, la busca en las fuentes activas. */
-export function ensureLyrics(track: PlayerTrack): Promise<Lyrics | null> {
+/**
+ * Lee la letra guardada y, si no hay, la busca en las fuentes activas.
+ * PL-43: con `force` («Refresh lyrics», «Search for lyrics now») busca de
+ * verdad aunque haya una guardada o una búsqueda fallida reciente.
+ */
+export function ensureLyrics(track: PlayerTrack, force = false): Promise<Lyrics | null> {
     const key = trackKey(track);
     const pending = lyricsInFlight.get(key);
     if (pending) return pending;
 
     const known = lookups.get(key)?.lyrics ?? null;
-    if (known && track.id <= 0) return Promise.resolve(known);
+    if (!force && known && track.id <= 0) return Promise.resolve(known);
 
     storeLookup(key, { searching: true, lyrics: known });
-    const search = lookUpLyrics(track)
+    const search = lookUpLyrics(track, force)
         .catch((error: unknown) => {
             console.warn('[player] lyrics lookup failed:', error);
             return known;

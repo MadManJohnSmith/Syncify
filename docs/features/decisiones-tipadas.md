@@ -33,6 +33,27 @@ Una fase se cierra con su medición antes de empezar la siguiente.
 
 ---
 
+## Estado: versión determinista (2026-12-25)
+
+El dueño pidió construir #526–#529 y #532 sin esperar a las fases post-beta
+(24 dic: «no, realizarlos»), con medios locales y gratuitos. Lo construido son
+**reglas fijas, sin modelo**: son la línea base que un *decision model* tendría
+que superar con el protocolo de abajo. No hay puerto de decisiones (`DT-P1`),
+ni modo sombra, ni preguntas `noul`/`choice`.
+
+| Familia | Qué hay | Qué falta |
+|---|---|---|
+| `DT-04` | Karaoke, tributo, acelerado/ralentizado y «clean» no pedidos no se fijan por búsqueda de texto (Qobuz y Tidal); con ISRC no cambia nada. La descarga falla en vez de ir a una cola de revisión propia. | La marca explícita del proveedor, y el modelo |
+| `DT-05` | Relleno/anuncios, traducción declarada y `[ti:]` de otra canción, como señal en Reviews → Quality | «¿Es de esta canción?» sin etiqueta que lo diga |
+| `DT-06` | `tracks.genre_family` (taxonomía fija, versión 1) junto a `genre`; `get_top_genres` agrupa por ella. Ninguna pantalla la muestra todavía. | Modelo para los géneros sin familia |
+| `DT-07` | «feat.», calificadores neutros, mayúsculas, «Track 01» y «Unknown Artist» en Reviews → Quality; aceptar cambia el título del catálogo, no las etiquetas del fichero | Modelo |
+| `DT-10` | Palabras fuertes (inglés y español) en la letra proponen marcar la pista como explícita | Otros idiomas; el modo familiar |
+
+Las decisiones humanas quedan en `library_signal_decisions`. Las reglas viven en
+`crates/syncify-core-domain/src/library_signals.rs`.
+
+---
+
 ## Antes de cerrar la beta (deterministas)
 
 ### DT-A — `title_matches` no confirma por subcadena

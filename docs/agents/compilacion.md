@@ -29,18 +29,20 @@ export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 - `sccache --show-stats` dice si acierta. Para dejar de usarlo,
   `unset RUSTC_WRAPPER`.
 
-Medido el 2026-12-25 con esa configuración: `cargo check --workspace
---all-targets` más `cargo test --workspace --no-run`, primero en un worktree con
-la caché vacía y después en otro, en la misma máquina:
+Medido el 2026-12-25 en la corrida 51693408438, todo en la misma máquina:
+`cargo check --workspace --all-targets` más `cargo test --workspace --no-run`,
+en un worktree nuevo cada vez.
 
-| Corrida | Primer worktree | Segundo worktree |
-|---|---|---|
-| 51652494703 | 436 s | 236 s |
-| 51691083853 | 457 s | 252 s |
-| 51691146145 | 566 s | 290 s |
+| | Tiempo |
+|---|---|
+| Sin sccache | 470 s |
+| Con sccache, caché vacía | 499 s |
+| Con sccache, otro worktree ya compilado | 256 s |
 
-En el segundo se reutilizó el 100 % de lo que se puede guardar; sin
-`SCCACHE_BASEDIRS`, el 72 %. La caché ocupa unos 600 MB.
+La primera compilación sale un 6 % más cara y las siguientes cuestan casi la
+mitad. En el segundo worktree se reutilizó el 100 % de lo que se puede guardar
+(sin `SCCACHE_BASEDIRS`, el 72 %), y las 3143 pruebas pasaron con el primero ya
+borrado. La caché ocupa unos 600 MB.
 
 Los binarios de prueba no se guardan nunca: enlazarlos cuesta lo mismo con
 sccache que sin él.
@@ -77,13 +79,13 @@ dependencias.
 
 `src-tauri/tests/` enlazaba 381 binarios; ahora son 13
 (`src-tauri/tests/README.md`). El target de la suite compilada pasa de 12 GB a
-4,2 GB. Paso «Compilar binarios de test» del CI sobre el mismo commit base:
+4,2 GB. En la misma corrida y la misma máquina:
 
-| | Antes (#957) | Después (#963) |
+| | Un binario por fichero | Suites |
 |---|---|---|
-| Ubuntu | 279 s | 179 s |
-| Windows | 741 s | 230 s |
+| `cargo check` | 242 s | 231 s |
+| Compilar las pruebas | 382 s | 239 s |
+| Correrlas con nextest (3118 y 3143 pruebas) | 178 s | 187 s |
 
-Son runners distintos. En Ubuntu, `cargo check` tardó casi lo mismo en los dos
-(100 y 106 s). En Windows tardó 220 y 144 s, así que parte de esa mejora es de
-la máquina.
+Correrlas no se acelera. En Windows, el CI pasó de 741 a 230 s al compilarlas,
+pero en máquinas distintas (la segunda fue más rápida también en `cargo check`).
