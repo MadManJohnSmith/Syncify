@@ -54,6 +54,108 @@ Las decisiones humanas quedan en `library_signal_decisions`. Las reglas viven en
 
 ---
 
+## Auditoría del plan de integración de un modelo (2026-12-25)
+
+Revisión pedida por el dueño antes de integrar un *decision model*. Cuatro
+bloqueos y cambios mínimos **propuestos**: ninguno está decidido ni
+implementado. Cada punto dice si es un hecho (comprobado en `main`, `d6a8091`) o
+una inferencia.
+
+**Veredicto.** La arquitectura es buena (puerto con «ninguno» por defecto, la
+señal no ejecuta nada, abstención sin sustituto, calibración por versión). El
+plan todavía no sirve para lo que se quiere: un modelo que **complemente** a las
+reglas en los casos dudosos y en cualquier idioma.
+
+### Bloqueos antes de integrar
+
+1. **No existe el complemento.** *Hecho:* el protocolo de adopción compara el
+   modelo contra la regla, caso por caso entero; ninguna familia define qué es
+   un caso dudoso, cuándo se consulta al modelo ni qué pasa si discrepan.
+   *Cambio mínimo:* por familia, escribir (a) la zona de duda de la regla
+   (falta un dato, escritura no latina, calificador desconocido, duración en el
+   límite), (b) que el modelo solo se consulta ahí y solo ordena o avisa, y (c)
+   una muestra aleatoria de casos «seguros» en sombra, porque los errores en
+   los que la regla está segura no llegarían nunca al modelo.
+2. **El criterio de adopción mide lo que no toca.** *Hecho:* en DT-M la regla da
+   AUC 0.972 en 34 pares de validación y el modelo 0.955; la diferencia pareada
+   [−0.115, 0.064] no distingue. Para adoptar hay que superar 0.972 en el total.
+   *Inferencia:* un complemento útil en pocos casos casi no puede demostrarlo
+   así. *Cambio mínimo:* pre-registrar un corpus nuevo de **casos dudosos** y
+   contar aciertos ganados y errores introducidos sobre la regla. Los
+   pre-registros ya congelados no se tocan.
+3. **No hay etiquetas para medirlo.** *Hecho:* `library_signal_decisions` solo
+   guarda lo que la regla ya señaló (no se puede saber lo que se le escapa);
+   un impostor descartado en DT-04 deja un aviso en el log y ninguna decisión;
+   DT-06 no tiene revisión humana; `DT-B` (#516) y `DT-C` (#517) siguen
+   abiertos. Borrar una pista borra sus decisiones en cascada (fusionarlas no:
+   se mueven). *Cambio mínimo:* antes del puerto, registrar los candidatos
+   descartados, etiquetar también una muestra de lo no señalado y cerrar `DT-C`.
+4. **El idioma no está en el plan.** *Hecho:* ni el estado, ni el protocolo, ni
+   los pre-registros separan por idioma o escritura. *Publicado, no medido
+   aquí:* en [XDecideBench](https://arxiv.org/pdf/2611.01370) un umbral de
+   riesgo del 5 % ajustado en inglés sube a 7.8–12.4 % en alemán y francés, y
+   empeora en idiomas con poca presencia en la web. *Cambio mínimo:* guardar
+   escritura e idioma con cada señal; umbral por grupo; sin muestra suficiente,
+   el modelo se abstiene. Orientación: para afirmar «menos del 5 % de error»
+   con 95 % de confianza hacen falta unas 60 decisiones sin un solo fallo, por
+   grupo y familia. Los idiomas raros se quedarán en «sin señal».
+
+### Fallos de las reglas actuales (línea base)
+
+Comprobados ejecutando las funciones de
+`crates/syncify-core-domain/src/library_signals.rs` con casos inventados. No se
+corrigieron aquí. Importan también para el modelo: una línea base con fallos
+evitables lo hace parecer mejor de lo que es.
+
+| Caso | Qué pasa hoy |
+|---|---|
+| «Song (2019 Version)», «(Version)» | Propone quitarlo: puede borrar que es una regrabación, que el dueño quiere separada |
+| «Song (Explicit)» | Propone quitarlo y no marca la pista como explícita: se pierde el dato |
+| «ABBA MAMMA MIA», «AC DC LIVE», «DNA MIC DROP» | Propone «Abba», «Ac Dc», «Dna» |
+| Disco original llamado «Tribute», descarga de Tidal sin ISRC | Se rechaza como tributo: Tidal compara sin saber el álbum pedido |
+| «(Cover)», «(8-Bit Version)», «(Lullaby Rendition)», «(Pista Instrumental)», «Homenaje a…», «(カラオケ)», «(Spedup)» | No se detectan como impostores |
+| Letra que repite un verso 8 veces o más y nada más | Señal de «relleno» |
+| `[ti:]` romanizado o con apóstrofo tipográfico | Señal de «letra de otra canción» |
+| «cabrón» con la tilde descompuesta (NFD) | No cuenta como explícita |
+| «f**k», alemán, francés, portugués | No cuentan; «la verga del barco» sí |
+
+Por lectura del código, sin ejecutar: aceptar un título limpio en Reviews cambia
+`tracks.title`, pero el enriquecimiento de un sync posterior vuelve a escribir
+el título del proveedor (`UPDATE_PISTA_SQL` en
+`src-tauri/src/services/enrichment.rs`, solo quita el «feat.») y la decisión ya
+guardada impide que la señal reaparezca.
+
+### Supuestos decisivos y mejoras opcionales
+
+- **Motor local.** El plan lo da por hecho sin nombrar modelo. Hoy hay
+  candidatos publicados (p. ej. `laya:multilingual` en
+  [Ollaya](https://github.com/ollaya-dev/ollaya), 322M, CPU), sin probar aquí ni
+  revisar su licencia. Elegirlo y medirlo es parte de `DT-P1`.
+- **Motor alojado gratuito.** La
+  [página de OpenCode Zen](https://opencode.ai/docs/en/zen) presenta
+  `jev-1.13-free` como disponible por tiempo limitado y no describe qué hace con
+  sus datos. No sirve de base para la app sin aclararlo. El alias puede cambiar
+  de modelo detrás y la calibración por versión no lo vería.
+- **Letras como estado** (DT-05, DT-10). Es texto de terceros: puede sesgar la
+  respuesta y sale de la máquina con un motor alojado. Conviene enviar el
+  mínimo y decirlo en el consentimiento.
+- **Casos para el corpus de duda** (sin probar): mismo título y distinto
+  artista, clásica (movimientos e intérpretes), popurrís y mezclas de DJ, pistas
+  ocultas, mono/estéreo, ediciones regionales, instrumental sin decirlo en el
+  título, biblioteca con varias escrituras para el mismo artista, títulos vacíos
+  o basura.
+- **Opcional:** usar el protocolo de audio de `DT-M` como segunda opinión donde
+  el texto no alcanza (directo y estudio sin calificador).
+
+### Orden sugerido
+
+1. Corregir los fallos de la tabla y la reversión del título.
+2. `DT-C`, registro de descartes y muestra etiquetada por escritura.
+3. Definir zonas de duda y pre-registrar.
+4. Puerto, motor local y sombra (`DT-P1`).
+
+---
+
 ## Antes de cerrar la beta (deterministas)
 
 ### DT-A — `title_matches` no confirma por subcadena
