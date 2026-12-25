@@ -92,6 +92,10 @@ pub struct LyricsStats {
     pub with_lyrics: i64,
     pub synced_lyrics: i64,
     pub embedded_lyrics: i64,
+    /// PL-64: pistas cuyo Nivel más fino es sílaba, palabra o línea.
+    pub syllable_tracks: i64,
+    pub word_tracks: i64,
+    pub line_tracks: i64,
 }
 
 /// Parameters for saving lyrics
@@ -505,7 +509,15 @@ pub async fn resolve_track_lyrics(
     duration_sec: Option<f64>,
     file_path: Option<String>,
     track_id: Option<i64>,
+    force: Option<bool>,
 ) -> Result<LyricsResolutionPayload, String> {
+    // PL-43: «Refresh lyrics» y «Search for lyrics now» piden una búsqueda de
+    // verdad: sin esto la caché negativa podía saltar todas las Fuentes.
+    if force.unwrap_or(false) {
+        if let Some(track_id) = track_id {
+            crate::services::lyrics_negative_cache::clear_for_track(&state.db, track_id).await?;
+        }
+    }
     // La pide el reproductor para la pista que suena: cuenta el tiempo.
     let lyrics_client = crate::download::lyrics::lyrics_client_from_db(&state.db)
         .await
@@ -964,11 +976,27 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
         .await
         .map_err(|e| e.to_string())?;
 
+    let level_rows: Vec<(i64, i64)> = sqlx::query_as(
+        &crate::services::lyrics_versions::unified_best_level_counts_sql(),
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let level_count = |rank: i64| {
+        level_rows
+            .iter()
+            .find(|(best, _)| *best == rank)
+            .map_or(0, |(_, count)| *count)
+    };
+
     Ok(LyricsStats {
         total_tracks: total.0,
         with_lyrics: with_lyrics.0,
         synced_lyrics: synced.0,
         embedded_lyrics: embedded.0,
+        syllable_tracks: level_count(0),
+        word_tracks: level_count(1),
+        line_tracks: level_count(2),
     })
 }
 
@@ -1117,6 +1145,7 @@ pub(crate) fn response_storage(
 async fn fetch_lyrics_params(
     db: &crate::DbPool,
     track_id: i64,
+    min_sync_level: Option<&str>,
 ) -> Result<Option<SaveLyricsParams>, String> {
     // Get track info (including album title for disambiguation in LyricsPlus V2).
     let track: Option<(String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
@@ -1145,7 +1174,8 @@ async fn fetch_lyrics_params(
     // A standing total deletion mark is the user's will, not a resolution failure:
     // the fetch is still attempted (existing behaviour) but never recorded in the
     // negative cache before the save gate blocks it.
-    let lyrics_client = crate::download::lyrics::lyrics_client_from_db(db).await;
+    let lyrics_client =
+        crate::download::lyrics::lyrics_client_from_db_with_min_level(db, min_sync_level).await;
     let dur_sec = duration_ms.map(|ms| ms as f64 / 1000.0).unwrap_or(0.0);
     let deletion_mark_standing = lyrics_track_blocked(db, track_id).await?;
 
@@ -1198,7 +1228,16 @@ pub(crate) async fn auto_fetch_and_save_lyrics(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<AutoFetchOutcome, String> {
-    match fetch_lyrics_params(db, track_id).await? {
+    auto_fetch_and_save_lyrics_with(db, track_id, None).await
+}
+
+/// [`auto_fetch_and_save_lyrics`] con un Nivel mínimo propio de la corrida.
+pub(crate) async fn auto_fetch_and_save_lyrics_with(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<AutoFetchOutcome, String> {
+    match fetch_lyrics_params(db, track_id, min_sync_level).await? {
         Some(params) => save_auto_fetched(db, params).await,
         None => Ok(AutoFetchOutcome::NotFound),
     }
@@ -1221,6 +1260,15 @@ pub(crate) async fn batch_fetch_track(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<BatchTrackOutcome, String> {
+    batch_fetch_track_with(db, track_id, None).await
+}
+
+/// [`batch_fetch_track`] con un Nivel mínimo propio de la corrida (PL-44).
+pub(crate) async fn batch_fetch_track_with(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<BatchTrackOutcome, String> {
     // Check if lyrics already exist in either store (LY08b union). `?1` es el
     // mismo bind en las dos piernas del UNION, no dos parámetros posicionales.
     let exists_sql = format!(
@@ -1242,7 +1290,7 @@ pub(crate) async fn batch_fetch_track(
         return Ok(BatchTrackOutcome::BlockedByMark);
     }
 
-    match auto_fetch_and_save_lyrics(db, track_id).await? {
+    match auto_fetch_and_save_lyrics_with(db, track_id, min_sync_level).await? {
         AutoFetchOutcome::Saved(_) => Ok(BatchTrackOutcome::Saved),
         AutoFetchOutcome::Blocked => Ok(BatchTrackOutcome::BlockedByMark),
         AutoFetchOutcome::NotFound => Ok(BatchTrackOutcome::NotFound),
@@ -1898,7 +1946,7 @@ pub async fn batch_fetch_lyrics(
 
     // No dialog of its own: it shares the single-run slot with the progress
     // route (neither can run beside the other) but nobody can cancel it.
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, |_, _, _, _| {}).await
+    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
 }
 
 /// Fetch all missing lyrics
@@ -1916,7 +1964,7 @@ pub async fn fetch_missing_lyrics(
 
     tracing::info!("Found {} tracks missing lyrics", total);
 
-    run_lyrics_batch(&track_ids, state.db.clone(), 0, |_, _, _, _| {}).await
+    run_lyrics_batch(&track_ids, state.db.clone(), 0, None, |_, _, _, _| {}).await
 }
 
 /// One track as the batch queue sees it: the label shown in progress plus the
@@ -2150,7 +2198,11 @@ where
 /// whole run, on purpose: before the queue extraction the lookup propagated the
 /// DB error with `?`, and that abort is restored here so a broken database is
 /// not masked as N per-track failures behind numeric labels (#378 H3).
-async fn batch_track_step(db: &crate::DbPool, track_id: i64) -> Result<BatchTrackStep, String> {
+async fn batch_track_step(
+    db: &crate::DbPool,
+    track_id: i64,
+    min_sync_level: Option<&str>,
+) -> Result<BatchTrackStep, String> {
     let track_name: Option<(String,)> = sqlx::query_as("SELECT title FROM tracks WHERE id = ?")
         .bind(track_id)
         .fetch_optional(db)
@@ -2164,7 +2216,7 @@ async fn batch_track_step(db: &crate::DbPool, track_id: i64) -> Result<BatchTrac
     // missing row or one failing provider path.
     Ok(BatchTrackStep {
         label,
-        outcome: batch_fetch_track(db, track_id).await,
+        outcome: batch_fetch_track_with(db, track_id, min_sync_level).await,
     })
 }
 
@@ -2176,6 +2228,7 @@ async fn run_lyrics_batch<E>(
     track_ids: &[i64],
     db: crate::DbPool,
     run_id: u64,
+    min_sync_level: Option<String>,
     emit: E,
 ) -> Result<BatchLyricsResult, String>
 where
@@ -2192,7 +2245,8 @@ where
         &cancel,
         move |track_id| {
             let db = db.clone();
-            async move { batch_track_step(&db, track_id).await }
+            let min_sync_level = min_sync_level.clone();
+            async move { batch_track_step(&db, track_id, min_sync_level.as_deref()).await }
         },
         emit,
     )
@@ -2210,17 +2264,27 @@ pub async fn batch_fetch_lyrics_with_progress(
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
     run_id: u64,
+    min_sync_level: Option<String>,
 ) -> Result<BatchLyricsResult, String> {
     tracing::info!(
-        "batch_fetch_lyrics_with_progress: {} tracks (run {})",
+        "batch_fetch_lyrics_with_progress: {} tracks (run {}, min level {:?})",
         track_ids.len(),
-        run_id
+        run_id,
+        min_sync_level
     );
+    // PL-44: el modo del lote vale solo para esta corrida; un valor fuera del
+    // vocabulario se rechaza en vez de llegar al motor.
+    if let Some(level) = min_sync_level.as_deref() {
+        if !matches!(level, "none" | "line" | "word" | "syllable") {
+            return Err(format!("Unknown minimum sync level: {level}"));
+        }
+    }
 
     run_lyrics_batch(
         &track_ids,
         state.db.clone(),
         run_id,
+        min_sync_level,
         |status, current, total, label| {
             emit_lyrics_progress(&window, status, current, total, label)
         },

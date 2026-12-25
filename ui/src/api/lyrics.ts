@@ -150,9 +150,21 @@ export async function batchFetchLyrics(trackIds: number[]): Promise<BatchLyricsR
  * Batch fetch lyrics with real-time progress events
  * Listen to 'lyrics-fetch-progress' event for updates
  */
-export async function batchFetchLyricsWithProgress(trackIds: number[], runId: number): Promise<BatchLyricsResult> {
+/**
+ * `minSyncLevel` vale solo para esta corrida (PL-44): sin él manda el mínimo
+ * de Settings > Lyrics, que el lote ya no reescribe.
+ */
+export async function batchFetchLyricsWithProgress(
+    trackIds: number[],
+    runId: number,
+    minSyncLevel?: 'none' | 'line' | 'word' | 'syllable',
+): Promise<BatchLyricsResult> {
     return normalizeBatchResult(
-        await invokeCommand<unknown>('batch_fetch_lyrics_with_progress', { trackIds, runId }),
+        await invokeCommand<unknown>('batch_fetch_lyrics_with_progress', {
+            trackIds,
+            runId,
+            minSyncLevel: minSyncLevel ?? null,
+        }),
     );
 }
 
@@ -259,6 +271,9 @@ export async function getLyricsStats(): Promise<{
     with_lyrics: number;
     synced_lyrics: number;
     embedded_lyrics: number;
+    syllable_tracks: number;
+    word_tracks: number;
+    line_tracks: number;
 }> {
     const raw = await invokeCommand<unknown>('get_lyrics_stats');
     return {
@@ -266,6 +281,10 @@ export async function getLyricsStats(): Promise<{
         with_lyrics: asNumber(asRecord(raw)?.with_lyrics),
         synced_lyrics: asNumber(asRecord(raw)?.synced_lyrics),
         embedded_lyrics: asNumber(asRecord(raw)?.embedded_lyrics),
+        // PL-64: pistas por su Nivel más fino, contadas en el backend.
+        syllable_tracks: asNumber(asRecord(raw)?.syllable_tracks),
+        word_tracks: asNumber(asRecord(raw)?.word_tracks),
+        line_tracks: asNumber(asRecord(raw)?.line_tracks),
     };
 }
 
@@ -451,6 +470,8 @@ export interface ResolveTrackLyricsParams {
     durationSec?: number | null;
     filePath?: string | null;
     trackId?: number | null;
+    /** PL-43: salta la caché negativa de la pista y busca en las Fuentes. */
+    force?: boolean;
 }
 
 /** Payload returned by the domain lyrics resolution orchestrator. */
@@ -473,7 +494,8 @@ export async function resolveTrackLyrics(params: ResolveTrackLyricsParams): Prom
         album: params.album ?? null,
         durationSec: params.durationSec ?? null,
         filePath: params.filePath ?? null,
-        trackId: params.trackId ?? null
+        trackId: params.trackId ?? null,
+        ...(params.force ? { force: true } : {}),
     });
     const rec = asRecord(raw);
     return {
