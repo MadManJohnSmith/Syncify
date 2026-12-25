@@ -223,7 +223,7 @@ async fn manifest_v2_carries_library_settings_and_account_metadata() {
 #[tokio::test]
 async fn manifest_v2_excludes_every_secret_from_settings_kv() {
     // El secret de spotify se planta cifrado, como lo guarda el backend real.
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let db = create_test_db().await;
 

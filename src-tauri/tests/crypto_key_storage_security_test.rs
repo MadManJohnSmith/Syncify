@@ -2,7 +2,8 @@
 //!
 //! Validates:
 //! 1. When Keychain storage succeeds, `.crypto_key` is NEVER created on disk.
-//! 2. If a legacy `.crypto_key` file previously existed on disk, it is proactively purged when Keychain succeeds.
+//! 2. A `.crypto_key` file holding the same key as the Keychain is purged; one holding
+//!    anything else is kept, since it may be the only key that opens stored credentials.
 //! 3. When Keychain fails (e.g. headless, missing D-Bus Secret Service), `.crypto_key` is used as fallback.
 //! 4. On Unix platforms, fallback `.crypto_key` is created with strict 0600 permissions.
 //! 5. Pre-existing insecure fallback files (0644/0666) have their permissions hardened to 0600 upon load.
@@ -18,8 +19,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use syncify_tauri_lib::crypto::{
-    generate_random_key, load_fallback_key, relocate_legacy_fallback_key,
-    resolve_or_create_key_with_persistence, write_fallback_key,
+    encrypt_with_key, generate_random_key, load_fallback_key, relocate_legacy_fallback_key,
+    resolve_or_create_key_with_persistence, write_fallback_key, KeyLoadError,
 };
 
 #[test]
@@ -40,14 +41,14 @@ fn test_keychain_success_does_not_create_crypto_key_file() {
             .borrow()
             .as_ref()
             .copied()
-            .ok_or_else(|| "Keychain is empty".to_string())
+            .ok_or(KeyLoadError::NotFound)
     };
     let store = |k: &[u8; 32]| {
         *stored_key.borrow_mut() = Some(*k);
         Ok(())
     };
     let resolved_key =
-        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true)
+        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true, &[])
             .expect("resolve_or_create_key failed");
 
     assert_eq!(stored_key.borrow().as_ref().copied(), Some(resolved_key));
@@ -59,65 +60,134 @@ fn test_keychain_success_does_not_create_crypto_key_file() {
 }
 
 #[test]
-fn test_keychain_load_success_removes_preexisting_fallback_file() {
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
+fn test_keychain_load_success_removes_the_duplicated_fallback_file() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+    let key = generate_random_key();
+    write_fallback_key(&path, &key).expect("seed");
 
-    // Seed a legacy fallback file
-    fs::write(&fallback_key_path, b"legacy_unsecured_master_key")
-        .expect("Failed to write legacy key file");
-    assert!(fallback_key_path.exists());
-
-    let existing_kc_key = generate_random_key();
-
-    // Simulate: Keychain load succeeds immediately
-    let resolved_key = resolve_or_create_key_with_persistence(
-        || Ok(existing_kc_key),
+    let resolved = resolve_or_create_key_with_persistence(
+        || Ok(key),
         |_| panic!("store_kc must not be called when load_kc succeeds"),
-        Some(&fallback_key_path),
+        Some(&path),
         true,
+        &[],
     )
-    .expect("resolve_or_create_key failed");
+    .expect("resolve");
 
-    assert_eq!(resolved_key, existing_kc_key);
-    // SEC-009 Invariant: Legacy fallback file must be purged proactively
+    assert_eq!(resolved, key);
     assert!(
-        !fallback_key_path.exists(),
-        "Legacy fallback file must be deleted when key is successfully loaded from Keychain"
+        !path.exists(),
+        "SEC-009: a duplicate copy does not stay on disk"
     );
 }
 
+/// A file with another key (or one that cannot be decoded) survives a
+/// successful Keychain read: it may be the only key for the stored credentials.
 #[test]
-fn test_keychain_store_success_removes_preexisting_fallback_file() {
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
+fn test_keychain_load_success_keeps_a_different_or_unreadable_key_file() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+    let keychain_key = generate_random_key();
 
-    // Seed an obsolete file on disk
-    fs::write(&fallback_key_path, b"obsolete_key_file").expect("Failed to write obsolete file");
-    assert!(fallback_key_path.exists());
+    for contents in [
+        BASE64.encode(generate_random_key()),
+        "not a key".to_string(),
+    ] {
+        fs::write(&path, &contents).expect("seed");
+        let resolved = resolve_or_create_key_with_persistence(
+            || Ok(keychain_key),
+            |_| panic!("store_kc must not be called"),
+            Some(&path),
+            true,
+            &[],
+        )
+        .expect("resolve");
+        assert_eq!(resolved, keychain_key);
+        assert_eq!(fs::read_to_string(&path).expect("still there"), contents);
+    }
+}
 
-    let stored_key = std::cell::RefCell::new(None::<[u8; 32]>);
+/// With two different keys, the one that opens the stored credentials wins and
+/// neither is destroyed.
+#[test]
+fn test_the_key_that_opens_the_stored_credentials_wins() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+    let keychain_key = generate_random_key();
+    let file_key = generate_random_key();
+    write_fallback_key(&path, &file_key).expect("seed");
 
-    // Simulate a functional Keychain: empty at first, store persists, read-back works
-    let load = || {
-        stored_key
-            .borrow()
-            .as_ref()
-            .copied()
-            .ok_or_else(|| "Keychain empty".to_string())
-    };
-    let store = |k: &[u8; 32]| {
-        *stored_key.borrow_mut() = Some(*k);
-        Ok(())
-    };
-    let resolved_key =
-        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true)
-            .expect("resolve_or_create_key failed");
+    for (owner, stored) in [(file_key, file_key), (keychain_key, keychain_key)] {
+        let secrets = vec![encrypt_with_key("{}", &stored).expect("encrypt")];
+        let resolved = resolve_or_create_key_with_persistence(
+            || Ok(keychain_key),
+            |_| panic!("the keychain entry is never overwritten"),
+            Some(&path),
+            true,
+            &secrets,
+        )
+        .expect("resolve");
+        assert_eq!(resolved, owner);
+        assert_eq!(load_fallback_key(&path).expect("file kept"), file_key);
+    }
+}
 
-    assert_eq!(stored_key.borrow().as_ref().copied(), Some(resolved_key));
-    assert!(
-        !fallback_key_path.exists(),
-        "Existing .crypto_key file must be purged when a new key is successfully stored in Keychain"
+/// A keychain that cannot be read may still hold the key: no new one is made
+/// while saved credentials depend on it, and the keychain is not written.
+#[test]
+fn test_unreadable_keychain_with_stored_credentials_refuses_to_start() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+    let secrets = vec![encrypt_with_key("{}", &generate_random_key()).expect("encrypt")];
+
+    let error = resolve_or_create_key_with_persistence(
+        || Err(KeyLoadError::Unreadable("keyring is locked".into())),
+        |_| panic!("an unreadable keychain is never written"),
+        Some(&path),
+        true,
+        &secrets,
+    )
+    .expect_err("must not invent a key");
+
+    assert!(error.contains("keyring is locked"), "{error}");
+    assert!(!path.exists());
+}
+
+#[test]
+fn test_unreadable_key_file_is_never_replaced() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+
+    for persistent in [true, false] {
+        fs::write(&path, "truncated").expect("seed");
+        let error = resolve_or_create_key_with_persistence(
+            || Err(KeyLoadError::NotFound),
+            |_| panic!("nothing to store"),
+            Some(&path),
+            persistent,
+            &[],
+        )
+        .expect_err("a damaged key file stops the start");
+        assert!(error.contains("left untouched"), "{error}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "truncated");
+    }
+}
+
+#[test]
+fn test_write_fallback_key_never_overwrites() {
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let path = temp_dir.path().join(".crypto_key");
+    let first = generate_random_key();
+    write_fallback_key(&path, &first).expect("first write");
+
+    write_fallback_key(&path, &generate_random_key()).expect_err("must not replace");
+
+    assert_eq!(load_fallback_key(&path).expect("read"), first);
+    assert_eq!(
+        fs::read_dir(temp_dir.path()).expect("list").count(),
+        1,
+        "no temporary file is left behind"
     );
 }
 
@@ -130,10 +200,15 @@ fn test_keychain_failure_triggers_fallback_with_strict_0600_permissions() {
 
     // Simulate: Headless / missing Secret Service / D-Bus failure
     let resolved_key = resolve_or_create_key_with_persistence(
-        || Err("D-Bus Secret Service not available".to_string()),
+        || {
+            Err(KeyLoadError::Unreadable(
+                "D-Bus Secret Service not available".into(),
+            ))
+        },
         |_| Err("D-Bus Secret Service connection refused".to_string()),
         Some(&fallback_key_path),
         true,
+        &[],
     )
     .expect("resolve_or_create_key should succeed using fallback");
 
@@ -222,7 +297,7 @@ fn test_fallback_migration_to_keychain_when_available() {
             .expect("stored key mutex")
             .as_ref()
             .copied()
-            .ok_or_else(|| "Key not yet in keychain".to_string())
+            .ok_or(KeyLoadError::NotFound)
     };
     let stored_for_store = Arc::clone(&stored_key);
     let store = move |k: &[u8; 32]| {
@@ -232,7 +307,7 @@ fn test_fallback_migration_to_keychain_when_available() {
         Ok(())
     };
     let resolved_key =
-        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true)
+        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true, &[])
             .expect("resolve_or_create_key failed");
 
     assert_eq!(resolved_key, fallback_key);
@@ -258,10 +333,11 @@ fn test_fallback_migration_keeps_file_when_keychain_cannot_read_back() {
     // a dead KWallet). The read-back fails, so the file must survive intact:
     // deleting it would lose the only copy of the key.
     let resolved_key = resolve_or_create_key_with_persistence(
-        || Err("Key not yet in keychain".to_string()),
+        || Err(KeyLoadError::NotFound),
         |_| Ok(()),
         Some(&fallback_key_path),
         true,
+        &[],
     )
     .expect("resolve_or_create_key failed");
 

@@ -1483,6 +1483,26 @@ fn account_notice_label(display_name: Option<&str>, email: Option<&str>, id: i64
         .unwrap_or_else(|| format!("account {id}"))
 }
 
+/// Valores cifrados que ya guarda la base: credenciales de cuentas y los
+/// secretos de Ajustes. Se leen antes de resolver la clave
+/// ([`crypto::init_keychain_crypto`]).
+pub async fn stored_secrets(db: &sqlx::SqlitePool) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT credentials_json FROM accounts
+           WHERE credentials_json IS NOT NULL AND TRIM(credentials_json) != ''
+           UNION ALL
+           SELECT value FROM settings
+           WHERE key IN ('spotify_client_secret', 'lyrics_source_spotify_sp_dc',
+                         'lyrics_source_musixmatch_usertoken')"#,
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("Could not list stored secrets before key setup: {}", e);
+        Vec::new()
+    })
+}
+
 /// Detecta credenciales que no descifran con la clave activa sin borrar nada.
 ///
 /// Es el camino único que comparten el arranque (`main.rs`) y el comando

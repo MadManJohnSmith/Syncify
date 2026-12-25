@@ -17,7 +17,7 @@ use syncify_tauri_lib::services::notification::{
 use tempfile::TempDir;
 
 async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("test_auth_state.db");

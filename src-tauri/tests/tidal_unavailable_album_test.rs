@@ -6,7 +6,7 @@ use syncify_tauri_lib::services::tidal::{
 };
 
 async fn setup_test_db() -> SqlitePool {
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 

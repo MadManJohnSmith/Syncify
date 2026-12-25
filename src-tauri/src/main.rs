@@ -482,7 +482,9 @@ fn main() {
             // Must complete SYNCHRONOUSLY before any command that
             // touches credentials can execute.
             // ═══════════════════════════════════════════════════════
-            match crate::crypto::init_keychain_crypto() {
+            // Lo que ya está cifrado decide si se puede crear una clave nueva.
+            let stored_secrets = rt.block_on(commands::stored_secrets(&db_pool));
+            match crate::crypto::init_keychain_crypto(&stored_secrets) {
                 Ok(()) => {
                     tracing::info!("Keychain crypto initialized successfully");
                 }
