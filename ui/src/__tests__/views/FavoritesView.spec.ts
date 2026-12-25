@@ -235,6 +235,20 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         check();
     });
 
+    it('L-87: las tarjetas de álbum y artista se abren con el teclado', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5)];
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
+            return null;
+        });
+        const { wrapper, router } = await mountFavorites();
+        const card = wrapper.find('[data-testid="favorites-album-card"]');
+        expect(card.attributes('tabindex')).toBe('0');
+        await card.trigger('keydown', { key: 'Enter' });
+        await flushPromises();
+        expect(router.currentRoute.value.fullPath).toBe('/album/5');
+    });
+
     it('L-81: reproducir un álbum usa el artista de cada pista', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { artist: 'Various Artists' })];

@@ -839,7 +839,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :class="viewMode === 'grid'
                 ? 'group cursor-pointer rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
+              role="link"
+              tabindex="0"
+              :aria-label="`Open album ${album.title || 'Untitled album'}`"
               @click="openAlbum(album.id, $event)"
+              @keydown.enter.self="openAlbum(album.id, $event)"
+              @keydown.space.self.prevent="openAlbum(album.id, $event)"
             >
               <div :class="viewMode === 'grid' ? 'relative' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
@@ -959,7 +964,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               :class="viewMode === 'grid'
                 ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
                 : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
+              role="link"
+              tabindex="0"
+              :aria-label="`Open artist ${artist.name || 'Unknown artist'}`"
               @click="openArtist(artist.id, $event)"
+              @keydown.enter.self="openArtist(artist.id, $event)"
+              @keydown.space.self.prevent="openArtist(artist.id, $event)"
             >
               <div :class="viewMode === 'grid' ? '' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
