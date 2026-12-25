@@ -8,39 +8,35 @@ jobs:
   sccache:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        modo: [sin, basedirs]
+    env: { SYNCIFY_ANIMATED_WEBP_E2E: '0' }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - run: bash scripts/install_native_deps.sh
       - uses: actions/setup-node@v4
         with: { node-version: 20, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: dtolnay/rust-toolchain@1.98.1
       - uses: taiki-e/install-action@v2
-        with: { tool: sccache }
+        with: { tool: 'sccache,cargo-nextest@0.9.151' }
       - run: npm ci && npm run build
         working-directory: ui
       - run: cargo fetch --locked
-      - name: Medir sccache entre dos worktrees
+      - name: Medir en la misma maquina
         run: |
           set -u
-          sccache --version
-          export SCCACHE_CACHE_SIZE=20G SCCACHE_DIR=$RUNNER_TEMP/sc
-          A=$RUNNER_TEMP/a; B=$RUNNER_TEMP/b
-          for d in $A $B; do git worktree add -q --detach $d; cp -r ui/dist $d/ui/dist; done
-          [ ${{ matrix.modo }} = sin ] || export RUSTC_WRAPPER=sccache
-          [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$A SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-          for d in $A $B; do [ ${{ matrix.modo }} = basedirs ] && export SCCACHE_BASEDIRS=$d
-            for C in "check --workspace --all-targets" "test --workspace --no-run"; do
-            sccache --zero-stats >/dev/null 2>&1
-            s=$(date +%s)
-            (cd $d && CARGO_TARGET_DIR=$RUNNER_TEMP/t-$(basename $d) cargo $C --locked 2>&1 | tail -1)
-            echo "RES ${{ matrix.modo }} $(basename $d) ${C%% *} segundos=$(( $(date +%s)-s ))"
-            [ ${{ matrix.modo }} = sin ] || sccache --show-stats
-            done
-          done
-          du -sh $SCCACHE_DIR $RUNNER_TEMP/t-a 2>/dev/null || true
-          echo "RES rutas de a dentro de lo compilado en b: $(grep -rlF "$A/" $RUNNER_TEMP/t-b/debug/deps --include='libsyncify*.rlib' | wc -l)"
-          grep -rlF "$A/" $RUNNER_TEMP/t-b/debug/deps --include='libsyncify*.rlib' | sed 's/^/RES /' || true
+          T=$RUNNER_TEMP; export SCCACHE_CACHE_SIZE=20G SCCACHE_DIR=$T/sc
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          git worktree add -q --detach $T/antes origin/main
+          for d in a b c; do git worktree add -q --detach $T/$d origin/test/agrupar-suites; done
+          for d in antes a b c; do cp -r ui/dist $T/$d/ui/dist; done
+          t() { n=$1; shift; s=$(date +%s); "$@" > $T/log 2>&1 || tail -20 $T/log; echo "RES $n segundos=$(( $(date +%s)-s ))"; }
+          build() { t "$1 check" cargo check --workspace --all-targets --locked; t "$1 test" cargo test --workspace --locked --no-run; }
+          suite() { unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline --no-fail-fast --status-level fail' > $T/log 2>&1 || true; echo "RES $1 $(grep Summary $T/log)"; }
+          grep -m1 'model name' /proc/cpuinfo
+          (cd $T/antes; export CARGO_TARGET_DIR=$T/t-antes; build antes; suite antes; suite antes)
+          (cd $T/a; export CARGO_TARGET_DIR=$T/t-a; build suites; suite suites; suite suites)
+          rm -rf $T/t-antes
+          export RUSTC_WRAPPER=sccache SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+          (cd $T/b; export SCCACHE_BASEDIRS=$T/b CARGO_TARGET_DIR=$T/t-b; build sccache_vacia)
+          rm -rf $T/b $T/t-b
+          (cd $T/c; export SCCACHE_BASEDIRS=$T/c CARGO_TARGET_DIR=$T/t-c; build sccache_llena; suite sccache_llena; grep -E 'FAIL ' $T/log | sort -u | head || true)
