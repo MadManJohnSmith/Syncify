@@ -150,7 +150,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_albums') {
                 albumCalls.push(args);
-                return [favoriteAlbum(1), favoriteAlbum(2, { service: 'qobuz' })];
+                return [favoriteAlbum(1), favoriteAlbum(2, { service: 'qobuz' }), favoriteAlbum(3, { service: 'tidal', origins: ['qobuz', 'tidal'] })];
             }
             if (cmd === 'get_favorites_artists') {
                 artistCalls.push(args);
@@ -160,9 +160,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         });
 
         const { wrapper } = await mountFavorites();
-        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(3);
         expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
-        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('2 albums');
+        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('3 albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('1 artists');
 
         // Datos reales en pantalla, no decoraciones.
@@ -171,6 +171,10 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(cards[0].text()).toContain('Artist 1');
         expect(cards[0].find('[data-testid="favorites-album-service"]').text()).toBe('spotify');
         expect(cards[1].find('[data-testid="favorites-album-service"]').text()).toBe('qobuz');
+        // L-67: con orígenes reales se ven los logos de cada servicio.
+        const origins = cards[2].find('[data-testid="favorites-album-service"]');
+        expect(origins.attributes('title')).toBe('Favorite on Qobuz, Tidal');
+        expect(origins.findAll('[data-service-logo]').map(l => l.attributes('data-service-logo'))).toEqual(['qobuz', 'tidal']);
 
         // Contrato IPC: stubs incluidos, primera página, tamaño de página fijo.
         expect(albumCalls[0]).toMatchObject({ offset: 0, limit: 100, includeStubs: true });

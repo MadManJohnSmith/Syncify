@@ -15,6 +15,11 @@ pub struct FavoriteTrackItem {
     pub cover_art_url: Option<String>,
     pub service: String,
     pub favorited_at: Option<String>,
+    /// L-67: servicios donde de verdad está marcado como favorito (tabla
+    /// `favorites`), para pintar sus logos; vacío si el corazón es solo local.
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -29,6 +34,11 @@ pub struct FavoriteAlbumItem {
     pub total_tracks: Option<i32>,
     pub release_date: Option<String>,
     pub favorited_at: Option<String>,
+    /// L-67: servicios donde de verdad está marcado como favorito (tabla
+    /// `favorites`), para pintar sus logos; vacío si el corazón es solo local.
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -39,6 +49,11 @@ pub struct FavoriteArtistItem {
     pub image_url: Option<String>,
     pub service: String,
     pub favorited_at: Option<String>,
+    /// L-67: servicios donde de verdad está marcado como favorito (tabla
+    /// `favorites`), para pintar sus logos; vacío si el corazón es solo local.
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +64,111 @@ pub struct FavoritesSyncResult {
     pub imported: i64,
     pub cached: i64,
     pub message: String,
+}
+
+/// L-67: qué tipo de favorito se busca en `favorites`.
+#[derive(Clone, Copy)]
+enum FavoriteOriginKind {
+    Track,
+    Album,
+    Artist,
+}
+
+/// Lo que comparten los tres tipos de fila de Favorites para rellenar sus orígenes.
+trait FavoriteOrigins {
+    fn local_id(&self) -> i64;
+    fn origins_mut(&mut self) -> &mut Vec<String>;
+}
+
+impl FavoriteOrigins for FavoriteTrackItem {
+    fn local_id(&self) -> i64 {
+        self.id
+    }
+    fn origins_mut(&mut self) -> &mut Vec<String> {
+        &mut self.origins
+    }
+}
+
+impl FavoriteOrigins for FavoriteAlbumItem {
+    fn local_id(&self) -> i64 {
+        self.id
+    }
+    fn origins_mut(&mut self) -> &mut Vec<String> {
+        &mut self.origins
+    }
+}
+
+impl FavoriteOrigins for FavoriteArtistItem {
+    fn local_id(&self) -> i64 {
+        self.id
+    }
+    fn origins_mut(&mut self) -> &mut Vec<String> {
+        &mut self.origins
+    }
+}
+
+/// L-67: lee de `favorites` en qué servicios está cada fila de la página. Las
+/// pistas se unen por su id en ese servicio (`track_sources`); álbumes y
+/// artistas por la columna del proveedor (#887), nunca por el id local.
+async fn fill_favorite_origins<T: FavoriteOrigins>(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    kind: FavoriteOriginKind,
+    items: &mut [T],
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids = items
+        .iter()
+        .map(|i| i.local_id().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = match kind {
+        FavoriteOriginKind::Track => format!(
+            "SELECT DISTINCT ts.track_id, s.name FROM track_sources ts \
+             JOIN favorites f ON f.service_item_id = ts.service_track_id \
+               AND f.service_id = ts.service_id AND f.item_type = 'track' \
+             JOIN services s ON s.id = f.service_id \
+             WHERE ts.track_id IN ({ids})"
+        ),
+        FavoriteOriginKind::Album | FavoriteOriginKind::Artist => {
+            let (table, item_type) = match kind {
+                FavoriteOriginKind::Album => ("albums", "album"),
+                _ => ("artists", "artist"),
+            };
+            ["spotify", "tidal", "qobuz"]
+                .iter()
+                .map(|svc| {
+                    format!(
+                        "SELECT x.id, s.name FROM {table} x \
+                         JOIN favorites f ON f.service_item_id = x.{svc}_id AND f.item_type = '{item_type}' \
+                         JOIN services s ON s.id = f.service_id AND s.name = '{svc}' \
+                         WHERE x.id IN ({ids})"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" UNION ")
+        }
+    };
+    let rows: Vec<(i64, String)> = sqlx::query_as(&sql)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("DB error: {}", e))?;
+    let mut by_id: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    for (id, name) in rows {
+        let entry = by_id.entry(id).or_default();
+        let name = name.to_lowercase();
+        if !entry.contains(&name) {
+            entry.push(name);
+        }
+    }
+    for item in items.iter_mut() {
+        if let Some(mut names) = by_id.remove(&item.local_id()) {
+            names.sort();
+            *item.origins_mut() = names;
+        }
+    }
+    Ok(())
 }
 
 /// L-69: las pistas fusionadas en otra (`track_merges` aplicado) no salen, igual
@@ -167,6 +287,8 @@ pub async fn perform_get_favorites_tracks(
         }
     };
 
+    let mut items = items;
+    fill_favorite_origins(db, FavoriteOriginKind::Track, &mut items).await?;
     Ok(items)
 }
 
@@ -348,6 +470,8 @@ pub async fn perform_get_favorites_albums_with_options(
         }
     };
 
+    let mut items = items;
+    fill_favorite_origins(db, FavoriteOriginKind::Album, &mut items).await?;
     Ok(items)
 }
 
@@ -507,6 +631,8 @@ pub async fn perform_get_favorites_artists(
         }
     };
 
+    let mut items = items;
+    fill_favorite_origins(db, FavoriteOriginKind::Artist, &mut items).await?;
     Ok(items)
 }
 

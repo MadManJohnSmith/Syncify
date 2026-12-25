@@ -392,3 +392,39 @@ async fn favorites_hide_merged_tracks_and_local_means_no_provider() {
         "artista con tidal_id no es local"
     );
 }
+
+/// L-67: cada fila trae los servicios donde de verdad es favorita, leídos de
+/// la tabla `favorites` por el id del proveedor.
+#[tokio::test]
+async fn favorites_rows_carry_their_real_origins() {
+    let db = create_test_db().await;
+    sqlx::query(
+        "INSERT INTO tracks (id, title, is_favorite) VALUES (111, 'Both', 1), (112, 'Heart only', 1); \
+         INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES \
+           (111, 2, 'qb-111'), (111, 3, 'td-111'), (112, 3, 'td-112'); \
+         INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title) VALUES \
+           (2, 2, 'track', 'qb-111', 'x'), (3, 3, 'track', 'td-111', 'x'), \
+           (3, 3, 'album', 'td-alb-9', 'x'); \
+         INSERT INTO albums (id, title, tidal_id, is_favorite, is_stub) VALUES (211, 'Album', 'td-alb-9', 1, 0);",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let tracks = perform_get_favorites_tracks(&db, None, None, None)
+        .await
+        .unwrap();
+    let both = tracks.iter().find(|t| t.id == 111).unwrap();
+    assert_eq!(both.origins, vec!["qobuz".to_string(), "tidal".to_string()]);
+    let heart_only = tracks.iter().find(|t| t.id == 112).unwrap();
+    assert!(
+        heart_only.origins.is_empty(),
+        "sin fila en favorites no hay origen"
+    );
+
+    let albums = perform_get_favorites_albums(&db, None, None, None)
+        .await
+        .unwrap();
+    let album = albums.iter().find(|a| a.id == 211).unwrap();
+    assert_eq!(album.origins, vec!["tidal".to_string()]);
+}

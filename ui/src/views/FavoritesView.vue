@@ -20,6 +20,7 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import FavoriteOriginLogos from '@/components/FavoriteOriginLogos.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
@@ -686,7 +687,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   {{ track.artist || 'Unknown artist' }}<span v-if="track.album"> · {{ track.album }}</span>
                 </p>
               </div>
-              <AppBadge tone="neutral" data-testid="favorites-track-service">{{ track.service || 'local' }}</AppBadge>
+              <FavoriteOriginLogos :origins="track.origins" :service="track.service" data-testid="favorites-track-service" />
               <span class="hidden md:block w-24 text-xs text-ink-3 text-right shrink-0" data-testid="favorites-track-date">
                 {{ formatFavoritedAt(track.favorited_at) }}
               </span>
@@ -792,9 +793,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                 </div>
               </div>
               <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
-                <AppBadge tone="neutral" data-testid="favorites-album-service">
-                  {{ album.service || 'local' }}
-                </AppBadge>
+                <FavoriteOriginLogos :origins="album.origins" :service="album.service" data-testid="favorites-album-service" />
                 <span class="flex items-center gap-1">
                   <button
                     type="button"
@@ -905,11 +904,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   {{ artist.name || 'Unknown artist' }}
                 </h4>
               </div>
-              <AppBadge
-                tone="neutral"
+              <FavoriteOriginLogos
+                :origins="artist.origins"
+                :service="artist.service"
                 :class="viewMode === 'grid' ? 'mt-2' : 'shrink-0'"
                 data-testid="favorites-artist-service"
-              >{{ artist.service || 'local' }}</AppBadge>
+              />
             </div>
           </div>
           <div v-if="artistsMayHaveMore" class="py-3 text-center">
