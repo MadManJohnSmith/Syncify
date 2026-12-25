@@ -452,6 +452,14 @@ La fila declara su `.part` en `download_queue.staging_path` al empezar;
 `cancel_download` y la recuperación lo borran solo si es de verdad un fichero de
 staging (`operation_recovery::is_staging_file`).
 
+### Portada y letra durante la transferencia (#43)
+
+Con la edición y la cuenta ya fijadas, Qobuz y Tidal piden portada y letra a la
+vez que el audio (`download/complements.rs`). Las etapas de portada y letra
+encuentran el resultado en su caché; si no está, lo piden como siempre. Corre
+dentro de la descarga, sin tareas sueltas: si el audio falla o el usuario
+cancela, se abandona.
+
 ### Lo que falta y lo que falla se dice (#660)
 
 - **Junto al audio.** La letra, las portadas y el booklet no invalidan la entrega,

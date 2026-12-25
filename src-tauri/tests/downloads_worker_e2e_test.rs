@@ -59,6 +59,9 @@ struct Faults {
     refused: HashSet<i64>,
     /// Pistas cuya transferencia se queda a la mitad.
     stalled: HashSet<i64>,
+    /// Lo que tardan en contestar el audio y la portada.
+    audio_delay: Duration,
+    cover_delay: Duration,
 }
 
 #[derive(Clone)]
@@ -99,6 +102,15 @@ impl Provider {
         let requested = |id: &str| id.parse::<i64>().unwrap_or_default() - service_track_id(0);
 
         let mut stalled = false;
+        let delay = {
+            let faults = self.faults.lock().expect("faults");
+            match path {
+                "/cover.jpg" => faults.cover_delay,
+                stream if stream.starts_with("/stream/") => faults.audio_delay,
+                _ => Duration::ZERO,
+            }
+        };
+        tokio::time::sleep(delay).await;
         let (status, kind, body) = match path {
             "/track/get" => {
                 let track = requested(params.get("track_id").unwrap_or(&""));
@@ -189,9 +201,9 @@ async fn open_db(folder: &Path) -> SqlitePool {
         .expect("open database")
 }
 
-/// Tres favoritas descargables, una canción que no lo es, y nada que salga a la
+/// Favoritas descargables, una canción que no lo es, y nada que salga a la
 /// red: letras y sidecars apagados, MusicBrainz y portada animada desde caché.
-async fn seed_library(db: &SqlitePool, music: &Path) {
+async fn seed_library(db: &SqlitePool, music: &Path, favorites: i64, parallel: i64) {
     sqlx::migrate!("./migrations")
         .run(db)
         .await
@@ -220,7 +232,7 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
     .execute(db)
     .await
     .expect("catalog");
-    for track in 1..=FAVORITES + 1 {
+    for track in 1..=favorites + 1 {
         sqlx::query(
             "INSERT INTO tracks \
              (id, title, duration_ms, isrc, track_number, disc_number, album_id, is_favorite) \
@@ -231,7 +243,7 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
         .bind(SECONDS * 1000)
         .bind(isrc(track))
         .bind(track)
-        .bind(track <= FAVORITES)
+        .bind(track <= favorites)
         .execute(db)
         .await
         .expect("track");
@@ -265,6 +277,11 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
             }),
         );
     }
+    sqlx::query("UPDATE sync_settings SET max_concurrent_downloads = ? WHERE id = 1")
+        .bind(parallel)
+        .execute(db)
+        .await
+        .expect("parallel downloads");
     set_cached_animated_cover_bytes(ARTIST, ALBUM, b"offline".to_vec());
     sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
         .bind(music.to_string_lossy().into_owned())
@@ -294,6 +311,11 @@ struct App {
 
 impl App {
     async fn new() -> Self {
+        Self::with(FAVORITES, 2).await
+    }
+
+    /// `favorites` pistas y `parallel` descargas a la vez.
+    async fn with(favorites: i64, parallel: i64) -> Self {
         let _ = crypto::init_crypto([42u8; 32]);
         for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
             std::env::remove_var(var);
@@ -302,7 +324,7 @@ impl App {
         std::env::set_var(QOBUZ_API_BASE_ENV, &provider.base);
         let folder = TempDir::new().expect("app folder");
         let db = open_db(folder.path()).await;
-        seed_library(&db, &folder.path().join("Music")).await;
+        seed_library(&db, &folder.path().join("Music"), favorites, parallel).await;
         App {
             folder,
             db,
@@ -326,8 +348,12 @@ impl App {
         let queued = jobs::run_job(&self.db, job, &request)
             .await
             .expect("run job");
+        let favorites: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE is_favorite")
+            .fetch_one(&self.db)
+            .await
+            .expect("favorites");
         assert_eq!(
-            queued.enqueued, FAVORITES,
+            queued.enqueued, favorites,
             "solo las favoritas entran en la cola"
         );
         job
@@ -516,4 +542,47 @@ fn reiniciar_a_media_descarga_la_termina_sin_duplicarla() {
         assert_eq!(app.queue().await.len(), 3);
         app.worker.stop();
     });
+}
+
+/// Lo que tarda en bajar un lote cuando el servicio contesta con esos retardos.
+async fn batch_time(tracks: i64, parallel: i64, audio: u64, cover: u64) -> Duration {
+    let app = App::with(tracks, parallel).await;
+    app.provider.set(|faults| {
+        faults.audio_delay = Duration::from_millis(audio);
+        faults.cover_delay = Duration::from_millis(cover);
+    });
+    let job = app.download_favorites().await;
+    let started = std::time::Instant::now();
+    app.start_worker();
+    app.wait_for_job(job, "completed").await;
+    let elapsed = started.elapsed();
+    app.worker.stop();
+    assert_eq!(app.downloaded().await.len() as i64, tracks);
+    println!("{tracks} pistas de {parallel} en {parallel}, audio {audio} ms, portada {cover} ms: {elapsed:?}");
+    elapsed
+}
+
+/// #43: la portada se pide mientras llega el audio, así que no alarga la pista.
+#[tokio::test(flavor = "multi_thread")]
+async fn la_portada_no_se_suma_al_tiempo_del_audio() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let without = batch_time(1, 1, 2_000, 0).await;
+    let with = batch_time(1, 1, 2_000, 1_500).await;
+    assert!(
+        with < without + Duration::from_millis(750),
+        "una portada de 1,5 s alargó la descarga de {without:?} a {with:?}"
+    );
+}
+
+/// #47: el tiempo lo pone el servicio. Con cuatro descargas a la vez el lote
+/// tarda menos de la mitad que de una en una, así que la app no es el cuello.
+#[tokio::test(flavor = "multi_thread")]
+async fn mas_descargas_a_la_vez_reparten_el_lote() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let one = batch_time(8, 1, 1_000, 0).await;
+    let four = batch_time(8, 4, 1_000, 0).await;
+    assert!(
+        four * 2 < one,
+        "de una en una {one:?}, de cuatro en cuatro {four:?}"
+    );
 }
