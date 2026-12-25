@@ -464,7 +464,9 @@ pub async fn enqueue_after_local_save(
          SET status = 'pending', updated_at = CURRENT_TIMESTAMP
          WHERE playlist_id = ?1 AND status = 'synced'
            AND account_id IN (SELECT account_id FROM playlist_sends WHERE playlist_id = ?1)
-           AND account_id NOT IN (SELECT account_id FROM playlist_sources WHERE playlist_id = ?1)",
+           AND account_id NOT IN (SELECT account_id FROM playlist_sources
+                                  WHERE playlist_id = ?1
+                                    AND service_playlist_id NOT LIKE 'mix:%')",
     )
     .bind(playlist_id)
     .execute(db)

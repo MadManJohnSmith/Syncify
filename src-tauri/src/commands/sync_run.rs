@@ -346,6 +346,7 @@ pub async fn start_sync_run(
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         };
 
         let result =

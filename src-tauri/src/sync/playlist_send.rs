@@ -24,8 +24,9 @@
 //! copia. Una importada de otro servicio solo se apunta en `playlist_sends`: su
 //! fuente sigue siendo la de origen.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -43,6 +44,8 @@ pub const SEND_CHUNK: usize = 100;
 
 /// Búsquedas simultáneas en el catálogo del destino.
 const LOOKUP_CONCURRENCY: usize = 4;
+/// Tope de la lectura final: mientras dura, ningún otro envío puede empezar.
+const READ_BACK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Una pista local con lo que hace falta para encontrarla en otro catálogo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +296,15 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
         match &found[&track.track_id] {
             Ok(Some(found)) => {
                 known.insert(track.track_id, found.service_track_id.clone());
+                // El catálogo puede descubrir que la pista ya estaba allí.
+                if let Some(count) = remaining
+                    .get_mut(&found.service_track_id)
+                    .filter(|count| **count > 0)
+                {
+                    *count -= 1;
+                    already_there.push(track.track_id);
+                    continue;
+                }
                 to_add.push(SendItem {
                     track,
                     found: found.clone(),
@@ -391,7 +403,19 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
                     (playlist_id, plan.name.clone())
                 }
                 Ok(other) => return Err(format!("Unexpected result creating playlist: {other:?}")),
-                Err(error) => return fail(db, plan, result, &error).await,
+                Err(error) => {
+                    let timed_out = error.kind == PlaylistWriteErrorKind::Timeout;
+                    let mut failed = fail(db, plan, result, &error).await?;
+                    if timed_out {
+                        // Sin id no hay enlace: la vista previa no la encontraría.
+                        failed.error = Some(format!(
+                            "{error}. {} may have created the playlist anyway. Look for it in your \
+                             account before sending again, or you could end up with two.",
+                            plan.service_name
+                        ));
+                    }
+                    return Ok(failed);
+                }
             }
         }
     };
@@ -409,11 +433,12 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
                 .collect(),
         };
         if let Err(error) = gateway.execute(request).await {
+            result.remote_total =
+                confirm_sent(db, provider, plan, &remote_id, result.added).await?;
             return fail(db, plan, result, &error).await;
         }
         result.added += chunk.len();
         result.expected_total += chunk.len();
-        append_to_baseline(db, plan, chunk).await?;
     }
 
     if plan.rename {
@@ -423,24 +448,60 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
             description: Some(plan.description.clone()),
         };
         if let Err(error) = gateway.execute(request).await {
+            result.remote_total =
+                confirm_sent(db, provider, plan, &remote_id, result.added).await?;
             return fail(db, plan, result, &error).await;
         }
         result.renamed = true;
         save_remote_name(db, plan).await?;
     }
 
+    result.remote_total = confirm_sent(db, provider, plan, &remote_id, result.added).await?;
     mark_push_succeeded(db, plan.playlist_id, plan.account_id, None).await?;
-
-    // Leer lo que quedó: un servicio puede aceptar la petición y omitir pistas.
-    match provider.read_playlist(remote_id).await {
-        Ok(remote) => result.remote_total = Some(remote.track_ids.len()),
-        Err(error) => tracing::warn!(
-            playlist_id = plan.playlist_id,
-            %error,
-            "playlist sent, but it could not be read back"
-        ),
+    if ensure_unchanged(db, plan).await.is_err() {
+        mark_push_outdated(db, plan.playlist_id, plan.account_id).await?;
     }
     Ok(result)
+}
+
+/// Lee lo que quedó en el servicio, que puede aceptar la petición y omitir
+/// pistas, y apunta en la huella solo las que llegaron: una omitida que figurase
+/// en ella parecería quitada por el usuario y no se volvería a ofrecer.
+/// Devuelve cuántas pistas tiene allí la playlist, si se pudo leer.
+async fn confirm_sent<P: PlaylistSendProvider>(
+    db: &SqlitePool,
+    provider: &P,
+    plan: &PlaylistSendPlan,
+    remote_id: &str,
+    added: usize,
+) -> Result<Option<usize>, String> {
+    let read = provider.read_playlist(remote_id.to_string());
+    let remote = match tokio::time::timeout(READ_BACK_TIMEOUT, read).await {
+        Ok(Ok(remote)) => remote,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                playlist_id = plan.playlist_id,
+                %error,
+                "playlist sent, but it could not be read back"
+            );
+            return Ok(None);
+        }
+        Err(_) => {
+            tracing::warn!(
+                playlist_id = plan.playlist_id,
+                "playlist sent, but reading it back timed out"
+            );
+            return Ok(None);
+        }
+    };
+    let there: HashSet<&String> = remote.track_ids.iter().collect();
+    let arrived: Vec<i64> = plan.to_add[..added]
+        .iter()
+        .filter(|item| there.contains(&item.found.service_track_id))
+        .map(|item| item.track.track_id)
+        .collect();
+    append_to_baseline(db, plan, remote_id, &arrived).await?;
+    Ok(Some(remote.track_ids.len()))
 }
 
 async fn fail(
@@ -891,12 +952,27 @@ async fn save_link(
 async fn append_to_baseline(
     db: &SqlitePool,
     plan: &PlaylistSendPlan,
-    sent: &[SendItem],
+    remote_id: &str,
+    arrived: &[i64],
 ) -> Result<(), String> {
+    // La fuente de la cuenta puede ser otra playlist, como un mix de Tidal.
+    let is_source: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM playlist_sources
+                        WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?)",
+    )
+    .bind(plan.playlist_id)
+    .bind(plan.account_id)
+    .bind(remote_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to read the playlist source: {e}"))?;
+    if !is_source || arrived.is_empty() {
+        return Ok(());
+    }
     let Some(mut baseline) = load_baseline(db, plan.playlist_id, plan.account_id).await? else {
         return Ok(());
     };
-    baseline.extend(sent.iter().map(|item| item.track.track_id));
+    baseline.extend(arrived);
     let json = serde_json::to_string(&baseline)
         .map_err(|e| format!("Failed to encode the synced tracks: {e}"))?;
     sqlx::query(
@@ -906,13 +982,31 @@ async fn append_to_baseline(
          WHERE playlist_id = ? AND account_id = ?",
     )
     .bind(json)
-    .bind(sent.len() as i64)
+    .bind(arrived.len() as i64)
     .bind(plan.playlist_id)
     .bind(plan.account_id)
     .execute(db)
     .await
     .map(|_| ())
     .map_err(|e| format!("Failed to save the send progress: {e}"))
+}
+
+/// La playlist cambió mientras se enviaba: la copia ya está desfasada.
+async fn mark_push_outdated(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE playlist_push_state SET status = 'pending', updated_at = CURRENT_TIMESTAMP
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("Failed to mark the sent copy as outdated: {e}"))
 }
 
 async fn save_remote_name(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {

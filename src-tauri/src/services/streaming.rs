@@ -606,11 +606,14 @@ async fn resolve_spotify_bearer_token(
         .unwrap_or(refresh_token)
         .to_string();
     let expires_in = token_data["expires_in"].as_i64().unwrap_or(3600);
+    // Sin `scope`, la cuenta perdería el permiso de escribir playlists (#888).
+    let scope = token_data["scope"].as_str().or(creds["scope"].as_str());
     let updated_creds = serde_json::json!({
         "token_type": "Bearer",
         "access_token": new_access_token,
         "refresh_token": new_refresh_token,
         "expires_at": now + expires_in,
+        "scope": scope,
     });
 
     if let Ok(encrypted) = crate::crypto::encrypt(&updated_creds.to_string()) {

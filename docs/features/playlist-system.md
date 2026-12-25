@@ -499,9 +499,12 @@ playlist reutiliza siempre su fichero y actualiza su contenido.
 
 El nombre escrito queda en `playlists.library_m3u8` (#888). Renombrar la playlist,
 aquí o en el servicio, reescribe el fichero con el nombre nuevo y borra el
-anterior; borrarla lo borra. Solo se borra un fichero normal, con ese nombre
-exacto dentro de `Playlists/` y con la cabecera que escribe Syncify. Si al
-renombrar una playlist toma el nombre de otra, la otra se reescribe con el suyo.
+anterior; borrarla lo borra. Solo se borra un fichero normal, apuntado en esa
+columna, con ese nombre exacto dentro de `Playlists/` y con la cabecera que
+escribe Syncify. Uno sin apuntar, del usuario o anterior a la 0156, no se borra;
+si ocupa el nombre nuevo de una playlist renombrada, esta usa `<nombre> [<id>]`.
+Si al renombrar una playlist toma el nombre de otra, la otra se reescribe con el
+suyo.
 Borrar una **cuenta** todavía deja los `.m3u8` de sus playlists.
 
 ## Puntos de ruptura conocidos

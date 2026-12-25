@@ -89,6 +89,7 @@ pub fn scoped_preferences(base: ImportPreferences, scope: ManualSyncScope) -> Im
         purchases: false,
         library_history: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
         ..base
     }
 }
@@ -498,7 +499,10 @@ pub async fn perform_import_tidal_mix<E: SyncProgressEmitter>(
     };
 
     let base = perform_get_service_import_preferences(db, "tidal").await?;
-    let prefs = playlist_preferences(base, vec![source_id.clone()]);
+    let prefs = ImportPreferences {
+        reopen_deleted_mixes: true,
+        ..playlist_preferences(base, vec![source_id.clone()])
+    };
     let result = run_or_queue(db, "tidal", account_id, prefs, emitter).await?;
 
     let imported = live_playlist_by_source(db, account_id, &source_id).await?;
@@ -571,6 +575,7 @@ mod tests {
             include_appearances: true,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }
     }
 

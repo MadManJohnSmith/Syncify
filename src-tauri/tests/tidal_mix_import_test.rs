@@ -298,6 +298,34 @@ async fn la_lista_incompleta_o_sin_isrc_se_lee_de_los_items_del_mix() {
     assert!(error.contains("500"), "{error}");
     assert_eq!(titles(&pool, imported.playlist_id).await.len(), 2);
 
+    // Una lista cortada tampoco se toma por completa.
+    mock.serve(vec![
+        (PAGE, 200, mix_page(vec![full_track(7)], 3)),
+        (
+            ITEMS,
+            200,
+            json!({"limit": 100, "offset": 0, "totalNumberOfItems": 3, "items": [
+                {"item": full_track(7), "type": "track"}
+            ]}),
+        ),
+    ]);
+    let error = import(&pool).await.expect_err("partial items");
+    assert!(error.contains("only part of this mix"), "{error}");
+    assert_eq!(titles(&pool, imported.playlist_id).await.len(), 2);
+
+    // Un 403 de los ítems habla del mix: la cuenta sigue siendo válida.
+    mock.serve(vec![
+        (PAGE, 200, mix_page(vec![full_track(7)], 3)),
+        (ITEMS, 403, json!({"userMessage": "no"})),
+    ]);
+    let error = import(&pool).await.expect_err("items forbidden");
+    assert!(error.contains("did not return this mix"), "{error}");
+    let invalid: i64 = sqlx::query_scalar("SELECT MAX(credentials_invalid) FROM accounts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(invalid, 0);
+
     // Con la lista entera, un 404 en los ítems no impide importarla.
     mock.serve(vec![(PAGE, 200, mix_page(vec![track(8, None)], 1))]);
     import(&pool).await.expect("page list without ISRC");

@@ -205,6 +205,7 @@ impl TidalClient {
                 Ok(items) => items,
                 // La página ya trajo la lista entera; solo faltaba algún ISRC.
                 Err(e) if listed_complete && is_mix_rejection(&e) => listed,
+                Err(e) if is_mix_rejection(&e) => return Err(unavailable(&e)),
                 Err(e) => return Err(e),
             }
         };
@@ -262,9 +263,19 @@ impl TidalClient {
             }
             offset += page.items.len() as i32;
             // Una página sin nada nuevo es un servidor que ignora `offset`.
-            if seen.len() == before
+            let repeated = !page.items.is_empty() && seen.len() == before;
+            if repeated
                 || !should_continue_tidal_pagination(page.items.len(), offset as u64, page.total)
             {
+                // Aceptar una lista corta quitaría pistas de la playlist.
+                if page.total > 0 && (repeated || i64::from(offset) < page.total) {
+                    return Err(format!(
+                        "Tidal returned only part of this mix ({} of {} items). Nothing was \
+                         changed; try again later.",
+                        seen.len(),
+                        page.total
+                    ));
+                }
                 return Ok(items);
             }
         }

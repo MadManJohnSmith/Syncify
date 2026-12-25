@@ -133,6 +133,7 @@ async fn los_albumes_cuentan_una_vez_y_cada_coleccion_lleva_su_veredicto() {
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }),
         Some(&Silent),
     )

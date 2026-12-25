@@ -1552,7 +1552,8 @@ fn relative_path_from(base_dir: &std::path::Path, target: &std::path::Path) -> O
 /// Nombre de fichero estable para una playlist. El nombre saneado se comparte
 /// entre playlists homónimas (y entre nombres distintos que sanean igual), así
 /// que solo la de menor id local conserva `<nombre>.m3u8`; las demás añaden
-/// ` [<id local>]`. La regla no depende del orden de escritura y reescribir la
+/// ` [<id local>]`, y también la que se llame literalmente como el nombre con
+/// sufijo de otra. La regla no depende del orden de escritura y reescribir la
 /// misma playlist reutiliza siempre su fichero.
 async fn playlist_m3u8_file_stem(
     db: &sqlx::SqlitePool,
@@ -1569,10 +1570,41 @@ async fn playlist_m3u8_file_stem(
         .filter(|(_, other)| m3u_playlist_file_stem(other) == plain)
         .map(|(id, _)| *id)
         .min();
-    Ok(match first_id {
-        Some(first_id) if first_id < playlist_id => format!("{} [{}]", plain, playlist_id),
-        _ => plain,
-    })
+    let is_anothers_suffixed_name = rows.iter().any(|(id, other)| {
+        *id != playlist_id && suffixed_m3u8_stem(&m3u_playlist_file_stem(other), *id) == plain
+    });
+    Ok(
+        if is_anothers_suffixed_name || first_id.is_some_and(|first_id| first_id < playlist_id) {
+            suffixed_m3u8_stem(&plain, playlist_id)
+        } else {
+            plain
+        },
+    )
+}
+
+fn suffixed_m3u8_stem(plain: &str, playlist_id: i64) -> String {
+    format!("{plain} [{playlist_id}]")
+}
+
+/// Si en `Playlists/` ya hay un fichero con ese nombre que ninguna playlist
+/// tiene apuntado: es del usuario, o anterior a la 0156, y no se puede pisar.
+/// Se compara sin mayúsculas porque en Windows y macOS son el mismo fichero.
+async fn is_unowned_m3u8(
+    db: &sqlx::SqlitePool,
+    library_root: &std::path::Path,
+    file_name: &str,
+) -> Result<bool, String> {
+    let path = library_root.join(LIBRARY_PLAYLISTS_DIR).join(file_name);
+    if !tokio::fs::try_exists(&path).await.unwrap_or(true) {
+        return Ok(false);
+    }
+    let owned: Vec<String> =
+        sqlx::query_scalar("SELECT library_m3u8 FROM playlists WHERE library_m3u8 IS NOT NULL")
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Database error: {}", e))?;
+    let wanted = file_name.to_lowercase();
+    Ok(!owned.iter().any(|name| name.to_lowercase() == wanted))
 }
 
 /// Escribe o reescribe `<library_root>/Playlists/<nombre saneado>.m3u8` con las
@@ -1595,7 +1627,13 @@ pub async fn write_playlist_m3u8_to_library(
     if written.is_some() {
         // Cada playlist tiene un nombre distinto, así que la cadena termina: a
         // lo sumo se reescribe una vez cada homónima.
+        let mut rewritten = std::collections::HashSet::new();
         while let Some(displaced) = next_displaced_m3u8(db).await? {
+            if !rewritten.insert(displaced) {
+                return Err(format!(
+                    "Playlist {displaced} could not get a file name of its own"
+                ));
+            }
             sqlx::query("UPDATE playlists SET library_m3u8 = NULL WHERE id = ?")
                 .bind(displaced)
                 .execute(db)
@@ -1638,7 +1676,16 @@ async fn write_one_playlist_m3u8(
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
     let root = library_root.to_path_buf();
     let library_root = library_root.to_path_buf();
-    let stem = playlist_m3u8_file_stem(db, playlist_id, &name).await?;
+    let mut stem = playlist_m3u8_file_stem(db, playlist_id, &name).await?;
+    // Al cambiar de nombre, el nuevo puede ser el de un fichero del usuario.
+    if previous.is_some() && is_unowned_m3u8(db, &root, &format!("{stem}.m3u8")).await? {
+        stem = suffixed_m3u8_stem(&m3u_playlist_file_stem(&name), playlist_id);
+        if is_unowned_m3u8(db, &root, &format!("{stem}.m3u8")).await? {
+            return Err(format!(
+                "{LIBRARY_PLAYLISTS_DIR} already has files named like this playlist that Syncify did not write"
+            ));
+        }
+    }
     let file_name = format!("{}.m3u8", stem);
 
     let written =
@@ -1777,27 +1824,21 @@ async fn remove_library_m3u8(
     .map_err(|e| format!("Error removing M3U file: {}", e))?
 }
 
-/// El `.m3u8` de una playlist antes de renombrarla o borrarla. Para los
-/// escritos antes de la 0156, que no se apuntaban, es el nombre que le tocaba.
+/// El `.m3u8` que Syncify escribió para una playlist, antes de renombrarla o
+/// borrarla. Los escritos antes de la 0156 no se apuntaban: no se deducen por
+/// el nombre, porque un fichero del usuario puede llamarse igual y se borraría.
 pub async fn current_playlist_m3u8(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
 ) -> Result<Option<String>, String> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, library_m3u8 FROM playlists WHERE id = ? AND deleted_at IS NULL",
+    let file_name: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT library_m3u8 FROM playlists WHERE id = ? AND deleted_at IS NULL",
     )
     .bind(playlist_id)
     .fetch_optional(db)
     .await
     .map_err(|e| format!("Database error: {}", e))?;
-    Ok(match row {
-        None => None,
-        Some((_, Some(file_name))) => Some(file_name),
-        Some((name, None)) => Some(format!(
-            "{}.m3u8",
-            playlist_m3u8_file_stem(db, playlist_id, &name).await?
-        )),
-    })
+    Ok(file_name.flatten())
 }
 
 /// Tras renombrar: si la playlist tenía su `.m3u8` en la biblioteca, lo escribe

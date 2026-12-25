@@ -23,6 +23,8 @@ struct FakeService {
     playlists: FakePlaylistWriteProvider,
     catalog: HashMap<String, Result<TrackMatch, String>>,
     searches: AtomicUsize,
+    /// Id que el servicio acepta y omite sin decirlo, como hace Tidal.
+    skips: Option<&'static str>,
 }
 
 impl FakeService {
@@ -35,6 +37,7 @@ impl FakeService {
             playlists,
             catalog: HashMap::new(),
             searches: AtomicUsize::new(0),
+            skips: None,
         }
     }
 
@@ -82,7 +85,12 @@ impl PlaylistWriteProvider for FakeService {
     ) -> Result<String, PlaylistWriteError> {
         self.playlists.create_playlist(name, description).await
     }
-    async fn add_tracks(&self, id: String, tracks: Vec<String>) -> Result<(), PlaylistWriteError> {
+    async fn add_tracks(
+        &self,
+        id: String,
+        mut tracks: Vec<String>,
+    ) -> Result<(), PlaylistWriteError> {
+        tracks.retain(|track| Some(track.as_str()) != self.skips);
         self.playlists.add_tracks(id, tracks).await
     }
     async fn update_playlist(
@@ -448,6 +456,45 @@ async fn a_playlist_that_follows_its_service_has_nothing_of_its_own_to_send() {
 }
 
 #[tokio::test]
+async fn a_track_the_service_skipped_is_offered_again() {
+    let f = Fixture::new().await;
+    let mut service = FakeService::new();
+    service.skips = Some("30");
+    service.playlists.seed_playlist("remote-1", "Mix", &["10"]);
+    let a = f.track("A", Some("10")).await;
+    let b = f.track("B", Some("20")).await;
+    let c = f.track("C", Some("30")).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[a], "editable")
+        .await;
+    f.set_tracks(playlist, &[a, b, c]).await;
+
+    let sent = f.send(&service, playlist).await;
+    assert_eq!((sent.remote_total, sent.expected_total), (Some(2), 3));
+
+    let plan = f.plan(&service, playlist).await.expect("vista previa");
+    assert_eq!(plan.removed_on_service, 0, "nadie la quitó: nunca llegó");
+    assert_eq!(plan.to_add.len(), 1);
+    assert_eq!(plan.to_add[0].track.track_id, c);
+}
+
+#[tokio::test]
+async fn a_match_that_is_already_on_the_service_is_not_added_twice() {
+    let f = Fixture::new().await;
+    let service = FakeService::new().offering("New", "77", MatchedBy::Isrc);
+    service.playlists.seed_playlist("remote-1", "Mix", &["77"]);
+    let track = f.track("New", None).await;
+    let playlist = f
+        .imported_playlist(f.account, "remote-1", "Mix", &[], "editable")
+        .await;
+    f.set_tracks(playlist, &[track]).await;
+
+    let plan = f.plan(&service, playlist).await.expect("vista previa");
+    assert_eq!((plan.already_there, plan.only_on_service), (1, 0));
+    assert!(plan.to_add.is_empty());
+}
+
+#[tokio::test]
 async fn a_tidal_mix_is_sent_to_a_new_playlist_because_it_is_read_only() {
     let f = Fixture::new().await;
     let service = FakeService::new();
@@ -459,6 +506,13 @@ async fn a_tidal_mix_is_sent_to_a_new_playlist_because_it_is_read_only() {
     let sent = f.send(&service, playlist).await;
     assert!(sent.created, "el mix no puede recibir pistas");
     assert_eq!(service.remote_tracks("fake-playlist-1"), vec!["10"]);
+
+    let b = f.track("B", Some("20")).await;
+    f.set_tracks(playlist, &[a, b]).await;
+    enqueue_after_local_save(&f.db, playlist, None)
+        .await
+        .expect("guardado");
+    assert_eq!(f.status(playlist).await, PushStatus::Pending);
 }
 
 #[tokio::test]

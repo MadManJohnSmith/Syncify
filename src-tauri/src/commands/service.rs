@@ -2745,6 +2745,7 @@ async fn run_apple_music_library_import(
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     };
     run_apple_music_library_import_for_account(db, account_id, &creds, &prefs, |progress| {
         on_progress(progress.processed_total)
@@ -6790,13 +6791,17 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                 mix.playlist.title, mix.skipped
                             ));
                         }
-                        crate::services::tidal_mix::reopen_deleted_mix(
-                            db,
-                            account_id,
-                            &mix.playlist.uuid,
-                        )
-                        .await
-                        .map_err(|e| format!("Failed to reopen the deleted Tidal mix: {}", e))?;
+                        if prefs.reopen_deleted_mixes {
+                            crate::services::tidal_mix::reopen_deleted_mix(
+                                db,
+                                account_id,
+                                &mix.playlist.uuid,
+                            )
+                            .await
+                            .map_err(|e| {
+                                format!("Failed to reopen the deleted Tidal mix: {}", e)
+                            })?;
+                        }
                         mix_tracks = Some(mix.tracks);
                         Ok(crate::services::tidal::TidalPlaylistsResponse {
                             items: vec![mix.playlist],
@@ -10195,6 +10200,7 @@ mod sync_arm_contracts {
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }
     }
 
@@ -11106,6 +11112,7 @@ mod sync_qobuz_favorites_phase_characterization {
             include_appearances: false,
             force_retry_unavailable: false,
             only_playlist_ids: None,
+            reopen_deleted_mixes: false,
         }
     }
 

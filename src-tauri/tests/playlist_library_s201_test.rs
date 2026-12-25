@@ -865,18 +865,20 @@ fn m3u8_files(root: &std::path::Path) -> std::collections::BTreeMap<String, Stri
 
 /// Lo que hacen los comandos: apuntar el fichero, cambiar la fila y ajustarlo.
 async fn rename(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64, name: &str) {
-    let previous = current_playlist_m3u8(db, id).await.unwrap().unwrap();
+    let previous = current_playlist_m3u8(db, id).await.unwrap();
     sqlx::query("UPDATE playlists SET name = ? WHERE id = ?")
         .bind(name)
         .bind(id)
         .execute(db)
         .await
         .unwrap();
-    rename_playlist_m3u8(db, id, &previous, root).await.unwrap();
+    if let Some(previous) = previous {
+        rename_playlist_m3u8(db, id, &previous, root).await.unwrap();
+    }
 }
 
 async fn delete(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64) {
-    let previous = current_playlist_m3u8(db, id).await.unwrap().unwrap();
+    let previous = current_playlist_m3u8(db, id).await.unwrap();
     sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
         .bind(id)
         .execute(db)
@@ -887,7 +889,9 @@ async fn delete(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64) 
         .execute(db)
         .await
         .unwrap();
-    delete_playlist_m3u8(db, id, &previous, root).await.unwrap();
+    if let Some(previous) = previous {
+        delete_playlist_m3u8(db, id, &previous, root).await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -895,12 +899,6 @@ async fn renaming_or_deleting_a_playlist_leaves_no_orphan_m3u8() {
     let db = create_test_db().await;
     let root = library_root();
     playlist_with_m3u8(&db, root.path(), 1, "Road").await;
-    // Escrito antes de la 0156: la fila no lo tiene apuntado.
-    sqlx::query("UPDATE playlists SET library_m3u8 = NULL")
-        .execute(&db)
-        .await
-        .unwrap();
-
     rename(&db, root.path(), 1, "Trip").await;
     let files = m3u8_files(root.path());
     assert_eq!(files.keys().collect::<Vec<_>>(), ["Trip.m3u8"]);
@@ -937,7 +935,9 @@ async fn a_file_syncify_did_not_write_is_never_deleted_or_replaced_by_a_rename()
     let db = create_test_db().await;
     let root = library_root();
     std::fs::create_dir_all(root.path().join("Playlists")).unwrap();
-    std::fs::write(root.path().join("Playlists/Notes.m3u8"), "my own notes").unwrap();
+    // Con la cabecera de una lista de verdad: el formato no dice de quién es.
+    let own = "#EXTM3U\nmy own notes";
+    std::fs::write(root.path().join("Playlists/Notes.m3u8"), own).unwrap();
     sqlx::query("INSERT INTO playlists (id, name) VALUES (1, 'Notes'), (2, 'No file')")
         .execute(&db)
         .await
@@ -949,7 +949,33 @@ async fn a_file_syncify_did_not_write_is_never_deleted_or_replaced_by_a_rename()
 
     let files = m3u8_files(root.path());
     assert_eq!(files.len(), 1);
-    assert_eq!(files["Notes.m3u8"], "my own notes");
+    assert_eq!(files["Notes.m3u8"], own);
+
+    // Renombrar una con fichero al nombre del usuario tampoco lo pisa.
+    playlist_with_m3u8(&db, root.path(), 3, "Road").await;
+    rename(&db, root.path(), 3, "Notes").await;
+    let files = m3u8_files(root.path());
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        ["Notes [3].m3u8", "Notes.m3u8"]
+    );
+    assert_eq!(files["Notes.m3u8"], own);
+}
+
+#[tokio::test]
+async fn a_playlist_named_like_anothers_suffixed_file_gets_its_own() {
+    let db = create_test_db().await;
+    let root = library_root();
+    playlist_with_m3u8(&db, root.path(), 1, "Mix").await;
+    playlist_with_m3u8(&db, root.path(), 2, "Mix").await;
+    playlist_with_m3u8(&db, root.path(), 3, "Mix [2]").await;
+
+    let files = m3u8_files(root.path());
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        ["Mix [2] [3].m3u8", "Mix [2].m3u8", "Mix.m3u8"]
+    );
+    assert!(files["Mix [2].m3u8"].contains("Song 2"));
 }
 
 /// El temporal del `.m3u8` se crea en exclusiva: un symlink preexistente con
