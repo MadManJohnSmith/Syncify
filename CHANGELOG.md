@@ -33,6 +33,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - "Push to provider" on imported playlists is now "Copies in your accounts": it lists each copy and flags the ones missing your latest changes. The old switch queued changes that were never sent (#888).
 
 ### Fixed
+- A locked or unreachable system keyring no longer makes Syncify create a new encryption key over the old one. If saved accounts depend on it, Syncify now stops and asks you to unlock it. The key file is never overwritten or deleted while it could be the only copy.
+- Session tokens are removed from logs and error messages by the name of the field, including ones that were missed before.
+- A sign-in that doesn't say which user it is can no longer replace another account, and signing in again no longer erases a saved email or user id.
+- Reauthenticate updates only the account you chose.
+- Apple Music sign-in from the app could never finish.
+- SoundCloud accounts connected from the app couldn't be read. Reconnect existing ones once.
+- Cancel can no longer report success while the account is being saved.
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
 - After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.
 - The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).

@@ -101,7 +101,7 @@ async fn test_s164_fresh_controlled_tidal_import() {
     let attempt_id = "run-1";
 
     // 1. Initialize keychain crypto
-    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
     assert!(
         crypto_init.is_ok(),
         "Keychain crypto initialization must succeed"

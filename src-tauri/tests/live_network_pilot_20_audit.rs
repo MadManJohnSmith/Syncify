@@ -203,7 +203,7 @@ async fn test_live_network_pilot_20_controlled_execution() {
     println!("   Git Commit HEAD:  {}", initial_head);
 
     // 1. Initialize keychain crypto
-    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
     println!("1. Keychain Crypto: {:?}", crypto_init);
     assert!(
         crypto_init.is_ok(),

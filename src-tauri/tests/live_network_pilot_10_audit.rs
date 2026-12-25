@@ -172,7 +172,7 @@ async fn test_live_network_pilot_10_controlled_execution() {
     println!("================================================================================");
 
     // 1. Decrypt runtime keychain tokens
-    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
     println!("1. Keychain Crypto: {:?}", crypto_init);
     assert!(
         crypto_init.is_ok(),

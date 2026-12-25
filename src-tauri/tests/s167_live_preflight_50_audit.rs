@@ -127,7 +127,7 @@ async fn test_s167_live_preflight_50_audit_matrix() {
 
     let (access_token, country_code) = match row {
         Some((cj,)) => {
-            let _ = syncify_tauri_lib::crypto::init_keychain_crypto();
+            let _ = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
             if let Ok(dec_str) = syncify_tauri_lib::crypto::decrypt(&cj) {
                 if let Ok(creds) =
                     serde_json::from_str::<syncify_tidal_downloader::TidalGuiCredentials>(&dec_str)

@@ -15,6 +15,24 @@ use std::sync::OnceLock;
 /// Encryption key stored in OnceLock — initialized once from OS Keychain at startup.
 static ENCRYPTION_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 
+/// Por qué no se obtuvo una clave de un almacén. Solo [`KeyLoadError::NotFound`]
+/// permite dar por hecho que no hay ninguna; con cualquier otro fallo puede
+/// existir y no se escribe encima.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyLoadError {
+    NotFound,
+    Unreadable(String),
+}
+
+impl std::fmt::Display for KeyLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyLoadError::NotFound => f.write_str("no key stored"),
+            KeyLoadError::Unreadable(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Keychain service/user identifiers for production use.
 const KEYCHAIN_SERVICE: &str = "syncify";
 const KEYCHAIN_USER: &str = "encryption-key";
@@ -54,7 +72,7 @@ pub fn generate_random_key() -> [u8; 32] {
 // ═══════════════════════════════════════════════════════
 
 /// Load the AES-256 key from the OS Keychain using default service/user identifiers.
-fn load_key_from_keychain() -> Result<[u8; 32], String> {
+fn load_key_from_keychain() -> Result<[u8; 32], KeyLoadError> {
     load_key_from_keychain_with_service(KEYCHAIN_SERVICE, KEYCHAIN_USER)
 }
 
@@ -64,23 +82,27 @@ fn store_key_in_keychain(key: &[u8; 32]) -> Result<(), String> {
 }
 
 /// Load the AES-256 key from the OS Keychain with parametrized service/user (for tests).
-pub fn load_key_from_keychain_with_service(service: &str, user: &str) -> Result<[u8; 32], String> {
+pub fn load_key_from_keychain_with_service(
+    service: &str,
+    user: &str,
+) -> Result<[u8; 32], KeyLoadError> {
     let entry = keyring::Entry::new(service, user)
-        .map_err(|e| format!("Keychain entry creation failed: {}", e))?;
+        .map_err(|e| KeyLoadError::Unreadable(format!("Keychain entry creation failed: {}", e)))?;
 
-    let encoded = entry
-        .get_password()
-        .map_err(|e| format!("Keychain read failed: {}", e))?;
+    let encoded = entry.get_password().map_err(|e| match e {
+        keyring::Error::NoEntry => KeyLoadError::NotFound,
+        other => KeyLoadError::Unreadable(format!("Keychain read failed: {}", other)),
+    })?;
 
     let decoded = BASE64
         .decode(&encoded)
-        .map_err(|e| format!("Keychain Base64 decode error: {}", e))?;
+        .map_err(|e| KeyLoadError::Unreadable(format!("Keychain Base64 decode error: {}", e)))?;
 
     if decoded.len() != 32 {
-        return Err(format!(
+        return Err(KeyLoadError::Unreadable(format!(
             "Keychain key has invalid length: {} (expected 32)",
             decoded.len()
-        ));
+        )));
     }
 
     let mut key = [0u8; 32];
@@ -182,50 +204,70 @@ pub fn relocate_legacy_fallback_key(
     Ok(true)
 }
 
-/// Write fallback key to disk with strict 0600 permissions
+/// Write the fallback key with 0600 permissions. It never replaces an existing
+/// file: a key that is already there may be the only one that decrypts the
+/// stored credentials. The content is written aside and linked into place, so a
+/// crash cannot leave a truncated key file behind.
 pub fn write_fallback_key(path: &std::path::Path, key: &[u8; 32]) -> Result<(), String> {
-    let encoded = BASE64.encode(key);
+    use std::io::Write;
+
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // Un resto de un arranque interrumpido nunca llegó a usarse como clave.
+    let _ = std::fs::remove_file(&tmp);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::fs::PermissionsExt;
-
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to create fallback encryption key file: {}", e))?;
-        file.write_all(encoded.as_bytes())
-            .map_err(|e| format!("Failed to write fallback encryption key: {}", e))?;
-
-        let perms = std::fs::Permissions::from_mode(0o600);
-        std::fs::set_permissions(path, perms)
-            .map_err(|e| format!("Failed to set 0600 permissions on fallback key file: {}", e))?;
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, encoded)
-            .map_err(|e| format!("Failed to write fallback encryption key: {}", e))?;
+    let written = options.open(&tmp).and_then(|mut file| {
+        file.write_all(BASE64.encode(key).as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to write fallback encryption key: {}", e));
     }
+
+    let placed = match std::fs::hard_link(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // Sistemas de ficheros sin enlaces duros.
+        Err(_) => match path.try_exists() {
+            Ok(false) => std::fs::rename(&tmp, path),
+            Ok(true) => Err(std::io::ErrorKind::AlreadyExists.into()),
+            Err(e) => Err(e),
+        },
+    };
+    let _ = std::fs::remove_file(&tmp);
+    placed.map_err(|e| format!("Failed to create fallback encryption key file: {}", e))?;
     tracing::info!("New encryption key stored in fallback file with 0600 permissions");
     Ok(())
 }
 
 /// Load fallback key from disk and harden permissions to 0600 if needed
 pub fn load_fallback_key(path: &std::path::Path) -> Result<[u8; 32], String> {
-    if !path.exists() {
-        return Err("Fallback key file does not exist".into());
-    }
-    let encoded = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read fallback key file: {}", e))?;
+    read_fallback_key(path).map_err(|e| match e {
+        KeyLoadError::NotFound => "Fallback key file does not exist".into(),
+        KeyLoadError::Unreadable(reason) => reason,
+    })
+}
+
+fn read_fallback_key(path: &std::path::Path) -> Result<[u8; 32], KeyLoadError> {
+    let encoded = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => KeyLoadError::NotFound,
+        _ => KeyLoadError::Unreadable(format!("Failed to read fallback key file: {}", e)),
+    })?;
     let decoded = BASE64
         .decode(encoded.trim())
-        .map_err(|e| format!("Failed to decode fallback key: {}", e))?;
+        .map_err(|e| KeyLoadError::Unreadable(format!("Failed to decode fallback key: {}", e)))?;
     if decoded.len() != 32 {
-        return Err(format!("Invalid fallback key length: {}", decoded.len()));
+        return Err(KeyLoadError::Unreadable(format!(
+            "Invalid fallback key length: {}",
+            decoded.len()
+        )));
     }
     #[cfg(unix)]
     {
@@ -270,17 +312,32 @@ pub fn keychain_is_persistent() -> bool {
     )
 }
 
+fn unreadable_key_file(path: &std::path::Path, reason: &str) -> String {
+    format!(
+        "The encryption key file {} cannot be read ({}). It was left untouched. Restore it, \
+         or move it elsewhere to start with a new key (saved accounts will need reconnecting).",
+        path.display(),
+        reason
+    )
+}
+
 /// Fallback-file-only resolution used when the compiled credential store is
-/// not persistent: load the file, or generate and persist a new key there.
+/// not persistent: load the file, or generate and persist a new key there if
+/// there is no file at all.
 fn fallback_key_only(fallback_path: Option<&std::path::Path>) -> Result<[u8; 32], String> {
     if let Some(path) = fallback_path {
-        if let Ok(key) = load_fallback_key(path) {
-            tracing::info!("Encryption key loaded from fallback file");
-            return Ok(key);
-        }
-        let key = generate_random_key();
-        write_fallback_key(path, &key)?;
-        return Ok(key);
+        return match read_fallback_key(path) {
+            Ok(key) => {
+                tracing::info!("Encryption key loaded from fallback file");
+                Ok(key)
+            }
+            Err(KeyLoadError::NotFound) => {
+                let key = generate_random_key();
+                write_fallback_key(path, &key)?;
+                Ok(key)
+            }
+            Err(KeyLoadError::Unreadable(reason)) => Err(unreadable_key_file(path, &reason)),
+        };
     }
 
     Err(
@@ -292,7 +349,28 @@ fn fallback_key_only(fallback_path: Option<&std::path::Path>) -> Result<[u8; 32]
     )
 }
 
+/// Whether `value` has the shape of something [`encrypt_with_key`] produced.
+fn looks_encrypted(value: &str) -> bool {
+    BASE64
+        .decode(value.trim())
+        .is_ok_and(|bytes| bytes.len() >= 12 + 16)
+}
+
+fn readable_secrets(secrets: &[String], key: &[u8; 32]) -> usize {
+    secrets
+        .iter()
+        .filter(|secret| decrypt_with_key(secret, key).is_ok())
+        .count()
+}
+
 /// Internal key resolution pipeline: Keychain -> Fallback -> Generate -> (Keychain / Fallback 0600)
+///
+/// No step overwrites or deletes a key that could be the only copy:
+/// the keychain is written only after it reports that it holds no entry, the
+/// fallback file is deleted only when the keychain holds the very same key, and
+/// no new key is generated while the keychain cannot be read and
+/// `stored_secrets` (the encrypted values already in the database) depend on
+/// whatever it holds.
 ///
 /// `keychain_persistent` selects between the full pipeline (`true`) and the
 /// fallback file as the single source of truth (`false`, see
@@ -303,9 +381,10 @@ pub fn resolve_or_create_key_with_persistence<FLoad, FStore>(
     mut store_kc: FStore,
     fallback_path: Option<&std::path::Path>,
     keychain_persistent: bool,
+    stored_secrets: &[String],
 ) -> Result<[u8; 32], String>
 where
-    FLoad: FnMut() -> Result<[u8; 32], String>,
+    FLoad: FnMut() -> Result<[u8; 32], KeyLoadError>,
     FStore: FnMut(&[u8; 32]) -> Result<(), String>,
 {
     if !keychain_persistent {
@@ -316,66 +395,122 @@ where
         return fallback_key_only(fallback_path);
     }
 
-    // 1. Try to load from keychain first
-    if let Ok(key) = load_kc() {
-        tracing::info!("Encryption key loaded from OS Keychain");
-        if let Some(path) = fallback_path {
-            if path.exists() {
-                if let Err(e) = std::fs::remove_file(path) {
-                    tracing::warn!(
-                        "Failed to remove legacy fallback encryption key file: {}",
-                        e
-                    );
-                } else {
-                    tracing::info!("Removed legacy fallback encryption key file");
-                }
-            }
-        }
-        return Ok(key);
-    }
-
-    // 2. Fallback to file storage if keychain fails (e.g. dev environments or missing secret service)
-    if let Some(path) = fallback_path {
-        if let Ok(key) = load_fallback_key(path) {
-            tracing::info!("Encryption key loaded from fallback file");
-            // Migrate to the keychain ONLY when the write can be read back as
-            // the same key. A store that accepts writes and drops them (mock
-            // store, a keyring backend that does not persist) would otherwise
-            // make us delete the only real copy of the key; the next launch
-            // would generate a different one and destroy every stored
-            // credential. Same read-back rule the generate branch uses.
-            match store_kc(&key) {
-                Ok(()) => match load_kc() {
-                    Ok(stored) if stored == key => {
-                        tracing::info!("Successfully migrated fallback key to OS Keychain");
+    let keychain_error = match load_kc() {
+        Ok(key) => {
+            tracing::info!("Encryption key loaded from OS Keychain");
+            if let Some(path) = fallback_path {
+                match read_fallback_key(path) {
+                    Ok(file_key) if file_key == key => {
                         if let Err(e) = std::fs::remove_file(path) {
-                            tracing::warn!("Failed to remove migrated fallback key file: {}", e);
+                            tracing::warn!("Failed to remove duplicated fallback key file: {}", e);
+                        } else {
+                            tracing::info!("Removed duplicated fallback encryption key file");
                         }
                     }
-                    Ok(_) => tracing::error!(
-                        "OS Keychain holds a different key after the migration write; \
-                         keeping the fallback file {}",
-                        path.display()
+                    Ok(file_key) => {
+                        tracing::warn!(
+                            "The OS Keychain and {} hold different keys; keeping both",
+                            path.display()
+                        );
+                        // Gana la que abre más credenciales guardadas.
+                        if readable_secrets(stored_secrets, &file_key)
+                            > readable_secrets(stored_secrets, &key)
+                        {
+                            return Ok(file_key);
+                        }
+                    }
+                    Err(KeyLoadError::NotFound) => {}
+                    Err(KeyLoadError::Unreadable(reason)) => tracing::warn!(
+                        "Keeping unreadable fallback key file {}: {}",
+                        path.display(),
+                        reason
                     ),
-                    Err(e) => tracing::warn!(
-                        "Migrated key could not be read back from the OS Keychain ({}); \
-                         keeping the fallback file {}",
-                        e,
-                        path.display()
-                    ),
-                },
-                Err(e) => tracing::warn!(
-                    "Failed to migrate fallback key to the OS Keychain ({}); keeping the \
-                     fallback file {}",
-                    e,
-                    path.display()
-                ),
+                }
             }
             return Ok(key);
         }
+        Err(e) => e,
+    };
+    let keychain_is_empty = keychain_error == KeyLoadError::NotFound;
+
+    // 2. Fallback to file storage (e.g. dev environments or missing secret service)
+    if let Some(path) = fallback_path {
+        match read_fallback_key(path) {
+            Ok(key) => {
+                tracing::info!("Encryption key loaded from fallback file");
+                // Migrate only into a keychain known to be empty, and only
+                // delete the file when the write can be read back as the same
+                // key. A store that accepts writes and drops them would
+                // otherwise make us delete the only real copy of the key.
+                if keychain_is_empty {
+                    match store_kc(&key) {
+                        Ok(()) => match load_kc() {
+                            Ok(stored) if stored == key => {
+                                tracing::info!("Successfully migrated fallback key to OS Keychain");
+                                if let Err(e) = std::fs::remove_file(path) {
+                                    tracing::warn!(
+                                        "Failed to remove migrated fallback key file: {}",
+                                        e
+                                    );
+                                }
+                            }
+                            Ok(_) => tracing::error!(
+                                "OS Keychain holds a different key after the migration write; \
+                                 keeping the fallback file {}",
+                                path.display()
+                            ),
+                            Err(e) => tracing::warn!(
+                                "Migrated key could not be read back from the OS Keychain ({}); \
+                                 keeping the fallback file {}",
+                                e,
+                                path.display()
+                            ),
+                        },
+                        Err(e) => tracing::warn!(
+                            "Failed to migrate fallback key to the OS Keychain ({}); keeping the \
+                             fallback file {}",
+                            e,
+                            path.display()
+                        ),
+                    }
+                }
+                return Ok(key);
+            }
+            Err(KeyLoadError::NotFound) => {}
+            Err(KeyLoadError::Unreadable(reason)) => {
+                return Err(unreadable_key_file(path, &reason));
+            }
+        }
     }
 
-    // 3. If no key found anywhere, generate a new one
+    // 3. No key anywhere we could read.
+    if !keychain_is_empty {
+        if stored_secrets.iter().any(|secret| looks_encrypted(secret)) {
+            return Err(format!(
+                "The OS keyring could not be read ({}). Saved accounts depend on the key it \
+                 holds, so Syncify will not create a new one. Unlock or start the keyring \
+                 and open Syncify again.",
+                keychain_error
+            ));
+        }
+        // Nada cifrado todavía: se puede empezar, sin tocar el llavero.
+        let Some(path) = fallback_path else {
+            return Err(format!(
+                "No existing encryption key and none could be persisted: OS Keychain failed \
+                 ({}) and no fallback file location is available.",
+                keychain_error
+            ));
+        };
+        let key = generate_random_key();
+        write_fallback_key(path, &key)?;
+        tracing::warn!(
+            "OS Keychain could not be read ({}); new key stored in fallback file {}",
+            keychain_error,
+            path.display()
+        );
+        return Ok(key);
+    }
+
     tracing::info!("No existing key found in OS Keychain or fallback, generating new key...");
     let key = generate_random_key();
 
@@ -389,19 +524,6 @@ where
             match load_kc() {
                 Ok(stored) if stored == key => {
                     tracing::info!("New encryption key stored in OS Keychain");
-                    // Proactively clean up any existing fallback file now that Keychain is functional
-                    if let Some(path) = fallback_path {
-                        if path.exists() {
-                            if let Err(e) = std::fs::remove_file(path) {
-                                tracing::warn!(
-                                    "Failed to remove fallback encryption key file: {}",
-                                    e
-                                );
-                            } else {
-                                tracing::info!("Removed legacy fallback encryption key file");
-                            }
-                        }
-                    }
                 }
                 Ok(other) => {
                     // A different key is already there: keep it, ours is void.
@@ -442,14 +564,8 @@ where
                 );
             }
             None => {
-                // NO SE PUEDE persistir la clave en ningún sitio. Arrancar con
-                // una clave efímera descifraría todas las credenciales como
-                // basura en el siguiente arranque, lo que hace que la purga de
-                // arranque marque cuentas perfectamente recuperables como
-                // "irrecuperables" de forma IRREVERSIBLE (el flag persiste).
-                // Verificado en producción: con KWallet no accesible (AppImage
-                // sin D-Bus de sesión), el binario reportaba "New encryption
-                // key stored in OS Keychain" y todas las cuentas caían.
+                // Arrancar con una clave efímera dejaría las credenciales
+                // ilegibles en el siguiente arranque.
                 return Err(format!(
                     "No existing encryption key and none could be persisted: \
                      OS Keychain failed ({}) and no fallback file location is \
@@ -470,9 +586,10 @@ pub fn resolve_or_create_key<FLoad, FStore>(
     load_kc: FLoad,
     store_kc: FStore,
     fallback_path: Option<&std::path::Path>,
+    stored_secrets: &[String],
 ) -> Result<[u8; 32], String>
 where
-    FLoad: FnMut() -> Result<[u8; 32], String>,
+    FLoad: FnMut() -> Result<[u8; 32], KeyLoadError>,
     FStore: FnMut(&[u8; 32]) -> Result<(), String>,
 {
     resolve_or_create_key_with_persistence(
@@ -480,21 +597,28 @@ where
         store_kc,
         fallback_path,
         keychain_is_persistent(),
+        stored_secrets,
     )
 }
 
-/// Initialize crypto from the OS Keychain or fallback file.
-pub fn init_keychain_crypto() -> Result<(), String> {
-    let fallback_path = fallback_key_path();
-    if let (Some(legacy), Some(new)) = (legacy_fallback_key_path(), fallback_path.as_deref()) {
-        if let Err(e) = relocate_legacy_fallback_key(&legacy, new) {
+/// Initialize crypto from the OS Keychain or fallback file. `stored_secrets`
+/// are the encrypted values already saved in the database.
+pub fn init_keychain_crypto(stored_secrets: &[String]) -> Result<(), String> {
+    let mut fallback_path = fallback_key_path();
+    if let (Some(legacy), Some(new)) = (legacy_fallback_key_path(), fallback_path.clone()) {
+        if let Err(e) = relocate_legacy_fallback_key(&legacy, &new) {
             tracing::warn!("Could not relocate the legacy fallback key file: {}", e);
+        }
+        // Si no se pudo trasladar, la clave sigue siendo la antigua.
+        if matches!(new.try_exists(), Ok(false)) && legacy.exists() {
+            fallback_path = Some(legacy);
         }
     }
     let key = resolve_or_create_key(
         load_key_from_keychain,
         store_key_in_keychain,
         fallback_path.as_deref(),
+        stored_secrets,
     )?;
     init_crypto(key)
 }
@@ -825,10 +949,11 @@ mod tests {
         // siguiente arranque TODAS las credenciales se marcaban como
         // irrecuperables. Aquí el store mente y no hay ruta de fallback.
         let err = resolve_or_create_key_with_persistence(
-            || Err("no key".to_string()),
+            || Err(KeyLoadError::NotFound),
             |_| Ok(()),
             None,
             true,
+            &[],
         )
         .expect_err("must refuse to start with an unverifiable key");
         assert!(err.contains("cannot read it back"), "{}", err);
@@ -841,10 +966,11 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let fallback = temp_dir.path().join(".crypto_key");
         let key = resolve_or_create_key_with_persistence(
-            || Err("no key".to_string()),
+            || Err(KeyLoadError::NotFound),
             |_| Ok(()),
             Some(&fallback),
             true,
+            &[],
         )
         .expect("fallback must succeed");
         assert_eq!(load_fallback_key(&fallback).expect("read back"), key);
@@ -864,7 +990,7 @@ mod tests {
             || {
                 loads += 1;
                 if loads == 1 {
-                    Err("no key yet".to_string())
+                    Err(KeyLoadError::NotFound)
                 } else {
                     Ok(existing)
                 }
@@ -872,6 +998,7 @@ mod tests {
             |_| Ok(()),
             None,
             true,
+            &[],
         )
         .expect("existing key must be recovered");
         assert_eq!(resolved, existing);
@@ -951,10 +1078,11 @@ mod tests {
 
         // Simulate: load from keychain fails, and store in keychain also fails
         let key = resolve_or_create_key_with_persistence(
-            || Err("Keychain load error".into()),
+            || Err(KeyLoadError::Unreadable("Keychain load error".into())),
             |_| Err("Keychain store error".into()),
             Some(&fallback_file),
             true,
+            &[],
         )
         .expect("resolve_or_create_key failed");
 
@@ -993,6 +1121,7 @@ mod tests {
             |_| panic!("store must not be called for a non-persistent store"),
             Some(&fallback),
             false,
+            &[],
         )
         .expect("a new fallback key must be generated");
         assert!(fallback.exists());
@@ -1002,6 +1131,7 @@ mod tests {
             |_| panic!("store must not be called for a non-persistent store"),
             Some(&fallback),
             false,
+            &[],
         )
         .expect("the same fallback key must be reused");
         assert_eq!(first, second, "the key must be stable across resolutions");
@@ -1014,6 +1144,7 @@ mod tests {
             |_| panic!("store must not be called for a non-persistent store"),
             None,
             false,
+            &[],
         )
         .expect_err("an ephemeral key must never be used");
         assert!(err.contains("does not persist"), "{}", err);
@@ -1030,10 +1161,11 @@ mod tests {
         write_fallback_key(&fallback, &existing).expect("seed fallback");
 
         let key = resolve_or_create_key_with_persistence(
-            || Err("keychain empty".to_string()),
+            || Err(KeyLoadError::NotFound),
             |_| Ok(()),
             Some(&fallback),
             true,
+            &[],
         )
         .expect("key must resolve from fallback");
 
@@ -1060,13 +1192,13 @@ mod tests {
                 .borrow()
                 .as_ref()
                 .copied()
-                .ok_or_else(|| "keychain empty".to_string())
+                .ok_or(KeyLoadError::NotFound)
         };
         let store = |k: &[u8; 32]| {
             *stored.borrow_mut() = Some(*k);
             Ok(())
         };
-        let key = resolve_or_create_key_with_persistence(load, store, Some(&fallback), true)
+        let key = resolve_or_create_key_with_persistence(load, store, Some(&fallback), true, &[])
             .expect("key must resolve from fallback");
 
         assert_eq!(key, existing);

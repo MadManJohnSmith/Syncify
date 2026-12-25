@@ -272,30 +272,45 @@ impl Drop for AuthGuard {
 pub type AuthResult = crate::bridges::BridgeEnvelope<serde_json::Value>;
 
 /// Redact sensitive tokens and credentials from output strings before logging or surfacing in errors
+///
+/// Se decide por el NOMBRE de la clave (todo lo que contenga `token`, `secret`,
+/// `password` o `cookie`), no por una lista de claves conocidas: así una clave
+/// nueva de un puente no llega en claro al log.
 pub fn redact_auth_payload(raw: &str) -> String {
-    let mut sanitized = raw.to_string();
-    for key in &[
-        "access_token",
-        "refresh_token",
-        "client_secret",
-        "secret",
-        "password",
-        "user_token",
-        "session_id",
-        "sp_dc",
-        "arl",
-        "user_auth_token",
-        "oauth_token",
-        "music_user_token",
-    ] {
-        let pattern = format!(r#""{}":\s*"[^"]+""#, key);
-        if let Ok(re) = regex::Regex::new(&pattern) {
-            sanitized = re
-                .replace_all(&sanitized, format!(r#""{}": "[REDACTED]""#, key))
-                .to_string();
-        }
-    }
-    sanitized
+    static RULES: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> =
+        std::sync::LazyLock::new(|| {
+            let key = r"[\w-]*(?:token|secret|password|cookie)[\w-]*|session_id|sp_dc|arl";
+            [
+                // JSON.
+                (
+                    format!(r#"(?i)"({key})"\s*:\s*"(?:[^"\\]|\\.)+""#),
+                    r#""${1}": "[REDACTED]""#,
+                ),
+                // Diccionarios de Python impresos en stderr.
+                (
+                    format!(r#"(?i)'({key})'\s*:\s*'(?:[^'\\]|\\.)+'"#),
+                    "'${1}': '[REDACTED]'",
+                ),
+                // Parámetros de URL y formularios.
+                (format!(r#"(?i)\b({key})=[^&\s"',;\[]+"#), "${1}=[REDACTED]"),
+                // Cabeceras de autorización.
+                (
+                    r"\b(OAuth|Bearer) +[A-Za-z0-9._~+/=-]{20,}".to_string(),
+                    "${1} [REDACTED]",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(pattern, replacement)| {
+                regex::Regex::new(&pattern).ok().map(|re| (re, replacement))
+            })
+            .collect()
+        });
+
+    RULES
+        .iter()
+        .fold(raw.to_string(), |text, (re, replacement)| {
+            re.replace_all(&text, *replacement).into_owned()
+        })
 }
 
 /// Helper to run auth_bridge.py subprocess safely.
@@ -383,6 +398,8 @@ pub fn parse_auth_bridge_output(
     exit_code: Option<i32>,
 ) -> Result<AuthResult, String> {
     let redacted_stdout = redact_auth_payload(stdout);
+    // El stderr acaba dentro de errores que llegan a la UI y al log.
+    let stderr = redact_auth_payload(stderr);
 
     if stdout.trim().is_empty() {
         let err_detail = if !stderr.trim().is_empty() {
@@ -410,6 +427,7 @@ pub fn parse_auth_bridge_output(
 
     match json_result {
         Ok(mut result) => {
+            result.error = result.error.map(|error| redact_auth_payload(&error));
             if !exit_ok && result.error.is_none() {
                 result.error = Some(if stderr.trim().is_empty() {
                     format!("Python exited with code {:?}", exit_code)
@@ -1017,11 +1035,23 @@ pub async fn save_auth_result(
     data: serde_json::Value,
     db: &sqlx::SqlitePool,
 ) -> Result<AuthResult, String> {
-    save_auth_result_with(
+    save_auth_result_for(service, data, db, None).await
+}
+
+/// [`save_auth_result`] para «reconectar esta cuenta»: con `target_account_id`
+/// las credenciales solo pueden ir a esa fila.
+pub async fn save_auth_result_for(
+    service: &str,
+    data: serde_json::Value,
+    db: &sqlx::SqlitePool,
+    target_account_id: Option<i64>,
+) -> Result<AuthResult, String> {
+    save_auth_result_inner(
         service,
         data,
         db,
         &crate::commands::account_subscription_refresh::ProductionSubscriptionReader,
+        target_account_id,
     )
     .await
 }
@@ -1032,6 +1062,16 @@ pub async fn save_auth_result_with(
     data: serde_json::Value,
     db: &sqlx::SqlitePool,
     subscription_reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
+) -> Result<AuthResult, String> {
+    save_auth_result_inner(service, data, db, subscription_reader, None).await
+}
+
+async fn save_auth_result_inner(
+    service: &str,
+    data: serde_json::Value,
+    db: &sqlx::SqlitePool,
+    subscription_reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
+    target_account_id: Option<i64>,
 ) -> Result<AuthResult, String> {
     let mut credentials_payload = data.clone();
 
@@ -1203,6 +1243,14 @@ pub async fn save_auth_result_with(
         };
     let email = email.or(provider_identity.email);
     let display_name = display_name.or(provider_identity.display_name);
+    let external_user_id = if service.eq_ignore_ascii_case("soundcloud") {
+        Some(set_soundcloud_user_id(
+            &mut credentials_payload,
+            external_user_id.or(provider_identity.external_user_id),
+        )?)
+    } else {
+        external_user_id
+    };
 
     // Step 3: Look up service ID
     let service_row: Option<(i64,)> = sqlx::query_as("SELECT id FROM services WHERE name = ?")
@@ -1234,17 +1282,20 @@ pub async fn save_auth_result_with(
         format!("{} User", service)
     });
 
-    let resolved = upsert_service_account_resolved(
+    let resolved = upsert_service_account_for(
         db,
-        service_id,
-        &final_display_name,
-        email.as_deref(),
-        external_user_id.as_deref(),
-        &encrypted,
-        if service.eq_ignore_ascii_case("qobuz") {
-            qobuz_entitlement
-        } else {
-            None
+        AccountLogin {
+            service_id,
+            display_name: &final_display_name,
+            email: email.as_deref(),
+            external_user_id: external_user_id.as_deref(),
+            encrypted_credentials: &encrypted,
+            streaming_entitled: if service.eq_ignore_ascii_case("qobuz") {
+                qobuz_entitlement
+            } else {
+                None
+            },
+            target_account_id,
         },
     )
     .await?;
@@ -1306,7 +1357,7 @@ pub async fn save_auth_result_with(
         "message": format!("Connected as {}", final_display_name),
         "display_name": final_display_name,
         "email": email,
-        "user_id": user_id,
+        "user_id": external_user_id.as_deref().or(user_id.as_deref()),
         "requeued_downloads": re_queued,
     });
     merge_json_fields(&mut saved, resolved.outcome_fields());
@@ -1375,6 +1426,23 @@ pub async fn upsert_service_account(
     .map(|resolved| resolved.account_id)
 }
 
+/// Guarda el id de SoundCloud como entero en las credenciales: favoritos,
+/// sincronización y migración lo exigen. Sin id no se guarda nada.
+fn set_soundcloud_user_id(
+    credentials: &mut serde_json::Value,
+    user_id: Option<String>,
+) -> Result<String, String> {
+    let id = user_id
+        .and_then(|id| id.trim().parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or(
+            "SoundCloud did not return your profile, so the account was not saved. \
+             Try connecting again.",
+        )?;
+    credentials["user_id"] = serde_json::Value::from(id);
+    Ok(id.to_string())
+}
+
 /// Por qué identidad casó un login con una cuenta ya guardada (ADR-0007,
 /// decisiones 6 y 13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1383,9 +1451,11 @@ pub enum AccountMatch {
     ExternalUserId,
     /// Mismo email normalizado (`LOWER(TRIM(email))`).
     Email,
-    /// El login no trajo identidad (Deezer): se reutiliza la fila más nueva
-    /// del servicio, como siempre.
+    /// El login no trajo identidad y la única fila del servicio no podía ser
+    /// de otra persona.
     NoIdentity,
+    /// El usuario pidió reconectar esa cuenta concreta.
+    SelectedAccount,
 }
 
 impl AccountMatch {
@@ -1394,6 +1464,7 @@ impl AccountMatch {
             AccountMatch::ExternalUserId => "external_user_id",
             AccountMatch::Email => "email",
             AccountMatch::NoIdentity => "no_identity",
+            AccountMatch::SelectedAccount => "selected_account",
         }
     }
 }
@@ -1404,6 +1475,8 @@ impl AccountMatch {
 pub struct AccountUpsert {
     pub account_id: i64,
     pub matched_by: Option<AccountMatch>,
+    /// `false` si el proveedor no dijo de quién es el login.
+    pub identified: bool,
 }
 
 impl AccountUpsert {
@@ -1429,6 +1502,7 @@ impl AccountUpsert {
             "account_id": self.account_id,
             "account_outcome": self.outcome(),
             "matched_by": self.matched_by.map(AccountMatch::as_str),
+            "identified": self.identified,
         })
     }
 }
@@ -1444,6 +1518,49 @@ pub async fn upsert_service_account_resolved(
     encrypted_credentials: &str,
     streaming_entitled: Option<bool>,
 ) -> Result<AccountUpsert, String> {
+    upsert_service_account_for(
+        db,
+        AccountLogin {
+            service_id,
+            display_name,
+            email,
+            external_user_id,
+            encrypted_credentials,
+            streaming_entitled,
+            target_account_id: None,
+        },
+    )
+    .await
+}
+
+/// Lo que trae un login para guardarse como cuenta.
+#[derive(Debug, Clone, Copy)]
+pub struct AccountLogin<'a> {
+    pub service_id: i64,
+    pub display_name: &'a str,
+    pub email: Option<&'a str>,
+    pub external_user_id: Option<&'a str>,
+    pub encrypted_credentials: &'a str,
+    pub streaming_entitled: Option<bool>,
+    /// La cuenta que el usuario eligió reconectar.
+    pub target_account_id: Option<i64>,
+}
+
+/// [`upsert_service_account_resolved`] con la cuenta que el usuario eligió
+/// reconectar: el login va a esa fila o se rechaza, nunca a otra.
+pub async fn upsert_service_account_for(
+    db: &sqlx::SqlitePool,
+    login: AccountLogin<'_>,
+) -> Result<AccountUpsert, String> {
+    let AccountLogin {
+        service_id,
+        display_name,
+        email,
+        external_user_id,
+        encrypted_credentials,
+        streaming_entitled,
+        target_account_id,
+    } = login;
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -1470,18 +1587,12 @@ pub async fn upsert_service_account_resolved(
         .filter(|u| !u.is_empty());
     let user_ref = user_norm.as_deref();
 
-    // SoundCloud profile failures return user_id=0. With no other identity,
-    // treating the login as a relogin of the newest row overwrites a stranger's
-    // credentials, so create a distinct row until the provider identifies it.
-    let anonymous_soundcloud: bool =
-        sqlx::query_scalar::<_, String>("SELECT name FROM services WHERE id = ?")
-            .bind(service_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to inspect account service: {e}"))?
-            .is_some_and(|name| name.eq_ignore_ascii_case("soundcloud"))
-            && email_ref.is_none()
-            && user_ref.is_none();
+    let service_name: String = sqlx::query_scalar("SELECT name FROM services WHERE id = ?")
+        .bind(service_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to inspect account service: {e}"))?
+        .unwrap_or_default();
 
     // 2) Resolve the target row by identity. Both lookups are evaluated whenever
     //    the login carries the corresponding value: an account that changed its
@@ -1532,32 +1643,78 @@ pub async fn upsert_service_account_resolved(
     //      back to "the newest row" here would overwrite an unrelated account
     //      (the pisacuentas regression) and, with services that return no email,
     //      would grow the table on every login.
-    //    * no identity at all (no email AND no user_id) → newest row for legacy
-    //      services such as Deezer. SoundCloud's user_id=0 means profile lookup
-    //      failed, so each such login must insert rather than overwrite.
-    let (target_id, matched_by) = match (email_match, user_match) {
-        // Con las dos identidades, el user_id manda (también cuando casan la
-        // misma fila): es la identidad estable del proveedor.
-        (_, Some(user_id)) => (user_id, Some(AccountMatch::ExternalUserId)),
-        (Some(email_id), None) => (email_id, Some(AccountMatch::Email)),
-        (None, None) if email_ref.is_none() && user_ref.is_none() && !anonymous_soundcloud => {
-            let newest: Option<i64> = sqlx::query_scalar(
-                r#"
-                SELECT id FROM accounts
-                WHERE service_id = ?
-                ORDER BY id DESC LIMIT 1
-                "#,
-            )
-            .bind(service_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to look up account: {}", e))?;
-            match newest {
-                Some(id) => (id, Some(AccountMatch::NoIdentity)),
-                None => (0, None),
-            }
+    //    * no identity at all (no email AND no user_id) → the only row of the
+    //      service, and only if it cannot be someone else: it has no identity
+    //      either, or the service never gives one (Apple Music). Anything else
+    //      is a new row. SoundCloud always inserts.
+    let (target_id, matched_by) = if let Some(target) = target_account_id {
+        let stored: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT email, external_user_id FROM accounts WHERE id = ? AND service_id = ?",
+        )
+        .bind(target)
+        .bind(service_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to look up account: {}", e))?;
+        let Some((stored_email, stored_user)) = stored else {
+            return Err("The account you were reconnecting no longer exists".to_string());
+        };
+        let stored_email = stored_email
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty());
+        let stored_user = stored_user
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        let same_person = match (user_ref, stored_user.as_deref()) {
+            (Some(login), Some(stored)) => login == stored,
+            _ => match (email_ref, stored_email.as_deref()) {
+                (Some(login), Some(stored)) => login == stored,
+                // Nada comparable: vale si la identidad no es de otra cuenta.
+                _ => user_match.or(email_match).is_none_or(|row| row == target),
+            },
+        };
+        if !same_person {
+            return Err(
+                "That sign-in belongs to a different user than the account you are \
+                 reconnecting. Nothing was changed; use \"Link another account\" to add it."
+                    .to_string(),
+            );
         }
-        (None, None) => (0, None),
+        (target, Some(AccountMatch::SelectedAccount))
+    } else {
+        match (email_match, user_match) {
+            // Con las dos identidades, el user_id manda (también cuando casan
+            // la misma fila): es la identidad estable del proveedor.
+            (_, Some(user_id)) => (user_id, Some(AccountMatch::ExternalUserId)),
+            (Some(email_id), None) => (email_id, Some(AccountMatch::Email)),
+            (None, None) if email_ref.is_none() && user_ref.is_none() => {
+                let rows: Vec<(i64, bool)> = sqlx::query_as(
+                    r#"
+                    SELECT id,
+                           TRIM(IFNULL(email, '')) != ''
+                               OR TRIM(IFNULL(external_user_id, '')) != ''
+                    FROM accounts
+                    WHERE service_id = ?
+                    LIMIT 2
+                    "#,
+                )
+                .bind(service_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| format!("Failed to look up account: {}", e))?;
+                match rows.as_slice() {
+                    [(id, has_identity)]
+                        if !service_name.eq_ignore_ascii_case("soundcloud")
+                            && (!has_identity
+                                || service_name.eq_ignore_ascii_case("apple_music")) =>
+                    {
+                        (*id, Some(AccountMatch::NoIdentity))
+                    }
+                    _ => (0, None),
+                }
+            }
+            (None, None) => (0, None),
+        }
     };
 
     // 0 = identity that matches nothing → a genuinely new account (multi-account).
@@ -1605,8 +1762,9 @@ pub async fn upsert_service_account_resolved(
                     WHEN IFNULL(display_name_custom, 0) = 1 THEN display_name
                     ELSE ?
                 END,
-                email = ?,
-                external_user_id = ?,
+                -- Un login que no trae un dato no borra el guardado.
+                email = COALESCE(?, email),
+                external_user_id = COALESCE(?, external_user_id),
                 credentials_json = ?,
                 credentials_invalid = 0,
                 invalid_reason = NULL,
@@ -1651,7 +1809,7 @@ pub async fn upsert_service_account_resolved(
                                 WHEN IFNULL(display_name_custom, 0) = 1 THEN display_name
                                 ELSE ?
                             END,
-                            external_user_id = ?,
+                            external_user_id = COALESCE(?, external_user_id),
                             credentials_json = ?,
                             credentials_invalid = 0,
                             invalid_reason = NULL,
@@ -1708,6 +1866,7 @@ pub async fn upsert_service_account_resolved(
     Ok(AccountUpsert {
         account_id: resolved_id,
         matched_by,
+        identified: email_ref.is_some() || user_ref.is_some(),
     })
 }
 
@@ -2543,14 +2702,20 @@ async fn spotify_pkce_inner(
     // y fallaba el login entero, y con una sola le pisaba el email.
     let final_display_name = display_name;
 
-    let resolved = upsert_service_account_resolved(
+    let resolved = upsert_service_account_for(
         &db,
-        service_id,
-        &final_display_name,
-        email.as_deref(),
-        user_id.as_deref(),
-        &encrypted,
-        None,
+        AccountLogin {
+            service_id,
+            display_name: &final_display_name,
+            email: email.as_deref(),
+            external_user_id: user_id.as_deref(),
+            encrypted_credentials: &encrypted,
+            streaming_entitled: None,
+            target_account_id: window_spec
+                .profile_key
+                .as_deref()
+                .and_then(super::account_login::reauth_target),
+        },
     )
     .await?;
     let account_id = resolved.account_id;
@@ -2721,6 +2886,65 @@ mod auth_security_tests {
         ] {
             assert!(!redacted.contains(secret), "{key} was not redacted");
             assert!(redacted.contains(&format!(r#""{key}": "[REDACTED]""#)));
+        }
+    }
+
+    #[test]
+    fn redaction_is_by_key_pattern_not_by_a_list_of_keys() {
+        let raw = concat!(
+            r#"{"success": true, "data": {"auth_token": "uat_one", "developer_token": "dev_two", "#,
+            r#""Client_Secret": "three\"quoted", "session_cookie": "four"}}"#,
+            "\n{'auth_token': 'five'} GET /x?user_auth_token=six&limit=1 ",
+            "Authorization: OAuth 2-000000-0000000-abcdefghij",
+        );
+        let redacted = redact_auth_payload(raw);
+        for secret in [
+            "uat_one",
+            "dev_two",
+            "three",
+            "quoted",
+            "four",
+            "five",
+            "six",
+            "abcdefghij",
+        ] {
+            assert!(!redacted.contains(secret), "{secret}: {redacted}");
+        }
+        assert!(redacted.contains("limit=1"));
+    }
+
+    #[test]
+    fn bridge_errors_built_from_stderr_are_redacted() {
+        let stderr = r#"Traceback: {"auth_token": "uat_secret_value"}"#;
+        let error = parse_auth_bridge_output("qobuz", "", stderr, false, Some(1))
+            .expect_err("empty stdout is an error");
+        assert!(!error.contains("uat_secret_value"), "{error}");
+
+        let result = parse_auth_bridge_output(
+            "qobuz",
+            r#"{"success": false, "data": null}"#,
+            stderr,
+            false,
+            Some(1),
+        )
+        .expect("parsable payload");
+        assert!(!result
+            .error
+            .unwrap_or_default()
+            .contains("uat_secret_value"));
+    }
+
+    #[test]
+    fn soundcloud_credentials_keep_the_numeric_user_id_or_are_not_saved() {
+        let mut credentials = serde_json::json!({ "oauth_token": "OAuth x" });
+        let id = set_soundcloud_user_id(&mut credentials, Some("4242".into())).expect("id");
+        assert_eq!(id, "4242");
+        assert_eq!(credentials["user_id"].as_i64(), Some(4242));
+
+        for missing in [None, Some("0".to_string()), Some(String::new())] {
+            let mut credentials = serde_json::json!({});
+            set_soundcloud_user_id(&mut credentials, missing).expect_err("no id");
+            assert!(credentials.get("user_id").is_none());
         }
     }
 

@@ -222,7 +222,7 @@ async fn test_s167_live_network_50_controlled_execution_audit() {
     );
 
     // 1. Initialize keychain crypto
-    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
     assert!(
         crypto_init.is_ok(),
         "Keychain crypto initialization must succeed"

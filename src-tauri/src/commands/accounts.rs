@@ -807,6 +807,8 @@ pub async fn reset_account_sync_data(
 pub struct ProviderIdentity {
     pub display_name: Option<String>,
     pub email: Option<String>,
+    /// Id de usuario en el proveedor, cuando el login no lo trae (SoundCloud).
+    pub external_user_id: Option<String>,
 }
 
 /// Syntactically plausible email for display as account identity.
@@ -877,6 +879,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: (!name.is_empty()).then(|| name.to_string()),
                 email: None,
+                external_user_id: Some(user.id.to_string()),
             })
         }
         "tidal" => {
@@ -906,6 +909,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: profile.best_display_name(),
                 email: profile.email.as_deref().and_then(plausible_identity_email),
+                external_user_id: None,
             })
         }
         "deezer" => {
@@ -921,6 +925,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: client.user_display_name().map(str::to_string),
                 email: client.user_email().and_then(plausible_identity_email),
+                external_user_id: None,
             })
         }
         "qobuz" => {
@@ -978,6 +983,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name,
                 email,
+                external_user_id: None,
             })
         }
         // Spotify's native PKCE login already stores email + display_name, and
@@ -1524,6 +1530,26 @@ fn account_notice_label(display_name: Option<&str>, email: Option<&str>, id: i64
         .find(|v| !v.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("account {id}"))
+}
+
+/// Valores cifrados que ya guarda la base: credenciales de cuentas y los
+/// secretos de Ajustes. Se leen antes de resolver la clave
+/// ([`crypto::init_keychain_crypto`]).
+pub async fn stored_secrets(db: &sqlx::SqlitePool) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT credentials_json FROM accounts
+           WHERE credentials_json IS NOT NULL AND TRIM(credentials_json) != ''
+           UNION ALL
+           SELECT value FROM settings
+           WHERE key IN ('spotify_client_secret', 'lyrics_source_spotify_sp_dc',
+                         'lyrics_source_musixmatch_usertoken')"#,
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("Could not list stored secrets before key setup: {}", e);
+        Vec::new()
+    })
 }
 
 /// Detecta credenciales que no descifran con la clave activa sin borrar nada.
