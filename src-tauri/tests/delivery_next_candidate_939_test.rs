@@ -773,3 +773,64 @@ fn find_flac(dir: &std::path::Path) -> Option<std::path::PathBuf> {
         }
     })
 }
+
+/// #939 (revisión): una fila de Smart Studio con el ítem fijado y el fallback
+/// apagado no sustituye ese ítem por búsqueda tras un rechazo del gate, aunque
+/// el catálogo tenga una copia buena: falla con el veredicto del gate.
+#[tokio::test]
+async fn a_pinned_smart_studio_row_is_not_substituted_after_a_rejection() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let output_dir = TempDir::new().expect("output dir");
+    let (track_id, queue_id) = seed(&pool, &output_dir).await;
+    sqlx::query(
+        "UPDATE download_queue SET allow_fallback = 0, smart_studio_origin = 1 WHERE id = ?",
+    )
+    .bind(queue_id)
+    .execute(&pool)
+    .await
+    .expect("pinned smart studio row");
+    let total_samples = DURATION_SECS as u64 * SAMPLE_RATE as u64;
+    let mock = spawn_mock(build_flac(total_samples), build_jpeg(), true).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+
+    DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
+        .await;
+
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error_message FROM download_queue WHERE id = ?")
+            .bind(queue_id)
+            .fetch_one(&pool)
+            .await
+            .expect("queue row");
+    let error = error.unwrap_or_default();
+    assert_eq!(status, "failed", "{error}");
+    assert!(
+        error.starts_with("DeliveryVerificationFailed:"),
+        "falla con el veredicto del gate: {error}"
+    );
+    assert_eq!(
+        streams(&mock),
+        vec![format!("/stream/{BAD_ID}.flac")],
+        "el ítem fijado no se cambia por la copia del catálogo"
+    );
+    let source: String = sqlx::query_scalar(
+        "SELECT ts.service_track_id FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+         WHERE ts.track_id = ? AND s.name = 'qobuz'",
+    )
+    .bind(track_id)
+    .fetch_one(&pool)
+    .await
+    .expect("qobuz source");
+    assert_eq!(
+        source,
+        BAD_ID.to_string(),
+        "la fuente fijada no se reemplaza"
+    );
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}

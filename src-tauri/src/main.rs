@@ -1465,7 +1465,6 @@ fn main() {
             commands::playback_state_reset,
             // Downloads
             // Metadata Enrichment
-            commands::enrich_metadata,
             commands::enrich_metadata_musicbrainz,
             commands::match_musicbrainz,
             commands::resolve_ghost_artists,

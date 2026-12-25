@@ -214,22 +214,6 @@ export async function updateTrackMetadata(trackId: number, metadata: Partial<{
 // ==============================================
 
 /**
- * Enrich metadata for a single track
- */
-export async function enrichMetadata(trackId: number): Promise<{
-    success: boolean;
-    updatedFields: string[];
-    error?: string;
-}> {
-    const raw = await invokeCommand<unknown>('enrich_metadata', { trackId });
-    return {
-        success: pick(raw, ['success']) === true,
-        updatedFields: pickArray<string>(raw, ['updatedFields', 'updated_fields']),
-        error: typeof pick(raw, ['error']) === 'string' ? (pick(raw, ['error']) as string) : undefined,
-    };
-}
-
-/**
  * Batch enrich metadata for multiple tracks
  */
 export async function batchEnrichMetadata(trackIds: number[]): Promise<{
@@ -1107,7 +1091,6 @@ export async function reconcileMusicbrainzTags(pathOverride?: string): Promise<M
 
 // Export as namespace
 export const metadataApi = {
-    enrichMetadata,
     batchEnrichMetadata,
     enrichAllNeeding,
     startLibraryEnrichment,

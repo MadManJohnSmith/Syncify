@@ -24,6 +24,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 - Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
 - Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
+- Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
+- After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.
 - The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
 - Spotify counted every saved album twice, and one incomplete collection marked the others as partial (#889).
 - When accounts could not be read, Accounts said "No services connected yet". It now shows the error, with Retry and copy (#894).

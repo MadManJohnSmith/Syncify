@@ -18,33 +18,6 @@ use super::*;
 // ==============================================
 
 // ==============================================
-// METADATA ENRICHMENT COMMANDS
-// ==============================================
-
-#[tauri::command]
-pub async fn enrich_metadata(
-    track: String,
-    artist: String,
-    isrc: Option<String>,
-    album: Option<String>,
-) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    tracing::info!("enrich_metadata: {} - {}", artist, track);
-
-    let mut args = vec!["enrich", &track, &artist];
-
-    if let Some(ref i) = isrc {
-        args.push("--isrc");
-        args.push(i);
-    }
-    if let Some(ref a) = album {
-        args.push("--album");
-        args.push(a);
-    }
-
-    run_bridge::<serde_json::Value>("metadata_bridge.py", &args).await
-}
-
-// ==============================================
 // FINGERPRINT / ACOUSTID COMMANDS
 // ==============================================
 

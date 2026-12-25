@@ -1,4 +1,5 @@
 /** Una fila de la cola, tal como la pintan la lista y el panel de Descargas. */
+import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import type { QueueItem } from '@/api/types'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { formatDownloadPhase } from '@/utils/downloadPhase'
@@ -49,11 +50,22 @@ const STATUS_LABEL: Record<RowStatus, string> = {
     cancelled: 'Cancelled',
 }
 
+/**
+ * D-03: un fallo con reintento automático programado (`next_attempt_at` en el
+ * futuro, en UTC) no es un fallo final: el worker lo volverá a intentar solo.
+ */
+export function scheduledRetryAt(item: { status?: string | null; next_attempt_at?: string | null }, now = Date.now()): Date | null {
+    if (item.status !== 'failed' || !item.next_attempt_at) return null
+    const at = parseSqliteUtc(item.next_attempt_at)
+    return at && at.getTime() > now ? at : null
+}
+
 export function rowStatus(item: EnrichedQueueItem): RowStatus | null {
     switch (item.status) {
+        case 'failed':
+            return scheduledRetryAt(item) ? 'queued' : 'failed'
         case 'downloading':
         case 'queued':
-        case 'failed':
             return item.status
         case 'complete':
         case 'completed':
@@ -166,9 +178,10 @@ export function trackEtaSeconds(item: EnrichedQueueItem, kbps: number): number |
     return remaining / (kbps * 1024)
 }
 
-function activeNote(item: EnrichedQueueItem, context: RowContext): string {
-    const kbps = item.instant_kbps || context.throughputKbps
-    const speed = formatSpeed(kbps)
+function activeNote(item: EnrichedQueueItem, _context: RowContext): string {
+    // D-05: cada fila con su velocidad; sin la suya muestra «—», no la de otra pista.
+    const kbps = item.instant_kbps || 0
+    const speed = kbps > 0 ? formatSpeed(kbps) : '—'
     if (item.total_bytes) {
         const eta = formatEta(trackEtaSeconds(item, kbps))
         const progress = `${formatBytes(item.bytes_downloaded)} / ${formatBytes(item.total_bytes)} • ${speed}`
@@ -178,11 +191,13 @@ function activeNote(item: EnrichedQueueItem, context: RowContext): string {
     return formatDownloadPhase(item.phase || 'downloading', {
         status: item.status,
         message: item.message,
-        instantKbps: item.instant_kbps || context.throughputKbps,
+        instantKbps: item.instant_kbps || undefined,
     })
 }
 
 function queuedNote(item: EnrichedQueueItem, context: RowContext): string {
+    const retryAt = scheduledRetryAt(item)
+    if (retryAt) return `Retrying at ${retryAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
     if (item.next_attempt_at) return 'Retries automatically'
     if (item.error_message) return `Waiting: ${item.error_message}`
     return context.paused ? 'Queue paused' : 'Waiting for a slot'

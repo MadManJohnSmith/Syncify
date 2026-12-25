@@ -332,6 +332,7 @@
         :job-label="selected.jobLabel"
         @action="runAction($event, selected.row)"
         @remove="removeQueueItem(selected.row.id)"
+        @cancel="cancelActiveItem(selected.row.id)"
         @folder="showInFolder(selected.row.trackId)"
         @copy="copyReport"
         @close="selectedId = null"
@@ -492,6 +493,7 @@ import {
   itemService,
   itemTitle,
   rowStatus,
+  scheduledRetryAt,
   toDownloadRow,
   type DownloadRow,
   type EnrichedQueueItem,
@@ -707,6 +709,16 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
 
 async function handleCancelJob(jobId: number) {
   if (jobActionBusy.value) return
+  // D-10: confirmar con lo que queda por bajar antes de cancelar la cola del trabajo.
+  const job = downloadJobs.value.find(j => j.id === jobId)
+  const pending = job ? Math.max(0, job.requestedCount - job.completedCount - job.failedCount - job.skippedCount) : 0
+  const confirmed = await confirm(
+    pending > 0
+      ? `Cancel the ${pending.toLocaleString()} tracks of this job that have not downloaded yet? The track downloading now will finish.`
+      : 'Cancel the tracks of this job that have not downloaded yet? The track downloading now will finish.',
+    { title: 'Cancel pending downloads', variant: 'warning', confirmLabel: 'Cancel pending' }
+  )
+  if (confirmed !== true) return
   jobActionBusy.value = true
   try {
     const job = await cancelDownloadJob(jobId)
@@ -1118,15 +1130,20 @@ const etaSeconds = computed<number | null>(() => {
   if (activeCount === 0 && pendingCount === 0) return 0
   if (isPaused.value) return null
 
-  const avgTrackBytes = 25 * 1024 * 1024 // ~25MB FLAC
-  const remainingActivePercent = activeDownloads.value.reduce((acc, item) => acc + (100 - (item.progress_percent || 0)), 0)
-  const totalRemainingBytes = (pendingCount * avgTrackBytes) + ((remainingActivePercent / 100) * avgTrackBytes)
-
-  const currentSpeedBytesPerSec = throughputKbps.value > 0 
-    ? throughputKbps.value * 1024 
-    : (activeCount > 0 ? 1.5 * 1024 * 1024 : 0)
-
+  // D-06: sin velocidad real no hay estimación (antes suponía 1.5 MB/s). El
+  // tamaño por pista sale de las filas activas que lo conocen; 25 MB solo si
+  // ninguna lo sabe todavía.
+  const currentSpeedBytesPerSec = throughputKbps.value * 1024
   if (currentSpeedBytesPerSec <= 0) return null
+  const knownSizes = activeDownloads.value.map(item => item.total_bytes ?? 0).filter(bytes => bytes > 0)
+  const avgTrackBytes = knownSizes.length > 0
+    ? knownSizes.reduce((sum, bytes) => sum + bytes, 0) / knownSizes.length
+    : 25 * 1024 * 1024
+  const activeRemainingBytes = activeDownloads.value.reduce((acc, item) => {
+    if (item.total_bytes && item.total_bytes > 0) return acc + Math.max(0, item.total_bytes - (item.bytes_downloaded ?? 0))
+    return acc + ((100 - (item.progress_percent || 0)) / 100) * avgTrackBytes
+  }, 0)
+  const totalRemainingBytes = (pendingCount * avgTrackBytes) + activeRemainingBytes
 
   const est = Math.ceil(totalRemainingBytes / currentSpeedBytesPerSec)
   return Math.max(1, est)
@@ -1135,7 +1152,7 @@ const etaSeconds = computed<number | null>(() => {
 const formattedEta = computed<string>(() => {
   const s = etaSeconds.value
   if (s === 0) return 'Completed'
-  if (s === null) return activeDownloads.value.length > 0 ? 'Calculating...' : '--'
+  if (s === null) return isPaused.value ? 'Paused' : '—'
   if (s < 60) return `${s}s`
   const mins = Math.floor(s / 60)
   const secs = s % 60
@@ -1681,9 +1698,14 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
     progressSamples.shift()
   }
 
-  // Calculate instant throughput in KB/s
+  // D-05: la velocidad total es la suma de las filas activas que traen la suya;
+  // antes cada evento la sustituía por la de una sola pista.
   if (typeof event.instant_kbps === 'number' && event.instant_kbps > 0) {
-    throughputSample = Math.round(event.instant_kbps)
+    const current = rawQueueItems.value.find(q => q.id === queueId)
+    if (current) current.instant_kbps = event.instant_kbps
+    throughputSample = Math.round(rawQueueItems.value
+      .filter(q => q.status === 'downloading' && typeof q.instant_kbps === 'number')
+      .reduce((sum, q) => sum + (q.instant_kbps ?? 0), 0))
   } else if (progressSamples.length > 1) {
     const durationSec = Math.max(0.5, (now - progressSamples[0].time) / 1000)
     const totalBytesInWindow = progressSamples.reduce((sum, s) => sum + s.bytes, 0)
@@ -1798,7 +1820,9 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       // ADR-0022: cancelar no es fallar; el estado llega tal cual desde el backend.
       item.status = 'cancelled'
       item.error_message = event.message || (typeof event.error === 'string' ? event.error : null) || 'Download cancelled by user'
-    } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality') {
+    } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || (isTerminal && status !== 'downloading')) {
+      // D-01: cualquier otro estado terminal (requires_auth, not_found…) es un
+      // fallo; antes la fila se quedaba en Active como «Downloading».
       item.status = 'failed'
       item.error_message = event.message || (typeof event.error === 'string' ? event.error : null) || 'Download failed'
       // El evento no trae la clase del fallo; sale de la fila (#766).
@@ -1919,6 +1943,29 @@ async function removeQueueItem(id: number) {
   }
 }
 
+/** D-08: cancela una descarga en curso; la fila queda Cancelled y se puede reencolar. */
+async function cancelActiveItem(id: number) {
+  const confirmed = await confirm('Cancel this download? The transfer stops and the track is marked Cancelled.', {
+    title: 'Cancel Download',
+    variant: 'warning',
+    confirmLabel: 'Cancel download',
+  })
+  if (confirmed !== true) return
+  isProcessing.value = true
+  try {
+    await queueApi.cancelItem(id)
+    const item = rawQueueItems.value.find(q => q.id === id)
+    if (item) item.status = 'cancelled'
+    lastProgressTimestamps.delete(id)
+    requestRefresh('stats')
+    scheduleProgressFlush(true)
+  } catch (e) {
+    toast.error('Could not cancel the download', String(e))
+  } finally {
+    isProcessing.value = false
+  }
+}
+
 async function showInFolder(trackId: number) {
   if (!trackId) return
   try {
@@ -1997,7 +2044,12 @@ async function clearFailed() {
   if (isProcessing.value) return
   const count = totalFailedCount.value
   if (count === 0) return
-  const confirmed = await confirm(`Are you sure you want to clear all ${count.toLocaleString()} failed downloads?`, {
+  // D-03: los que tienen un reintento automático programado se nombran: borrarlos lo cancela.
+  const scheduled = failedItemsRaw.value.filter(item => scheduledRetryAt(item)).length
+  const scheduledNote = scheduled > 0
+    ? ` ${scheduled.toLocaleString()} of them have an automatic retry scheduled; clearing them cancels it.`
+    : ''
+  const confirmed = await confirm(`Clear all ${count.toLocaleString()} failed downloads?${scheduledNote}`, {
     title: 'Clear Failed Downloads',
     variant: 'warning'
   })
@@ -2161,6 +2213,9 @@ onActivated(() => {
     if (pendingRefresh) requestRefresh(pendingRefresh)
     return
   }
+  // D-16: la vista vive en KeepAlive; el enlace «?filter=failed» (Dashboard)
+  // se lee en cada activación, no solo al montar.
+  if (route?.query?.filter === 'failed') viewFilter.value = 'failed'
   // Pintar lo aplicado mientras estaba oculta, antes de releer.
   flushProgress()
   for (const payload of hiddenJobProgress.values()) handleDownloadJobProgress(payload)

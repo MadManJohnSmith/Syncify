@@ -154,6 +154,20 @@ describe('DownloadsView — jobs panel (D08, #120)', () => {
     expect(updated.find('[data-testid="job-percent"]').text()).toBe('40%')
   })
 
+  it('D-10: cancelar lo pendiente pide confirmación con la cuenta y no cancela si se rechaza', async () => {
+    mockBase((cmd) => {
+      if (cmd === 'cancel_download_job') return { ...runningJob, status: 'cancelled' }
+      return undefined
+    })
+    confirmMock.mockResolvedValueOnce(false)
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    await wrapper.find('[data-testid="job-cancel"]').trigger('click')
+    await flushPromises()
+    expect(String(confirmMock.mock.calls[confirmMock.mock.calls.length - 1]?.[0] ?? '')).toMatch(/Cancel the .*tracks of this job/)
+    expect(invoke).not.toHaveBeenCalledWith('cancel_download_job', { jobId: 42 })
+  })
+
   it('cancels pending rows and retries failed rows through the job wrappers', async () => {
     mockBase((cmd) => {
       if (cmd === 'cancel_download_job') return { ...runningJob, status: 'cancelled' }

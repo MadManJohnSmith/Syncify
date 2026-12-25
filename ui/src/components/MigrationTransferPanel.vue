@@ -115,8 +115,13 @@
       <!-- Summary (real final counts) -->
       <div class="bg-elevated rounded-xl p-6 mb-8 text-left max-w-md mx-auto">
         <div class="flex items-center justify-between py-2 border-b border-line">
-          <span class="text-sm text-ink-2">Successfully transferred</span>
+          <span class="text-sm text-ink-2">Added</span>
           <span class="text-sm font-bold text-ok" data-testid="complete-transferred">{{ progress.transferred }} tracks</span>
+        </div>
+        <!-- M-16: lo que ya estaba en el destino no cuenta como transferido. -->
+        <div class="flex items-center justify-between py-2 border-b border-line">
+          <span class="text-sm text-ink-2">Already there</span>
+          <span class="text-sm font-bold text-ink-2" data-testid="complete-preexisting">{{ progress.preexisting ?? 0 }} tracks</span>
         </div>
         <div class="flex items-center justify-between py-2 border-b border-line">
           <span class="text-sm text-ink-2">Failed</span>
@@ -167,6 +172,8 @@ export interface MigrationProgressDisplay {
   total: number
   percent: number
   transferred: number
+  /** M-16: ya estaban en el destino; no se escribieron. */
+  preexisting?: number
   failed: number
   skipped: number
   currentAction: string
