@@ -86,12 +86,12 @@ describe('AlbumDetailView', () => {
         expect(wrapper.text().includes('Breathe')).toBe(true);
     });
 
-    it('Refresh Album opens the album it was merged into', async () => {
+    it('Refresh Album opens the album with the same barcode', async () => {
         mockRouterReplace.mockClear();
         mockInvoke((cmd) => {
             if (cmd === 'get_album') return { ...mockAlbum, tracks: [] };
             if (cmd === 'hydrate_stub_album') {
-                return { duplicate_stubs_merged: 1, albums_hydrated: 0, tracks_inserted: 0, total_processed: 1, merged_into: 12 };
+                return { duplicate_stubs_merged: 0, albums_hydrated: 0, tracks_inserted: 0, total_processed: 1, same_album_id: 12 };
             }
             return null;
         });

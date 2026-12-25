@@ -435,14 +435,18 @@ async function refreshTracklist() {
   try {
     const report = await hydrateStubAlbum(albumId)
     if (albumId !== albumIdRef.value) return
-    if (report.merged_into !== null && report.merged_into !== albumId) {
-      toast.success('Album found', 'This album was already in your library with its tracks.')
-      await router.replace({ name: 'AlbumDetail', params: { id: String(report.merged_into) } })
+    if (report.same_album_id !== null && report.same_album_id !== albumId) {
+      toast.success('Album found', 'The same album (same barcode) is already in your library with its tracks.')
+      await router.replace({ name: 'AlbumDetail', params: { id: String(report.same_album_id) } })
       return
     }
     await loadAlbum()
     if (!album.value?.tracks?.length) {
-      toast.info('No tracklist found yet', 'MusicBrainz has no matching release for this album. Try again after the next favorites sync.')
+      if (report.total_processed === 0) {
+        toast.info('Nothing to refresh', 'This album already gets its tracks from another album in your library.')
+      } else {
+        toast.info('No tracklist found yet', 'MusicBrainz has no matching release for this album. Try again after the next favorites sync.')
+      }
     }
   } catch (e) {
     toast.error('Could not refresh album', e instanceof Error ? e.message : String(e))

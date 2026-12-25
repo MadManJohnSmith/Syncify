@@ -216,9 +216,10 @@ pub struct StubAlbumHydrationReport {
     pub albums_hydrated: usize,
     pub tracks_inserted: usize,
     pub total_processed: usize,
-    /// L-75: con un solo álbum, el álbum con pistas al que se unió el stub.
+    /// L-75: con un solo álbum, otro álbum con el mismo UPC que ya tiene
+    /// pistas. Desde un clic no se fusiona ni se borra nada: la ficha lo abre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub merged_into: Option<i64>,
+    pub same_album_id: Option<i64>,
 }
 
 use std::collections::HashMap;
@@ -1249,9 +1250,10 @@ impl MusicBrainzClient {
         self.hydrate_stubs(db, None).await
     }
 
-    /// L-75: rellena un solo álbum favorito sin pistas (el botón «Refresh
-    /// Album» de su ficha). Solo se une a otro álbum con el mismo UPC; un
-    /// título igual no basta para borrar el stub desde un clic.
+    /// L-75: rellena un solo álbum sin pistas (el botón «Refresh Album» de su
+    /// ficha), favorito o no. Si otro álbum con el mismo UPC ya tiene pistas,
+    /// lo dice en `same_album_id` y no fusiona ni borra nada. Los fallos de
+    /// MusicBrainz llegan como error (la pasada de todos sigue a ciegas).
     pub async fn hydrate_stub_album(
         &self,
         db: &sqlx::SqlitePool,
@@ -1271,7 +1273,7 @@ impl MusicBrainzClient {
             r#"
             SELECT a.id, a.title, a.release_date, a.cover_art_url, a.spotify_id, a.qobuz_id, a.tidal_id, a.upc
             FROM albums a
-            WHERE a.is_favorite = 1
+            WHERE (a.is_favorite = 1 OR ?1 IS NOT NULL)
               AND a.id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
               -- Un álbum cuyas pistas llegan por enlace tras una fusión (0148)
               -- no es un stub: fusionarlo o rellenarlo perdería o duplicaría
@@ -1298,7 +1300,9 @@ impl MusicBrainzClient {
             let target_populated =
                 stub_merge_target(db, stub_id, &stub_title, clean_upc, only.is_some()).await;
 
-            if let Some((target_id,)) = target_populated {
+            if let (Some((target_id,)), Some(_)) = (target_populated, only) {
+                report.same_album_id = Some(target_id);
+            } else if let Some((target_id,)) = target_populated {
                 let _ = crate::db::write_or_log(
                     "hydrate_stub_albums",
                     sqlx::query(
@@ -1349,9 +1353,6 @@ impl MusicBrainzClient {
                 .await;
 
                 report.duplicate_stubs_merged += 1;
-                if only.is_some() {
-                    report.merged_into = Some(target_id);
-                }
             } else {
                 let artist_name_row: Option<(String,)> = sqlx::query_as(
                     r#"
@@ -1368,16 +1369,26 @@ impl MusicBrainzClient {
 
                 let artist_name = artist_name_row.map(|r| r.0).unwrap_or_default();
 
-                let mb_release = if let Some(u) = clean_upc {
-                    self.search_release_by_barcode(u).await.unwrap_or(None)
+                let searched = if let Some(u) = clean_upc {
+                    self.search_release_by_barcode(u).await
                 } else {
                     self.search_release_by_title_and_artist(&stub_title, &artist_name)
                         .await
-                        .unwrap_or(None)
+                };
+                // Con un solo álbum, un fallo de red no se disfraza de «no hay
+                // lanzamiento»; la pasada de todos sigue con el siguiente.
+                let mb_release = match searched {
+                    Ok(found) => found,
+                    Err(e) if only.is_some() => return Err(e),
+                    Err(_) => None,
                 };
 
                 if let Some(rel) = mb_release {
-                    if let Ok(Some(full_rel)) = self.get_release_with_tracks(&rel.id).await {
+                    let detail = match self.get_release_with_tracks(&rel.id).await {
+                        Err(e) if only.is_some() => return Err(e),
+                        other => other,
+                    };
+                    if let Ok(Some(full_rel)) = detail {
                         let mut inserted_for_album = 0;
                         if let Some(media_list) = full_rel.media {
                             for medium in media_list {
@@ -1872,7 +1883,14 @@ async fn stub_merge_target(
             SELECT a.id FROM albums a
             WHERE a.id != ?
               AND LTRIM(a.upc, '0') = ?
-              AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
+              AND a.id IN (
+                  SELECT DISTINCT t.album_id FROM tracks t
+                  WHERE t.album_id IS NOT NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM track_merges tm
+                        WHERE tm.source_track_id = t.id AND tm.status = 'applied'
+                    )
+              )
             LIMIT 1
             "#,
         )
@@ -1889,7 +1907,14 @@ async fn stub_merge_target(
             SELECT a.id FROM albums a
             WHERE a.id != ?
               AND LOWER(a.title) = LOWER(?)
-              AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
+              AND a.id IN (
+                  SELECT DISTINCT t.album_id FROM tracks t
+                  WHERE t.album_id IS NOT NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM track_merges tm
+                        WHERE tm.source_track_id = t.id AND tm.status = 'applied'
+                    )
+              )
             LIMIT 1
             "#,
         )
@@ -1952,8 +1977,8 @@ mod stub_album_link_tests {
         assert_eq!(links, 1);
     }
 
-    /// L-75: rellenar un solo álbum no lo une a otro solo por el título, y sí
-    /// por el UPC (y dice a cuál).
+    /// L-75: rellenar un solo álbum no lo une a otro por el título; con el
+    /// mismo UPC dice cuál es, sin fusionar ni borrar.
     #[tokio::test]
     async fn rellenar_un_album_solo_se_une_por_upc() {
         let db = crate::db::test_migrated_memory_pool().await;
@@ -1999,6 +2024,54 @@ mod stub_album_link_tests {
         let client = MusicBrainzClient::new();
         let report = client.hydrate_stub_album(&db, same_upc).await.unwrap();
         assert_eq!(report.total_processed, 1);
-        assert_eq!(report.merged_into, Some(populated));
+        assert_eq!(report.same_album_id, Some(populated));
+        assert_eq!(report.duplicate_stubs_merged, 0);
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums WHERE id = ?")
+            .bind(same_upc)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(kept, 1, "desde un clic no se borra el stub");
+    }
+
+    /// L-75: un álbum cuyas pistas están todas plegadas en otras (fusión
+    /// vigente) no cuenta como «ya tiene pistas».
+    #[tokio::test]
+    async fn un_album_con_solo_pistas_plegadas_no_es_destino() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let folded_album: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title, upc) VALUES ('A', '555') RETURNING id")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let other_album: i64 =
+            sqlx::query_scalar("INSERT INTO albums (title) VALUES ('B') RETURNING id")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let source: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title, album_id) VALUES ('x', ?) RETURNING id")
+                .bind(folded_album)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let target: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title, album_id) VALUES ('x', ?) RETURNING id")
+                .bind(other_album)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json) VALUES (?, ?, 'isrc', '{}')",
+        )
+        .bind(source)
+        .bind(target)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            super::stub_merge_target(&db, 999, "A", Some("555"), true).await,
+            None
+        );
     }
 }

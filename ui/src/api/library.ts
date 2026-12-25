@@ -1574,14 +1574,16 @@ export async function hydrateStubAlbums(): Promise<StubAlbumHydrationReport> {
 }
 
 /**
- * L-75: rellena un solo álbum favorito sin pistas («Refresh Album»). Si se unió
- * a otro álbum con el mismo UPC, `merged_into` dice cuál abrir.
+ * L-75: rellena un solo álbum sin pistas («Refresh Album»). Si otro álbum con
+ * el mismo UPC ya tiene pistas, `same_album_id` dice cuál abrir (no se fusiona
+ * ni se borra nada).
  */
-export async function hydrateStubAlbum(albumId: number): Promise<StubAlbumHydrationReport & { merged_into: number | null }> {
+export async function hydrateStubAlbum(albumId: number): Promise<StubAlbumHydrationReport & { same_album_id: number | null }> {
     const raw = await invokeCommand<Record<string, unknown> | null>('hydrate_stub_album', { albumId });
     const counts = countRecord(raw, ['duplicate_stubs_merged', 'albums_hydrated', 'tracks_inserted', 'total_processed']) as unknown as StubAlbumHydrationReport;
-    const merged = raw?.merged_into;
-    return { ...counts, merged_into: typeof merged === 'number' ? merged : null };
+    if (counts.tracks_inserted > 0) invalidateLibraryPages('library-action');
+    const same = raw?.same_album_id;
+    return { ...counts, same_album_id: typeof same === 'number' ? same : null };
 }
 
 /** Album total_tracks recalculation report (TASK-138). */
