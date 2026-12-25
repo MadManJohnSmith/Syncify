@@ -888,6 +888,11 @@ export async function planDisambiguationRepair(): Promise<DisambiguationRepairRe
     return normalizeDisambiguationRepairReport(raw);
 }
 
+/** #885: stops the repair plan that is being computed. */
+export async function cancelDisambiguationPlan(): Promise<void> {
+    await invokeCommand<unknown>('cancel_disambiguation_plan');
+}
+
 /**
  * S143B/S159: Execute the disambiguation repair plan (SHA-256 verified renames + LRC sidecars,
  * SQLite transaction with filesystem rollback on failure)

@@ -106,10 +106,24 @@ pub fn resolve_disambiguated_target_path(
     Ok(parent.join(&target_filename))
 }
 
+/// #885: aviso de cancelación del plan en curso. El plan solo lee y hashea, así
+/// que pararlo a mitad no deja nada a medias.
+static PLAN_CANCEL_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Mensaje con el que termina un plan cancelado.
+pub const PLAN_CANCELLED: &str = "Cancelled: the repair plan was stopped";
+
+/// Pide parar el plan de reparación que se esté calculando.
+pub fn cancel_disambiguation_plan() {
+    PLAN_CANCEL_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Build dry-run repair plan without altering filesystem or database
 pub async fn plan_disambiguation_repair(
     db: &SqlitePool,
 ) -> Result<DisambiguationRepairReport, String> {
+    PLAN_CANCEL_REQUESTED.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut items = Vec::new();
 
     // Query downloaded tracks with their album context and any duplicate title signals
@@ -143,6 +157,9 @@ pub async fn plan_disambiguation_repair(
 
     for (track_id, title, isrc, _album, track_num, album_id, file_path, file_disambiguator) in rows
     {
+        if PLAN_CANCEL_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(PLAN_CANCELLED.to_string());
+        }
         let current_path = PathBuf::from(&file_path);
         if !current_path.exists() {
             continue;

@@ -791,6 +791,13 @@ pub async fn plan_disambiguation_repair(
     crate::services::disambiguation_repair::plan_disambiguation_repair(&state.db).await
 }
 
+/// #885: para el cálculo del plan de reparación en curso (botón Cancel del modal).
+#[tauri::command]
+pub async fn cancel_disambiguation_plan() -> Result<(), String> {
+    crate::services::disambiguation_repair::cancel_disambiguation_plan();
+    Ok(())
+}
+
 /// S143B/S159: Execute the disambiguation repair plan produced by
 /// `plan_disambiguation_repair`: coordinated audio/LRC renames verified bit-for-bit
 /// by SHA-256, atomically committed to SQLite with filesystem rollback on failure.
