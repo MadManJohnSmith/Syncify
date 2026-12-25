@@ -386,7 +386,7 @@ pub(crate) const DOWNLOAD_QUALITY_SQL: &str = "(CASE \
 /// y el deep-link FE-10; `downloads.track_id` es UNIQUE, así que la
 /// subescalar es equivalente al join original).
 const QUALITY_BUCKET_SQL: &str = "(CASE \
-    WHEN NOT EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id) THEN NULL \
+    WHEN NOT EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.missing_since IS NULL) THEN NULL \
     WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND (COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000)) THEN 'Hi-Res (24-bit+)' \
     WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_format IN ('FLAC', 'ALAC', 'WAV')) THEN 'CD Quality' \
     ELSE 'Lossy' END)";
@@ -394,7 +394,7 @@ const QUALITY_BUCKET_SQL: &str = "(CASE \
 /// Calidad como texto: formato del download si existe, si no el de la mejor
 /// fuente disponible (mismo orden que `idx_track_sources_best`).
 const QUALITY_SQL: &str = "(COALESCE(\
-    (SELECT d.file_format FROM downloads d WHERE d.track_id = t.id LIMIT 1), \
+    (SELECT d.file_format FROM downloads d WHERE d.track_id = t.id AND d.missing_since IS NULL LIMIT 1), \
     (SELECT ts.format FROM track_sources ts WHERE ts.track_id = t.id AND ts.format IS NOT NULL \
      ORDER BY ts.available DESC, ts.quality_score DESC LIMIT 1)))";
 
@@ -405,7 +405,7 @@ const QUALITY_RANK_SQL: &str = "(COALESCE(\
         WHEN COALESCE(d.bit_depth, 0) >= 24 OR COALESCE(d.sample_rate, 0) > 48000 THEN 3 \
         WHEN UPPER(d.file_format) IN ('FLAC', 'ALAC', 'WAV', 'AIFF') THEN 2 \
         WHEN d.file_format IS NOT NULL THEN 1 ELSE 0 END * 1000000 + COALESCE(d.sample_rate, 0) \
-     FROM downloads d WHERE d.track_id = t.id \
+     FROM downloads d WHERE d.track_id = t.id AND d.missing_since IS NULL \
      ORDER BY COALESCE(d.bit_depth, 0) DESC, COALESCE(d.sample_rate, 0) DESC LIMIT 1), \
     (SELECT CASE \
         WHEN COALESCE(ts.bit_depth, 0) >= 24 OR COALESCE(ts.sample_rate, 0) > 48000 THEN 3 \

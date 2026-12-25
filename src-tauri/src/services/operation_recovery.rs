@@ -91,12 +91,17 @@ pub async fn reconcile_downloads_on_startup(db: &SqlitePool) {
         );
     }
     match sweep_missing_download_files(db).await {
-        Ok(sweep) => info!(
-            marked = sweep.marked,
-            restored = sweep.restored,
-            unverifiable = sweep.unverifiable,
-            "[Recovery Engine] Ficheros de descarga ausentes reconciliados"
-        ),
+        Ok(sweep) => {
+            info!(
+                marked = sweep.marked,
+                restored = sweep.restored,
+                unverifiable = sweep.unverifiable,
+                "[Recovery Engine] Ficheros de descarga ausentes reconciliados"
+            );
+            if sweep.marked > 0 {
+                crate::commands::missing_downloads::notify_new_missing_downloads(sweep.marked);
+            }
+        }
         Err(e) => warn!("[Recovery Engine] Startup missing-file sweep failed: {}", e),
     }
     info!(
@@ -192,8 +197,8 @@ fn download_file_state(
 /// #647/#674: reconcilia al arrancar las filas de `downloads` cuyo fichero
 /// desapareció fuera de la app. Marca `missing_since` (migración 0135) solo
 /// con la ausencia demostrada y la quita si el fichero volvió. No borra filas
-/// ni toca ficheros: la purga sigue siendo la reconciliación física con
-/// confirmación.
+/// ni toca ficheros: qué hacer con ellas lo elige el usuario
+/// (`commands::missing_downloads`).
 pub async fn sweep_missing_download_files(
     db: &SqlitePool,
 ) -> Result<MissingFileSweep, sqlx::Error> {

@@ -12,6 +12,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
+- Downloads tells you when downloaded files are gone from disk and lets you download them again, remove their records, or leave them. Nothing changes until you choose, and an unplugged drive never counts as missing (#674).
 
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
@@ -19,6 +20,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
 
 ### Fixed
+- Songs whose file is gone from disk no longer show as downloaded, or with the lost file's quality, in search, playlists, Favorites and the dashboard (#674).
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
 - After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.
 - The metadata weights in Settings now change the score shown in the library. With the default weights the scores stay the same (#886).
