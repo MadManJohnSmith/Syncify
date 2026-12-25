@@ -572,27 +572,23 @@ pub async fn match_musicbrainz(
                 .unwrap_or_default();
 
             // PL-06: la versión que coincide con el álbum buscado, si la hay.
-            let release = r
-                .releases
-                .as_ref()
-                .and_then(|rels| {
-                    params
-                        .album
-                        .as_deref()
-                        .and_then(|album| {
-                            rels.iter()
-                                .find(|rel| normalizar_para_puntuar(&rel.title) == normalizar_para_puntuar(album))
+            let release = r.releases.as_ref().and_then(|rels| {
+                params
+                    .album
+                    .as_deref()
+                    .and_then(|album| {
+                        rels.iter().find(|rel| {
+                            normalizar_para_puntuar(&rel.title) == normalizar_para_puntuar(album)
                         })
-                        .or_else(|| rels.first())
-                });
+                    })
+                    .or_else(|| rels.first())
+            });
             let album_title = release.map(|rel| rel.title.clone());
-            let release_date = release.and_then(|rel| rel.date.clone()).filter(|d| !d.is_empty());
-            let score = puntuar_coincidencia(
-                &params,
-                &r.title,
-                &artist_name,
-                album_title.as_deref(),
-            );
+            let release_date = release
+                .and_then(|rel| rel.date.clone())
+                .filter(|d| !d.is_empty());
+            let score =
+                puntuar_coincidencia(&params, &r.title, &artist_name, album_title.as_deref());
 
             MetadataMatch {
                 recording_id: r.id,
@@ -605,7 +601,7 @@ pub async fn match_musicbrainz(
             }
         })
         .collect();
-    matches.sort_by(|a, b| b.score.cmp(&a.score));
+    matches.sort_by_key(|m| std::cmp::Reverse(m.score));
 
     Ok(matches)
 }
@@ -1094,8 +1090,14 @@ mod tests {
     #[test]
     fn la_puntuacion_de_musicbrainz_mide_el_parecido() {
         let q = busqueda("Bohemian Rhapsody", "Queen", Some("A Night at the Opera"));
-        let exacta = puntuar_coincidencia(&q, "Bohemian Rhapsody", "Queen", Some("A Night at the Opera"));
-        let otro_album = puntuar_coincidencia(&q, "Bohemian Rhapsody", "Queen", Some("Greatest Hits"));
+        let exacta = puntuar_coincidencia(
+            &q,
+            "Bohemian Rhapsody",
+            "Queen",
+            Some("A Night at the Opera"),
+        );
+        let otro_album =
+            puntuar_coincidencia(&q, "Bohemian Rhapsody", "Queen", Some("Greatest Hits"));
         let otra = puntuar_coincidencia(&q, "Under Pressure", "Queen & David Bowie", None);
         assert_eq!(exacta, 100);
         assert_eq!(otro_album, 90);
