@@ -6,8 +6,9 @@
 //! ciegas) y la decisión local vive en `favorite_local_overrides`, cuyos
 //! triggers (migración 0158) impiden que una sync la deshaga.
 
-#[allow(unused_imports)]
-use super::*;
+use super::{perform_push_favorite_to_service, AppState};
+use serde::{Deserialize, Serialize};
+use tauri::State;
 
 use std::future::Future;
 
@@ -92,10 +93,12 @@ async fn favorite_push_targets(
                 .await
                 .map_err(|e| format!("Failed to read provider ids: {}", e))?;
             match row {
-                Some((qobuz, tidal, spotify)) => [("qobuz", qobuz), ("tidal", tidal), ("spotify", spotify)]
-                    .into_iter()
-                    .filter_map(|(svc, id)| id.map(|id| (svc.to_string(), id)))
-                    .collect(),
+                Some((qobuz, tidal, spotify)) => {
+                    [("qobuz", qobuz), ("tidal", tidal), ("spotify", spotify)]
+                        .into_iter()
+                        .filter_map(|(svc, id)| id.map(|id| (svc.to_string(), id)))
+                        .collect()
+                }
                 None => Vec::new(),
             }
         }
@@ -107,7 +110,10 @@ async fn favorite_push_targets(
         if service == "local" || item_id.is_empty() {
             continue;
         }
-        if targets.iter().any(|(s, _): &(String, String)| s == &service) {
+        if targets
+            .iter()
+            .any(|(s, _): &(String, String)| s == &service)
+        {
             continue;
         }
         let connected: bool = sqlx::query_scalar(
@@ -238,7 +244,14 @@ where
             unsupported.push(service);
             continue;
         }
-        match push(service.clone(), entity_type.to_string(), item_id, is_favorite).await {
+        match push(
+            service.clone(),
+            entity_type.to_string(),
+            item_id,
+            is_favorite,
+        )
+        .await
+        {
             Ok(()) => pushed.push(service),
             Err(message) => {
                 tracing::warn!(
@@ -301,14 +314,20 @@ pub async fn set_favorite(
     is_favorite: bool,
 ) -> Result<SetFavoriteResult, String> {
     let db = state.db.clone();
-    perform_set_favorite(&state.db, &entity_type, entity_id, is_favorite, |service, kind, item_id, on| {
-        let db = db.clone();
-        async move {
-            perform_push_favorite_to_service(&db, &service, &kind, &item_id, on)
-                .await
-                .map(|_| ())
-        }
-    })
+    perform_set_favorite(
+        &state.db,
+        &entity_type,
+        entity_id,
+        is_favorite,
+        |service, kind, item_id, on| {
+            let db = db.clone();
+            async move {
+                perform_push_favorite_to_service(&db, &service, &kind, &item_id, on)
+                    .await
+                    .map(|_| ())
+            }
+        },
+    )
     .await
 }
 

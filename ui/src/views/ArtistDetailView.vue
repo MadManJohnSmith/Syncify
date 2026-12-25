@@ -149,6 +149,7 @@
                     :class="isFavorite ? 'text-heart' : 'text-ink-3'"
                   />
                 </button>
+              <span v-if="isFavorite && isLocalFavorite" data-testid="local-favorite-label" class="self-center rounded px-2 py-0.5 text-xs font-medium bg-elevated text-ink-2" title="No connected service took this favorite. Syncify keeps it, and syncs won't turn it off.">Local favorite</span>
               </div>
             </div>
           </div>
@@ -335,7 +336,7 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getArtist, queryLibraryArtistTracks, toggleArtistFavorite } from '@/api/library'
+import { getArtist, queryLibraryArtistTracks, setFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
@@ -363,6 +364,8 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 const activeTab = ref<'albums' | 'tracks' | 'appears'>('albums')
 const isFavorite = ref(false)
+/** L-65: el corazón no llegó a ningún servicio. */
+const isLocalFavorite = ref(false)
 
 /** Todas las pistas vivas cargadas hasta ahora (no todas de golpe). */
 const tracks = ref<ArtistTrackRow[]>([])
@@ -653,8 +656,16 @@ async function handleToggleFavorite() {
   const previousState = isFavorite.value
   isFavorite.value = !previousState
   try {
-    const newState = await toggleArtistFavorite(artistId.value)
-    isFavorite.value = newState
+    // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
+    const result = await setFavorite('artist', artistId.value, !previousState)
+    isFavorite.value = result.isFavorite
+    isLocalFavorite.value = result.isFavorite && result.localOnly
+    if (result.failed.length > 0) {
+      toast.warning(
+        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
+        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
+      )
+    }
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle artist favorite:', err)
@@ -700,6 +711,7 @@ async function loadArtist() {
     if (result) {
       artist.value = result
       isFavorite.value = result.is_favorite === true
+      isLocalFavorite.value = result.favorite_local_only === true
       // `top_tracks` ES la primera página de la consulta del detalle (L08) y
       // ya llega normalizada por `getArtist` (un solo normalizador, #336).
       tracksRequestSeq += 1

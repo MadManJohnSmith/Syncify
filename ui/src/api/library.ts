@@ -11,6 +11,7 @@ import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pick
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult } from './types';
 import type {
     LibraryQuery,
+    SetFavoriteResult,
     LibraryQueryCounts,
     LibraryQueryResult,
     LibraryAlbumQuery,
@@ -801,6 +802,20 @@ export async function syncFavorites(service: string, favType?: string, accountId
         cached: pickNumber(raw, ['cached']),
         message: asString(pick(raw, ['message'])),
     };
+}
+
+/**
+ * L-65 / C-01: fija el corazón (no lo invierte a ciegas) y lo lleva a los
+ * servicios enlazados; si ninguno lo acepta queda como «Local favorite».
+ */
+export async function setFavorite(
+    entityType: 'track' | 'album' | 'artist',
+    entityId: number,
+    isFavorite: boolean,
+): Promise<SetFavoriteResult> {
+    const result = await invokeCommand<SetFavoriteResult>('set_favorite', { entityType, entityId, isFavorite });
+    invalidateLibraryPages('favorite');
+    return result;
 }
 
 /**
@@ -1643,6 +1658,7 @@ export const libraryApi = {
     importLibrary,
     searchLibrary,
     toggleAlbumFavorite,
+    setFavorite,
     toggleArtistFavorite,
     getLibraryStats,
     searchTracks,

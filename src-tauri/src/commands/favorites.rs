@@ -643,14 +643,12 @@ pub(crate) async fn toggle_entity_favorite(
         "album" => "albums",
         _ => "artists",
     };
-    let current: Option<i64> = sqlx::query_scalar(&format!(
-        "SELECT is_favorite FROM {} WHERE id = ?",
-        table
-    ))
-    .bind(entity_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| format!("Failed to read favorite: {}", e))?;
+    let current: Option<i64> =
+        sqlx::query_scalar(&format!("SELECT is_favorite FROM {} WHERE id = ?", table))
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| format!("Failed to read favorite: {}", e))?;
     let current = current.ok_or_else(|| format!("{} {} not found", entity_type, entity_id))?;
     set_favorite(state, entity_type.to_string(), entity_id, current == 0)
         .await
