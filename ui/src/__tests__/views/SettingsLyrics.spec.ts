@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { mockInvoke, resetMocks } from '../setup'
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import SettingsLyrics from '@/views/settings/SettingsLyrics.vue'
 
 const baseConfig = {
@@ -79,5 +79,20 @@ describe('SettingsLyrics', () => {
     await wrapper.get('[data-testid="toggle-retry-failed"]').trigger('click')
     await flushPromises()
     expect(saved[saved.length - 1]?.retry_failed).toBe(false)
+  })
+
+  it('shows how many tracks the background search has left and hides it when done (#190, #191)', async () => {
+    const wrapper = mount(SettingsLyrics)
+    await flushPromises()
+    const line = () => wrapper.find('[data-testid="lyrics-sweep-progress"]')
+    expect(line().exists()).toBe(false)
+
+    emitMockEvent('lyrics-sweep-progress', { running: true, remaining: 12 })
+    await flushPromises()
+    expect(line().text()).toMatch(/12 tracks left/)
+
+    emitMockEvent('lyrics-sweep-progress', { running: false, remaining: 0 })
+    await flushPromises()
+    expect(line().exists()).toBe(false)
   })
 })

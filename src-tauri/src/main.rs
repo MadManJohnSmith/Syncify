@@ -1024,7 +1024,10 @@ fn main() {
             // LYRICS BACKGROUND SWEEP (#761): auto-fetch for new tracks and
             // retry of expired failed lookups, driven by lyrics_config.
             // ═══════════════════════════════════════════════════════
-            crate::services::lyrics_sweep::spawn_background_sweep(db_pool_clone.clone());
+            crate::services::lyrics_sweep::spawn_background_sweep(
+                db_pool_clone.clone(),
+                app.handle().clone(),
+            );
 
             // ═══════════════════════════════════════════════════════
             // POST-CRASH OPERATION RECONCILIATION (Sprint 167)
