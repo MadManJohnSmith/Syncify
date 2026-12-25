@@ -24,7 +24,7 @@ pub async fn get_or_create_canonical_various_artists_conn(
     // 2. Try inserting with canonical ID 30698
     let id_opt: Option<i64> = sqlx::query_scalar(
         "INSERT INTO artists (id, name) VALUES (?, 'Various Artists')
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name
+         ON CONFLICT DO NOTHING
          RETURNING id",
     )
     .bind(CANONICAL_VARIOUS_ARTISTS_ID)

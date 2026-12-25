@@ -424,6 +424,55 @@ describe('tarjeta de filtros a todo el ancho (Stitch 09)', () => {
     });
 });
 
+describe('filtros de huecos en el servidor (PL-13)', () => {
+    it('«No art» pide a query_library las pistas sin portada de toda la biblioteca', async () => {
+        const queries: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'query_library') {
+                queries.push((args as { query: Record<string, unknown> }).query);
+                return { tracks: [createTestTrack({ id: 7, cover_art_url: null })], total: 1, offset: 0, limit: 500, has_more: false };
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        await wrapper.find('[data-testid="metadata-filter-no-art"]').trigger('click');
+        await flushPromises();
+        await vi.waitFor(() => expect(queries.length).toBeGreaterThan(0));
+        expect(queries[queries.length - 1].metadataIssues).toEqual(['missing_art']);
+        expect(queries[queries.length - 1].text).toBe(null);
+    });
+});
+
+describe('vaciar un campo (PL-18)', () => {
+    it('vaciar el género lo manda en clear y no como omitido', async () => {
+        const updates: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1, genre: 'Rock', file_path: null })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'update_track_metadata') {
+                updates.push((args as { metadata: Record<string, unknown> }).metadata);
+                return createTestTrack({ id: 1, genre: null as unknown as string, file_path: null });
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+        await wrapper.find('input[placeholder="Rock, Pop..."]').setValue('');
+        await wrapper.findAll('button').find(b => b.text().trim() === 'Save Changes')!.trigger('click');
+        await flushPromises();
+        expect(updates).toHaveLength(1);
+        expect(updates[0].clear).toEqual(['genre']);
+        expect(updates[0].genre).toBeUndefined();
+    });
+});
+
 describe('selección por rango (#747)', () => {
     it('Shift+clic marca el rango y Ctrl+clic alterna una sola', async () => {
         resetMocks();

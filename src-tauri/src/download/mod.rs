@@ -9,6 +9,8 @@ pub mod breaker;
 pub mod cover_art;
 // #623: decisión única de la portada FLAC (estática vs. WebP animado opt-in).
 pub mod cover_embed;
+// #939 (puntos 3 y 4): entregas dudosas que una persona decide en Reviews.
+pub mod delivery_review;
 // #664: identidad y edición de todo resultado de búsqueda en catálogo.
 pub mod edition_gate;
 // D04 (#116): evidencia de entrega por cuenta (granted/denied/stale).
@@ -45,6 +47,7 @@ pub mod rejection_retention;
 #[allow(dead_code)]
 pub mod resolver;
 pub mod songlink;
+pub mod soundcloud;
 // #829/#830: corrección de la fuente del plan (prioridad de proveedor y
 // lanzamiento original frente a compilación).
 pub mod source_refinement;

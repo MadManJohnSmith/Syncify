@@ -170,14 +170,14 @@ pub fn terminal_notification(event: &DownloadJobProgressEvent) -> Option<(String
         .map(str::to_string)
         .unwrap_or_else(|| format!("Job #{}", event.job_id));
     let title = match event.status.as_str() {
-        "completed" => format!("Descarga completada: {}", label),
-        "partial" => format!("Descarga parcial: {}", label),
-        "failed" => format!("Descarga fallida: {}", label),
-        "cancelled" => format!("Descarga cancelada: {}", label),
+        "completed" => format!("Download complete: {}", label),
+        "partial" => format!("Download partly complete: {}", label),
+        "failed" => format!("Download failed: {}", label),
+        "cancelled" => format!("Download cancelled: {}", label),
         _ => return None,
     };
     let body = format!(
-        "{} completadas · {} fallidas · {} omitidas · {} canceladas",
+        "{} completed · {} failed · {} skipped · {} cancelled",
         event.completed, event.failed, event.skipped, event.cancelled
     );
     Some((title, body))
@@ -362,10 +362,10 @@ mod tests {
             let (title, body) = terminal_notification(&e).expect("terminal debe notificar");
             assert!(title.contains("Album X"), "{}", title);
             assert!(
-                body.contains("2 completadas")
-                    && body.contains("1 fallidas")
-                    && body.contains("4 omitidas")
-                    && body.contains("3 canceladas"),
+                body.contains("2 completed")
+                    && body.contains("1 failed")
+                    && body.contains("4 skipped")
+                    && body.contains("3 cancelled"),
                 "{}",
                 body
             );

@@ -916,3 +916,115 @@ mod tests {
         );
     }
 }
+
+// ── DT-06 (#528): taxonomía fija de familias ────────────────────────────────
+
+/// Sube cuando cambia [`GENRE_FAMILIES`]: lo guardado con otra versión se
+/// recalcula.
+pub const GENRE_TAXONOMY_VERSION: i64 = 1;
+
+/// `(familia, nombres que pertenecen a ella)`. Una familia vale también para
+/// los compuestos que terminan en su nombre o en uno de la lista («Indie Rock»
+/// es Rock). Lo que no encaja se queda sin familia: no se adivina.
+const GENRE_FAMILIES: &[(&str, &[&str])] = &[
+    ("Pop", &["k pop", "j pop", "electropop"]),
+    ("Rock", &["grunge", "rock and roll", "shoegaze"]),
+    ("Metal", &["rap metal", "metalcore"]),
+    ("Punk", &["hardcore", "post hardcore", "emo"]),
+    ("Hip Hop", &["rap", "trap", "drill"]),
+    (
+        "Electronic",
+        &[
+            "electronica",
+            "house",
+            "techno",
+            "trance",
+            "dubstep",
+            "drum and bass",
+            "drum bass",
+            "edm",
+            "idm",
+            "ambient",
+            "trip hop",
+            "synthwave",
+            "dance",
+            "disco",
+        ],
+    ),
+    ("R&B", &["r b", "rnb", "soul", "funk"]),
+    ("Jazz", &["bebop", "post bop", "swing"]),
+    ("Blues", &[]),
+    ("Classical", &["opera", "baroque"]),
+    ("Country", &["bluegrass", "americana"]),
+    ("Folk", &["singer songwriter"]),
+    (
+        "Latin",
+        &[
+            "reggaeton",
+            "salsa",
+            "bachata",
+            "cumbia",
+            "merengue",
+            "bolero",
+            "regional mexicano",
+            "banda",
+            "norteño",
+            "corridos",
+            "mariachi",
+            "bossa nova",
+        ],
+    ),
+    ("Reggae", &["ska", "dub", "dancehall"]),
+    ("Soundtrack", &["film score", "ost"]),
+    ("World", &["afrobeat", "flamenco"]),
+    ("Children's", &[]),
+];
+
+/// Familia de un género según la taxonomía fija, o `None`.
+pub fn genre_family(term: &str) -> Option<&'static str> {
+    let key = genre_variant_key(&canonicalize_genre(term));
+    if key.is_empty() {
+        return None;
+    }
+    let names = |family: &str, extra: &'static [&'static str]| {
+        std::iter::once(genre_variant_key(family))
+            .chain(extra.iter().map(|n| genre_variant_key(n)))
+            .collect::<Vec<_>>()
+    };
+    // Primero el nombre exacto («Trip Hop» no es Hip Hop, «Rap Metal» es Metal).
+    for (family, extra) in GENRE_FAMILIES {
+        if names(family, extra).contains(&key) {
+            return Some(family);
+        }
+    }
+    for (family, extra) in GENRE_FAMILIES {
+        if names(family, extra)
+            .iter()
+            .any(|n| key.ends_with(&format!(" {n}")))
+        {
+            return Some(family);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod family_tests {
+    use super::genre_family;
+
+    #[test]
+    fn genres_map_to_a_fixed_family_or_to_none() {
+        for (genre, family) in [
+            ("Indie Rock", Some("Rock")),
+            ("Alternativa y Indie", None),
+            ("Trip-Hop", Some("Electronic")),
+            ("Rap-Metal", Some("Metal")),
+            ("Latin Pop", Some("Pop")),
+            ("Música electrónica", Some("Electronic")),
+            ("Rnb", Some("R&B")),
+            ("Shibuya-kei", None),
+        ] {
+            assert_eq!(genre_family(genre), family, "{genre}");
+        }
+    }
+}

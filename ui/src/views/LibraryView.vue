@@ -1460,7 +1460,7 @@
            Escape, el fondo o un cambio de ruta lo cierran. La cuarentena
            muestra su evidencia y permite restaurar la pista; duplicados sigue
            deshabilitado hasta #73. La edición de metadatos vive en /metadata
-           («Abrir ficha»). -->
+           («Open in Metadata»). -->
       <BaseModal
         :open="detailTrackId !== null"
         title="Track detail"
@@ -1629,7 +1629,7 @@
                   <AppIcon :name="ICONS.nav.favorites" size="sm" :active="!!panelTrack?.isFavorite" :class="panelTrack?.isFavorite ? 'text-heart' : ''" /> {{ panelTrack?.isFavorite ? 'Unfavorite' : 'Favorite' }}
                 </button>
                 <button type="button" class="btn btn--secondary btn--compact target-min text-xs font-medium text-accent-ink flex items-center justify-center gap-1" data-testid="track-detail-open-metadata" @click="panelTrack && handleShowMetadata(panelTrack)">
-                  <AppIcon :name="ICONS.nav.external" size="sm" /> Abrir ficha
+                  <AppIcon :name="ICONS.nav.external" size="sm" /> Open in Metadata
                 </button>
               </div>
               <div class="flex items-center gap-2">

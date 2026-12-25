@@ -89,6 +89,16 @@ pub(super) const IDENTITY_TABLES: &[MovedTable] = &[
         on_conflict: OnConflict::Absorb,
     },
     MovedTable {
+        name: "library_signal_decisions",
+        conflict_sql: Some(
+            "SELECT t.rowid FROM library_signal_decisions s
+             JOIN library_signal_decisions t
+               ON t.track_id = ?2 AND t.code = s.code AND t.evidence = s.evidence
+             WHERE s.rowid = ?1",
+        ),
+        on_conflict: OnConflict::Absorb,
+    },
+    MovedTable {
         name: "metadata_reviews",
         conflict_sql: Some(
             "SELECT t.rowid FROM metadata_reviews s

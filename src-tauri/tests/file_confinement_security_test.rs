@@ -153,8 +153,8 @@ async fn test_lyrics_import_unauthorized_paths_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
-                || (may_be_missing && err.contains("no existe")),
+                || err.contains("Access denied")
+                || (may_be_missing && err.contains("doesn't exist")),
             "Expected confinement rejection for '{}', got: {}",
             path,
             err
@@ -200,7 +200,7 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
@@ -236,7 +236,7 @@ async fn test_lyrics_import_oversized_file_rejected() {
     assert!(
         err.contains("1 MB")
             && (err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied")),
         "Error must mention 1 MB size limit and sandbox violation, got: {}",
         err
@@ -336,7 +336,7 @@ fn test_m3u_write_unauthorized_destinations_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             path,
@@ -371,7 +371,7 @@ fn test_m3u_write_invalid_extensions_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
@@ -448,7 +448,7 @@ async fn test_backup_export_unauthorized_destinations_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             path,
@@ -485,7 +485,7 @@ async fn test_backup_export_invalid_extensions_rejected() {
         let err = res.unwrap_err();
         assert!(
             err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
+                || err.contains("Access denied")
                 || err.contains("Access denied"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,

@@ -87,7 +87,7 @@ const subtitle = computed(() => {
 const outcome = computed(() => {
   const plan = preview.value
   if (!plan) return ''
-  if (plan.creates_playlist) {
+  if (plan.creates_playlist && plan.to_add_count) {
     return `A new private playlist, “${plan.playlist_name}”, will be created with ${tracks(plan.to_add_count)}.`
   }
   const name = `“${plan.remote_name ?? plan.playlist_name}”`
@@ -96,8 +96,9 @@ const outcome = computed(() => {
   }
   if (plan.to_add_count) return `${name} will get ${tracks(plan.to_add_count)} more.`
   if (plan.renames_playlist) return `${name} will be renamed to “${plan.playlist_name}”.`
-  return plan.unmatched_count
-    ? `Nothing to send: the missing tracks aren't available on ${serviceName.value}.`
+  if (plan.unmatched_count) return `Nothing to send: the missing tracks aren't available on ${serviceName.value}.`
+  return plan.creates_playlist
+    ? 'This playlist has no tracks to send.'
     : `${name} already has everything. There is nothing to send.`
 })
 
@@ -198,14 +199,18 @@ async function prepare(target: PlaylistSendAccount) {
 }
 
 function discardPreview() {
-  if (step.value !== 'preparing' && !preview.value) return
-  playlistsApi.cancelPlaylistSendPreview().catch(error => console.error('Failed to cancel the preview', error))
+  if (step.value !== 'preparing' && !preview.value) return Promise.resolve()
+  return playlistsApi.cancelPlaylistSendPreview().catch(error => console.error('Failed to cancel the preview', error))
 }
 
-function backToAccounts() {
-  discardPreview()
+async function backToAccounts() {
+  const cancelled = discardPreview()
   reset()
-  void loadAccounts()
+  const current = seq
+  loadingAccounts.value = true
+  // Una cancelación que llegara tarde anularía la vista previa siguiente.
+  await cancelled
+  if (current === seq) void loadAccounts()
 }
 
 async function send() {
@@ -226,7 +231,7 @@ async function send() {
 
 function close() {
   if (busySending.value) return
-  discardPreview()
+  void discardPreview()
   reset()
   emit('close')
 }
@@ -239,7 +244,7 @@ watch(() => props.open, (open) => {
 }, { immediate: true })
 
 onBeforeUnmount(() => {
-  if (props.open) discardPreview()
+  if (props.open) void discardPreview()
 })
 </script>
 

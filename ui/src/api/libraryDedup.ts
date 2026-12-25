@@ -23,7 +23,7 @@ export interface DedupAlbumRef {
 }
 
 export interface DedupAlbumGroup {
-    /** `upc` o `title_artist_tracks`. */
+    /** `upc`, `title_artist_tracks` o `title_artist_partial`. */
     basis: string;
     keep: DedupAlbumRef;
     merge: DedupAlbumRef[];
@@ -133,5 +133,53 @@ export async function applyLibraryDedup(
     return {
         albumsMerged: asNumber(rec.albumsMerged ?? rec.albums_merged),
         artistsMerged: asNumber(rec.artistsMerged ?? rec.artists_merged),
+    };
+}
+
+/** #81/#890: datos guardados por arreglar (ISRC, fechas, fuentes de Apple). */
+export interface LibraryRepairReport {
+    isrcFixable: number;
+    isrcConflicts: number;
+    datesFixable: number;
+    appleFixable: number;
+    appleUnresolved: number;
+    tracksWithoutIsrc: number;
+    duplicateGroups: number;
+}
+
+export interface LibraryRepairApplied {
+    before: LibraryRepairReport;
+    after: LibraryRepairReport;
+    /** Copia previa de la base; `null` si no había nada que cambiar. */
+    backup: string | null;
+}
+
+function normalizeRepair(raw: unknown): LibraryRepairReport {
+    const rec = asRecord(raw) ?? {};
+    return {
+        isrcFixable: asNumber(rec.isrcFixable),
+        isrcConflicts: asNumber(rec.isrcConflicts),
+        datesFixable: asNumber(rec.datesFixable),
+        appleFixable: asNumber(rec.appleFixable),
+        appleUnresolved: asNumber(rec.appleUnresolved),
+        tracksWithoutIsrc: asNumber(rec.tracksWithoutIsrc),
+        duplicateGroups: asNumber(rec.duplicateGroups),
+    };
+}
+
+/** Qué se arreglaría. No escribe. */
+export async function previewLibraryRepair(): Promise<LibraryRepairReport> {
+    return normalizeRepair(await invokeCommand<unknown>('preview_library_repair'));
+}
+
+/** Copia la base y aplica los arreglos. No borra filas. */
+export async function applyLibraryRepair(): Promise<LibraryRepairApplied> {
+    const raw = await invokeCommand<unknown>('apply_library_repair');
+    invalidateLibraryPages('library-action');
+    const rec = asRecord(raw) ?? {};
+    return {
+        before: normalizeRepair(rec.before),
+        after: normalizeRepair(rec.after),
+        backup: nullableString(rec.backup),
     };
 }

@@ -28,6 +28,10 @@ pub const ENQUEUE_BATCH_SIZE: usize = jobs::ENQUEUE_BATCH_SIZE;
 /// observado y el lote más lento, para que un fallo diga dónde mirar.
 pub const TOTAL_ENQUEUE_BUDGET: Duration = Duration::from_secs(30);
 
+/// Presupuesto declarado para estimar las 30.000 pistas: es lo que espera el
+/// diálogo de descarga antes de enseñar cuántas son y cuánto ocupan.
+pub const ESTIMATE_BUDGET: Duration = Duration::from_secs(5);
+
 /// BD en memoria con todas las migraciones del árbol, como la convención de
 /// `db.rs`: una sola conexión para que el fixture y el worker compartan vista.
 pub async fn migrated_pool() -> SqlitePool {

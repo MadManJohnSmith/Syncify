@@ -271,7 +271,7 @@ async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
     let pool = memory_pool().await;
     assert_eq!(
         perform_enqueue(&pool, &[], false).await.unwrap_err(),
-        "track_ids vacío: se esperaba al menos un track",
+        "No tracks to play",
         "lista vacía"
     );
     let fantasma = perform_enqueue(&pool, &[999_999], false).await.unwrap_err();
@@ -281,7 +281,7 @@ async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
     );
     assert_eq!(
         perform_enqueue(&pool, &[-1], false).await.unwrap_err(),
-        "track_id inválido en [-1]",
+        "Invalid track id in [-1]",
         "track_id inválido"
     );
     let snap = perform_get_playback_queue(&pool)

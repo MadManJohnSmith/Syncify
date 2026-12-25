@@ -37,13 +37,19 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use id3::frame::{Picture, PictureType};
-use id3::{Tag, TagLike, Version};
+use id3::frame::{
+    Content, ExtendedText, InvolvedPeopleList, InvolvedPeopleListItem, Picture, PictureType,
+    UniqueFileIdentifier,
+};
+use id3::{Frame, Tag, TagLike, Version};
 
 use crate::download::progress::DownloadRequest;
 
 /// Versión escrita. Ver la nota de compatibilidad de la cabecera.
 pub const ID3_VERSION: Version = Version::Id3v23;
+
+/// Dueño del `UFID` con el que Picard guarda el MBID de la grabación.
+const MUSICBRAINZ_UFID_OWNER: &str = "http://musicbrainz.org";
 
 /// Número máximo de bytes que se leen para reconocer un MP3 por cabecera.
 const HEADER_PROBE_BYTES: usize = 3;
@@ -95,6 +101,21 @@ pub struct Mp3Tags {
     pub disc_number: Option<u32>,
     pub disc_total: Option<u32>,
     pub isrc: Option<String>,
+    pub genre: Option<String>,
+    /// `TPUB`.
+    pub label: Option<String>,
+    pub composer: Option<String>,
+    pub lyricist: Option<String>,
+    pub conductor: Option<String>,
+    pub remixer: Option<String>,
+    /// `IPLS`: pares (papel o instrumento, persona), como los escribe Picard.
+    pub involved_people: Vec<(String, String)>,
+    pub musicbrainz_recording_id: Option<String>,
+    pub musicbrainz_album_id: Option<String>,
+    pub musicbrainz_artist_id: Option<String>,
+    pub musicbrainz_album_artist_id: Option<String>,
+    pub musicbrainz_release_group_id: Option<String>,
+    pub musicbrainz_work_id: Option<String>,
     pub cover: Option<Mp3Cover>,
 }
 
@@ -121,8 +142,36 @@ impl Mp3Tags {
             disc_number: positive_u32(request.disc_number),
             disc_total: None,
             isrc: request.isrc.as_deref().and_then(non_empty),
-            cover: None,
+            ..Self::default()
         }
+    }
+
+    /// #777: reparte la cadena de créditos del proveedor como lo hacen FLAC y
+    /// M4A. El compositor que ya traiga el DTO (el del proveedor) manda.
+    pub fn with_credits(mut self, raw: &str) -> Self {
+        let credits = syncify_core_domain::credit_tags_from_string(raw);
+        let joined = |values: &[String]| (!values.is_empty()).then(|| values.join("; "));
+        self.composer = self.composer.or_else(|| joined(&credits.composer));
+        self.lyricist = joined(&credits.lyricist);
+        self.conductor = joined(&credits.conductor);
+        self.remixer = joined(&credits.remixer);
+
+        let mut people = Vec::new();
+        for (role, names) in [
+            ("producer", &credits.producer),
+            ("mix", &credits.mixer),
+            ("engineer", &credits.engineer),
+            ("arranger", &credits.arranger),
+        ] {
+            people.extend(names.iter().map(|name| (role.to_string(), name.clone())));
+        }
+        // `Nombre (instrumento)` → (instrumento, Nombre).
+        people.extend(credits.performer.iter().filter_map(|entry| {
+            let (name, instrument) = entry.strip_suffix(')')?.rsplit_once(" (")?;
+            Some((instrument.to_string(), name.to_string()))
+        }));
+        self.involved_people = people;
+        self
     }
 
     /// Añade o reemplaza la portada frontal.
@@ -169,6 +218,18 @@ impl std::error::Error for Mp3TagError {}
 /// Devuelve el tag releído (no el de entrada) como evidencia de lo que el
 /// fichero declara realmente.
 pub fn apply_and_verify_mp3_tags(path: &Path, tags: &Mp3Tags) -> Result<Mp3Tags, Mp3TagError> {
+    if non_empty(tags.title.as_deref().unwrap_or("")).is_none() {
+        return Err(Mp3TagError::InvalidInput("title is required".to_string()));
+    }
+    if non_empty(tags.artist.as_deref().unwrap_or("")).is_none() {
+        return Err(Mp3TagError::InvalidInput("artist is required".to_string()));
+    }
+    patch_and_verify_mp3_tags(path, tags)
+}
+
+/// Igual que [`apply_and_verify_mp3_tags`] sin exigir título ni artista: para
+/// completar un fichero que ya está en la biblioteca (#777).
+pub fn patch_and_verify_mp3_tags(path: &Path, tags: &Mp3Tags) -> Result<Mp3Tags, Mp3TagError> {
     validate(path, tags)?;
 
     let backup = backup_path(path);
@@ -233,12 +294,6 @@ fn is_mpeg_audio_sync(prefix: &[u8]) -> bool {
 }
 
 fn validate(path: &Path, tags: &Mp3Tags) -> Result<(), Mp3TagError> {
-    if non_empty(tags.title.as_deref().unwrap_or("")).is_none() {
-        return Err(Mp3TagError::InvalidInput("title is required".to_string()));
-    }
-    if non_empty(tags.artist.as_deref().unwrap_or("")).is_none() {
-        return Err(Mp3TagError::InvalidInput("artist is required".to_string()));
-    }
     if let Some(year) = tags.year.filter(|year| !(1000..=9999).contains(year)) {
         return Err(Mp3TagError::InvalidInput(format!(
             "year {year} is outside 1000..=9999"
@@ -332,6 +387,58 @@ fn apply_fields(tag: &mut Tag, tags: &Mp3Tags) {
     if let Some(value) = tags.isrc.as_deref().and_then(non_empty) {
         tag.set_text("TSRC", value);
     }
+    for (id, value) in [
+        ("TCON", &tags.genre),
+        ("TPUB", &tags.label),
+        ("TCOM", &tags.composer),
+        ("TEXT", &tags.lyricist),
+        ("TPE3", &tags.conductor),
+        ("TPE4", &tags.remixer),
+    ] {
+        if let Some(value) = value.as_deref().and_then(non_empty) {
+            tag.set_text(id, value);
+        }
+    }
+    if !tags.involved_people.is_empty() {
+        tag.remove("IPLS");
+        tag.remove("TIPL");
+        let items = tags
+            .involved_people
+            .iter()
+            .map(|(involvement, involvee)| InvolvedPeopleListItem {
+                involvement: involvement.clone(),
+                involvee: involvee.clone(),
+            })
+            .collect();
+        tag.add_frame(Frame::with_content(
+            "IPLS",
+            Content::InvolvedPeopleList(InvolvedPeopleList { items }),
+        ));
+    }
+    if let Some(value) = tags.musicbrainz_recording_id.as_deref().and_then(non_empty) {
+        // Solo el UFID de MusicBrainz: los de otros dueños se conservan.
+        let others: Vec<UniqueFileIdentifier> = tag
+            .unique_file_identifiers()
+            .filter(|id| id.owner_identifier != MUSICBRAINZ_UFID_OWNER)
+            .cloned()
+            .collect();
+        tag.remove("UFID");
+        for other in others {
+            tag.add_frame(other);
+        }
+        tag.add_frame(UniqueFileIdentifier {
+            owner_identifier: MUSICBRAINZ_UFID_OWNER.to_string(),
+            identifier: value.into_bytes(),
+        });
+    }
+    for (description, value) in musicbrainz_txxx(tags) {
+        if let Some(value) = value.and_then(non_empty) {
+            tag.add_frame(ExtendedText {
+                description: description.to_string(),
+                value,
+            });
+        }
+    }
     if let Some(cover) = &tags.cover {
         // Una portada nueva sustituye la anterior; si no hay portada nueva se
         // conserva la que el adaptador hubiera incrustado.
@@ -345,8 +452,59 @@ fn apply_fields(tag: &mut Tag, tags: &Mp3Tags) {
     }
 }
 
+fn musicbrainz_txxx(tags: &Mp3Tags) -> [(&'static str, Option<&str>); 5] {
+    [
+        ("MusicBrainz Album Id", tags.musicbrainz_album_id.as_deref()),
+        (
+            "MusicBrainz Artist Id",
+            tags.musicbrainz_artist_id.as_deref(),
+        ),
+        (
+            "MusicBrainz Album Artist Id",
+            tags.musicbrainz_album_artist_id.as_deref(),
+        ),
+        (
+            "MusicBrainz Release Group Id",
+            tags.musicbrainz_release_group_id.as_deref(),
+        ),
+        ("MusicBrainz Work Id", tags.musicbrainz_work_id.as_deref()),
+    ]
+}
+
 fn snapshot(tag: &Tag) -> Mp3Tags {
+    let text = |id: &str| {
+        tag.get(id)
+            .and_then(|frame| frame.content().text())
+            .map(str::to_string)
+    };
+    let txxx = |description: &str| {
+        tag.extended_texts()
+            .find(|frame| frame.description == description)
+            .map(|frame| frame.value.clone())
+    };
     Mp3Tags {
+        genre: text("TCON"),
+        label: text("TPUB"),
+        composer: text("TCOM"),
+        lyricist: text("TEXT"),
+        conductor: text("TPE3"),
+        remixer: text("TPE4"),
+        involved_people: tag
+            .frames()
+            .filter(|frame| matches!(frame.id(), "IPLS" | "TIPL"))
+            .filter_map(|frame| frame.content().involved_people_list())
+            .flat_map(|list| &list.items)
+            .map(|item| (item.involvement.clone(), item.involvee.clone()))
+            .collect(),
+        musicbrainz_recording_id: tag
+            .unique_file_identifiers()
+            .find(|id| id.owner_identifier == MUSICBRAINZ_UFID_OWNER)
+            .and_then(|id| String::from_utf8(id.identifier.clone()).ok()),
+        musicbrainz_album_id: txxx("MusicBrainz Album Id"),
+        musicbrainz_artist_id: txxx("MusicBrainz Artist Id"),
+        musicbrainz_album_artist_id: txxx("MusicBrainz Album Artist Id"),
+        musicbrainz_release_group_id: txxx("MusicBrainz Release Group Id"),
+        musicbrainz_work_id: txxx("MusicBrainz Work Id"),
         title: tag.title().map(str::to_string),
         artist: tag.artist().map(str::to_string),
         album: tag.album().map(str::to_string),
@@ -383,6 +541,38 @@ fn verify_roundtrip(expected: &Mp3Tags, actual: &Mp3Tags) -> Result<(), Mp3TagEr
         &actual.album_artist,
     );
     compare_text(&mut mismatches, "isrc", &expected.isrc, &actual.isrc);
+    for (field, expected, actual) in [
+        ("genre", &expected.genre, &actual.genre),
+        ("label", &expected.label, &actual.label),
+        ("composer", &expected.composer, &actual.composer),
+        ("lyricist", &expected.lyricist, &actual.lyricist),
+        ("conductor", &expected.conductor, &actual.conductor),
+        ("remixer", &expected.remixer, &actual.remixer),
+        (
+            "musicbrainz_recording_id",
+            &expected.musicbrainz_recording_id,
+            &actual.musicbrainz_recording_id,
+        ),
+    ] {
+        compare_text(&mut mismatches, field, expected, actual);
+    }
+    for ((field, wanted), (_, found)) in musicbrainz_txxx(expected)
+        .into_iter()
+        .zip(musicbrainz_txxx(actual))
+    {
+        compare_text(
+            &mut mismatches,
+            field,
+            &wanted.map(str::to_string),
+            &found.map(str::to_string),
+        );
+    }
+    if !expected.involved_people.is_empty() && expected.involved_people != actual.involved_people {
+        mismatches.push(format!(
+            "involved_people {:?} != {:?}",
+            expected.involved_people, actual.involved_people
+        ));
+    }
     compare_value(&mut mismatches, "year", expected.year, actual.year);
     compare_value(
         &mut mismatches,
@@ -672,8 +862,21 @@ mod tests {
             disc_number: Some(1),
             disc_total: Some(2),
             isrc: Some("USRC17607839".to_string()),
+            genre: Some("Rock".to_string()),
+            label: Some("Sello Falso".to_string()),
+            musicbrainz_recording_id: Some("5441c29d-3602-4898-b1a1-b77fa23b8e50".to_string()),
+            musicbrainz_album_id: Some("9162580e-5df4-32de-80cc-f45a8d8a9b1d".to_string()),
+            musicbrainz_artist_id: Some("5b11f4ce-a62d-471e-81fc-a69a8278c7da".to_string()),
+            musicbrainz_album_artist_id: Some("5b11f4ce-a62d-471e-81fc-a69a8278c7da".to_string()),
+            musicbrainz_release_group_id: Some("1b022e01-4da6-387b-8658-8678046e4cef".to_string()),
+            musicbrainz_work_id: Some("010cde1e-5815-4ff7-b92a-0a28b6e4ae8c".to_string()),
             cover: Some(Mp3Cover::from_bytes(PNG_COVER.to_vec()).unwrap()),
+            ..Mp3Tags::default()
         }
+        .with_credits(
+            "Ana Prueba, Composer, Producer - Beto Ejemplo, MixingEngineer, Lyricist \
+             - Carla Muestra, Conductor, Remixer - Dario Falso, Guitar",
+        )
     }
 
     fn write_temp(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> PathBuf {
@@ -735,7 +938,8 @@ mod tests {
             offset += 10 + size;
         }
         for expected in [
-            "TIT2", "TPE1", "TALB", "TPE2", "TYER", "TRCK", "TPOS", "TSRC", "APIC",
+            "TIT2", "TPE1", "TALB", "TPE2", "TYER", "TRCK", "TPOS", "TSRC", "APIC", "TCON", "TPUB",
+            "TCOM", "TEXT", "TPE3", "TPE4", "IPLS", "UFID", "TXXX",
         ] {
             assert!(
                 ids.iter().any(|id| id == expected),
@@ -746,6 +950,33 @@ mod tests {
             offset, tag_end,
             "los tamaños de frame cierran exactamente el tag"
         );
+    }
+
+    /// #777: los créditos van a los mismos papeles que en FLAC y M4A.
+    #[test]
+    fn credits_fill_role_frames_and_the_involved_people_list() {
+        let tags = full_tags();
+        assert_eq!(tags.composer.as_deref(), Some("Ana Prueba"));
+        assert_eq!(tags.lyricist.as_deref(), Some("Beto Ejemplo"));
+        assert_eq!(tags.conductor.as_deref(), Some("Carla Muestra"));
+        assert_eq!(tags.remixer.as_deref(), Some("Carla Muestra"));
+        let pair = |role: &str, name: &str| (role.to_string(), name.to_string());
+        assert_eq!(
+            tags.involved_people,
+            vec![
+                pair("producer", "Ana Prueba"),
+                pair("mix", "Beto Ejemplo"),
+                pair("guitar", "Dario Falso"),
+            ]
+        );
+
+        // El compositor del proveedor manda sobre el de los créditos.
+        let tags = Mp3Tags {
+            composer: Some("Proveedor".to_string()),
+            ..Mp3Tags::default()
+        }
+        .with_credits("Ana Prueba, Composer - Beto Ejemplo, Producer");
+        assert_eq!(tags.composer.as_deref(), Some("Proveedor"));
     }
 
     #[test]

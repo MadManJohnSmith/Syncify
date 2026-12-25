@@ -363,6 +363,36 @@ pub struct LibraryTrack {
     pub replaygain_album_gain: Option<String>,
     #[sqlx(default)]
     pub replaygain_album_peak: Option<String>,
+    // PL-08/PL-12 (Metadata): campos del editor que antes no llegaban. Solo
+    // los proyecta `query_library`/`get_track_detail`.
+    #[sqlx(default)]
+    pub album_artist_name: Option<String>,
+    #[sqlx(default)]
+    pub subgenre: Option<String>,
+    #[sqlx(default)]
+    pub record_label: Option<String>,
+    #[sqlx(default)]
+    pub composer: Option<String>,
+    #[sqlx(default)]
+    pub album_upc: Option<String>,
+    #[sqlx(default)]
+    pub album_musicbrainz_id: Option<String>,
+    #[sqlx(default)]
+    pub album_is_compilation: Option<bool>,
+    #[sqlx(default)]
+    pub energy: Option<f64>,
+    #[sqlx(default)]
+    pub danceability: Option<f64>,
+    #[sqlx(default)]
+    pub valence: Option<f64>,
+    #[sqlx(default)]
+    pub file_format: Option<String>,
+    #[sqlx(default)]
+    pub file_size_bytes: Option<i64>,
+    #[sqlx(default)]
+    pub file_bit_depth: Option<i64>,
+    #[sqlx(default)]
+    pub file_sample_rate: Option<i64>,
 }
 
 /// Paginated library response

@@ -64,10 +64,10 @@ pub struct PlaybackQueueSnapshot {
 
 fn validate_track_ids(track_ids: &[i64]) -> Result<(), String> {
     if track_ids.is_empty() {
-        return Err("track_ids vacío: se esperaba al menos un track".to_string());
+        return Err("No tracks to play".to_string());
     }
     if track_ids.iter().any(|id| *id <= 0) {
-        return Err(format!("track_id inválido en {track_ids:?}"));
+        return Err(format!("Invalid track id in {track_ids:?}"));
     }
     Ok(())
 }
@@ -75,7 +75,7 @@ fn validate_track_ids(track_ids: &[i64]) -> Result<(), String> {
 fn validate_repeat(repeat: &str) -> Result<(), String> {
     match repeat {
         "off" | "all" | "one" => Ok(()),
-        other => Err(format!("repeat inválido: {other:?} (off|all|one)")),
+        other => Err(format!("Invalid repeat mode: {other:?} (off, all or one)")),
     }
 }
 
@@ -215,7 +215,9 @@ pub async fn perform_enqueue(
             tx.rollback()
                 .await
                 .map_err(|e| format!("rollback al encolar {track_id}: {e}"))?;
-            return Err(format!("No se pudo encolar el track {track_id} (¿existe?)"));
+            return Err(format!(
+                "Couldn't add track {track_id} to the queue. It may have been removed."
+            ));
         }
         entry_ids.push(entry_id);
     }
@@ -232,11 +234,11 @@ pub async fn perform_enqueue_provider_item(
     at_front: bool,
 ) -> Result<String, String> {
     if service_id <= 0 {
-        return Err(format!("service_id inválido: {service_id}"));
+        return Err(format!("Invalid provider: {service_id}"));
     }
     let service_track_id = service_track_id.trim();
     if service_track_id.is_empty() {
-        return Err("service_track_id vacío: se esperaba un id del proveedor".to_string());
+        return Err("Missing provider track id".to_string());
     }
     let service_name: String = sqlx::query_scalar("SELECT name FROM services WHERE id = ?")
         .bind(service_id)
@@ -361,7 +363,7 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
         tx.rollback()
             .await
             .map_err(|e| format!("rollback al reordenar: {e}"))?;
-        return Err("La lista de reordenación no coincide con los pendientes actuales".to_string());
+        return Err("The new order doesn't match the queue anymore. Try again.".to_string());
     }
     for (position, entry_id) in entry_ids.iter().enumerate() {
         sqlx::query("UPDATE player_queue_entries SET position = ? WHERE entry_id = ?")
@@ -384,7 +386,7 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
 /// `perform_set_current` de la cabeza lo archivará de nuevo al consumirla.
 pub async fn perform_rebuild_cycle(db: &DbPool, order: &[String]) -> Result<(), String> {
     if order.is_empty() {
-        return Err("order vacío: se esperaba al menos una entrada del ciclo".to_string());
+        return Err("Nothing to reorder".to_string());
     }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM player_queue_entries WHERE kind = 'pending'")

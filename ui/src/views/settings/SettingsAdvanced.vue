@@ -104,9 +104,9 @@
          </div>
 
          <div class="flex flex-wrap gap-3 mt-4">
-           <button type="button" @click="advancedSettings.runDiagnostics()" class="btn btn--primary">Run Diagnostics</button>
+           <button type="button" data-testid="run-diagnostics" :disabled="advancedSettings.isRunningDiagnostics.value" @click="advancedSettings.runDiagnostics()" class="btn btn--primary">{{ advancedSettings.isRunningDiagnostics.value ? 'Running diagnostics…' : 'Run Diagnostics' }}</button>
            <button type="button" @click="runBatchHealthCheck" :disabled="advancedSettings.isRunningBatchHealthCheck.value" class="btn btn--secondary">Batch Health Check</button>
-           <button type="button" @click="confirmVacuum" class="btn btn--secondary">Vacuum Database</button>
+           <button type="button" data-testid="vacuum-database" :disabled="advancedSettings.isVacuuming.value" @click="confirmVacuum" class="btn btn--secondary">{{ advancedSettings.isVacuuming.value ? 'Vacuuming…' : 'Vacuum Database' }}</button>
            <button type="button" @click="confirmResetAdvanced" class="btn btn--danger">Reset Defaults</button>
          </div>
        </section>
@@ -253,8 +253,7 @@ async function confirmVacuum() {
     variant: 'warning'
   })
   if (confirmed !== true) return
-  await advancedSettings.vacuumDatabase()
-  if (!advancedSettings.error.value) toast.success('Database compacted')
+  if (await advancedSettings.vacuumDatabase()) toast.success('Database compacted')
 }
 
 async function confirmResetAdvanced() {

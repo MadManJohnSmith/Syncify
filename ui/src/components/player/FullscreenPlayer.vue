@@ -1389,11 +1389,11 @@ function clearTrackDetails(coverUrl: string | null) {
 }
 
 /** La letra se pinta en cuanto llega, sin esperar a la ficha ni a la portada. */
-async function loadLyrics() {
+async function loadLyrics(force = false) {
   const track = current.value
   if (!track) return
   lyricsVersions.value = []
-  await ensureLyrics(track)
+  await ensureLyrics(track, force)
   if (track.id <= 0) return
   const versions = await getLyricsVersions(track.id).catch((): LyricsVersion[] => [])
   if (current.value?.id === track.id) lyricsVersions.value = versions
@@ -1465,7 +1465,7 @@ async function showFileTags(trackId: number, isStale: () => boolean) {
 }
 
 async function refreshLyrics() {
-  await loadLyrics()
+  await loadLyrics(true)
 }
 
 /**
