@@ -16,6 +16,7 @@ use crate::download::progress::{
 use crate::download::promotion::promote_file;
 use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::download::sidecars::{album_root_of_disc, is_non_empty_file, UnsavedSidecars};
+use crate::services::account_subscription::record_delivery;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
@@ -2359,6 +2360,9 @@ impl QobuzDownloader {
                                 error = %e,
                                 "Candidate Qobuz account failed stream resolution; checking sibling account"
                             );
+                            if is_account_scoped_payload_failure(&e) {
+                                record_delivery(pool, cand_account_id, track.id, true).await;
+                            }
                             last_error = Some(e);
                             continue;
                         }
@@ -2396,6 +2400,7 @@ impl QobuzDownloader {
                         Ok(downloaded_bytes) => {
                             phase_tracker.start_phase(DownloadPhase::ResolveLyrics);
                             complements.finish(cancel_token).await;
+                            record_delivery(pool, cand_account_id, track.id, false).await;
                             resolved_stream_context =
                                 Some((cand_account_id, token, track, stream_res, downloaded_bytes));
                             break;
@@ -2406,6 +2411,7 @@ impl QobuzDownloader {
                                 error = %e,
                                 "Qobuz candidate account served a preview/short payload; checking sibling account"
                             );
+                            record_delivery(pool, cand_account_id, track.id, true).await;
                             last_error = Some(e);
                             continue;
                         }

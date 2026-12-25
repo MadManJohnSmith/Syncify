@@ -125,6 +125,7 @@ function normalizeSubscriptionValidity(raw: unknown): SubscriptionValidity | nul
         checked_at: optionalString(rec.checked_at),
         plan: optionalString(rec.plan),
         routes_downloads: routesDownloads,
+        serves_previews: rec.serves_previews === true,
     };
 }
 

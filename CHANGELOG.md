@@ -22,6 +22,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Reviews, "Quality" tab: points at messy titles, junk lyrics and explicit lyrics that are not marked explicit. Nothing changes until you accept or dismiss each one (#527, #529, #532).
 - Genres are grouped into a fixed set of families, stored next to the provider's genre, which is left as it was. No screen shows them yet (#528).
 - Text searches no longer pick a karaoke, tribute, sped-up or clean copy you did not ask for (#526).
+- Accounts warns when a Qobuz account's last three downloads were 30-second previews instead of full songs. The notice goes away with the next full download (#585).
 - SoundCloud tracks can be downloaded directly: originals the uploader made downloadable (when lossless is requested) and unprotected streams (AAC 160 or MP3 128). Go+ previews and protected streams are skipped. Settings shows whether the connected account can download (#124).
 
 ### Changed

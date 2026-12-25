@@ -1380,9 +1380,19 @@
             <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(detailsContext.account) }}</span>
             <span class="truncate">{{ describeCredentialState(detailsContext.account) }}</span>
           </div>
+          <!-- #585: racha de fragmentos en descargas reales; pesa más que el dato del plan. -->
+          <div
+            v-if="subscriptionFor(detailsContext.account.id)?.serves_previews"
+            class="flex items-start gap-1 text-warn"
+            role="alert"
+            :data-testid="`account-previews-${detailsContext.account.id}`"
+          >
+            <span class="material-symbols-outlined text-[12px] shrink-0 mt-1" aria-hidden="true">warning</span>
+            <span>The last downloads from this account were 30-second previews, not full songs. Its Qobuz plan may have ended. This notice goes away with the next full download.</span>
+          </div>
           <!-- Qobuz servers give an account without streaming only a 30-second preview. -->
           <div
-            v-if="detailsContext.account.streaming_entitled === false"
+            v-else-if="detailsContext.account.streaming_entitled === false"
             class="flex items-center gap-1 text-warn"
             :data-testid="`account-no-streaming-${detailsContext.account.id}`"
           >
@@ -2262,6 +2272,9 @@ function accountStatusIndicator(account: {
   if (subscription?.expired) return { icon: 'warning', tone: 'error', label: 'Subscription expired' }
   const pause = accountPauseNotice(account.id)
   if (pause) return { icon: pause.icon, tone: pause.tone, label: pause.title }
+  if (subscriptionFor(account.id)?.serves_previews) {
+    return { icon: 'warning', tone: 'warning', label: 'Only getting 30-second previews' }
+  }
   if (account.streaming_entitled === false) {
     return { icon: 'warning', tone: 'warning', label: 'No streaming on this plan' }
   }

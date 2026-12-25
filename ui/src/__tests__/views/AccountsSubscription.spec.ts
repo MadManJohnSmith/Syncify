@@ -134,6 +134,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: '2026-11-29T10:00:00Z',
     plan: null,
     routes_downloads: true,
+    serves_previews: false,
   },
   {
     account_id: 401,
@@ -142,6 +143,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: '2026-11-29T10:00:00Z',
     plan: null,
     routes_downloads: false,
+    serves_previews: false,
   },
   {
     account_id: 402,
@@ -150,6 +152,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: null,
     plan: null,
     routes_downloads: true,
+    serves_previews: false,
   },
   {
     account_id: 404,
@@ -158,6 +161,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: '2026-11-29T10:00:00Z',
     plan: 'premium',
     routes_downloads: true,
+    serves_previews: false,
   },
   {
     account_id: 405,
@@ -166,6 +170,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: '2026-11-29T10:00:00Z',
     plan: 'free',
     routes_downloads: true,
+    serves_previews: false,
   },
   {
     account_id: 406,
@@ -174,6 +179,7 @@ const VALIDITY: SubscriptionValidity[] = [
     checked_at: '2026-11-29T10:00:00Z',
     plan: null,
     routes_downloads: true,
+    serves_previews: false,
   },
 ]
 
@@ -300,6 +306,23 @@ describe('subscription validity on the account card (#445)', () => {
       expect(row.text()).not.toContain('Not reported')
       expect(row.text()).not.toContain('Not checked yet')
     }
+
+    wrapper.unmount()
+  })
+
+  // #585
+  it('warns when the last downloads were previews, without calling it expired', async () => {
+    installBackend(VALIDITY.map(row => ({ ...row, serves_previews: row.account_id === 400 })))
+    const wrapper = await mountAccounts()
+
+    const icon = wrapper.find('[data-testid="account-status-400"]')
+    expect(icon.attributes('data-status')).toBe('warning')
+    expect(icon.attributes('title')).toBe('Only getting 30-second previews')
+
+    const dialog = await openAccountDetails(wrapper, 400)
+    expect(dialog.find('[data-testid="account-previews-400"]').text()).toContain('30-second previews, not full songs')
+    expect(dialog.find('[data-testid="account-subscription-400"]').attributes('data-status')).toBe('active')
+    expect((await openAccountDetails(wrapper, 404)).find('[data-testid="account-previews-404"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

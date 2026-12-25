@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use syncify_tauri_lib::commands::accounts::perform_get_accounts_subscription_validity;
 use syncify_tauri_lib::commands::queue::perform_cancel_download;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::job_events::refresh_and_snapshot;
@@ -57,6 +58,8 @@ fn service_track_id(track: i64) -> i64 {
 struct Faults {
     /// Pistas que el servicio se niega a entregar.
     refused: HashSet<i64>,
+    /// Pistas de las que solo entrega el fragmento de 30 s.
+    previews: HashSet<i64>,
     /// Pistas cuya transferencia se queda a la mitad.
     stalled: HashSet<i64>,
     /// Lo que tardan en contestar el audio y la portada.
@@ -122,8 +125,11 @@ impl Provider {
             }
             "/track/getFileUrl" => {
                 let id = params.get("track_id").unwrap_or(&"");
+                let faults = self.faults.lock().expect("faults");
+                let preview = faults.previews.contains(&requested(id));
                 let url = serde_json::json!({
-                    "url": format!("{}/stream/{id}", self.base), "mime_type": "audio/flac",
+                    "url": format!("{}/stream/{id}", self.base),
+                    "mime_type": if preview { "audio/mpeg" } else { "audio/flac" },
                 });
                 (200, "application/json", url.to_string().into_bytes())
             }
@@ -138,6 +144,12 @@ impl Provider {
                 stalled = faults.stalled.contains(&track);
                 if faults.refused.contains(&track) {
                     (403, "text/plain", Vec::new())
+                } else if faults.previews.contains(&track) {
+                    (
+                        200,
+                        "audio/mpeg",
+                        b"ID3\x04\0\0\0\0\0\0\xff\xfb\x90\0".to_vec(),
+                    )
                 } else {
                     (200, "audio/flac", flac.to_vec())
                 }
@@ -480,6 +492,41 @@ async fn favoritas_con_un_fallo_quedan_parciales_y_reintentar_las_completa() {
 
     assert_eq!(app.downloaded().await, [1, 2, 3]);
     assert_eq!(app.queue().await.len(), 3, "reintentar no duplica filas");
+    app.worker.stop();
+}
+
+/// #585: una cuenta que solo entrega fragmentos queda señalada hasta que vuelve
+/// a entregar una canción entera.
+#[tokio::test(flavor = "multi_thread")]
+async fn una_cuenta_que_solo_entrega_fragmentos_queda_avisada() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    app.provider
+        .set(|faults| faults.previews.extend(1..=FAVORITES));
+    let suspected = || async {
+        let card = perform_get_accounts_subscription_validity(&app.db)
+            .await
+            .expect("account card");
+        card[0].serves_previews
+    };
+
+    let job = app.download_favorites().await;
+    // Con otro servicio permitido, tras el fragmento preguntaría al Tidal real.
+    sqlx::query("UPDATE download_queue SET allow_fallback = 0")
+        .execute(&app.db)
+        .await
+        .expect("only Qobuz");
+    assert!(!suspected().await);
+    app.start_worker();
+    app.wait_for_job(job, "failed").await;
+    assert_eq!(app.downloaded().await, Vec::<i64>::new());
+    assert!(suspected().await);
+
+    app.provider.set(|faults| faults.previews.clear());
+    jobs::retry_job_failed(&app.db, job).await.expect("retry");
+    app.worker.notify_available();
+    app.wait_for_job(job, "completed").await;
+    assert!(!suspected().await);
     app.worker.stop();
 }
 
