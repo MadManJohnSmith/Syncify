@@ -86,7 +86,12 @@ const serviceTabs = computed<FilterOption[]>(() => [
     .map(s => ({ value: s.name, label: formatServiceName(s.name), icon: ICONS.sync.linked, testid: `favorites-service-${s.name.toLowerCase()}` })),
 ])
 
-const service = ref('')
+/** L-82: filtro, búsqueda, orden y vista también viven en la URL, como la pestaña. */
+function queryString(key: string): string {
+  const v = route.query[key]
+  return typeof v === 'string' ? v : ''
+}
+const service = ref(queryString('service'))
 const loadingTracks = ref(true)
 const loadingAlbums = ref(true)
 const loadingArtists = ref(true)
@@ -213,13 +218,19 @@ watch(service, () => {
 // El conteo es honesto: sin total del backend, «100+» marca que la lista
 // está truncada en la página cargada.
 const tracksCountLabel = computed(() =>
-  tracksMayHaveMore.value ? `${tracks.value.length}+` : String(tracks.value.length),
+  loadingTracks.value && tracks.value.length === 0
+    ? '…'
+    : tracksMayHaveMore.value ? `${tracks.value.length}+` : String(tracks.value.length),
 )
 const albumsCountLabel = computed(() =>
-  albumsMayHaveMore.value ? `${albums.value.length}+` : String(albums.value.length),
+  loadingAlbums.value && albums.value.length === 0
+    ? '…'
+    : albumsMayHaveMore.value ? `${albums.value.length}+` : String(albums.value.length),
 )
 const artistsCountLabel = computed(() =>
-  artistsMayHaveMore.value ? `${artists.value.length}+` : String(artists.value.length),
+  loadingArtists.value && artists.value.length === 0
+    ? '…'
+    : artistsMayHaveMore.value ? `${artists.value.length}+` : String(artists.value.length),
 )
 
 // La pestaña activa vive en la URL: esta vista no está en KeepAlive y sin
@@ -228,7 +239,7 @@ type FavoritesTab = 'tracks' | 'albums' | 'artists'
 const activeTab = ref<FavoritesTab>(
   route.query.tab === 'artists' ? 'artists' : route.query.tab === 'albums' ? 'albums' : 'tracks',
 )
-const viewMode = ref<'grid' | 'list'>('grid')
+const viewMode = ref<'grid' | 'list'>(queryString('view') === 'list' ? 'list' : 'grid')
 const scroller = ref<HTMLElement | null>(null)
 const tabs = computed(() => [
   { id: 'tracks' as const, label: 'Tracks', count: tracksCountLabel.value },
@@ -248,8 +259,18 @@ function selectTab(tab: FavoritesTab): void {
 // entrega «más reciente primero»; no hay total ni calidad por pista, así que
 // no se inventan columnas que el contrato no trae).
 type TrackSort = 'recent' | 'title' | 'artist'
-const trackQuery = ref('')
-const trackSort = ref<TrackSort>('recent')
+const trackQuery = ref(queryString('q'))
+const trackSort = ref<TrackSort>(
+  queryString('sort') === 'title' ? 'title' : queryString('sort') === 'artist' ? 'artist' : 'recent',
+)
+watch([service, trackQuery, trackSort, viewMode], () => {
+  const query: Record<string, string | undefined> = { ...route.query } as Record<string, string | undefined>
+  query.service = service.value || undefined
+  query.q = trackQuery.value.trim() || undefined
+  query.sort = trackSort.value === 'recent' ? undefined : trackSort.value
+  query.view = viewMode.value === 'grid' ? undefined : viewMode.value
+  void router.replace({ query })
+})
 const visibleTracks = computed(() => {
   const q = trackQuery.value.trim().toLowerCase()
   const rows = q
