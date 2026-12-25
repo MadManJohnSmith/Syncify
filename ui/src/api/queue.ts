@@ -199,8 +199,8 @@ export async function retryItem(id: number): Promise<void> {
 /**
  * Retry all failed items
  */
-export async function retryAllFailed(): Promise<string> {
-    return invokeCommand<string>('retry_failed_downloads');
+export async function retryAllFailed(): Promise<number> {
+    return asNumber(await invokeCommand<unknown>('retry_failed_downloads'));
 }
 
 /** #766: reintenta las filas fallidas de unas clases de fallo; devuelve cuántas. */

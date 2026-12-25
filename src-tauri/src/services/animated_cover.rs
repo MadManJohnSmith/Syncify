@@ -1001,7 +1001,11 @@ pub async fn transcode_webp_to_animated_mp4(
                     );
 
                     if let (Some(pool), Some(aid)) = (db_pool, album_id) {
-                        let _ = associate_animated_cover_in_db(pool, aid, output_mp4_path).await;
+                        let _ = crate::db::write_or_log(
+                            "associate_animated_cover",
+                            associate_animated_cover_in_db(pool, aid, output_mp4_path),
+                        )
+                        .await;
                     }
 
                     return Ok(output_mp4_path.to_path_buf());
@@ -1014,6 +1018,12 @@ pub async fn transcode_webp_to_animated_mp4(
             Err("FFmpeg reported success but did not create the MP4 output".to_string())
         }
         Err(e) => Err(format!("Failed to spawn FFmpeg: {}", e)),
+    }
+}
+
+async fn write_cover_or_log(path: &Path, bytes: &[u8]) {
+    if let Err(error) = tokio::fs::write(path, bytes).await {
+        warn!(path = %path.display(), %error, "[AnimatedCover] Could not save an animated cover");
     }
 }
 
@@ -1060,12 +1070,12 @@ pub async fn resolve_and_download_animated_cover(
                 let target_is_valid = target_path.exists()
                     && target_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
                 if !target_is_valid {
-                    let _ = tokio::fs::write(&target_path, &bytes).await;
+                    write_cover_or_log(&target_path, &bytes).await;
                 }
                 let anim_is_valid = anim_path.exists()
                     && anim_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
                 if !anim_is_valid {
-                    let _ = tokio::fs::write(&anim_path, &bytes).await;
+                    write_cover_or_log(&anim_path, &bytes).await;
                 }
                 let mp4_path = target_dir.join("animated_cover.mp4");
                 let mp4_is_valid =

@@ -1274,11 +1274,12 @@ pub async fn retry_job_failed(
     db: &SqlitePool,
     job_id: i64,
 ) -> Result<Option<DownloadJobRow>, JobError> {
-    let requeued = sqlx::query(
+    let requeued = sqlx::query(&format!(
         "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, \
          decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, \
-         retry_count = 0, next_attempt_at = NULL WHERE job_id = ? AND status = 'failed'",
-    )
+         retry_count = 0, next_attempt_at = NULL WHERE {}",
+        super::job::retryable_rows_sql("f.job_id = ? AND f.status = 'failed'")
+    ))
     .bind(job_id)
     .execute(db)
     .await?

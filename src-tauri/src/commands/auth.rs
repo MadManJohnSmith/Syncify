@@ -1277,19 +1277,14 @@ pub async fn save_auth_result_with(
     // re-login de la cuenta A puede re-encolar descargas que eran de la B.
 
     // Auto-retry downloads stuck in requires_auth / failed for this service
-    let re_queued = sqlx::query(
-        r#"
-        UPDATE download_queue
-        SET status = 'queued',
-            last_error = NULL,
-            error_message = NULL,
-            retry_count = 0,
-            started_at = NULL,
-            completed_at = NULL
-        WHERE status IN ('requires_auth', 'failed')
-          AND (LOWER(service_name) = LOWER(?) OR service_name IS NULL)
-        "#,
-    )
+    let re_queued = sqlx::query(&format!(
+        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(
+            "f.status IN ('requires_auth', 'failed') \
+             AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
+        )
+    ))
     .bind(service)
     .execute(db)
     .await
@@ -2567,19 +2562,14 @@ async fn spotify_pkce_inner(
     );
 
     // Auto-retry downloads stuck in requires_auth / failed for Spotify
-    let re_queued = sqlx::query(
-        r#"
-        UPDATE download_queue
-        SET status = 'queued',
-            last_error = NULL,
-            error_message = NULL,
-            retry_count = 0,
-            started_at = NULL,
-            completed_at = NULL
-        WHERE status IN ('requires_auth', 'failed')
-          AND (LOWER(service_name) = 'spotify' OR service_name IS NULL)
-        "#,
-    )
+    let re_queued = sqlx::query(&format!(
+        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(
+            "f.status IN ('requires_auth', 'failed') \
+             AND (LOWER(f.service_name) = 'spotify' OR f.service_name IS NULL)"
+        )
+    ))
     .execute(&db)
     .await
     .map(|r| r.rows_affected())

@@ -331,7 +331,11 @@ where
     };
 
     for error in &arm.errors {
-        let _ = runs::record_run_error(db, meta.run_id, "favorites", error).await;
+        let _ = crate::db::write_or_log(
+            "record_run_error",
+            runs::record_run_error(db, meta.run_id, "favorites", error),
+        )
+        .await;
     }
 
     // Cierre de los contadores de la cuenta: el mismo snapshot final que el

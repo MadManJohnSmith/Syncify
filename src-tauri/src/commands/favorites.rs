@@ -1578,18 +1578,21 @@ pub async fn perform_sync_favorites(
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "tidal",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name.clone(),
-                            isrc.clone(),
-                            duration_ms,
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "tidal",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name.clone(),
+                                isrc.clone(),
+                                duration_ms,
+                            ),
                         )
                         .await;
                     }
@@ -1665,14 +1668,17 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library album synchronization with UPC deduplication
-                    let _ = upsert_canonical_favorite_album(
-                        db,
-                        service_id,
-                        &album_id_str,
-                        &title,
-                        &artist_name,
-                        upc.as_deref(),
-                        image_url.as_deref(),
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_album",
+                        upsert_canonical_favorite_album(
+                            db,
+                            service_id,
+                            &album_id_str,
+                            &title,
+                            &artist_name,
+                            upc.as_deref(),
+                            image_url.as_deref(),
+                        ),
                     )
                     .await;
                 }
@@ -1726,8 +1732,11 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library artist synchronization
-                    let _ = upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name)
-                        .await;
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_artist",
+                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
+                    )
+                    .await;
                 }
             }
         }
@@ -1815,18 +1824,21 @@ pub async fn perform_sync_favorites(
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "qobuz",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name.clone(),
-                            isrc.clone(),
-                            duration_ms,
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "qobuz",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name.clone(),
+                                isrc.clone(),
+                                duration_ms,
+                            ),
                         )
                         .await;
                     }
@@ -1901,14 +1913,17 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library album synchronization with UPC deduplication
-                    let _ = upsert_canonical_favorite_album(
-                        db,
-                        service_id,
-                        &album_id_str,
-                        &title,
-                        &artist_name,
-                        upc.as_deref(),
-                        image_url.as_deref(),
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_album",
+                        upsert_canonical_favorite_album(
+                            db,
+                            service_id,
+                            &album_id_str,
+                            &title,
+                            &artist_name,
+                            upc.as_deref(),
+                            image_url.as_deref(),
+                        ),
                     )
                     .await;
                 }
@@ -1954,8 +1969,11 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library artist synchronization
-                    let _ = upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name)
-                        .await;
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_artist",
+                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
+                    )
+                    .await;
                 }
             }
         }
@@ -2036,18 +2054,21 @@ pub async fn perform_sync_favorites(
                         }
 
                         // F2-4: identidad canónica vía EnrichmentEngine
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "spotify",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name.clone(),
-                            isrc.clone(),
-                            duration_ms,
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "spotify",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name.clone(),
+                                isrc.clone(),
+                                duration_ms,
+                            ),
                         )
                         .await;
                     }
@@ -2119,14 +2140,17 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library album synchronization with UPC deduplication
-                    let _ = upsert_canonical_favorite_album(
-                        db,
-                        service_id,
-                        &album_id_str,
-                        &title,
-                        &artist_name,
-                        upc.as_deref(),
-                        image_url.as_deref(),
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_album",
+                        upsert_canonical_favorite_album(
+                            db,
+                            service_id,
+                            &album_id_str,
+                            &title,
+                            &artist_name,
+                            upc.as_deref(),
+                            image_url.as_deref(),
+                        ),
                     )
                     .await;
                 }
@@ -2174,8 +2198,11 @@ pub async fn perform_sync_favorites(
                     }
 
                     // Canonical library artist synchronization
-                    let _ = upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name)
-                        .await;
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_artist",
+                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
+                    )
+                    .await;
                 }
             }
         }
@@ -2264,18 +2291,21 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "deezer",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name,
-                            isrc,
-                            duration_ms.map(|s| s * 1000),
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "deezer",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name,
+                                isrc,
+                                duration_ms.map(|s| s * 1000),
+                            ),
                         )
                         .await;
                     }
@@ -2347,14 +2377,17 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
-                    let _ = upsert_canonical_favorite_album(
-                        db,
-                        service_id,
-                        &album_id_str,
-                        &title,
-                        &artist_name,
-                        None,
-                        image_url.as_deref(),
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_album",
+                        upsert_canonical_favorite_album(
+                            db,
+                            service_id,
+                            &album_id_str,
+                            &title,
+                            &artist_name,
+                            None,
+                            image_url.as_deref(),
+                        ),
                     )
                     .await;
                 }
@@ -2403,8 +2436,11 @@ pub async fn perform_sync_favorites(
                         }
                     }
 
-                    let _ = upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name)
-                        .await;
+                    let _ = crate::db::write_or_log(
+                        "upsert_canonical_favorite_artist",
+                        upsert_canonical_favorite_artist(db, service_id, &artist_id_str, &name),
+                    )
+                    .await;
                 }
             }
         }
@@ -2495,18 +2531,21 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "soundcloud",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name,
-                            isrc,
-                            duration_ms,
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "soundcloud",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name,
+                                isrc,
+                                duration_ms,
+                            ),
                         )
                         .await;
                     }
@@ -2609,18 +2648,21 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = persist_favorite_track_via_engine(
-                            db,
-                            &enrichment_engine,
-                            "apple_music",
-                            service_id,
-                            account_id,
-                            &track_id_str,
-                            &title,
-                            &artist_name,
-                            album_name,
-                            isrc,
-                            duration_ms,
+                        let _ = crate::db::write_or_log(
+                            "persist_favorite_track_via_engine",
+                            persist_favorite_track_via_engine(
+                                db,
+                                &enrichment_engine,
+                                "apple_music",
+                                service_id,
+                                account_id,
+                                &track_id_str,
+                                &title,
+                                &artist_name,
+                                album_name,
+                                isrc,
+                                duration_ms,
+                            ),
                         )
                         .await;
                     }
@@ -2690,14 +2732,17 @@ pub async fn perform_sync_favorites(
                             }
                         }
 
-                        let _ = upsert_canonical_favorite_album(
-                            db,
-                            service_id,
-                            &album_id_str,
-                            &title,
-                            &artist_name,
-                            upc.as_deref(),
-                            None,
+                        let _ = crate::db::write_or_log(
+                            "upsert_canonical_favorite_album",
+                            upsert_canonical_favorite_album(
+                                db,
+                                service_id,
+                                &album_id_str,
+                                &title,
+                                &artist_name,
+                                upc.as_deref(),
+                                None,
+                            ),
                         )
                         .await;
                     }

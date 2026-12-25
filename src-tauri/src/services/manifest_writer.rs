@@ -2,11 +2,77 @@
 
 use anyhow::Result;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use syncify_core_domain::{BatchDownloadManifest, FavoritesBatchSummary, TrackManifestEntry};
 use tracing::{error, info, warn};
 
 static MANIFEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Descanso tras una escritura que tardó `took`: con la cola llena, el manifest
+/// no pasa de la décima parte del tiempo.
+pub fn rest_after(took: Duration) -> Duration {
+    (took * 9).max(Duration::from_secs(1))
+}
+
+/// Carpetas con alguien encargado de su manifest; `true` si además han llegado
+/// descargas desde que empezó a escribirlo.
+#[derive(Clone, Default)]
+pub struct ManifestTurns(Arc<Mutex<HashMap<String, bool>>>);
+
+/// El encargo de escribir el manifest de una carpeta. Soltarlo lo devuelve.
+pub struct ManifestTurn {
+    turns: ManifestTurns,
+    output_dir: String,
+}
+
+impl ManifestTurns {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// `None` si ya hay un encargado: volverá a escribirlo antes de terminar.
+    pub fn request(&self, output_dir: &str) -> Option<ManifestTurn> {
+        let mut turns = self.lock();
+        if let Some(stale) = turns.get_mut(output_dir) {
+            *stale = true;
+            return None;
+        }
+        turns.insert(output_dir.to_string(), false);
+        Some(ManifestTurn {
+            turns: self.clone(),
+            output_dir: output_dir.to_string(),
+        })
+    }
+}
+
+impl ManifestTurn {
+    /// El mismo encargo si llegaron descargas nuevas; si no, termina.
+    pub fn again(self) -> Option<Self> {
+        let mut turns = self.turns.lock();
+        let stale = turns.get_mut(&self.output_dir).is_some_and(std::mem::take);
+        if !stale {
+            // Con el candado puesto: nadie puede apuntarse entre mirar y salir.
+            turns.remove(&self.output_dir);
+        }
+        drop(turns);
+        if stale {
+            return Some(self);
+        }
+        std::mem::forget(self);
+        None
+    }
+}
+
+impl Drop for ManifestTurn {
+    fn drop(&mut self) {
+        self.turns.lock().remove(&self.output_dir);
+    }
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct ManifestRow {
@@ -419,5 +485,36 @@ impl ManifestWriter {
         );
 
         Ok(batch_manifest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_that_finish_during_a_write_share_the_next_one() {
+        let turns = ManifestTurns::default();
+        let turn = turns.request("/music").expect("nobody is writing");
+        assert!(turns.request("/music").is_none());
+        assert!(turns.request("/music").is_none());
+        assert!(turns.request("/other").is_some());
+
+        let turn = turn.again().expect("two downloads arrived");
+        assert!(turn.again().is_none(), "nothing arrived since");
+        assert!(turns.request("/music").is_some());
+    }
+
+    #[test]
+    fn a_writer_that_dies_leaves_the_folder_free() {
+        let turns = ManifestTurns::default();
+        drop(turns.request("/music"));
+        assert!(turns.request("/music").is_some());
+    }
+
+    #[test]
+    fn writing_takes_at_most_a_tenth_of_the_time() {
+        assert_eq!(rest_after(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(rest_after(Duration::from_secs(10)), Duration::from_secs(90));
     }
 }

@@ -105,7 +105,9 @@ pub async fn fetch_repair_history(
     offset: Option<i64>,
 ) -> Result<Vec<RepairHistoryRecord>, String> {
     // Optionally import verified 918/919 records if present and verifiable in downloads table
-    let _ = import_historical_verified_repairs(pool).await;
+    if let Err(error) = import_historical_verified_repairs(pool).await {
+        tracing::warn!(%error, "Historical repairs could not be imported");
+    }
 
     let l = limit.unwrap_or(100).max(1);
     let o = offset.unwrap_or(0).max(0);
@@ -232,28 +234,30 @@ pub async fn import_historical_verified_repairs(pool: &SqlitePool) -> Result<usi
                 })
                 .to_string();
 
-                let _ = record_applied_repair(
-                    pool,
-                    &repair_id,
-                    Some(dl_id),
-                    Some(if dl_id == 918 { 19495 } else { 19496 }),
-                    Some(track_id),
-                    old_path,
-                    &file_path,
-                    &input_hash,
-                    Some(&output_hash),
-                    Some(&audio_hash),
-                    Some(&audio_hash),
-                    "valid",
-                    &actions,
-                    None,
-                    provenance,
-                    "success",
-                    Some(&details),
+                let written = crate::db::write_or_log(
+                    "import_historical_repair",
+                    record_applied_repair(
+                        pool,
+                        &repair_id,
+                        Some(dl_id),
+                        Some(if dl_id == 918 { 19495 } else { 19496 }),
+                        Some(track_id),
+                        old_path,
+                        &file_path,
+                        &input_hash,
+                        Some(&output_hash),
+                        Some(&audio_hash),
+                        Some(&audio_hash),
+                        "valid",
+                        &actions,
+                        None,
+                        provenance,
+                        "success",
+                        Some(&details),
+                    ),
                 )
                 .await;
-
-                imported += 1;
+                imported += usize::from(written.is_some());
             }
         }
     }
