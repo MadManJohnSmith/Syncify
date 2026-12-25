@@ -207,6 +207,71 @@ pub enum CollectionFilter {
     Artist,
 }
 
+/// Huecos de metadatos (PL-13, PL-14, X-12): los filtros de la vista Metadata
+/// se evalúan en el servidor sobre toda la biblioteca, no sobre las páginas ya
+/// cargadas. Los seis campos son los mismos que cuenta la UI para «issues».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataIssueFilter {
+    MissingIsrc,
+    MissingMbid,
+    MissingArt,
+    MissingGenre,
+    MissingYear,
+    MissingAlbum,
+    /// Puntuación < 90 o algún campo vacío («Needs work»).
+    NeedsWork,
+    /// Puntuación < 70 («Low score»).
+    LowScore,
+    /// Tres o más de los seis campos vacíos («Missing metadata»).
+    Missing,
+}
+
+/// Condiciones «campo vacío» de los seis campos que cuenta la UI.
+const MISSING_ISRC_SQL: &str = "(t.isrc IS NULL OR TRIM(t.isrc) = '')";
+const MISSING_MBID_SQL: &str =
+    "(t.musicbrainz_id IS NULL OR TRIM(t.musicbrainz_id) = '' OR t.musicbrainz_id = 'NOT_FOUND')";
+const MISSING_ART_SQL: &str = "NOT EXISTS (SELECT 1 FROM albums al_m WHERE al_m.id = t.album_id \
+     AND al_m.cover_art_url IS NOT NULL AND TRIM(al_m.cover_art_url) <> '')";
+const MISSING_GENRE_SQL: &str = "(t.genre IS NULL OR TRIM(t.genre) = '')";
+const MISSING_YEAR_SQL: &str = "(t.release_year IS NULL OR t.release_year = 0)";
+const MISSING_ALBUM_SQL: &str = "NOT EXISTS (SELECT 1 FROM albums al_t WHERE al_t.id = t.album_id \
+     AND TRIM(al_t.title) <> '')";
+
+fn missing_count_sql() -> String {
+    [
+        MISSING_ISRC_SQL,
+        MISSING_MBID_SQL,
+        MISSING_ART_SQL,
+        MISSING_GENRE_SQL,
+        MISSING_YEAR_SQL,
+        MISSING_ALBUM_SQL,
+    ]
+    .iter()
+    .map(|c| format!("(CASE WHEN {c} THEN 1 ELSE 0 END)"))
+    .collect::<Vec<_>>()
+    .join(" + ")
+}
+
+impl MetadataIssueFilter {
+    fn sql(self, score_sql: &str) -> String {
+        match self {
+            MetadataIssueFilter::MissingIsrc => MISSING_ISRC_SQL.to_owned(),
+            MetadataIssueFilter::MissingMbid => MISSING_MBID_SQL.to_owned(),
+            MetadataIssueFilter::MissingArt => MISSING_ART_SQL.to_owned(),
+            MetadataIssueFilter::MissingGenre => MISSING_GENRE_SQL.to_owned(),
+            MetadataIssueFilter::MissingYear => MISSING_YEAR_SQL.to_owned(),
+            MetadataIssueFilter::MissingAlbum => MISSING_ALBUM_SQL.to_owned(),
+            MetadataIssueFilter::NeedsWork => format!(
+                "(COALESCE({score_sql}, 0) < 90 OR ({}) > 0)",
+                missing_count_sql()
+            ),
+            MetadataIssueFilter::LowScore => format!("COALESCE({score_sql}, 0) < 70"),
+            MetadataIssueFilter::Missing => format!("({}) > 2", missing_count_sql()),
+        }
+    }
+}
+
 /// Filtro de duplicados (107b, #447; #779): la MISMA definición que la vista
 /// `/library/duplicates` y el contador de la cabecera. `only` deja las pistas
 /// que comparten ISRC canónico o huella con otra, o que la puerta de identidad
@@ -257,6 +322,12 @@ pub struct LibraryQuery {
     pub quarantine: QuarantineMode,
     /// Géneros exactos (OR dentro de la lista).
     pub genre: Vec<String>,
+    /// Huecos de metadatos (OR dentro de la lista): vista Metadata.
+    pub metadata_issues: Vec<MetadataIssueFilter>,
+    /// Expresión SQL de la puntuación con los pesos guardados. La rellena el
+    /// servidor antes de traducir filtros (no viaja por IPC).
+    #[serde(skip)]
+    pub metadata_score_sql: Option<String>,
     pub sort: LibrarySortKey,
     pub direction: SortDirection,
     pub offset: i64,
@@ -860,6 +931,18 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
         w.binds.extend(query.genre.iter().cloned());
     }
 
+    // Huecos de metadatos (PL-13): mismo cálculo para toda la biblioteca.
+    if !query.metadata_issues.is_empty() {
+        let score = query.metadata_score_sql.as_deref().unwrap_or("NULL");
+        let issues = query
+            .metadata_issues
+            .iter()
+            .map(|issue| issue.sql(score))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        w.fragments.push(format!("({issues})"));
+    }
+
     Ok(w.finish())
 }
 
@@ -1047,7 +1130,26 @@ const ROW_COLUMNS_SQL: &str = "
         COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator,
         {QUARANTINED} as quarantined,
         {QUARANTINE_REASON} as quarantine_reason,
-        {QUARANTINE_LAST_SEEN} as quarantine_last_seen_at";
+        {QUARANTINE_LAST_SEEN} as quarantine_last_seen_at,
+        (SELECT a_al.name FROM album_artists aa_al
+         JOIN artists a_al ON a_al.id = aa_al.artist_id
+         WHERE aa_al.album_id = t.album_id
+         ORDER BY aa_al.is_primary DESC, aa_al.rowid LIMIT 1) as album_artist_name,
+        t.subgenre,
+        t.record_label,
+        (SELECT GROUP_CONCAT(a_cr.name, ', ') FROM track_credits tc_cr
+         JOIN artists a_cr ON a_cr.id = tc_cr.artist_id
+         WHERE tc_cr.track_id = t.id AND tc_cr.role = 'composer') as composer,
+        al.upc as album_upc,
+        COALESCE(al.musicbrainz_id, d.musicbrainz_release_id) as album_musicbrainz_id,
+        al.is_compilation as album_is_compilation,
+        t.energy,
+        t.danceability,
+        t.valence,
+        d.file_format as file_format,
+        d.file_size_bytes as file_size_bytes,
+        d.bit_depth as file_bit_depth,
+        d.sample_rate as file_sample_rate";
 
 fn imported_from_sql(filter: QuarantineFilter) -> String {
     let entry = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
@@ -1146,6 +1248,10 @@ pub async fn query_library(
     let plan = search_plan(&query);
     let searching = plan.is_some();
     let metadata_score = metadata_score_sql(db).await;
+    let mut query = query;
+    if !query.metadata_issues.is_empty() {
+        query.metadata_score_sql = Some(metadata_score.clone());
+    }
     let (order, order_binds) = order_clause(&query, &metadata_score);
     // Con búsqueda activa la cláusula de relevancia (bm25) exige la tabla
     // FTS en el FROM con SU constraint MATCH (el de la subconsulta de filtro
@@ -1250,7 +1356,10 @@ pub async fn query_library_counts(
     query: LibraryQuery,
 ) -> Result<LibraryQueryCounts, String> {
     // El contador de duplicados las necesita aunque el filtro no esté activo.
-    let query = identity_duplicates_for(db, query).await?;
+    let mut query = identity_duplicates_for(db, query).await?;
+    if !query.metadata_issues.is_empty() {
+        query.metadata_score_sql = Some(metadata_score_sql(db).await);
+    }
     let (where_all, binds_all) = build_where(&query, Dimension::All)?;
     let total = fetch_total(db, &where_all, &binds_all).await?;
     build_counts(db, &query, total).await

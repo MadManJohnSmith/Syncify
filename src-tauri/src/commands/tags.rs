@@ -247,6 +247,16 @@ pub async fn write_track_tags(
         .ok_or_else(|| "Missing required tags or metadata payload".to_string())?;
     let (file_path, file_format) = resolve_track_audio_path(&state, track_id).await?;
 
+    // PL-50: la escritura manual toma el mismo bloqueo por pista que el
+    // enriquecimiento, para no reescribir el FLAC a la vez.
+    let _track_lock = crate::services::get_global_concurrency_manager()
+        .acquire(
+            syncify_core_domain::LockScope::CanonicalTrack(track_id),
+            Some(&format!("write-tags-{track_id}")),
+            None,
+        )
+        .await;
+
     let flac_metadata: syncify_flac_writer::FlacMetadata = payload.into();
     let tagged_path = file_path.clone();
     let verification = tauri::async_runtime::spawn_blocking(move || {
@@ -477,5 +487,13 @@ pub async fn apply_country_tag_repair(
     track_id: i64,
 ) -> Result<CountryTagRepairReport, String> {
     tracing::info!("apply_country_tag_repair: track_id={}", track_id);
+    // PL-50: mismo bloqueo por pista que el enriquecimiento.
+    let _track_lock = crate::services::get_global_concurrency_manager()
+        .acquire(
+            syncify_core_domain::LockScope::CanonicalTrack(track_id),
+            Some(&format!("country-repair-{track_id}")),
+            None,
+        )
+        .await;
     run_country_tag_repair(&state, track_id, true).await
 }

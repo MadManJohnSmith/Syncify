@@ -34,7 +34,29 @@ pub struct UpdateTrackMetadata {
     pub _copyright: Option<String>,
     pub _composer: Option<String>,
     pub label: Option<String>,
+    pub subgenre: Option<String>,
     pub cover_art_url: Option<String>,
+    /// PL-18: campos que el usuario vació a propósito. Un campo ausente no se
+    /// toca; uno nombrado aquí se pone a NULL.
+    #[serde(default)]
+    pub clear: Vec<String>,
+}
+
+/// Columna de `tracks` que se puede vaciar desde el editor (PL-18).
+fn columna_vaciable(campo: &str) -> Option<&'static str> {
+    match campo {
+        "genre" => Some("genre"),
+        "subgenre" => Some("subgenre"),
+        "isrc" => Some("isrc"),
+        "year" => Some("release_year"),
+        "bpm" => Some("bpm"),
+        "musicalKey" => Some("musical_key"),
+        "mbTrackId" => Some("musicbrainz_id"),
+        "label" => Some("record_label"),
+        "trackNumber" => Some("track_number"),
+        "discNumber" => Some("disc_number"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -121,7 +143,9 @@ pub async fn update_track_metadata(
         || metadata.bpm.is_some()
         || metadata.musical_key.is_some()
         || metadata.mb_track_id.is_some()
-        || metadata.label.is_some();
+        || metadata.label.is_some()
+        || metadata.subgenre.is_some()
+        || !metadata.clear.is_empty();
 
     if !has_track_updates
         && metadata.artist_name.is_none()
@@ -199,6 +223,20 @@ pub async fn update_track_metadata(
             separated.push("record_label = ");
             separated.push_bind_unseparated(l);
             has_updates = true;
+        }
+        if let Some(ref sg) = metadata.subgenre {
+            separated.push("subgenre = ");
+            separated.push_bind_unseparated(sg);
+            has_updates = true;
+        }
+        for campo in &metadata.clear {
+            match columna_vaciable(campo) {
+                Some(columna) => {
+                    separated.push(format!("{columna} = NULL"));
+                    has_updates = true;
+                }
+                None => return Err(format!("The field \"{campo}\" can't be cleared.")),
+            }
         }
     }
 
@@ -524,7 +562,7 @@ pub async fn match_musicbrainz(
         .await
         .map_err(|e| e.to_string())?;
 
-    let matches: Vec<MetadataMatch> = results
+    let mut matches: Vec<MetadataMatch> = results
         .into_iter()
         .map(|r| {
             let artist_credit = r.artist_credit.clone().unwrap_or_default();
@@ -533,22 +571,87 @@ pub async fn match_musicbrainz(
                 .map(|ac| ac.name.clone())
                 .unwrap_or_default();
 
-            let release = r.releases.as_ref().and_then(|rel| rel.first());
+            // PL-06: la versión que coincide con el álbum buscado, si la hay.
+            let release = r
+                .releases
+                .as_ref()
+                .and_then(|rels| {
+                    params
+                        .album
+                        .as_deref()
+                        .and_then(|album| {
+                            rels.iter()
+                                .find(|rel| normalizar_para_puntuar(&rel.title) == normalizar_para_puntuar(album))
+                        })
+                        .or_else(|| rels.first())
+                });
             let album_title = release.map(|rel| rel.title.clone());
+            let release_date = release.and_then(|rel| rel.date.clone()).filter(|d| !d.is_empty());
+            let score = puntuar_coincidencia(
+                &params,
+                &r.title,
+                &artist_name,
+                album_title.as_deref(),
+            );
 
             MetadataMatch {
                 recording_id: r.id,
                 title: r.title,
                 artist: artist_name,
                 album: album_title,
-                release_date: None,
-                score: 90,
+                release_date,
+                score,
                 source: "musicbrainz".to_string(),
             }
         })
         .collect();
+    matches.sort_by(|a, b| b.score.cmp(&a.score));
 
     Ok(matches)
+}
+
+fn normalizar_para_puntuar(texto: &str) -> String {
+    texto
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parecido 0-100 entre dos textos: proporción de palabras compartidas.
+fn parecido(a: &str, b: &str) -> f64 {
+    let a = normalizar_para_puntuar(a);
+    let b = normalizar_para_puntuar(b);
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    if a == b {
+        return 1.0;
+    }
+    let pa: std::collections::HashSet<&str> = a.split(' ').collect();
+    let pb: std::collections::HashSet<&str> = b.split(' ').collect();
+    let comunes = pa.intersection(&pb).count() as f64;
+    comunes / pa.len().max(pb.len()) as f64
+}
+
+/// PL-06: puntuación real de una coincidencia frente a lo que se buscó
+/// (título 60, artista 30, álbum 10). Sin álbum buscado, título 65 y artista 35.
+fn puntuar_coincidencia(
+    params: &MetadataSearchParams,
+    titulo: &str,
+    artista: &str,
+    album: Option<&str>,
+) -> i32 {
+    let t = parecido(&params.title, titulo);
+    let a = parecido(&params.artist, artista);
+    let total = match params.album.as_deref().filter(|al| !al.trim().is_empty()) {
+        Some(buscado) => t * 60.0 + a * 30.0 + parecido(buscado, album.unwrap_or("")) * 10.0,
+        None => t * 65.0 + a * 35.0,
+    };
+    total.round().clamp(0.0, 100.0) as i32
 }
 
 #[tauri::command]
@@ -972,7 +1075,40 @@ pub async fn resolve_metadata_reviews(
 
 #[cfg(test)]
 mod tests {
-    use super::{artista_de_edicion, ArtistaDeEdicion};
+    use super::{
+        artista_de_edicion, columna_vaciable, puntuar_coincidencia, ArtistaDeEdicion,
+        MetadataSearchParams,
+    };
+
+    fn busqueda(title: &str, artist: &str, album: Option<&str>) -> MetadataSearchParams {
+        MetadataSearchParams {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.map(Into::into),
+            _duration_ms: None,
+            _isrc: None,
+        }
+    }
+
+    /// PL-06: la puntuación mide el parecido con lo buscado; ya no es 90 fijo.
+    #[test]
+    fn la_puntuacion_de_musicbrainz_mide_el_parecido() {
+        let q = busqueda("Bohemian Rhapsody", "Queen", Some("A Night at the Opera"));
+        let exacta = puntuar_coincidencia(&q, "Bohemian Rhapsody", "Queen", Some("A Night at the Opera"));
+        let otro_album = puntuar_coincidencia(&q, "Bohemian Rhapsody", "Queen", Some("Greatest Hits"));
+        let otra = puntuar_coincidencia(&q, "Under Pressure", "Queen & David Bowie", None);
+        assert_eq!(exacta, 100);
+        assert_eq!(otro_album, 90);
+        assert!(otra < otro_album && otra < 50, "{otra}");
+    }
+
+    /// PL-18: solo se vacían columnas conocidas del editor.
+    #[test]
+    fn solo_se_vacian_campos_del_editor() {
+        assert_eq!(columna_vaciable("year"), Some("release_year"));
+        assert_eq!(columna_vaciable("mbTrackId"), Some("musicbrainz_id"));
+        assert_eq!(columna_vaciable("title"), None);
+    }
 
     /// Un campo vacío no crea un artista y un nombre que el esquema rechaza se
     /// explica antes de tocar la base (antes el vacío abortaba dentro del
