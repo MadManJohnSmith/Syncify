@@ -1699,6 +1699,8 @@ fn main() {
             commands::apply_musicbrainz_match,
             commands::reconcile_musicbrainz_tags,
             commands::get_storage_stats,
+            commands::get_missing_downloads,
+            commands::forget_missing_downloads,
             commands::get_rejected_downloads_status,
             commands::save_rejected_downloads_limits,
             commands::delete_rejected_downloads,

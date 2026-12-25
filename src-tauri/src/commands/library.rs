@@ -608,7 +608,7 @@ async fn get_library_inner(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         GROUP BY t.id
         ORDER BY t.title ASC
@@ -948,6 +948,7 @@ pub async fn get_audio_quality_distribution(
                 ELSE 'Lossy'
             END as label
             FROM downloads
+            WHERE missing_since IS NULL
         ) sub
         GROUP BY label
         ORDER BY CASE label
@@ -1570,7 +1571,7 @@ pub async fn fetch_local_playlist_tracks_page(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
@@ -2201,7 +2202,7 @@ async fn search_tracks_inner(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         -- X-03: orden por relevancia (bm25, como Library), no alfabético.
         LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
@@ -2714,7 +2715,7 @@ pub(crate) async fn query_favorite_tracks(
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
-        LEFT JOIN downloads d ON d.track_id = t.id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         GROUP BY t.id, p.display_album, p.edition_item_id
         ORDER BY t.favorite_at DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC

@@ -165,6 +165,17 @@ local (#563). «Borrar audio» llama a `delete_track_audio` (L04):
 elimina el Download, sus entradas de cola y el fichero, y conserva Track,
 TrackSource, pertenencia y evidencia de edición.
 
+### Ficheros que ya no están en disco (#674)
+
+El arranque marca `downloads.missing_since` cuando la ausencia es demostrable
+(`operation_recovery::sweep_missing_download_files`; un disco desmontado no lo
+es) y avisa solo de las nuevas. `MissingDownloadsNotice.vue`, fijo en Downloads
+hasta que el usuario decide, ofrece volver a descargarlas, quitarlas del
+registro o dejarlas. `forget_missing_downloads` recibe las pistas confirmadas,
+vuelve a mirar el disco y borra solo filas de `downloads`: ni ficheros ni
+pistas. Todo listado que lea `downloads` para el estado o la calidad filtra
+`missing_since IS NULL`.
+
 ### Download Sources (pipeline Rust-nativo: `download/orchestrator.rs`)
 
 | Service | Implementación | Método |
