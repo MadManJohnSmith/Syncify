@@ -1,4 +1,4 @@
--- Migration 0157: PL-01 — el rol 'main' de track_artists pasa a 'primary'.
+-- Migration 0160: PL-01 — el rol 'main' de track_artists pasa a 'primary'.
 --
 -- El guardado de Metadata escribía el artista con rol 'main', que el resto de
 -- la app no lee ('primary'): la pista salía como «Unknown Artist». Se arregló

@@ -1,5 +1,5 @@
 //! Auditoría de Metadata (WP-14).
-//! - PL-01: la migración 0157 repara pistas guardadas con el rol 'main', que
+//! - PL-01: la migración 0160 repara pistas guardadas con el rol 'main', que
 //!   el resto de la app no lee.
 //! - PL-13: los filtros de huecos se evalúan sobre toda la biblioteca.
 
@@ -31,7 +31,7 @@ async fn seed() -> SqlitePool {
 }
 
 #[tokio::test]
-async fn la_migracion_0157_pasa_main_a_primary_sin_duplicar() {
+async fn la_migracion_0160_pasa_main_a_primary_sin_duplicar() {
     let pool = seed().await;
     // Pista 1: solo 'main' (debe pasar a 'primary'). Pista 2: 'primary' y un
     // 'main' sobrante del mismo artista (debe desaparecer).
@@ -42,7 +42,7 @@ async fn la_migracion_0157_pasa_main_a_primary_sin_duplicar() {
     .execute(&pool)
     .await
     .unwrap();
-    let sql = include_str!("../migrations/0157_track_artists_main_to_primary.sql");
+    let sql = include_str!("../migrations/0160_track_artists_main_to_primary.sql");
     sqlx::raw_sql(sql).execute(&pool).await.unwrap();
 
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(

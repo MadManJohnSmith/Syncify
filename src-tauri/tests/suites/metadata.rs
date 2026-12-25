@@ -86,6 +86,8 @@ mod mb_secondary_genres_style_test;
 mod mbid_validation_gate_test;
 #[path = "../media_type_from_mb_test.rs"]
 mod media_type_from_mb_test;
+#[path = "../metadata_audit_test.rs"]
+mod metadata_audit_test;
 #[path = "../metadata_enrichment_parity_test.rs"]
 mod metadata_enrichment_parity_test;
 #[path = "../metadata_parity_test.rs"]
