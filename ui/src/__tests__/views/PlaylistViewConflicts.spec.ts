@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import PlaylistView from '@/views/PlaylistView.vue';
 import { mockInvoke, resetMocks } from '../setup';
+import { useDialog, useToast } from '@/composables/useToast';
 
 const PLAYLIST = {
     id: 1,
@@ -159,6 +160,104 @@ describe('PlaylistView conflict reviews (#410)', () => {
         resetMocks();
         vi.clearAllMocks();
         document.body.innerHTML = '';
+    });
+
+    // P-17: «Provider wins» pisa las ediciones locales: se confirma antes.
+    it.each([
+        { answer: null, applied: false },
+        { answer: 'confirm', applied: true },
+    ])('asks before switching to Provider wins (answer: $answer)', async ({ answer, applied }) => {
+        const setCalls: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return [PLAYLIST];
+            if (cmd === 'get_local_playlist_tracks') return PAGE;
+            if (cmd === 'get_playlist') return PLAYLIST;
+            if (cmd === 'get_playlist_conflict_state') return state('editable');
+            if (cmd === 'list_playlist_conflict_reviews') return [];
+            if (cmd === 'set_playlist_conflict_mode') {
+                setCalls.push(args);
+                return state((args as any).mode);
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await selectImportedPlaylist(wrapper);
+        const dialog = useDialog();
+
+        const select = wrapper.get('[data-testid="playlist-conflict-mode-select"]');
+        await select.setValue('gana_proveedor');
+        await flushPromises();
+        expect(dialog.activeDialog.value?.variant).toBe('danger');
+        expect(dialog.activeDialog.value?.message?.includes('Imported Mix')).toBe(true);
+        dialog.resolveDialog(answer);
+        await flushPromises();
+
+        if (applied) {
+            expect(setCalls).toEqual([{ playlistId: 1, mode: 'gana_proveedor' }]);
+        } else {
+            expect(setCalls).toHaveLength(0);
+            expect((select.element as HTMLSelectElement).value).toBe('editable');
+        }
+    });
+
+    // P-11: tras reordenar, «Remove» usa la posición nueva de la fila.
+    it('removes the occurrence at its new position after a drag reorder', async () => {
+        const removeCalls: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return [PLAYLIST];
+            if (cmd === 'get_local_playlist_tracks') {
+                return { ...PAGE, tracks: PAGE.tracks.map((t, i) => ({ ...t, position: i })) };
+            }
+            if (cmd === 'get_playlist') return PLAYLIST;
+            if (cmd === 'get_playlist_conflict_state') return state('gana_local');
+            if (cmd === 'list_playlist_conflict_reviews') return [];
+            if (cmd === 'reorder_playlist_tracks') return null;
+            if (cmd === 'remove_from_playlist') {
+                removeCalls.push(args);
+                return 1;
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await selectImportedPlaylist(wrapper);
+
+        const rows = () => wrapper.findAll('.track-row');
+        expect(rows()).toHaveLength(2);
+        const payload = JSON.stringify({ track: { id: 301, position: 0, rowKey: '301:p0' }, index: 0 });
+        await rows()[1].trigger('drop', { dataTransfer: { getData: () => payload } });
+        await flushPromises();
+        expect(rows()[1].attributes('data-track-id')).toBe('301');
+
+        await rows()[1].get('button[title="Remove from playlist"]').trigger('click');
+        await flushPromises();
+        expect(removeCalls[0]).toEqual({ playlistId: 1, occurrences: [{ trackId: 301, position: 1 }] });
+    });
+
+    // P-24: el aviso de sync dice el motivo de cada cuenta y ofrece Accounts.
+    it('says why each account failed to sync its playlists', async () => {
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return [PLAYLIST];
+            if (cmd === 'get_accounts') {
+                return [
+                    { id: 1, service_id: 1, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 2, service_id: 2, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                ];
+            }
+            if (cmd === 'sync_account_scope') {
+                if ((args as any).accountId === 1) throw new Error('Missing access token for Tidal');
+                return { service: 'qobuz', success: false, message: 'Qobuz API timed out' };
+            }
+            if (cmd === 'list_playlist_conflict_reviews') return [];
+            return null;
+        });
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.get('[data-testid="playlists-sync"]').trigger('click');
+        await flushPromises();
+        const t = useToast().toasts.value.find((x) => x.title === 'Playlist sync incomplete');
+        expect(t?.description?.includes('tidal (reconnect it in Accounts)')).toBe(true);
+        expect(t?.description?.includes('qobuz: Qobuz API timed out')).toBe(true);
+        expect(t?.actions?.[0]?.route).toBe('/accounts');
     });
 
     it('lists needs_review conflicts globally and resolves them explicitly', async () => {
