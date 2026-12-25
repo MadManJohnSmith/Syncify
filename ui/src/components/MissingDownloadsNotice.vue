@@ -117,7 +117,9 @@ async function downloadAgain() {
     const trackIds = missing.value.trackIds
     await enqueueDownloads({ target: 'redownload', trackIds, priority: 50 })
     toast.success(trackIds.length === 1 ? 'Download queued' : `${trackIds.length.toLocaleString('en')} downloads queued`)
-    keep()
+    open.value = false
+    // Las que están en la cola dejan de contar; si su descarga falla, vuelven.
+    await refresh()
     emit('changed')
   })
 }

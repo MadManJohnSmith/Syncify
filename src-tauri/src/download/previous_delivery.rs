@@ -89,7 +89,8 @@ impl PreviousDelivery {
     /// Dónde estaba el audio anterior en la biblioteca.
     pub fn audio_path(&self) -> Option<String> {
         self.files
-            .first()
+            .iter()
+            .find(|(_, saved)| saved.ends_with("audio"))
             .map(|(original, _)| original.to_string_lossy().into_owned())
     }
 

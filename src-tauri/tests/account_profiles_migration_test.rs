@@ -23,8 +23,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use syncify_tauri_lib::commands::account_profiles::{
-    archive_attempt_profile, delete_profiles_for_account, profile_archive_path,
-    startup_profile_hygiene,
+    archive_attempt_profile, close_abandoned_login_attempts, delete_profiles_for_account,
+    profile_archive_path, startup_profile_hygiene,
 };
 use syncify_tauri_lib::crypto::init_crypto;
 
@@ -347,11 +347,8 @@ async fn un_intento_pendiente_de_otra_sesion_se_cierra_al_arrancar() {
         .execute(&pool)
         .await
         .expect("intento pendiente");
-    let base = temp_base("pendiente");
 
-    startup_profile_hygiene(&pool, &base.join("login-profiles"), &base.join("archives"))
-        .await
-        .expect("higiene de arranque");
+    close_abandoned_login_attempts(&pool).await;
 
     let (status, finished_at): (String, Option<String>) = sqlx::query_as(
         "SELECT status, finished_at FROM login_attempts WHERE profile_key = 'abierto'",
@@ -361,5 +358,4 @@ async fn un_intento_pendiente_de_otra_sesion_se_cierra_al_arrancar() {
     .expect("la fila sigue ahí");
     assert_eq!(status, "failed");
     assert!(finished_at.is_some());
-    let _ = std::fs::remove_dir_all(base);
 }

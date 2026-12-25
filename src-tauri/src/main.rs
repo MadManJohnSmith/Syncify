@@ -420,6 +420,11 @@ fn main() {
                 }
                 Err(e) => tracing::warn!("Failed to close interrupted sync runs: {}", e),
             }
+            rt.block_on(
+                syncify_tauri_lib::commands::account_profiles::close_abandoned_login_attempts(
+                    &db_pool,
+                ),
+            );
 
             // Post-DB initialization check to ensure newly created DB / WAL / SHM files conform to 0600
             if let Ok(profile_dir) = init_handle.path().app_local_data_dir() {

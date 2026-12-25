@@ -47,6 +47,7 @@ beforeEach(() => {
       missing = []
       return removed as never
     }
+    if (command === 'enqueue_downloads') missing = [] // en cola ya no cuentan
     return { jobId: 1 } as never
   })
 })
@@ -107,6 +108,10 @@ describe('MissingDownloadsNotice', () => {
     expect(calls('enqueue_downloads')[0][1]).toEqual({
       request: { target: 'redownload', trackIds: [7, 9], priority: 50, qualityPreference: undefined },
     })
-    expect(wrapper.find('[data-testid="missing-downloads-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="missing-downloads-notice"]').exists()).toBe(false)
+
+    // La descarga falló: el aviso vuelve, porque nadie eligió dejarlas así.
+    missing = [9]
+    expect((await mountNotice()).find('[data-testid="missing-downloads-notice"]').exists()).toBe(true)
   })
 })
