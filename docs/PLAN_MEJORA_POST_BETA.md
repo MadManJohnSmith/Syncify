@@ -279,8 +279,23 @@ reproductor. Alan pidió tomar ideas de T3 Code (`docs/user/remote-access.md` de
 pingdotgg/t3code). Propuestas aún no aceptadas: varias rutas (red local, VPN como
 Tailscale) usando la más rápida; lista de equipos emparejados, con aprobación de los nuevos
 y opción de revocar; varias computadoras, sin que una apagada bloquee la app. No se propone
-un relé en la nube propio para Syncify. Abierto: cómo se conecta fuera de casa. Solo plan,
-sin issue.
+un relé en la nube propio para Syncify. Alan dijo que sí y que lo quiere «casi más
+completo», porque le gusta cómo T3 Code sincroniza todos los dispositivos: se busca
+sincronización completa entre equipos.
+
+**Una biblioteca repartida entre equipos** (Alan, 2026-12-25): si al descargar en una
+computadora no hay espacio suficiente, que ofrezca pasarlo a otra computadora o al
+teléfono, y que la música se vaya a donde se va a escuchar. Su ejemplo: una computadora
+con 500 GB y 300 usables, una biblioteca de más de 700 GB, y otro equipo con 1 TB y 800
+libres. Esto cambia la propuesta anterior de que una computadora sea la fuente que guarda
+todo: puede que ningún equipo tenga la biblioteca entera.
+
+Propuestas aún no aceptadas: avisar del espacio antes de empezar; destino por playlist o
+por artista; un solo catálogo que diga en qué equipo está cada pista; cola de espera cuando
+el equipo destino está apagado; cada equipo ve en vivo biblioteca, favoritos, playlists,
+historial y cola de descargas; los cambios hechos sin conexión se aplican al reconectar
+(hace falta una regla de conflictos); fuera de casa por una VPN como Tailscale, sin
+servidor propio en la nube. Solo plan, sin issue.
 
 _D-02 · `en espera` · **Almacenamiento y servicio en primer plano para móvil.** SAF /
 scoped storage, notificación de descarga persistente, y comportamiento en segundo plano.
