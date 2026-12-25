@@ -62,9 +62,12 @@ struct Faults {
     previews: HashSet<i64>,
     /// Pistas cuya transferencia se queda a la mitad.
     stalled: HashSet<i64>,
-    /// Lo que tardan en contestar el audio y la portada.
-    audio_delay: Duration,
-    cover_delay: Duration,
+    /// El audio no llega hasta que se hayan pedido estas pistas distintas y,
+    /// si es `true`, también la portada.
+    audio_waits_for: (usize, bool),
+    /// Lo que se ha pedido hasta ahora.
+    streams_requested: HashSet<i64>,
+    cover_requested: bool,
 }
 
 #[derive(Clone)]
@@ -94,6 +97,12 @@ impl Provider {
         change(&mut self.faults.lock().expect("faults"));
     }
 
+    fn audio_may_arrive(&self) -> bool {
+        let faults = self.faults.lock().expect("faults");
+        let (streams, cover) = faults.audio_waits_for;
+        faults.streams_requested.len() >= streams && (faults.cover_requested || !cover)
+    }
+
     async fn answer(self, mut socket: TcpStream, flac: Arc<Vec<u8>>) {
         let mut buffer = vec![0u8; 32 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -105,15 +114,16 @@ impl Provider {
         let requested = |id: &str| id.parse::<i64>().unwrap_or_default() - service_track_id(0);
 
         let mut stalled = false;
-        let delay = {
-            let faults = self.faults.lock().expect("faults");
-            match path {
-                "/cover.jpg" => faults.cover_delay,
-                stream if stream.starts_with("/stream/") => faults.audio_delay,
-                _ => Duration::ZERO,
+        if path == "/cover.jpg" {
+            self.set(|faults| faults.cover_requested = true);
+        } else if let Some(id) = path.strip_prefix("/stream/") {
+            self.set(|faults| {
+                faults.streams_requested.insert(requested(id));
+            });
+            while !self.audio_may_arrive() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        };
-        tokio::time::sleep(delay).await;
+        }
         let (status, kind, body) = match path {
             "/track/get" => {
                 let track = requested(params.get("track_id").unwrap_or(&""));
@@ -591,45 +601,28 @@ fn reiniciar_a_media_descarga_la_termina_sin_duplicarla() {
     });
 }
 
-/// Lo que tarda en bajar un lote cuando el servicio contesta con esos retardos.
-async fn batch_time(tracks: i64, parallel: i64, audio: u64, cover: u64) -> Duration {
-    let app = App::with(tracks, parallel).await;
-    app.provider.set(|faults| {
-        faults.audio_delay = Duration::from_millis(audio);
-        faults.cover_delay = Duration::from_millis(cover);
-    });
+/// Baja `parallel` favoritas con el audio retenido hasta que se cumpla
+/// `audio_waits_for`: si la app no llega a pedirlo todo, el job no termina.
+async fn download_held(parallel: i64, audio_waits_for: (usize, bool)) {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::with(parallel, parallel).await;
+    app.provider
+        .set(|faults| faults.audio_waits_for = audio_waits_for);
     let job = app.download_favorites().await;
-    let started = std::time::Instant::now();
     app.start_worker();
     app.wait_for_job(job, "completed").await;
-    let elapsed = started.elapsed();
     app.worker.stop();
-    assert_eq!(app.downloaded().await.len() as i64, tracks);
-    println!("{tracks} pistas de {parallel} en {parallel}, audio {audio} ms, portada {cover} ms: {elapsed:?}");
-    elapsed
+    assert_eq!(app.downloaded().await.len() as i64, parallel);
 }
 
-/// #43: la portada se pide mientras llega el audio, así que no alarga la pista.
+/// #43: la portada se pide mientras llega el audio, no al terminar.
 #[tokio::test(flavor = "multi_thread")]
-async fn la_portada_no_se_suma_al_tiempo_del_audio() {
-    let _process_state = PROCESS_STATE.lock().await;
-    let without = batch_time(1, 1, 2_000, 0).await;
-    let with = batch_time(1, 1, 2_000, 1_500).await;
-    assert!(
-        with < without + Duration::from_millis(750),
-        "una portada de 1,5 s alargó la descarga de {without:?} a {with:?}"
-    );
+async fn la_portada_se_pide_mientras_llega_el_audio() {
+    download_held(1, (1, true)).await;
 }
 
-/// #47: el tiempo lo pone el servicio. Con cuatro descargas a la vez el lote
-/// tarda menos de la mitad que de una en una, así que la app no es el cuello.
+/// #47: con cuatro descargas permitidas hay cuatro transferencias a la vez.
 #[tokio::test(flavor = "multi_thread")]
-async fn mas_descargas_a_la_vez_reparten_el_lote() {
-    let _process_state = PROCESS_STATE.lock().await;
-    let one = batch_time(8, 1, 1_000, 0).await;
-    let four = batch_time(8, 4, 1_000, 0).await;
-    assert!(
-        four * 2 < one,
-        "de una en una {one:?}, de cuatro en cuatro {four:?}"
-    );
+async fn cuatro_descargas_permitidas_son_cuatro_transferencias_a_la_vez() {
+    download_held(4, (4, false)).await;
 }
