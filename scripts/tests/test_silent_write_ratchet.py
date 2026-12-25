@@ -50,7 +50,27 @@ def _d06_section() -> str:
     return text[start:] if next_heading < 0 else text[start:next_heading]
 
 
+# #660: `if let Ok(..) = sqlx::query("INSERT ..` descarta el error igual que
+# `let _ =`, sin que el patrón de arriba lo vea. No queda ninguno.
+SWALLOWED_WRITE = re.compile(
+    r"if let Ok\((?:[^()]|\([^()]*\))*\)\s*=\s*sqlx::query(?:_\w+)?\(\s*"
+    r"r?#?\"\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b"
+)
+
+
 class SilentWriteRatchetTests(unittest.TestCase):
+    def test_no_write_hides_its_error_in_an_if_let(self) -> None:
+        self.assertIsNotNone(
+            SWALLOWED_WRITE.search('if let Ok(r) = sqlx::query("INSERT INTO t")')
+        )
+        hits = [
+            f"{path.relative_to(REPO_ROOT)}:{text.count(chr(10), 0, match.start()) + 1}"
+            for path in SOURCE_ROOT.rglob("*.rs")
+            for text in [path.read_text(encoding="utf-8")]
+            for match in SWALLOWED_WRITE.finditer(text)
+        ]
+        self.assertEqual(hits, [], "usa `crate::db::write_or_log` o propaga el error")
+
     def test_silent_write_sites_do_not_grow(self) -> None:
         hits = _count_silent_writes()
         self.assertLessEqual(

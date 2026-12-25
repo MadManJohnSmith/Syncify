@@ -14,15 +14,15 @@
             <h4 class="font-medium text-ink mb-3">{{ service.label }}</h4>
             <div class="space-y-2">
                <label class="flex items-center gap-2 text-xs text-ink-2">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncFavorites" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
+                 <input type="checkbox" :checked="syncSettings.settings[service.key].syncFavorites" @change="setServiceFlag(service.key, 'syncFavorites', $event)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync favorites
                </label>
                <label class="flex items-center gap-2 text-xs text-ink-2">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncPlaylists" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
+                 <input type="checkbox" :checked="syncSettings.settings[service.key].syncPlaylists" @change="setServiceFlag(service.key, 'syncPlaylists', $event)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync playlists
                </label>
                <label class="flex items-center gap-2 text-xs text-ink-2">
-                 <input type="checkbox" v-model="syncSettings.settings[service.key].syncSavedAlbums" @change="syncSettings.updateServiceSettings(service.key)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
+                 <input type="checkbox" :checked="syncSettings.settings[service.key].syncSavedAlbums" @change="setServiceFlag(service.key, 'syncSavedAlbums', $event)" class="rounded text-accent accent-accent focus:ring-accent bg-elevated border-transparent">
                  Sync saved albums
                </label>
             </div>
@@ -49,10 +49,40 @@
       <p v-if="delayError" data-testid="rate-limit-delay-error" role="alert" class="text-xs text-error">{{ delayError }}</p>
     </section>
 
-    <!-- #464: estado del scheduler de #455. Solo lectura + pausa manual; el
-         toggle global de auto-sync y el intervalo siguen fuera de esta vista. -->
+    <!-- #464: estado del scheduler de #455 y pausa manual. S-05: el
+         interruptor general y las pausas por red o batería se guardan aquí;
+         el intervalo es de cada cuenta (Accounts › Sync profile). -->
     <section class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Automatic Sync</h3>
+
+      <BaseToggle
+        data-testid="auto-sync-enabled"
+        title="Automatic sync"
+        subtitle="Sync each account on its own interval in the background. Due accounts also sync when Syncify starts."
+        :disabled="globalSaving"
+        :checked="syncSettings.globalSettings.autoSyncEnabled"
+        @click="setGlobalFlag('autoSyncEnabled')"
+      />
+      <BaseToggle
+        data-testid="pause-on-metered"
+        title="Pause on metered networks"
+        subtitle="Hold automatic sync while the connection is marked as metered"
+        :disabled="globalSaving || !syncSettings.globalSettings.autoSyncEnabled"
+        :checked="syncSettings.globalSettings.pauseOnMetered"
+        @click="setGlobalFlag('pauseOnMetered')"
+      />
+      <BaseToggle
+        data-testid="pause-on-low-battery"
+        title="Pause on low battery"
+        subtitle="Hold automatic sync while the laptop runs low on battery"
+        :disabled="globalSaving || !syncSettings.globalSettings.autoSyncEnabled"
+        :checked="syncSettings.globalSettings.pauseOnLowBattery"
+        @click="setGlobalFlag('pauseOnLowBattery')"
+      />
+      <p class="text-xs text-ink-2">
+        How often each account syncs, and whether it takes part, is set per account in
+        <RouterLink to="/accounts" class="text-accent-ink underline">Accounts</RouterLink> › account › Sync profile.
+      </p>
 
       <div class="flex items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
         <div>
@@ -94,10 +124,10 @@
         >
           <div>
             <p class="text-sm font-medium text-ink">
-              {{ account.display_name || account.service }}
+              {{ account.display_name || formatServiceName(account.service) }}
             </p>
             <p class="text-xs text-ink-2">
-              {{ account.service }} · account {{ account.account_id }}
+              {{ formatServiceName(account.service) }}
               <span v-if="account.consecutive_failures > 0"> · retry {{ account.consecutive_failures }}</span>
             </p>
           </div>
@@ -128,6 +158,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import DownloadConcurrencySection from '@/components/settings/DownloadConcurrencySection.vue'
+import BaseToggle from '@/components/settings/BaseToggle.vue'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import { reportSaveError } from '@/api/saveStatus'
 import type {
@@ -149,6 +181,41 @@ async function saveRateLimitDelay() {
   }
   delayError.value = null
   await syncSettings.saveGlobalSettings().catch(() => {})
+}
+
+// S-05: interruptores globales. Si el guardado falla, se vuelve al valor
+// anterior (S-14) y el error sale en la cabecera.
+const globalSaving = ref(false)
+async function setGlobalFlag(key: 'autoSyncEnabled' | 'pauseOnMetered' | 'pauseOnLowBattery') {
+  if (globalSaving.value) return
+  const previous = syncSettings.globalSettings[key]
+  syncSettings.globalSettings[key] = !previous
+  globalSaving.value = true
+  try {
+    await syncSettings.saveGlobalSettings()
+    if (key === 'autoSyncEnabled') await loadSchedulerState()
+  } catch (err) {
+    syncSettings.globalSettings[key] = previous
+    reportSaveError(`Could not save automatic sync: ${describeError(err)}`)
+  } finally {
+    globalSaving.value = false
+  }
+}
+
+// S-14: la casilla por servicio solo cambia cuando el guardado sale bien.
+type ServiceFlag = 'syncFavorites' | 'syncPlaylists' | 'syncSavedAlbums'
+async function setServiceFlag(service: string, flag: ServiceFlag, event: Event) {
+  const input = event.target as HTMLInputElement
+  const settings = syncSettings.settings[service as keyof typeof syncSettings.settings]
+  const previous = settings[flag]
+  settings[flag] = input.checked
+  try {
+    await syncSettings.updateServiceSettings(service)
+  } catch (err) {
+    settings[flag] = previous
+    input.checked = previous
+    reportSaveError(`Could not save sync settings: ${describeError(err)}`)
+  }
 }
 
 // #464: la vista solo consume el estado del scheduler por el wrapper; nunca

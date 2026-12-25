@@ -52,15 +52,29 @@ function loadPopupPreferences() {
     syncFromTraySettings(traySettingsCache)
 }
 
-/** Cached backend preference, refreshed by `applyTrayPreferences`. */
-let traySettingsCache: { notify_download_complete: boolean; notify_sync_complete: boolean; notify_updates: boolean } | null = null
+/** Preferencias de notificación que la UI refleja (S-03). */
+export interface TrayPopupPreferences {
+    notify_download_complete: boolean
+    notify_sync_complete: boolean
+    notify_updates: boolean
+    /** Interruptor general: apagado, solo se muestran los avisos de credenciales. */
+    notifications_enabled?: boolean
+    /** Apagado, los errores van al historial en vez de a la ventana emergente. */
+    notify_errors?: boolean
+}
 
-function syncFromTraySettings(settings: { notify_download_complete: boolean; notify_sync_complete: boolean; notify_updates: boolean } | null) {
+/** Cached backend preference, refreshed by `applyTrayPreferences`. */
+let traySettingsCache: TrayPopupPreferences | null = null
+
+function syncFromTraySettings(settings: TrayPopupPreferences | null) {
     if (!settings) return
     popupPreferences.value = {
         ...popupPreferences.value,
         download: settings.notify_download_complete,
         sync: settings.notify_sync_complete,
+        // S-03: «Updates» gobierna los avisos de copia de seguridad, como dice
+        // la tabla de arriba.
+        backup: settings.notify_updates,
     }
 }
 
@@ -68,7 +82,7 @@ function syncFromTraySettings(settings: { notify_download_complete: boolean; not
  * Called by whoever owns the tray settings (App.vue's load cycle or the
  * Settings view) to keep the popup taxonomy in sync with the backend.
  */
-function applyTrayPreferences(settings: { notify_download_complete: boolean; notify_sync_complete: boolean; notify_updates: boolean } | null) {
+function applyTrayPreferences(settings: TrayPopupPreferences | null) {
     traySettingsCache = settings
     loadPopupPreferences()
     syncFromTraySettings(settings)
@@ -80,6 +94,19 @@ function setPopupPreference(category: PopupCategory, enabled: boolean) {
     // the request so `update_tray_settings` can be applied to the real store.
     popupPreferences.value = { ...popupPreferences.value, [category]: enabled }
     try { localStorage.setItem(popupPreferenceKey, JSON.stringify(popupPreferences.value)) } catch { /* optional */ }
+}
+
+/**
+ * S-03: el interruptor general y «Errors» también callan los avisos críticos.
+ * Solo los de credenciales y reconexión se muestran siempre: sin ellos la app
+ * deja de funcionar y el usuario no sabría por qué.
+ */
+function mutedByMaster(type: Toast['type'], batchKey: string): boolean {
+    const prefs = traySettingsCache
+    if (!prefs) return false
+    if (batchKey === 'system:credentials' || batchKey.startsWith('system:auth')) return false
+    if (prefs.notifications_enabled === false) return true
+    return prefs.notify_errors === false && type === 'error'
 }
 
 function shouldPopup(category: PopupCategory): boolean {
@@ -603,7 +630,11 @@ export function useToast() {
             popup?: boolean
             actions?: ToastAction[]
         }): string | null => {
-            if (options.popup === false || (options.critical !== true && !shouldPopup(options.category))) {
+            if (
+                options.popup === false
+                || mutedByMaster(options.type, options.batchKey)
+                || (options.critical !== true && !shouldPopup(options.category))
+            ) {
                 // Suppressed from the popup surface only: the notification center
                 // keeps the entry and its action, so nothing is lost.
                 logToHistory({

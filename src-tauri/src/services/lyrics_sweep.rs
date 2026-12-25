@@ -16,12 +16,15 @@
 //!   antiguos primero, así `always` rota en vez de repetir las mismas pistas.
 //!
 //! Va pista a pista y cede ante los lotes del usuario. Se cancela apagando el
-//! ajuste, y no emite `lyrics-fetch-progress` para no mezclarse con el diálogo
-//! de lote del usuario.
+//! ajuste. Informa de cuántas pistas quedan por [`SWEEP_PROGRESS_EVENT`], un
+//! evento propio: `lyrics-fetch-progress` es del diálogo de lote del usuario.
 
 use std::time::Duration;
 
 use crate::DbPool;
+
+/// Evento de avance hacia la UI (Ajustes → Letras).
+pub const SWEEP_PROGRESS_EVENT: &str = "lyrics-sweep-progress";
 
 /// Tope por categoría y tick: el barrido nunca monopoliza la red.
 pub const SWEEP_BATCH_LIMIT: i64 = 25;
@@ -54,6 +57,13 @@ impl SweepPlan {
     }
 }
 
+/// Avance del barrido: si hay un tick en marcha y cuántas pistas quedan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SweepProgress {
+    pub running: bool,
+    pub remaining: i64,
+}
+
 /// Resultado de un tick que sí corrió.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SweepReport {
@@ -64,32 +74,25 @@ pub struct SweepReport {
     pub skipped: i64,
 }
 
-async fn new_track_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
-    let sql = format!(
+/// `FROM … WHERE` de las pistas nunca buscadas; lo comparten la selección y el
+/// recuento de pendientes.
+fn new_track_source() -> String {
+    format!(
         r#"
-        SELECT t.id
         FROM tracks t
         WHERE NOT {exists}
           AND NOT EXISTS (SELECT 1 FROM lyrics_resolution_failures f WHERE f.track_id = t.id)
           AND {marks}
-        ORDER BY t.created_at DESC, t.id DESC
-        LIMIT ?
         "#,
         exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", false),
         marks = crate::commands::lyrics::lyrics_total_mark_exclusion("t.id"),
-    );
-    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .map_err(|e| format!("lyrics sweep (new tracks) failed: {e}"))?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
+    )
 }
 
-async fn retry_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
-    let sql = format!(
+/// `FROM … WHERE` de las pistas sin letra con todos sus fallos caducados.
+fn retry_source() -> String {
+    format!(
         r#"
-        SELECT t.id
         FROM tracks t
         JOIN (
             SELECT track_id,
@@ -101,11 +104,29 @@ async fn retry_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
         WHERE f.last_expiry <= datetime('now')
           AND NOT {exists}
           AND {marks}
-        ORDER BY f.last_attempt ASC, t.id ASC
-        LIMIT ?
         "#,
         exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", false),
         marks = crate::commands::lyrics::lyrics_total_mark_exclusion("t.id"),
+    )
+}
+
+async fn new_track_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
+    let sql = format!(
+        "SELECT t.id {} ORDER BY t.created_at DESC, t.id DESC LIMIT ?",
+        new_track_source()
+    );
+    let rows: Vec<(i64,)> = sqlx::query_as(&sql)
+        .bind(limit)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("lyrics sweep (new tracks) failed: {e}"))?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+async fn retry_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
+    let sql = format!(
+        "SELECT t.id {} ORDER BY f.last_attempt ASC, t.id ASC LIMIT ?",
+        retry_source()
     );
     let rows: Vec<(i64,)> = sqlx::query_as(&sql)
         .bind(limit)
@@ -115,16 +136,38 @@ async fn retry_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, String> {
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
+/// Qué categorías están activas según los ajustes: (auto-fetch, reintentos).
+fn enabled_categories(config: &crate::download::lyrics::LyricsEngineConfig) -> (bool, bool) {
+    let retry = config.retry_failed && !config.retry_frequency.trim().eq_ignore_ascii_case("never");
+    (config.auto_fetch_on_import, retry)
+}
+
+/// Todas las pistas que faltan por intentar, sin el tope por tick.
+async fn pending_count(db: &DbPool) -> Result<i64, String> {
+    let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
+    let (auto_fetch, retry) = enabled_categories(&config);
+    let mut total = 0;
+    for (enabled, source) in [(auto_fetch, new_track_source()), (retry, retry_source())] {
+        if enabled {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {source}"))
+                .fetch_one(db)
+                .await
+                .map_err(|e| format!("lyrics sweep (pending count) failed: {e}"))?;
+            total += count;
+        }
+    }
+    Ok(total)
+}
+
 /// Qué intentaría un tick ahora mismo, según los ajustes persistidos.
 pub async fn plan_sweep(db: &DbPool, limit: i64) -> Result<SweepPlan, String> {
     let config = crate::commands::lyrics::load_lyrics_engine_config(db).await;
-    let auto_fetch = if config.auto_fetch_on_import {
+    let (auto_enabled, retry_enabled) = enabled_categories(&config);
+    let auto_fetch = if auto_enabled {
         new_track_candidates(db, limit).await?
     } else {
         Vec::new()
     };
-    let retry_enabled =
-        config.retry_failed && !config.retry_frequency.trim().eq_ignore_ascii_case("never");
     let retry = if retry_enabled {
         retry_candidates(db, limit).await?
     } else {
@@ -135,8 +178,12 @@ pub async fn plan_sweep(db: &DbPool, limit: i64) -> Result<SweepPlan, String> {
 
 /// Un tick: planifica y busca pista a pista. Cede en cuanto el usuario tiene un
 /// lote en marcha (no ocupa su ranura, así que nunca lo rechaza) y para en
-/// cuanto se apagan los dos ajustes.
-pub async fn run_sweep_once(db: &DbPool) -> Result<SweepReport, String> {
+/// cuanto se apagan los dos ajustes. `on_progress` recibe las pistas que
+/// quedan antes de la primera, tras cada una y al terminar.
+pub async fn run_sweep_once(
+    db: &DbPool,
+    on_progress: &(dyn Fn(SweepProgress) + Send + Sync),
+) -> Result<SweepReport, String> {
     use crate::commands::lyrics::BatchTrackOutcome;
 
     let plan = plan_sweep(db, SWEEP_BATCH_LIMIT).await?;
@@ -145,6 +192,17 @@ pub async fn run_sweep_once(db: &DbPool) -> Result<SweepReport, String> {
         retry_candidates: plan.retry.len(),
         ..Default::default()
     };
+    let mut remaining = if plan.is_empty() {
+        0
+    } else {
+        pending_count(db).await?
+    };
+    if remaining > 0 {
+        on_progress(SweepProgress {
+            running: true,
+            remaining,
+        });
+    }
     let candidates = plan
         .auto_fetch
         .iter()
@@ -174,19 +232,35 @@ pub async fn run_sweep_once(db: &DbPool) -> Result<SweepReport, String> {
                 report.failed += 1;
             }
         }
+        remaining = (remaining - 1).max(0);
+        on_progress(SweepProgress {
+            running: true,
+            remaining,
+        });
         tokio::time::sleep(TRACK_PAUSE).await;
     }
+    on_progress(SweepProgress {
+        running: false,
+        remaining,
+    });
     Ok(report)
 }
 
 /// Lanza el barrido periódico: primer tick tras un respiro de arranque, luego
 /// cada media hora (cada minuto mientras haya cola). Los ajustes se leen en cada
 /// tick, así que un cambio en Ajustes → Letras aplica sin reiniciar.
-pub fn spawn_background_sweep(db: DbPool) {
+pub fn spawn_background_sweep(db: DbPool, app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
+        use tauri::Emitter;
+        let emit = move |progress: SweepProgress| {
+            // Literal a propósito: la puerta de simetría de eventos lo lee.
+            if let Err(error) = app.emit("lyrics-sweep-progress", progress) {
+                tracing::warn!(error = %error, "lyrics sweep: progress event failed");
+            }
+        };
         tokio::time::sleep(FIRST_TICK_DELAY).await;
         loop {
-            let delay = match run_sweep_once(&db).await {
+            let delay = match run_sweep_once(&db, &emit).await {
                 Ok(report) => {
                     if report.auto_fetch_candidates + report.retry_candidates > 0 {
                         tracing::info!(?report, "lyrics background sweep finished");
@@ -337,7 +411,20 @@ mod tests {
         failure(&pool, 2, &expired, &expired).await;
         set_config(&pool, true, true, "daily").await;
 
-        let report = run_sweep_once(&pool).await.unwrap();
+        let seen = std::sync::Mutex::new(Vec::new());
+        let report = run_sweep_once(&pool, &|p| seen.lock().unwrap().push(p))
+            .await
+            .unwrap();
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(
+            seen.iter().map(|p| p.remaining).collect::<Vec<_>>(),
+            vec![2, 1, 0, 0],
+            "antes de la primera, tras cada una y al terminar"
+        );
+        assert!(
+            !seen.last().unwrap().running,
+            "el último aviso cierra el tick"
+        );
         assert_eq!(report.auto_fetch_candidates, 1);
         assert_eq!(report.retry_candidates, 1);
         assert_eq!(
@@ -345,6 +432,19 @@ mod tests {
             2,
             "cada candidata se intentó: {report:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn pending_count_covers_the_whole_backlog_and_follows_the_switches() {
+        let pool = pool().await;
+        let recent = at(&pool, "-1 hours").await;
+        for id in 1..=SWEEP_BATCH_LIMIT + 5 {
+            track(&pool, id, &recent).await;
+        }
+        set_config(&pool, true, true, "weekly").await;
+        assert_eq!(pending_count(&pool).await.unwrap(), SWEEP_BATCH_LIMIT + 5);
+        set_config(&pool, false, true, "weekly").await;
+        assert_eq!(pending_count(&pool).await.unwrap(), 0);
     }
 
     #[test]

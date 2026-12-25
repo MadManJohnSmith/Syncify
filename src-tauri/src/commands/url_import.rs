@@ -57,6 +57,12 @@ pub async fn perform_import_from_url_with_quality(
     tracing::debug!("perform_import_from_url called");
 
     // 1. Parse URL
+    if crate::services::tidal_mix::parse_mix_url(url).is_ok() {
+        return Err(
+            "This is a Tidal mix, not a track. Import it from Playlists, with Import Playlist."
+                .to_string(),
+        );
+    }
     let parsed = parse_streaming_url(url)?;
 
     if parsed.content_type != "track" {

@@ -155,7 +155,7 @@ descarga activada queda fuera de ese permiso y puede costar la cuenta.
 
 **Enrutado.** Con lossless pedido se intentan antes las fuentes lossless vía
 SongLink; SoundCloud queda de último y solo entrega con pérdida si se permite
-degradar. La migración 0156 pone `supports_download = 1`.
+degradar. La migración 0160 pone `supports_download = 1`.
 
 **Spike (#460), sin cuenta real.** Probado solo con servidores locales:
 

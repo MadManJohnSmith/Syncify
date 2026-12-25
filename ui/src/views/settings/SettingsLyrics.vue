@@ -90,6 +90,14 @@
         test-id="toggle-auto-fetch-lyrics"
         @click="toggleAutoFetchLyrics"
       />
+      <p
+        v-if="sweepRemaining > 0 && (lyricsSettings.config.auto_fetch_on_import || lyricsSettings.config.retry_failed)"
+        class="text-xs text-ink-2"
+        role="status"
+        data-testid="lyrics-sweep-progress"
+      >
+        Background lyrics search: {{ sweepRemaining }} {{ sweepRemaining === 1 ? 'track' : 'tracks' }} left.
+      </p>
     </section>
 
     <section class="space-y-4">
@@ -128,7 +136,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { TauriEvents } from '@/api/tauri'
 import { useLyricsSettings } from '@/composables/useLyricsSettings'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
@@ -139,6 +149,26 @@ const getEventValue = (e: any) => e.target?.value || ''
 const lyricsSettings = useLyricsSettings()
 
 const draggingIndex = ref<number | null>(null)
+
+const sweepRemaining = ref(0)
+let unlistenSweep: UnlistenFn | null = null
+let unmounted = false
+
+async function listenToSweep() {
+  const unlisten = await listen<{ running: boolean; remaining: number }>(
+    TauriEvents.LYRICS_SWEEP_PROGRESS,
+    (event) => {
+      sweepRemaining.value = event.payload.remaining
+    }
+  )
+  if (unmounted) unlisten()
+  else unlistenSweep = unlisten
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  unlistenSweep?.()
+})
 
 function handleDragStart(fromIndex: number) {
   draggingIndex.value = fromIndex
@@ -172,6 +202,7 @@ async function toggleRetryFailed() {
 }
 
 onMounted(async () => {
+  await listenToSweep()
   if (!lyricsSettings.orderedProviders.value || lyricsSettings.orderedProviders.value.length === 0) {
     await lyricsSettings.loadSettings()
   }

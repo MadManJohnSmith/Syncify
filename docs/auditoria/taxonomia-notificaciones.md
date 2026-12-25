@@ -60,7 +60,7 @@ Este es el canal que produce **popups** vía
 |---|---|---|---|---|---|---|
 | B1 | `"Download Complete"` / `"Download Complete (Quality Shortfall)"` / `"Download Complete (Quality Fallback)"` + `"{} - {} (via {})"` | ver título | `Success` / `Warning` | `src-tauri/src/worker.rs:1543-1559` (por pista) | ❌ ninguna | **popup + centro** |
 | B2 | `"{} - {}: {}"` con `taxonomy.ui_message()` — p.ej. `"Item {id} unavailable on {provider}: {reason}"`, `"Content unavailable in {country} on {provider}"`, `"Quality {} rejected (obtained {}): {}"` | `"Download Failed"` | `Error` | `src-tauri/src/worker.rs:1772-1781` (por pista) | ❌ ninguna | **popup + centro** |
-| B3 | `"{} - {} downloaded, but manifest.json could not be written to {}: {}"` | `"Download Manifest Not Written"` | `Warning` | `src-tauri/src/worker.rs:1456-1470` (por cola) | ❌ ninguna | **popup + centro** |
+| B3 | `"Your downloads finished, but manifest.json could not be written to {}: {}"` | `"Download Manifest Not Written"` | `Warning` | `DownloadWorker::report_manifest_failure` (por carpeta) | ❌ ninguna | **popup + centro** |
 | B4 | `"{} service(s) synchronized."` / `"{} service(s) synchronized; failed: {}"` / lista de fallos | `"Sync complete"` / `"Sync completed with errors"` / `"Sync failed"` | `Success`/`Warning`/`Error` | `src-tauri/src/tray.rs:766-791` (Sync All desde bandeja) | ❌ ninguna | **popup + centro** |
 | B5 | el que le pase el frontend | el que le pase el frontend | el que le pase | `src-tauri/src/commands/notifications.rs:73-98` (`emit_test_notification`) | ❌ ninguna | **sin uso** — ver §4 |
 

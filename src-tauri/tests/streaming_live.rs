@@ -1,7 +1,7 @@
 //! Fase 2 — verificación en vivo de resolución y cabecera de streaming (ignored).
 //!
 //! Uso:
-//!   SYNCIFY_LIVE_TRACK_ID=1790 cargo test -p syncify-tauri --test streaming_live -- --ignored --nocapture
+//!   SYNCIFY_LIVE_TRACK_ID=1790 cargo test -p syncify-tauri --test live streaming_live:: -- --ignored --nocapture
 
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::qobuz::QobuzDownloader;
@@ -255,7 +255,7 @@ async fn probes_qobuz_formats_for_the_live_track() {
 /// para una pista que NO tiene fuentes directas (importada sólo de Spotify).
 ///
 /// Uso:
-///   SYNCIFY_LIVE_ISRC_TRACK_ID=24437 cargo test -p syncify-tauri --test streaming_live -- --ignored --nocapture
+///   SYNCIFY_LIVE_ISRC_TRACK_ID=24437 cargo test -p syncify-tauri --test live streaming_live:: -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "live: busca por ISRC en Qobuz/Tidal reales"]
 async fn isrc_cascade_resolves_a_track_without_direct_sources() {
@@ -363,7 +363,7 @@ async fn isrc_cascade_resolves_a_track_without_direct_sources() {
 /// duración y seek correctos.
 ///
 /// Uso:
-///   SYNCIFY_LIVE_DASH_TIDAL_ID=156600942 cargo test -p syncify-tauri --test streaming_live dash_download -- --ignored --nocapture
+///   SYNCIFY_LIVE_DASH_TIDAL_ID=156600942 cargo test -p syncify-tauri --test live dash_download -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "live: descarga un manifiesto DASH completo de Tidal"]
 async fn dash_download_to_cache_produces_a_playable_flac() {

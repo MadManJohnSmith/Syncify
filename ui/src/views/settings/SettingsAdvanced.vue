@@ -12,7 +12,7 @@
         </h3>
         <div class="flex items-center justify-between p-4 bg-shell border border-line rounded-lg">
           <label for="advanced-log-level" class="font-medium text-ink">Log Level</label>
-          <select id="advanced-log-level" :value="advancedSettings.settings.log_level" @change="advancedSettings.updateField('log_level', getEventValue($event))" class="px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink">
+          <select id="advanced-log-level" :value="advancedSettings.settings.log_level" @change="onLoggingChange('log_level', getEventValue($event))" class="px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink">
             <option v-for="opt in advancedSettings.logLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </div>
@@ -20,8 +20,12 @@
           title="Log to File"
           subtitle="Write the application log next to your data directory"
           :checked="advancedSettings.settings.log_to_file"
-          @click="advancedSettings.updateField('log_to_file', !advancedSettings.settings.log_to_file)"
+          @click="onLoggingChange('log_to_file', !advancedSettings.settings.log_to_file)"
         />
+        <!-- S-17: el nivel y el fichero de log se leen al arrancar. -->
+        <p class="text-xs" :class="loggingChanged ? 'text-warn' : 'text-ink-2'" data-testid="advanced-logging-restart">
+          {{ loggingChanged ? 'Restart Syncify to apply the new logging settings.' : 'Logging changes apply the next time Syncify starts.' }}
+        </p>
       </section>
 
       <!-- #197 (SB02): las secciones Workers y Cache se ocultan — sus
@@ -40,7 +44,7 @@
             <input type="number" min="0" max="10" id="advanced-max-retries" :value="advancedSettings.settings.max_retries" @change="updateClamped('max_retries', getEventValue($event), 0, 10)" class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink"/>
           </div>
           <div class="p-4 bg-shell border border-line rounded-lg">
-            <label class="text-sm font-medium text-ink block mb-2" for="advanced-retry-delay">Delay</label>
+            <label class="text-sm font-medium text-ink block mb-2" for="advanced-retry-delay">Retry delay (s)</label>
             <input type="number" min="1" max="60" id="advanced-retry-delay" :value="advancedSettings.settings.retry_delay_seconds" @change="updateClamped('retry_delay_seconds', getEventValue($event), 1, 60)" class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-sm text-ink"/>
           </div>
         </div>
@@ -59,6 +63,32 @@
          <!-- #197 (SB02): los toggles de debug y de logs verbosos se ocultan
               — ningún código los lee (el runtime de logging solo consume el
               nivel y el vuelcado a fichero); reapertura en la matriz. -->
+
+         <!-- S-17: los fallos de diagnóstico, vacuum y reset se ven aquí. -->
+         <ErrorMessage
+           v-if="advancedSettings.error.value"
+           variant="inline"
+           title="Advanced action failed"
+           :message="advancedSettings.error.value"
+           data-testid="advanced-error"
+         />
+
+         <!-- S-17: el informe de Batch Health Check se muestra. -->
+         <div v-if="healthReport" class="p-3 bg-surface border border-line rounded-lg text-sm space-y-2" data-testid="advanced-batch-health">
+           <p class="flex items-center gap-2 font-medium" :class="healthReport.healthy ? 'text-ok' : 'text-error'">
+             <span class="material-symbols-outlined text-lg">{{ healthReport.healthy ? 'check_circle' : 'error' }}</span>
+             {{ healthReport.healthy ? 'Everything looks healthy' : 'Problems found' }}
+           </p>
+           <dl class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-2">
+             <dt>Database</dt><dd class="text-ink">{{ healthReport.database_integrity || (healthReport.database_healthy ? 'ok' : 'problem') }}</dd>
+             <dt>Queue</dt><dd class="text-ink">{{ healthReport.queue_queued ?? 0 }} queued · {{ healthReport.queue_failed ?? 0 }} failed</dd>
+             <dt>Downloads on disk</dt><dd class="text-ink">{{ healthReport.downloads_verified_on_disk ?? 0 }} found · {{ healthReport.downloads_missing_on_disk ?? 0 }} missing</dd>
+             <dt>Staging leftovers</dt><dd class="text-ink">{{ healthReport.staging_orphans_count ?? 0 }}</dd>
+           </dl>
+           <ul v-if="healthReport.issues?.length" class="list-disc pl-5 text-xs text-ink select-text">
+             <li v-for="issue in healthReport.issues" :key="issue">{{ issue }}</li>
+           </ul>
+         </div>
 
          <!-- Diagnostic Results -->
          <div v-if="advancedSettings.diagnostics.value.length > 0" class="space-y-2 mt-4">
@@ -139,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
 // El compilador de plantillas no acepta `import.meta` en expresiones: se
 // materializa aquí. Coincide con `#[cfg(debug_assertions)]` del comando solo
@@ -153,11 +183,34 @@ async function runDeezerCookieProbe() {
 import { confirm } from '@/composables/useToast'
 import { useAdvancedSettings } from '@/composables/useAdvancedSettings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import { useToast } from '@/composables/useToast'
 import UserReportsModal from '@/components/UserReportsModal.vue'
 
 const getEventValue = (e: any) => e.target?.value || ''
 
 const advancedSettings = useAdvancedSettings()
+const toast = useToast()
+
+// S-17: nivel y fichero de log se aplican al reiniciar; se avisa tras cambiarlos.
+const loggingChanged = ref(false)
+async function onLoggingChange(field: 'log_level' | 'log_to_file', value: string | boolean) {
+  await advancedSettings.updateField(field, value as never)
+  if (!advancedSettings.error.value) loggingChanged.value = true
+}
+
+interface HealthView {
+  healthy?: boolean
+  database_healthy?: boolean
+  database_integrity?: string
+  queue_queued?: number
+  queue_failed?: number
+  downloads_verified_on_disk?: number
+  downloads_missing_on_disk?: number
+  staging_orphans_count?: number
+  issues?: string[]
+}
+const healthReport = computed(() => advancedSettings.batchHealthReport.value as HealthView | null)
 
 // Reports & feedback modal (the entry point to `save_user_report`)
 const showReportsModal = ref(false)
@@ -201,6 +254,7 @@ async function confirmVacuum() {
   })
   if (confirmed !== true) return
   await advancedSettings.vacuumDatabase()
+  if (!advancedSettings.error.value) toast.success('Database compacted')
 }
 
 async function confirmResetAdvanced() {

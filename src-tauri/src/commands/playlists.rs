@@ -58,6 +58,19 @@ pub struct PlaylistServiceSummary {
     pub last_synced: Option<String>,
 }
 
+/// Total que declara el servicio cuando la playlist llegó incompleta (#888); si
+/// no, NULL. `expansion_complete = 0` no basta: también lo pone una edición
+/// local. Lo que distingue el caso es que el último recorrido del proveedor
+/// (`provider_track_ids`) nunca llegó al total declarado.
+pub(crate) const MISSING_TRACKS_TOTAL_SQL: &str = "(SELECT MAX(ps_i.reported_track_count)
+    FROM playlist_sources ps_i
+    WHERE ps_i.playlist_id = p.id
+      AND ps_i.expansion_complete = 0
+      AND ps_i.reported_track_count > p.track_count
+      AND (ps_i.provider_track_ids IS NULL
+           OR NOT json_valid(ps_i.provider_track_ids)
+           OR json_array_length(ps_i.provider_track_ids) < ps_i.reported_track_count))";
+
 /// Get detailed playlist information by ID, including every canonical source.
 #[tauri::command]
 pub async fn get_playlist(
@@ -76,7 +89,7 @@ pub async fn get_playlist_detail_core(
         .begin()
         .await
         .map_err(|e| format!("Failed to start playlist detail read: {}", e))?;
-    let playlist = sqlx::query_as::<_, Playlist>(
+    let playlist = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
             p.id,
@@ -87,13 +100,14 @@ pub async fn get_playlist_detail_core(
             p.image_url,
             s.name as service_name,
             p.is_smart,
-            p.rules_json
+            p.rules_json,
+            {MISSING_TRACKS_TOTAL_SQL} AS provider_track_total
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
         WHERE p.id = ? AND p.deleted_at IS NULL
-        "#,
-    )
+        "#
+    ))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await
@@ -139,7 +153,37 @@ pub async fn update_playlist(
     description: Option<String>,
     is_public: Option<bool>,
 ) -> Result<Playlist, String> {
-    update_playlist_core(&state.db, id, name, description, is_public).await
+    let previous_m3u8 = match &name {
+        Some(_) => tracked_playlist_m3u8(&state.db, id).await,
+        None => None,
+    };
+    let updated = update_playlist_core(&state.db, id, name, description, is_public).await?;
+    if let Some((root, previous)) = previous_m3u8 {
+        // El nombre ya está guardado: un fichero que no se pudo mover se anota,
+        // no convierte el cambio en error.
+        if let Err(error) = rename_playlist_m3u8(&state.db, id, &previous, &root).await {
+            tracing::warn!(playlist_id = id, %error, "could not rename the playlist .m3u8");
+        }
+    }
+    Ok(updated)
+}
+
+/// Raíz de la biblioteca y `.m3u8` que la playlist tiene ahora, si lo tiene. Un
+/// fallo aquí se anota: no impide renombrar ni borrar la playlist.
+async fn tracked_playlist_m3u8(
+    db: &sqlx::SqlitePool,
+    id: i64,
+) -> Option<(std::path::PathBuf, String)> {
+    let found = async {
+        let paths = super::settings::resolve_effective_download_paths(db).await?;
+        let root = std::path::PathBuf::from(&paths.library_root);
+        let file = current_playlist_m3u8(db, id, &root).await?;
+        Ok::<_, String>(file.map(|file| (root, file)))
+    };
+    found.await.unwrap_or_else(|error| {
+        tracing::warn!(playlist_id = id, %error, "could not look for the playlist .m3u8");
+        None
+    })
 }
 
 /// Núcleo testeable de `update_playlist`: solo toca `name` y `description`
@@ -189,11 +233,12 @@ pub async fn update_playlist_core(
 
     // PL07b (#421): con el push opt-in, guardar encola el trabajo. Nunca
     // convierte un guardado correcto en error, y con el modo `off` no hace nada.
-    if let Err(error) = crate::sync::playlist_write::enqueue_after_local_save(db, id, None).await {
+    if let Err(error) = crate::services::playlist_push::enqueue_after_local_save(db, id, None).await
+    {
         tracing::warn!(playlist_id = id, %error, "no se pudo encolar el push tras guardar");
     }
 
-    let updated = sqlx::query_as::<_, Playlist>(
+    let updated = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
             p.id,
@@ -202,13 +247,14 @@ pub async fn update_playlist_core(
             p.owner_name,
             p.track_count,
             p.image_url,
-            s.name as service_name
+            s.name as service_name,
+            {MISSING_TRACKS_TOTAL_SQL} AS provider_track_total
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
         WHERE p.id = ? AND p.deleted_at IS NULL
-        "#,
-    )
+        "#
+    ))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -228,7 +274,14 @@ pub async fn update_playlist_core(
 /// reencontrarla, no la recree (`upsert_playlist_and_source`).
 #[tauri::command]
 pub async fn delete_playlist(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    delete_playlist_core(&state.db, id).await
+    let previous_m3u8 = tracked_playlist_m3u8(&state.db, id).await;
+    delete_playlist_core(&state.db, id).await?;
+    if let Some((root, previous)) = previous_m3u8 {
+        if let Err(error) = delete_playlist_m3u8(&state.db, id, &previous, &root).await {
+            tracing::warn!(playlist_id = id, %error, "could not remove the playlist .m3u8");
+        }
+    }
+    Ok(())
 }
 
 /// Núcleo testeable de `delete_playlist`: local se DELETE, importada deja
@@ -366,7 +419,7 @@ pub async fn remove_from_playlist_core(
         .map_err(|e| format!("Failed to commit track removal: {}", e))?;
 
     if let Err(error) =
-        crate::sync::playlist_write::enqueue_after_local_save(db, playlist_id, None).await
+        crate::services::playlist_push::enqueue_after_local_save(db, playlist_id, None).await
     {
         tracing::warn!(
             playlist_id,
@@ -906,7 +959,7 @@ pub async fn reorder_playlist_tracks_core(
         .map_err(|e| format!("Failed to commit reordering: {}", e))?;
 
     if let Err(error) =
-        crate::sync::playlist_write::enqueue_after_local_save(db, playlist_id, None).await
+        crate::services::playlist_push::enqueue_after_local_save(db, playlist_id, None).await
     {
         tracing::warn!(
             playlist_id,
@@ -1516,14 +1569,17 @@ async fn playlist_m3u8_file_stem(
         .fetch_all(db)
         .await
         .map_err(|e| format!("Database error: {}", e))?;
-    let first_id = rows
-        .iter()
-        .filter(|(_, other)| m3u_playlist_file_stem(other) == plain)
-        .map(|(id, _)| *id)
-        .min();
-    Ok(match first_id {
-        Some(first_id) if first_id < playlist_id => format!("{} [{}]", plain, playlist_id),
-        _ => plain,
+    let taken = rows.iter().any(|(id, other)| {
+        let other = m3u_playlist_file_stem(other);
+        // La segunda parte evita que una playlist llamada «Mix [2]» ocupe el
+        // nombre que le toca a la homónima con id 2.
+        *id < playlist_id && other == plain
+            || *id != playlist_id && plain == format!("{} [{}]", other, id)
+    });
+    Ok(if taken {
+        format!("{} [{}]", plain, playlist_id)
+    } else {
+        plain
     })
 }
 
@@ -1533,43 +1589,94 @@ async fn playlist_m3u8_file_stem(
 /// validación de escritura del export manual; la raíz de la biblioteca se añade
 /// a los directorios permitidos. `Ok(None)` si ninguna pista existe en disco:
 /// no se escribe un fichero vacío.
+///
+/// El nombre escrito queda en `playlists.library_m3u8` (#888). Si la playlist
+/// tenía otro fichero (se renombró, aquí o en el proveedor), se borra el
+/// anterior; si el nombre nuevo era el de otra playlist, el de la otra pasa a su
+/// propio nombre.
 pub async fn write_playlist_m3u8_to_library(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
     library_root: &std::path::Path,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM playlists WHERE id = ?")
-        .bind(playlist_id)
-        .fetch_optional(db)
+    write_library_m3u8(db, playlist_id, library_root, None).await
+}
+
+/// `kept` es el contenido que se conserva si ninguna pista está en disco: al
+/// renombrar, el fichero cambia de nombre aunque no se pueda rehacer.
+async fn write_library_m3u8(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    library_root: &std::path::Path,
+    kept: Option<String>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let mut result = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = vec![(playlist_id, kept)];
+    while let Some((id, kept)) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, library_m3u8 FROM playlists WHERE id = ?")
+                .bind(id)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| format!("Database error: {}", e))?;
+        let (name, previous) = row.ok_or_else(|| format!("Playlist {} not found", id))?;
+        let Some(content) = render_library_m3u8(db, id, library_root).await?.or(kept) else {
+            continue;
+        };
+        let (file_name, displaced) =
+            library_m3u8_target(db, id, &name, previous.as_deref(), library_root).await?;
+        // El contenido ajeno se lee antes de pisarlo.
+        for other in displaced {
+            let content = if previous.as_deref() == Some(file_name.as_str()) {
+                None
+            } else {
+                read_library_m3u8(library_root, &file_name).await?
+            };
+            queue.push((other, content));
+        }
+
+        let path = store_library_m3u8(library_root, &file_name, content).await?;
+        sqlx::query(
+            "UPDATE playlists SET library_m3u8 = CASE WHEN id = ?1 THEN ?2 END
+             WHERE id = ?1 OR library_m3u8 = ?2",
+        )
+        .bind(id)
+        .bind(&file_name)
+        .execute(db)
         .await
         .map_err(|e| format!("Database error: {}", e))?;
-    let name = name.ok_or_else(|| format!("Playlist {} not found", playlist_id))?;
+        if let Some(previous) = previous.filter(|previous| *previous != file_name) {
+            remove_library_m3u8(db, library_root, &previous, Some(&file_name)).await?;
+        }
+        if id == playlist_id {
+            result = Some(path);
+        }
+    }
+    Ok(result)
+}
 
+/// Contenido del `.m3u8` con las pistas que existen en disco; `None` si ninguna.
+async fn render_library_m3u8(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    library_root: &std::path::Path,
+) -> Result<Option<String>, String> {
     let entries = fetch_playlist_m3u_entries(db, playlist_id).await?;
-    let library_root = library_root.to_path_buf();
-    let stem = playlist_m3u8_file_stem(db, playlist_id, &name).await?;
-
-    tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
+    // Las rutas salen de la carpeta real, con los enlaces simbólicos resueltos.
+    let root = library_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
         let (verified, _missing, _content) = verify_playlist_files_for_m3u(entries);
         if verified.is_empty() {
-            return Ok(None);
+            return None;
         }
-
-        let mut bases = get_allowed_m3u_directories();
-        if let Ok(canon) = std::fs::canonicalize(&library_root) {
-            bases.push(canon);
-        }
-        bases.push(library_root.clone());
-
-        let target = library_root
-            .join(LIBRARY_PLAYLISTS_DIR)
-            .join(format!("{}.m3u8", stem));
-        let safe_target = validate_safe_m3u_write_path_with_bases(&target, &bases)?;
-        let dir = safe_target
-            .parent()
-            .ok_or_else(|| "Ruta de playlist sin directorio padre".to_string())?
-            .to_path_buf();
-
+        let dir = std::fs::canonicalize(&root)
+            .unwrap_or(root)
+            .join(LIBRARY_PLAYLISTS_DIR);
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         let relative: Vec<PlaylistM3uEntry> = verified
             .into_iter()
             .map(|mut e| {
@@ -1583,14 +1690,105 @@ pub async fn write_playlist_m3u8_to_library(
                 e
             })
             .collect();
-        let content = build_m3u_content(&relative);
+        Some(build_m3u_content(&relative))
+    })
+    .await
+    .map_err(|e| format!("Error reading playlist files: {}", e))
+}
+
+/// Nombre que le toca al fichero y playlists que lo tenían y hay que mover.
+///
+/// Un fichero que no es de ninguna playlist es del usuario: al renombrar no se
+/// pisa, y la playlist usa ` [<id>]`.
+async fn library_m3u8_target(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    name: &str,
+    previous: Option<&str>,
+    library_root: &std::path::Path,
+) -> Result<(String, Vec<i64>), String> {
+    let plain = m3u_playlist_file_stem(name);
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, name, library_m3u8 FROM playlists
+         WHERE id != ? AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+
+    let stem = playlist_m3u8_file_stem(db, playlist_id, name).await?;
+    for stem in [stem, format!("{} [{}]", plain, playlist_id)] {
+        let file_name = format!("{}.m3u8", stem);
+        let mut owners: Vec<i64> = rows
+            .iter()
+            .filter(|(_, _, recorded)| recorded.as_deref() == Some(file_name.as_str()))
+            .map(|(id, _, _)| *id)
+            .collect();
+        // Sin nombre anterior no hay cómo saber de quién es: el fichero que ya
+        // estuviera ahí es el de esta playlist, de antes de la 0156.
+        let own = previous.is_none_or(|previous| previous.eq_ignore_ascii_case(&file_name));
+        if !own && owners.is_empty() {
+            let exists = library_root
+                .join(LIBRARY_PLAYLISTS_DIR)
+                .join(&file_name)
+                .exists();
+            if exists {
+                match rows.iter().find(|(_, other, recorded)| {
+                    recorded.is_none() && m3u_playlist_file_stem(other) == stem
+                }) {
+                    Some((id, _, _)) => owners.push(*id),
+                    None => continue,
+                }
+            }
+        }
+        return Ok((file_name, owners));
+    }
+    Err(format!(
+        "Could not name the .m3u8 of \"{}\": a file with that name already exists in {}",
+        name, LIBRARY_PLAYLISTS_DIR
+    ))
+}
+
+async fn read_library_m3u8(
+    library_root: &std::path::Path,
+    file_name: &str,
+) -> Result<Option<String>, String> {
+    let path = library_root.join(LIBRARY_PLAYLISTS_DIR).join(file_name);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read {}: {}", path.display(), e)),
+    }
+}
+
+async fn store_library_m3u8(
+    library_root: &std::path::Path,
+    file_name: &str,
+    content: String,
+) -> Result<std::path::PathBuf, String> {
+    let library_root = library_root.to_path_buf();
+    let file_name = file_name.to_string();
+    tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let mut bases = get_allowed_m3u_directories();
+        if let Ok(canon) = std::fs::canonicalize(&library_root) {
+            bases.push(canon);
+        }
+        bases.push(library_root.clone());
+
+        let target = library_root.join(LIBRARY_PLAYLISTS_DIR).join(&file_name);
+        let safe_target = validate_safe_m3u_write_path_with_bases(&target, &bases)?;
+        let dir = safe_target
+            .parent()
+            .ok_or_else(|| "Ruta de playlist sin directorio padre".to_string())?
+            .to_path_buf();
 
         // Fichero temporal + rename: Symfonium nunca ve una lista a medias.
         // `create_new` no sigue symlinks: un `.tmp` preexistente (incluso uno
         // que apunta fuera de la biblioteca) se borra por su propia entrada, y
         // si reaparece en la carrera la creación falla en vez de escribir a
         // través de él.
-        let tmp = dir.join(format!(".{}.m3u8.tmp", stem));
+        let tmp = dir.join(format!(".{}.tmp", file_name));
         match std::fs::symlink_metadata(&tmp) {
             Ok(_) => std::fs::remove_file(&tmp)
                 .map_err(|e| format!("Could not remove {}: {}", tmp.display(), e))?,
@@ -1611,10 +1809,143 @@ pub async fn write_playlist_m3u8_to_library(
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("Could not write {}: {}", safe_target.display(), e));
         }
-        Ok(Some(safe_target))
+        Ok(safe_target)
     })
     .await
     .map_err(|e| format!("Error writing M3U file: {}", e))?
+}
+
+/// Borra un `.m3u8` que escribió Syncify, salvo que ahora sea de otra playlist.
+/// Solo admite un nombre de fichero, nunca una ruta, y solo toca un fichero
+/// normal que empiece como los que genera [`build_m3u_content`]. `written` es el
+/// fichero que lo sustituye, si acaba de escribirse.
+async fn remove_library_m3u8(
+    db: &sqlx::SqlitePool,
+    library_root: &std::path::Path,
+    file_name: &str,
+    written: Option<&str>,
+) -> Result<bool, String> {
+    let in_use: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM playlists WHERE library_m3u8 = ?)")
+            .bind(file_name)
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("Database error: {}", e))?;
+    let is_plain_name = std::path::Path::new(file_name)
+        .file_name()
+        .is_some_and(|name| name == file_name);
+    if in_use || !is_plain_name || !file_name.ends_with(".m3u8") {
+        return Ok(false);
+    }
+    let dir = library_root.join(LIBRARY_PLAYLISTS_DIR);
+    let file_name = file_name.to_string();
+    let written = written.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        // Se busca por nombre exacto: en un disco que no distingue mayúsculas,
+        // `mix.m3u8` y `Mix.m3u8` son el mismo fichero, y es el recién escrito.
+        let entries: Vec<_> = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries.flatten().collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(format!("Could not list {}: {}", dir.display(), e)),
+        };
+        let find = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.file_name().to_string_lossy() == name)
+        };
+        if written.is_some_and(|written| find(&written).is_none()) {
+            return Ok(false);
+        }
+        let Some(entry) = find(&file_name) else {
+            return Ok(false);
+        };
+        let path = entry.path();
+        // `DirEntry::file_type` no sigue enlaces simbólicos.
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            return Ok(false);
+        }
+        let content = std::fs::read(&path)
+            .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+        if !content.starts_with(b"#EXTM3U\n") {
+            return Ok(false);
+        }
+        std::fs::remove_file(&path)
+            .map(|_| true)
+            .map_err(|e| format!("Could not remove {}: {}", path.display(), e))
+    })
+    .await
+    .map_err(|e| format!("Error removing M3U file: {}", e))?
+}
+
+/// El `.m3u8` de una playlist antes de renombrarla o borrarla. Uno escrito antes
+/// de la 0156, que no se apuntaba, se reconoce solo si su contenido es el que
+/// Syncify escribiría ahora; cualquier otro puede ser del usuario y no se toca.
+pub async fn current_playlist_m3u8(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    library_root: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, library_m3u8 FROM playlists WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(playlist_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Database error: {}", e))?;
+    let name = match row {
+        None => return Ok(None),
+        Some((_, Some(file_name))) => return Ok(Some(file_name)),
+        Some((name, None)) => name,
+    };
+    let file_name = format!(
+        "{}.m3u8",
+        playlist_m3u8_file_stem(db, playlist_id, &name).await?
+    );
+    let on_disk = read_library_m3u8(library_root, &file_name).await?;
+    if on_disk.is_none() || on_disk != render_library_m3u8(db, playlist_id, library_root).await? {
+        return Ok(None);
+    }
+    sqlx::query("UPDATE playlists SET library_m3u8 = ? WHERE id = ?")
+        .bind(&file_name)
+        .bind(playlist_id)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    Ok(Some(file_name))
+}
+
+/// Tras renombrar: si la playlist tenía su `.m3u8` en la biblioteca, lo pasa al
+/// nombre nuevo. Si nunca lo tuvo, no crea ninguno.
+pub async fn rename_playlist_m3u8(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    previous: &str,
+    library_root: &std::path::Path,
+) -> Result<(), String> {
+    let Some(content) = read_library_m3u8(library_root, previous).await? else {
+        return Ok(());
+    };
+    write_library_m3u8(db, playlist_id, library_root, Some(content))
+        .await
+        .map(|_| ())
+}
+
+/// Tras borrar: retira el `.m3u8` que tenía la playlist.
+pub async fn delete_playlist_m3u8(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    previous: &str,
+    library_root: &std::path::Path,
+) -> Result<(), String> {
+    // Una importada borrada sigue en la tabla como tombstone: suelta el nombre.
+    sqlx::query("UPDATE playlists SET library_m3u8 = NULL WHERE id = ?")
+        .bind(playlist_id)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
+    remove_library_m3u8(db, library_root, previous, None)
+        .await
+        .map(|_| ())
 }
 
 /// Playlist a la que pertenece un job de descarga (`kind = 'playlist'` con
