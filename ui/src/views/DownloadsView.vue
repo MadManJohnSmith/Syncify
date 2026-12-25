@@ -1980,12 +1980,13 @@ async function retryFailed() {
   try {
     // #609-A3: el historial de fallidos cambia ya; ver clearCompleted.
     bumpHistoryGeneration()
-    await queueApi.retryAllFailed()
+    const retried = await queueApi.retryAllFailed()
     lastProgressTimestamps.clear()
     // Las filas reencoladas no deben volver a pintarse con su fallo anterior.
     for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
     await fetchData()
-    toast.success('Retrying failed downloads')
+    if (retried > 0) toast.success(`Retrying ${retried.toLocaleString()} failed ${retried === 1 ? 'download' : 'downloads'}`)
+    else toast.info('Nothing to retry: those tracks are already in the queue')
   } catch (e) {
     toast.error('Could not retry the failed downloads', String(e))
   } finally {

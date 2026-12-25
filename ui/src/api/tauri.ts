@@ -273,12 +273,15 @@ export const TauriEvents = {
 
     // Lyrics & Artwork events
     LYRICS_FETCH_PROGRESS: 'lyrics-fetch-progress',
+    LYRICS_SWEEP_PROGRESS: 'lyrics-sweep-progress',
     KARAOKE_REFETCH_PROGRESS: 'karaoke-refetch-progress',
     ANIMATED_COVER_SWEEP_PROGRESS: 'animated-cover-sweep-progress',
 
     // Migration & System events
     MIGRATION_PROGRESS: 'migration-progress',
     MIGRATION_PREVIEW_PROGRESS: 'migration-preview-progress',
+    /** #888: pistas buscadas al preparar el envío de una playlist. */
+    PLAYLIST_SEND_PROGRESS: 'playlist-send-progress',
     NOTIFICATION: 'syncify:notification',
     SERVICE_NOTIFICATION: 'service-notification',
     LOG_EVENT: 'syncify:log_event',

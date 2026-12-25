@@ -330,3 +330,36 @@ async fn eliminar_cuenta_borra_su_perfil_sin_bloquearse_a_si_mismo() {
     pool.close().await;
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// #660 (F17): un login que quedó a medias al cerrar la app consta como fallido.
+#[tokio::test]
+async fn un_intento_pendiente_de_otra_sesion_se_cierra_al_arrancar() {
+    let _ = test_key();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("BD en memoria");
+    MIGRATOR.run(&pool).await.expect("BD migrada desde cero");
+    let (service_id, _) = seed_account(&pool).await;
+    sqlx::query("INSERT INTO login_attempts (service_id, profile_key) VALUES (?, 'abierto')")
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .expect("intento pendiente");
+    let base = temp_base("pendiente");
+
+    startup_profile_hygiene(&pool, &base.join("login-profiles"), &base.join("archives"))
+        .await
+        .expect("higiene de arranque");
+
+    let (status, finished_at): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, finished_at FROM login_attempts WHERE profile_key = 'abierto'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("la fila sigue ahí");
+    assert_eq!(status, "failed");
+    assert!(finished_at.is_some());
+    let _ = std::fs::remove_dir_all(base);
+}

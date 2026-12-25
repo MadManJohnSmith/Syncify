@@ -4,10 +4,65 @@ version = "0.6.6"
 edition = "2021"
 description = "Syncify Tauri application"
 default-run = "syncify-tauri"
+# Las pruebas de `tests/` se agrupan en suites (tests/README.md).
+autotests = false
 
 [lib]
 name = "syncify_tauri_lib"
 crate-type = ["rlib"]
+
+# Binario propio: lo nombran .config/nextest.toml y el paso serializado del CI.
+[[test]]
+name = "batch_50_audit_test"
+path = "tests/batch_50_audit_test.rs"
+
+[[test]]
+name = "accounts"
+path = "tests/suites/accounts.rs"
+
+[[test]]
+name = "app"
+path = "tests/suites/app.rs"
+
+[[test]]
+name = "downloads"
+path = "tests/suites/downloads.rs"
+
+[[test]]
+name = "library"
+path = "tests/suites/library.rs"
+
+[[test]]
+name = "live"
+path = "tests/suites/live.rs"
+
+[[test]]
+name = "lyrics_player"
+path = "tests/suites/lyrics_player.rs"
+
+[[test]]
+name = "metadata"
+path = "tests/suites/metadata.rs"
+
+[[test]]
+name = "migrations"
+path = "tests/suites/migrations.rs"
+
+[[test]]
+name = "playlists"
+path = "tests/suites/playlists.rs"
+
+[[test]]
+name = "queue"
+path = "tests/suites/queue.rs"
+
+[[test]]
+name = "security"
+path = "tests/suites/security.rs"
+
+[[test]]
+name = "sync"
+path = "tests/suites/sync.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

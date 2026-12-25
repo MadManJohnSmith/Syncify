@@ -24,7 +24,7 @@ import {
     getPlaylistPushState,
     setPlaylistPushMode,
     setPlaylistSourcePushMode,
-    retryPlaylistPush,
+    listPlaylistSendAccounts,
     refreshPlaylist,
     getPlaylistDuplicates,
     resolvePlaylistDuplicate,
@@ -166,7 +166,7 @@ describe('playlists_handles_missing_fields_test', () => {
 
 
 
-describe('playlist_push_api_test (#422)', () => {
+describe('playlist_push_api_test (#422, #888)', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
@@ -188,28 +188,46 @@ describe('playlist_push_api_test (#422)', () => {
                     status,
                     last_synced_at: status === 'synced' ? '2026-11-27 10:00:00' : null,
                     last_error: lastError,
-                    attempts: status === 'error' ? 2 : 0,
-                    next_attempt_at: status === 'pending' ? '2026-11-27 10:01:00' : null,
+                    linked: true,
                     orphaned: false,
-                    can_retry: status === 'error',
                 },
             ],
         };
     }
 
-    it('un error huérfano no ofrece reintento aunque el backend diga lo contrario', async () => {
+    it('una copia que ya no está en el servicio llega marcada, y sin `linked` se toma por fuente', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_playlist_push_state') {
-                const raw = pushState('push', 'push', 'error', 'huérfana: el proveedor ya no la tiene');
+                const raw = pushState('push', 'push', 'error', 'the provider no longer has it');
                 raw.sources[0].orphaned = true;
-                raw.sources[0].can_retry = true;
+                delete (raw.sources[0] as { linked?: boolean }).linked;
                 return raw;
             }
             return null;
         });
 
         const state = await getPlaylistPushState(8);
-        expect(state.sources[0].orphaned).toBe(true);
-        expect(state.sources[0].can_retry).toBe(false);
+        expect(state.sources[0]).toMatchObject({
+            orphaned: true,
+            linked: true,
+            status: 'error',
+            last_error: 'the provider no longer has it',
+        });
+    });
+
+    it('una cuenta sin motivo de bloqueo llega como disponible', async () => {
+        mockInvoke((cmd) => cmd === 'list_playlist_send_accounts'
+            ? [{ account_id: 4, service_name: 'qobuz', account_label: 'Main', blocked_reason: null, status: 'raro' }]
+            : null);
+
+        expect(await listPlaylistSendAccounts(8)).toEqual([{
+            account_id: 4,
+            service_name: 'qobuz',
+            account_label: 'Main',
+            blocked_reason: null,
+            status: 'idle',
+            last_sent_at: null,
+            last_error: null,
+        }]);
     });
 });

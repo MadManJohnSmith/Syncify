@@ -644,8 +644,9 @@ async function runAction(action: any) {
         return
       }
       case 4: {
-        await retryAllFailed()
-        toast.success('Failed downloads queued again')
+        const retried = await retryAllFailed()
+        if (retried === 0) toast.info('Nothing to retry', 'No failed download needs to be queued again.')
+        else toast.success('Failed downloads queued again', `${retried} item(s) queued.`)
         return
       }
       case 5: {

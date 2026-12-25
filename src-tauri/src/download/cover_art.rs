@@ -3,7 +3,7 @@
 //! Callers keep ownership of their staging paths. This module only returns
 //! immutable bytes; it never writes into a track's staging directory.
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -417,12 +417,21 @@ impl CoverCache {
         sender: watch::Sender<Option<Result<CoverFetch, CoverError>>>,
         _permit: OwnedSemaphorePermit,
     ) {
-        let result = download_cover(&client, &key.url, self.inner.config.max_cover_bytes, None)
-            .await
-            .map(|bytes| CoverFetch {
-                bytes,
-                cache_hit: false,
-            });
+        // #660 (F14): un pánico no puede dejar el vuelo registrado para siempre;
+        // las siguientes peticiones de esta portada se unirían a él y fallarían.
+        let result = std::panic::AssertUnwindSafe(download_cover(
+            &client,
+            &key.url,
+            self.inner.config.max_cover_bytes,
+            None,
+        ))
+        .catch_unwind()
+        .await
+        .unwrap_or(Err(CoverError::FlightClosed))
+        .map(|bytes| CoverFetch {
+            bytes,
+            cache_hit: false,
+        });
 
         {
             let mut state = self.inner.state.lock().expect("cover cache mutex poisoned");

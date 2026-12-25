@@ -456,6 +456,8 @@ async function initializeApp() {
         notify_download_complete: preferences.notifyDownloadComplete,
         notify_sync_complete: preferences.notifySyncComplete,
         notify_updates: preferences.notifyUpdates,
+        notifications_enabled: preferences.notificationsEnabled,
+        notify_errors: preferences.notifyErrors,
       })
     } catch (error) {
       console.warn('Could not load notification preferences:', error)

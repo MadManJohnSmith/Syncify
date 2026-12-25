@@ -12,7 +12,10 @@ declara como tal en §9. La evidencia de red de las Fuentes no se re-ejecutó en
 esta revisión: se cita la del spike LY00 (`docs/LYRICS_PROVIDER_MATRIX.md` §4,
 2026-11-14) y se mantienen sus límites. Sin sesión gráfica real ni red viva.
 
-**Último cambio:** 2026-12-23 — reglas del dueño para elegir y limpiar la letra
+**Último cambio:** 2026-12-24 — cierre de LY16 (#194): el auto-fetch y los
+reintentos (#190, #191) están en el árbol desde #761; el barrido informa de
+cuántas pistas quedan en Ajustes → Letras y §9 deja solo lo que falta. Antes,
+2026-12-23 — reglas del dueño para elegir y limpiar la letra
 (ADR-0027 §3 y §4, #852): coincidencia y texto sin censura en la elección
 (§2.3), cabeceras, descensura y pausas (§2.8), karaoke e instrumentales (§2.9).
 Probado con fixtures, sin red viva. Antes, 2026-12-19 — maximización de cobertura por sílaba
@@ -472,7 +475,9 @@ Estado real de las credenciales y las sondas de Fuente:
   - `auto_fetch_on_import` y `retry_failed` los consume el barrido de fondo
     `services/lyrics_sweep.rs` (primer tick a los 2 minutos del arranque y cada
     30 minutos, o cada minuto mientras quede cola; pista a pista, 25 por
-    categoría y tick; cede ante un lote del usuario). Auto-fetch: toda pista
+    categoría y tick; cede ante un lote del usuario; se cancela apagando el
+    ajuste, y Ajustes → Letras muestra cuántas pistas quedan con el evento
+    `lyrics-sweep-progress`). Auto-fetch: toda pista
     nunca buscada (sin letra, sin fallo registrado y sin Marca de borrado
     total), las más recientes primero; no hay ventana de antigüedad, así que
     una biblioteca existente se va rellenando al ritmo del tope por tick.
@@ -554,13 +559,7 @@ comportamiento actual:
 | Ticket | Qué falta hoy en el árbol |
 | :--- | :--- |
 | #182 (LY13) | Verificación del endpoint nativo de Tidal con una cuenta real: la petición está cableada (#762) pero solo probada con fixtures; sigue en `ready-for-human`. |
-| #186 (LY06) | Cancelación del lote: la base vive en el lote con progreso; las rutas batch restantes, la carrera antes de arranque y el estado terminal se cierran en #378. |
-| #187 (LY08) | Almacén de versiones por (pista, Fuente, idioma, formato), lectura en unión y regla de versión activa. Esquema en 0121 (#404); unión, regla y consumidores en #411. La UI de cada versión y el Pin como acción de usuario llegaron en #439. |
-| #190 (LY11) | Auto-fetch de letras al importar pistas; el ajuste existe pero no tiene consumidor. |
-| #191 (LY12) | Barrido de reintentos al arrancar según la frecuencia configurada; no hay worker. |
-| #193 (LY15) | Copy sin Genius en el reproductor y `lyrics_type` real en la ruta de `metadata.rs`. |
 | #852 | Marcar en la vista Lyrics la letra que sigue censurada porque ninguna Fuente trajo la palabra. El motor ya lo distingue (`censored_word_count`). |
-| #378 | Follow-up de cancelación: `cancelled` en `BatchLyricsResult` y rutas batch fuera del guard. |
 
 Consecuencia para el modelo de datos: el almacén de versiones existe desde la
 migración 0121 (#404) y desde #411 lo leen la consulta de letra, las

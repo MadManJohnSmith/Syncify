@@ -699,7 +699,7 @@ async fn execute_block(
     // encola el delta. Sin opt-in no hace nada y no altera el resultado.
     if let LibraryBatchAction::AddToPlaylist { playlist_id } = action {
         if let Err(error) =
-            crate::sync::playlist_write::enqueue_after_local_save(db, *playlist_id, None).await
+            crate::services::playlist_push::enqueue_after_local_save(db, *playlist_id, None).await
         {
             tracing::warn!(
                 playlist_id = *playlist_id,
