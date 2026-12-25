@@ -38,10 +38,9 @@
 //! «artistas» de SoundCloud son cuentas de usuario). Reutiliza el track del
 //! cliente [`crate::services::soundcloud`], que ya conoce la atribución de
 //! sello/subidor y el ISRC de `publisher_metadata`. Declara
-//! `supports_stream = false` y `supports_download = false`: el motor nativo de
-//! stream y descarga de SoundCloud sigue pendiente (D12, #124), así que la UI
-//! muestra sus resultados como catálogo y no ofrece acciones que la beta no
-//! puede ejecutar.
+//! `supports_stream = false` (no hay motor de reproducción) y
+//! `supports_download = true`: el adaptador nativo (D12, #124) baja originales
+//! permitidos por el autor y streams sin cifrar.
 //!
 //! El adaptador Apple Music (#145) cubre los tres tipos con el endpoint
 //! `/catalog/{storefront}/search?types=songs|albums|artists`, la cuenta
@@ -2517,9 +2516,12 @@ fn soundcloud_oauth_token(credentials: &serde_json::Value) -> Result<String, Str
         .as_str()
         .map(str::trim)
         .filter(|token| !token.is_empty());
-    oauth.or(access).map(str::to_string).ok_or_else(|| {
-        "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
-    })
+    oauth
+        .or(access)
+        .map(crate::services::soundcloud::normalize_oauth_token)
+        .ok_or_else(|| {
+            "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
+        })
 }
 
 /// Credenciales de una cuenta SoundCloud. Se inyecta para que el adaptador se
@@ -2795,7 +2797,7 @@ impl CatalogSearchProvider for SoundCloudCatalogProvider {
     }
 
     fn supports_download(&self) -> bool {
-        false
+        true
     }
 
     fn search_tracks<'a>(
@@ -4846,8 +4848,8 @@ mod tests {
             "SoundCloud todavía no tiene motor nativo de stream (D12)"
         );
         assert!(
-            !provider.supports_download(),
-            "SoundCloud todavía no tiene adaptador nativo de descarga (D12)"
+            provider.supports_download(),
+            "SoundCloud tiene adaptador nativo de descarga (D12)"
         );
 
         let tracks = provider
@@ -5071,9 +5073,9 @@ mod tests {
         );
         assert!(
             gateway.providers.get("soundcloud").is_some_and(
-                |provider| !provider.supports_stream() && !provider.supports_download()
+                |provider| !provider.supports_stream() && provider.supports_download()
             ),
-            "SoundCloud solo cataloga hasta que aterrice su motor nativo (D12)"
+            "SoundCloud descarga (D12) pero no tiene motor de stream"
         );
         assert!(
             gateway

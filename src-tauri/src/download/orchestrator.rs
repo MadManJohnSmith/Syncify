@@ -7,10 +7,11 @@ use crate::download::progress::{
 };
 use crate::download::provider_gateway::{
     AmazonProvider, DownloadProvider, ProviderDelivery, ProviderError, ProviderRequest,
-    ProviderRouting, QobuzProvider, TidalProvider,
+    ProviderRouting, QobuzProvider, SoundCloudProvider, TidalProvider,
 };
 use crate::download::qobuz::QobuzDownloader;
 use crate::download::songlink::SongLinkClient;
+use crate::download::soundcloud::SoundCloudDownloader;
 use crate::download::tidal::TidalDownloader;
 
 use crate::services::enrichment::{
@@ -240,7 +241,14 @@ impl DownloadOrchestrator {
         );
         providers.insert(
             "tidal".to_string(),
-            Arc::new(TidalProvider::new(tidal.clone(), db)),
+            Arc::new(TidalProvider::new(tidal.clone(), db.clone())),
+        );
+        providers.insert(
+            "soundcloud".to_string(),
+            Arc::new(SoundCloudProvider::new(
+                Arc::new(SoundCloudDownloader::new()),
+                db,
+            )),
         );
         providers.insert(
             "amazon".to_string(),
@@ -250,7 +258,7 @@ impl DownloadOrchestrator {
     }
 
     /// Resuelve el proveedor por nombre de servicio (insensible a mayúsculas).
-    /// Devuelve `None` para los catalog-only (Deezer, SoundCloud, Spotify,
+    /// Devuelve `None` para los catalog-only (Deezer, Spotify,
     /// Apple Music): no son destinos de descarga.
     pub fn resolve_provider(&self, service: &str) -> Option<Arc<dyn DownloadProvider>> {
         self.providers.get(&service.to_ascii_lowercase()).cloned()
@@ -1677,6 +1685,9 @@ impl DownloadOrchestrator {
         } else if primary_service == "tidal" {
             self.download_primary_tidal(request, is_lossless_or_hires, cancel_token)
                 .await
+        } else if primary_service == "soundcloud" {
+            self.download_primary_soundcloud(request, is_lossless_or_hires, cancel_token)
+                .await
         } else {
             self.download_songlink_routing(
                 request,
@@ -1703,6 +1714,69 @@ impl DownloadOrchestrator {
         }
 
         result
+    }
+
+    /// D12 (#124): pista con fuente SoundCloud. Con lossless pedido manda FS-05:
+    /// primero las fuentes lossless vía SongLink y SoundCloud solo después. Sin
+    /// lossless pedido, SoundCloud primero y SongLink de respaldo si se permite.
+    fn download_primary_soundcloud<'a>(
+        &'a self,
+        request: &'a DownloadRequest,
+        is_lossless_or_hires: bool,
+        cancel_token: Option<&'a CancellationToken>,
+    ) -> Pin<Box<dyn Future<Output = Result<DownloadResult>> + Send + 'a>> {
+        Box::pin(async move {
+            let songlink = || {
+                self.download_songlink_routing(
+                    request,
+                    is_lossless_or_hires,
+                    cancel_token,
+                    "soundcloud",
+                )
+            };
+            let mut songlink_error = None;
+            if is_lossless_or_hires && request.allow_fallback {
+                match songlink().await {
+                    Ok(res) => return Ok(res),
+                    Err(e) => songlink_error = Some(e),
+                }
+            }
+            let direct = self
+                .download_via_provider(
+                    "soundcloud",
+                    request,
+                    ProviderRouting {
+                        origin_service: Some("soundcloud".to_string()),
+                        origin_service_track_id: request.service_track_id.clone(),
+                        effective_service_track_id: request.service_track_id.clone(),
+                        match_method: Some("exact_locked_source".to_string()),
+                        match_confidence: Some(1.0),
+                        fallback_reason: None,
+                    },
+                    cancel_token,
+                )
+                .await;
+            match direct {
+                Ok(delivery) => {
+                    PROGRESS_TRACKER.update(DownloadProgress::complete(&request.item_id));
+                    Ok(delivery.result)
+                }
+                Err(e) => {
+                    let cancelled = cancel_token.is_some_and(CancellationToken::is_cancelled);
+                    if !is_lossless_or_hires && request.allow_fallback && !cancelled {
+                        if let Ok(res) = songlink().await {
+                            return Ok(res);
+                        }
+                    }
+                    let diagnosis = match songlink_error {
+                        Some(previous) => format!("{e}; no lossless source either: {previous}"),
+                        None => e.to_string(),
+                    };
+                    PROGRESS_TRACKER.update(DownloadProgress::failed(&request.item_id, &diagnosis));
+                    Err(anyhow!(diagnosis))
+                }
+            }
+        })
     }
 
     fn download_primary_qobuz<'a>(
@@ -2826,23 +2900,15 @@ impl DownloadOrchestrator {
                     candidate.service_name, trigger
                 )),
             };
-            let outcome = if candidate.service_name.eq_ignore_ascii_case("qobuz") {
-                self.download_via_provider(
-                    "qobuz",
+            // El candidato decide el proveedor (#124: ya no son solo dos).
+            let outcome = self
+                .download_via_provider(
+                    &candidate.service_name,
                     &candidate_req,
                     re_resolution_routing,
                     cancel_token,
                 )
-                .await
-            } else {
-                self.download_via_provider(
-                    "tidal",
-                    &candidate_req,
-                    re_resolution_routing,
-                    cancel_token,
-                )
-                .await
-            };
+                .await;
             let outcome = outcome
                 .map(|delivery| delivery.result)
                 .map_err(anyhow::Error::new);
@@ -3493,10 +3559,7 @@ impl DownloadOrchestrator {
                 }
             }
 
-            let diagnosis = if matches!(
-                primary_service,
-                "spotify" | "deezer" | "apple_music" | "soundcloud"
-            ) {
+            let diagnosis = if matches!(primary_service, "spotify" | "deezer" | "apple_music") {
                 format!("NoDownloadableSource: {} is catalog-only; connect Qobuz or Tidal and review the provider item before download", primary_service)
             } else {
                 format!("Unsupported or unavailable service: {}", primary_service)

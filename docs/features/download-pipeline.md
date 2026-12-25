@@ -411,7 +411,7 @@ módulo.
 
 **Piso de bitrate por proveedor** (matriz en
 `syncify_core_domain::quality::provider_lossy_floor_kbps`, consumida por
-`quality_reconcile` y, cuando aterricen, por los adaptadores D11/D12):
+`quality_reconcile` y por los adaptadores):
 SoundCloud 128, Deezer 320
 (128 en cuentas free), Qobuz/Tidal/Amazon 320 por su matriz. El piso global de
 320 dejó de aplicarse en duro; la reconciliación y el orquestador consultan la
@@ -419,8 +419,8 @@ matriz del servicio que entrega. Un MP3 128 se declara como lo que es
 (`lossy`), nunca se etiqueta lossless. Ningún adaptador repite el `320` a
 mano: Tidal también resuelve su piso por la matriz. La mitad `account_free`
 del piso de Deezer **sigue abierta** y queda como entregable de D11 (el
-adaptador nativo de Deezer; D12 es su gemelo de SoundCloud): el registro de
-`download/providers/` solo tiene Qobuz, Tidal y Amazon, así que ninguna ruta
+adaptador nativo de Deezer): el registro de
+`download/providers/` tiene Qobuz, Tidal, Amazon y SoundCloud, así que ninguna ruta
 de descarga entrega con `service = "deezer"`, y `accounts` tampoco persiste el
 plan; cuando el adaptador aterrice debe pasar la capa de la cuenta en vez del
 `false` fijo de `quality_reconcile`.
