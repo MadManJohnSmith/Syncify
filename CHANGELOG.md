@@ -22,7 +22,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Title, artist, and credit lines are removed from new synced lyrics too, not only from plain ones (#852).
 
 ### Fixed
-- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder (#888).
+- Renaming or deleting a playlist no longer leaves its old `.m3u8` file in the library's `Playlists` folder. A file written by an earlier version is only recognized if its tracks have not changed since (#888).
 - Adding tracks to an existing Tidal playlist sends the version tag that Tidal requires, which Migrate left out (#888).
 - Metadata, "Fix Selected" and "Auto-Fix All Issues" on a selection never worked and still reported success. They now save what they find and show how many tracks failed and why.
 - After cancelling a metadata enrichment job, every later one stopped at once until the app was restarted.

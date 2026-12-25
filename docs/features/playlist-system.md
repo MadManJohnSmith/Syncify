@@ -259,7 +259,7 @@ FRONTEND → invoke("cancel_playlist_send_preview")
 | Quitada en el servicio (modo `editable`) | No se vuelve a añadir |
 | Nombre cambiado en Syncify | Spotify lo recibe; Qobuz y Tidal conservan el suyo, porque su cliente no tiene esa operación |
 | `gana_proveedor` | No se envía a su propia fuente: el sync desharía el cambio. Sí a otra cuenta |
-| El servicio lista menos pistas de las esperadas | El resultado lo avisa: aceptó la petición pero omitió algunas, o aún se está actualizando. Solo lo que se lee después cuenta como visto en el servicio, así que lo omitido se vuelve a ofrecer |
+| El servicio lista menos pistas de las esperadas | El resultado lo avisa: aceptó la petición pero omitió algunas, o aún se está actualizando. Solo lo que se lee después cuenta como visto en el servicio, así que lo omitido se vuelve a ofrecer y la cuenta queda con cambios sin enviar |
 | El envío falló pero el servicio sí lo guardó | La siguiente vista previa lo comprueba y retira el error |
 | Se edita la playlist durante el envío | Lo nuevo no va en él y la cuenta queda con cambios sin enviar |
 | Descripción | Viaja al crear. En una playlist que ya existe no se toca |
@@ -472,7 +472,8 @@ nombre con el contenido que tenía. Solo se borra un fichero que la fila apunta;
 uno anterior a la 0156, que no se apuntaba, se reconoce si su contenido es el que
 Syncify escribiría, y si no, se deja. Si al renombrar una playlist toma el nombre
 de otra, el fichero de la otra pasa al suyo; si ese nombre lo ocupa un fichero del
-usuario, no se pisa y la playlist usa ` [<id>]`.
+usuario, no se pisa y la playlist usa ` [<id>]`. Al cambiar la carpeta de la
+biblioteca se olvidan los nombres apuntados: solo valían en la anterior.
 Borrar una **cuenta** todavía deja los `.m3u8` de sus playlists.
 
 ## Puntos de ruptura conocidos
