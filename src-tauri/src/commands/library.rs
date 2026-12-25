@@ -2400,12 +2400,10 @@ pub async fn create_playlist(
     is_public: Option<bool>,
 ) -> Result<i64, String> {
     let _ = account_id;
-    let id = create_playlist_core(&state.db, name, description).await?;
-    // P-14: «Make playlist public» se guarda; lo aplica el envío al servicio.
-    if is_public == Some(true) {
-        set_playlist_public(&state.db, id, true).await?;
-    }
-    Ok(id)
+    // P-14: «Make playlist public» se guarda en el mismo INSERT, así un fallo
+    // no deja una playlist creada a medias que el reintento duplicaría.
+    create_playlist_with_visibility_core(&state.db, name, description, is_public == Some(true))
+        .await
 }
 
 /// P-14: guarda si la playlist es pública (`playlists.is_public`).
@@ -2429,18 +2427,29 @@ pub async fn create_playlist_core(
     name: String,
     description: Option<String>,
 ) -> Result<i64, String> {
+    create_playlist_with_visibility_core(db, name, description, false).await
+}
+
+/// Como `create_playlist_core`, con la visibilidad en la misma escritura.
+pub async fn create_playlist_with_visibility_core(
+    db: &sqlx::SqlitePool,
+    name: String,
+    description: Option<String>,
+    is_public: bool,
+) -> Result<i64, String> {
     let local_uuid = uuid::Uuid::new_v4().to_string();
     tracing::info!("create_playlist: local '{}' ({})", name, local_uuid);
 
     let playlist_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description, track_count)
-           VALUES (NULL, 'local_' || ?, ?, ?, ?, 0)
+        r#"INSERT INTO playlists (account_id, service_playlist_id, local_uuid, name, description, track_count, is_public)
+           VALUES (NULL, 'local_' || ?, ?, ?, ?, 0, ?)
            RETURNING id"#,
     )
     .bind(&name)
     .bind(&local_uuid)
     .bind(&name)
     .bind(&description)
+    .bind(i64::from(is_public))
     .fetch_one(db)
     .await
     .map_err(|e| format!("Failed to create playlist: {}", e))?;

@@ -385,3 +385,32 @@ async fn borrar_la_cuenta_lleva_sus_importadas_y_nunca_las_locales() {
         "la identidad de la local queda intacta"
     );
 }
+
+/// P-14: la visibilidad se guarda en la misma escritura que crea la playlist.
+#[tokio::test]
+async fn create_playlist_saves_visibility_in_the_same_insert() {
+    let pool = migrated_pool().await;
+    let public = syncify_tauri_lib::commands::create_playlist_with_visibility_core(
+        &pool,
+        "Pública".into(),
+        None,
+        true,
+    )
+    .await
+    .expect("create public");
+    let private = create_playlist_core(&pool, "Privada".into(), None)
+        .await
+        .expect("create private");
+    let flag = |id: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT is_public FROM playlists WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("is_public")
+        }
+    };
+    assert_eq!(flag(public).await, 1);
+    assert_eq!(flag(private).await, 0);
+}
