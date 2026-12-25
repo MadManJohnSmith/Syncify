@@ -332,7 +332,7 @@ struct GateRejection {
     route: AttemptedRoute,
     /// #939 (punto 3): la entrega rechazada era otra edición y quedó en
     /// cuarentena; si ningún candidato pasa el gate, va a Reviews.
-    review: Option<crate::download::delivery_review::HeldReview>,
+    review: Option<Box<crate::download::delivery_review::HeldReview>>,
 }
 
 /// #939: un rechazo de `verify_then_complete` con lo que Reviews necesita
@@ -340,7 +340,7 @@ struct GateRejection {
 #[derive(Debug)]
 struct GateFailure {
     reason: String,
-    review: Option<crate::download::delivery_review::HeldReview>,
+    review: Option<Box<crate::download::delivery_review::HeldReview>>,
 }
 
 /// #939: memoria de una fila entre candidatos. Los ítems rechazados se
@@ -356,7 +356,7 @@ struct DeliveryRetry {
     last: Option<GateRejection>,
     /// La primera entrega dudosa de la fila (la del plan, la más cercana a lo
     /// pedido), por si al final no queda otra.
-    held_review: Option<crate::download::delivery_review::HeldReview>,
+    held_review: Option<Box<crate::download::delivery_review::HeldReview>>,
 }
 
 impl DeliveryRetry {
@@ -1447,7 +1447,7 @@ impl DownloadWorker {
             return;
         };
         let err_msg = with_candidates_tried(&last.error, retry.tried, true);
-        let err_msg = match retry.held_review.as_ref() {
+        let err_msg = match retry.held_review.as_deref() {
             Some(held) => {
                 self.send_to_reviews(queue_id, track_id, title, artist, held, err_msg)
                     .await
@@ -1558,12 +1558,12 @@ impl DownloadWorker {
                     &quarantined,
                 ) {
                     (Some(kind), Some(path)) => {
-                        Some(crate::download::delivery_review::HeldReview {
+                        Some(Box::new(crate::download::delivery_review::HeldReview {
                             kind,
                             evidence: reason.clone(),
                             quarantined_path: path.clone(),
                             result: res.clone(),
-                        })
+                        }))
                     }
                     _ => None,
                 };
@@ -4059,7 +4059,7 @@ impl DownloadWorker {
                         // #939 (puntos 3 y 4): sin otro candidato, una entrega
                         // dudosa en cuarentena va a Reviews. Manda la primera
                         // (la del plan) sobre la de este intento.
-                        let err_msg = match retry.held_review.as_ref().or(review.as_ref()) {
+                        let err_msg = match retry.held_review.as_deref().or(review.as_deref()) {
                             Some(held) => {
                                 self.send_to_reviews(
                                     queue_id, track_id, title, artist, held, err_msg,

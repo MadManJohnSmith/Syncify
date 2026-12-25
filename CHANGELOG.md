@@ -13,6 +13,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Karaoke versions use the original song's lyrics, synced only when the length matches. Instrumentals no longer search for lyrics (#852).
 - Settings, Folder Structure: "Rejected downloads" shows how many files failed verification, how much space they take and where they are, with limits by age and size and a button to delete them all. Both limits are off by default, and nothing is deleted without confirming the figures first (#891, #675).
 
+- Reviews, Downloads: a download that failed verification only because it is another edition of the same track (different ISRC or length, same artist, title and album, full length) or because its details need checking now waits there with Keep anyway or Reject, instead of being thrown away. Other candidates are still tried first. Keep anyway puts the file in its place and completes the download; Reject deletes it from Rejected downloads (#939).
+
 ### Changed
 - Smart playlists are worked out again every time you open one and after each sync, instead of only when their rules are saved.
 - Lyrics are chosen by sync quality and how well they match the track, then uncensored text, then your source order. Lyrics of another song are rejected (#852).

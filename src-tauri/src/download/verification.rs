@@ -3932,7 +3932,7 @@ mod tests {
                 .to_string();
         let item = item_lasting(Some(181.0));
         assert!(is_edition_variant(
-            &[isrc.clone()],
+            std::slice::from_ref(&isrc),
             Some(&item),
             Some(181.8),
             4.0
@@ -3944,7 +3944,7 @@ mod tests {
             4.0
         ));
         assert!(is_edition_variant(
-            &[duration.clone()],
+            std::slice::from_ref(&duration),
             Some(&item),
             Some(181.8),
             4.0
@@ -3976,20 +3976,20 @@ mod tests {
         }
         // Un truncado o un avance no dura lo que la API declara.
         assert!(!is_edition_variant(
-            &[duration.clone()],
+            std::slice::from_ref(&duration),
             Some(&item),
             Some(30.0),
             4.0
         ));
         // Sin duración declarada, sin ítem o sin medida física, no hay prueba.
         assert!(!is_edition_variant(
-            &[duration.clone()],
+            std::slice::from_ref(&duration),
             Some(&item_lasting(None)),
             Some(181.8),
             4.0
         ));
         assert!(!is_edition_variant(
-            &[duration.clone()],
+            std::slice::from_ref(&duration),
             None,
             Some(181.8),
             4.0

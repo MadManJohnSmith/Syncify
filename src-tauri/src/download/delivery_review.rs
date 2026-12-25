@@ -306,11 +306,14 @@ pub async fn keep(
             .ok()
             .flatten();
     if status.as_deref() != Some("complete") {
-        let _ = sqlx::query(
-            "UPDATE download_queue SET status = 'failed' WHERE id = ? AND status != 'complete'",
+        crate::db::write_or_log(
+            "download review keep: put the row back to failed",
+            sqlx::query(
+                "UPDATE download_queue SET status = 'failed' WHERE id = ? AND status != 'complete'",
+            )
+            .bind(row.queue_id)
+            .execute(db),
         )
-        .bind(row.queue_id)
-        .execute(db)
         .await;
         return Err(put_back("The download could not be completed.".to_string()).await);
     }
