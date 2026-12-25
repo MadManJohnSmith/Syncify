@@ -48,3 +48,8 @@ export async function resolveLibrarySignal(signal: LibrarySignal, accept: boolea
         accept,
     });
 }
+
+/** Deletes the on-device history of review choices. The library is untouched. */
+export async function deleteDecisionHistory(): Promise<void> {
+    await invokeCommand<unknown>('delete_decision_history');
+}

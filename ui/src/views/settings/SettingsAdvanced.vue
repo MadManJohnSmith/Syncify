@@ -159,6 +159,11 @@
            logs. They are never sent to a server.
          </p>
        </section>
+
+       <p class="text-xs text-ink-3">
+         Your review choices are saved on this device to improve suggestions.
+         <button type="button" class="underline" data-testid="advanced-delete-decisions" @click="deleteDecisions">Delete</button>
+       </p>
     </template>
 
     <!-- Report / feedback forms. Kept in their own component so both entry
@@ -171,6 +176,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, computed } from 'vue'
 import { debugDeezerCookieProbe } from '@/api/accounts'
+import { deleteDecisionHistory } from '@/api/librarySignals'
 // El compilador de plantillas no acepta `import.meta` en expresiones: se
 // materializa aquí. Coincide con `#[cfg(debug_assertions)]` del comando solo
 // en el par desarrollo (`tauri dev` = debug cargo + vite dev).
@@ -270,4 +276,18 @@ onMounted(async () => {
   // empieza en 'info'.
   await advancedSettings.loadSettings()
 })
+
+async function deleteDecisions() {
+  const confirmed = await confirm('Delete the saved history of your review choices? Your library does not change.', {
+    title: 'Delete history',
+    variant: 'warning'
+  })
+  if (confirmed !== true) return
+  try {
+    await deleteDecisionHistory()
+    toast.success('History deleted')
+  } catch (cause) {
+    toast.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
 </script>
