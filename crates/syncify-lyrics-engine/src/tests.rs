@@ -3063,6 +3063,30 @@ mod owner_rules {
     }
 
     #[tokio::test]
+    async fn an_offset_tag_is_never_lent_to_a_karaoke_as_a_verse() {
+        let target = ProbeTarget {
+            duration_sec: 240.0,
+            karaoke_sec: Some(240.0),
+            ..TARGET
+        };
+        let original = || found("Angels", "Robbie Williams", 245.0);
+
+        let sung = karaoke(&format!("[offset:+500]\n{SUNG}"), original());
+        let (report, _) = run_for(target, vec![("qqmusic", 1, sung)]).await;
+        assert_eq!(
+            report.response.unwrap().plain_lyrics.as_deref(),
+            Some("I sit and wait\nfor you")
+        );
+
+        let notice = karaoke(
+            "[offset:+500]\n[00:05.00]<00:05.00>Instrumental\n",
+            original(),
+        );
+        let (report, _) = run_for(target, vec![("qqmusic", 1, notice)]).await;
+        assert!(report.response.is_none(), "{:?}", report.response);
+    }
+
+    #[tokio::test]
     async fn an_instrumental_download_does_not_ask_tidal_either() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());

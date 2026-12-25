@@ -96,7 +96,13 @@ jobs:
       - name: Cache de artefactos Rust
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          # El target del workspace virtual vive en `./target` (ver ci.yml).
+          # Con `workspaces: src-tauri` se guardaban solo ~150 MB del registro
+          # y cada release recompilaba las dependencias (corrida 51450993498).
+          workspaces: ". -> target"
+          # Cada entrada pesa cientos de MB y el tope del repo son 10 GB: solo
+          # main la escribe; las demas ramas la leen de ahi.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Binarios estáticos que viajan dentro del DEB/AppImage (bundle.externalBin):
       # el usuario no instala ni configura ffmpeg/fpcalc. La URL y el SHA-256 de

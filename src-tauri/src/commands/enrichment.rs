@@ -311,7 +311,7 @@ pub async fn start_library_enrichment(
     let app_handle = app.clone();
 
     incremental_enrichment_service(&db)
-        .run_enrichment(&db, mode, track_ids, move |progress| {
+        .start_enrichment(&db, mode, track_ids, move |progress| {
             crate::events::emit_enrichment(
                 &app_handle,
                 &crate::events::EnrichmentEvent::IncrementalSummary(progress.clone()),

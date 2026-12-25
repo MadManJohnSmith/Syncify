@@ -441,6 +441,26 @@ describe('DownloadsView.vue', () => {
     expect([...widthClasses]).toEqual(['min-w-[14rem]'])
   })
 
+  // D-06: sin velocidad real no hay ETA inventada; con velocidad, sale de los
+  // bytes que faltan de la pista (20 MB − 1 KB a 1 MB/s ≈ 20 s, sin cola).
+  it('la ETA sale de la velocidad y los bytes reales, y sin velocidad muestra «—»', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_queue') return mockQueueItems.filter(item => item.status === 'downloading')
+      if (command === 'get_queue_stats') return { ...mockStats, queued: 0 }
+      if (command === 'get_worker_status') return mockWorkerStatus
+    })
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    const pill = () => wrapper.find('[data-testid="queue-speed"]')
+    expect(pill().text().endsWith('ETA —')).toBe(true)
+
+    emitMockEvent('syncify:download_progress', {
+      queue_id: 1, track_id: 101, bytes_downloaded: 1024, total_bytes: 20 * 1024 * 1024,
+      percent: 5.0, instant_kbps: 1024, average_kbps: 1024, phase: 'downloading', terminal: false,
+    })
+    await vi.waitFor(() => expect(pill().text()).toMatch(/ETA 20s$/))
+  })
+
   it('keeps a user cancellation as cancelled instead of failed', async () => {
     const cancelledCandidate = { ...mockQueueItems[0], id: 99, status: 'downloading' }
     mockInvoke((command) => {

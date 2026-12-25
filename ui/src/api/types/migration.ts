@@ -302,6 +302,8 @@ export interface MigrationProgress {
     batch_preexisting?: number;
     batch_failed?: number;
     batch_skipped?: number;
+    /** M-16: de completed_count, cuántos ya estaban en el destino (total del job). */
+    preexisting_count?: number;
 }
 
 export interface DestinationTrackMatch {
