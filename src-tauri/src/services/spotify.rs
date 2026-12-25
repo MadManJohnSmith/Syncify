@@ -194,23 +194,24 @@ impl SpotifyAlbum {
     /// `album_type == "compilation"` solo cuenta si el álbum no trae un único
     /// artista propio: Spotify marca así los «best of» de un solo artista, y
     /// tratarlos como Various Artists fundía todos los «The Best Of» en una
-    /// fila (#488).
+    /// fila (#488). Varios artistas sin ese tipo son una colaboración, no un
+    /// recopilatorio (#890, decisión del dueño del 2026-12-25).
     pub fn is_compilation(&self) -> bool {
+        let single_named_artist = self.artists.first().is_some_and(|first| {
+            self.artists
+                .iter()
+                .all(|a| a.name.eq_ignore_ascii_case(&first.name))
+        });
         (self
             .album_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("compilation"))
             .unwrap_or(false)
-            && self.artists.is_empty())
+            && !single_named_artist)
             || self
                 .artists
                 .iter()
                 .any(|a| syncify_core_domain::metadata::is_various_artists_variant(&a.name))
-            || (self.artists.len() > 1
-                && !self
-                    .artists
-                    .iter()
-                    .all(|a| a.name.eq_ignore_ascii_case(&self.artists[0].name)))
     }
 }
 
