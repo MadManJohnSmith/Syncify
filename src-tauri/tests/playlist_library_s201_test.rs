@@ -96,6 +96,7 @@ async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
             playlist_id INTEGER REFERENCES playlists(id),
             track_id INTEGER REFERENCES tracks(id),
             position INTEGER NOT NULL,
+            added_at TEXT,
             UNIQUE(playlist_id, position)
         );
         CREATE TABLE downloads (

@@ -1790,7 +1790,7 @@ async fn store_library_m3u8(
         let safe_target = validate_safe_m3u_write_path_with_bases(&target, &bases)?;
         let dir = safe_target
             .parent()
-            .ok_or_else(|| "Ruta de playlist sin directorio padre".to_string())?
+            .ok_or_else(|| "The playlist path has no parent folder".to_string())?
             .to_path_buf();
 
         // Fichero temporal + rename: Symfonium nunca ve una lista a medias.

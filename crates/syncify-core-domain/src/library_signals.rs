@@ -8,6 +8,10 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::metadata::clean_title_and_extract_featured;
 
+/// Sube cuando una regla cambia lo que marca: cada decisión guarda con cuál se
+/// tomó.
+pub const RULES_VERSION: i64 = 2;
+
 // ── DT-04: impostores ───────────────────────────────────────────────────────
 
 /// Por qué un candidato parece otra cosa que lo pedido.
@@ -180,12 +184,10 @@ fn markers_of(t: TrackText<'_>) -> Vec<ImpostorMarker> {
     let cover_qualifier = qualifiers
         .iter()
         .any(|q| q.ends_with(" cover ") || has_any(q, &["cover version", "version cover"]));
-    if cover_qualifier
-        || has_any(
-            &everything,
-            &["8 bit", "lullaby version", "lullaby rendition"],
-        )
-    {
+    let arranged = qualifiers
+        .iter()
+        .any(|q| has_any(q, &["8 bit", "lullaby version", "lullaby rendition"]));
+    if cover_qualifier || arranged {
         found.push(ImpostorMarker::Cover);
     }
     if qualifiers.iter().any(|q| has_any(q, &["instrumental"])) {
@@ -257,7 +259,7 @@ fn is_all_caps(title: &str) -> bool {
 pub fn title_declares_explicit(title: &str) -> bool {
     qualifiers(title)
         .iter()
-        .any(|q| has_any(&words(q), &["explicit"]))
+        .any(|q| is_neutral_tag_qualifier(q) && has_any(&words(q), &["explicit"]))
 }
 
 /// Siglas habituales que tienen vocales y no se distinguen de una palabra.
@@ -265,7 +267,7 @@ const ACRONYMS: &[&str] = &[
     "abba", "ac", "bts", "dj", "dna", "ii", "iii", "iv", "mia", "uk", "usa", "vi", "vii",
 ];
 
-fn keeps_capitals(word: &str, credited: &[&str]) -> bool {
+fn keeps_capitals(word: &str) -> bool {
     let letters: String = word
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -275,17 +277,34 @@ fn keeps_capitals(word: &str, credited: &[&str]) -> bool {
         || word.chars().any(|c| c.is_ascii_digit() || c == '/')
         || word.trim_end_matches('.').contains('.')
         || (letters.is_ascii() && !letters.contains(['a', 'e', 'i', 'o', 'u', 'y']))
-        // Un artista que se escribe así, en mayúsculas.
-        || credited
-            .iter()
-            .any(|a| a.split_whitespace().any(|part| part == word && !part.chars().any(char::is_lowercase)))
+}
+
+/// Qué palabras forman el nombre completo de un artista que se escribe en
+/// mayúsculas.
+fn credited_spans(parts: &[&str], credited: &[&str]) -> Vec<bool> {
+    let mut keep = vec![false; parts.len()];
+    for artist in credited {
+        let name: Vec<&str> = artist.split_whitespace().collect();
+        if name.is_empty() || artist.chars().any(char::is_lowercase) {
+            continue;
+        }
+        for (start, window) in parts.windows(name.len()).enumerate() {
+            if window == name.as_slice() {
+                keep[start..start + name.len()].fill(true);
+            }
+        }
+    }
+    keep
 }
 
 fn title_case(title: &str, credited: &[&str]) -> String {
-    title
-        .split(' ')
-        .map(|word| {
-            if keeps_capitals(word, credited) {
+    let parts: Vec<&str> = title.split(' ').collect();
+    let named = credited_spans(&parts, credited);
+    parts
+        .iter()
+        .zip(named)
+        .map(|(&word, named)| {
+            if named || keeps_capitals(word) {
                 return word.to_string();
             }
             let mut first = true;
@@ -428,7 +447,7 @@ pub fn lyrics_issues(content: &str, title: &str) -> Vec<&'static str> {
     // Una canción puede ser solo su título repetido.
     let repeated = lines.len() >= 8
         && lines.iter().all(|l| l.eq_ignore_ascii_case(&lines[0]))
-        && !has_any(&words(title), &[words(&lines[0]).trim()]);
+        && words(title) != words(&lines[0]);
     if advert || repeated {
         issues.push("lyrics_filler");
     }
@@ -670,6 +689,29 @@ mod tests {
         assert!(lyrics_issues("[ti:Yoru ni Kakeru]\nx", "夜に駆ける").is_empty());
         assert!(lyrics_issues("[ti:Don’t Stop]\nx", "Don't Stop").is_empty());
         assert_eq!(explicit_word_count("cabro\u{301}n"), 1);
+    }
+
+    #[test]
+    fn markers_and_capitals_only_match_what_they_name() {
+        let wanted = text("Song", "A", None);
+        assert!(impostor_markers(wanted, text("Song", "A", Some("8-Bit Adventures"))).is_empty());
+        assert!(!title_declares_explicit(
+            "Song (Non-Explicit) (2011 Remaster)"
+        ));
+        assert_eq!(
+            tag_issues("THE DAY IS", &["THE OFFSPRING"])[0]
+                .proposed_title
+                .as_deref(),
+            Some("The Day Is")
+        );
+        assert_eq!(
+            tag_issues("DJ KHALED INTRO", &["DJ KHALED"])[0]
+                .proposed_title
+                .as_deref(),
+            Some("DJ KHALED Intro")
+        );
+        let love = ["Love"; 8].join("\n");
+        assert_eq!(lyrics_issues(&love, "Love Story"), vec!["lyrics_filler"]);
     }
 
     #[test]

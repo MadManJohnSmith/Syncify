@@ -353,6 +353,9 @@ pub struct LibraryTrack {
     pub quarantine_last_seen_at: Option<String>,
     #[sqlx(default)]
     pub position: Option<i64>,
+    /// P-04: cuándo se añadió la pista a la playlist (`playlist_tracks.added_at`).
+    #[sqlx(default)]
+    pub playlist_added_at: Option<String>,
     #[sqlx(default)]
     pub loudness: Option<f64>,
     #[sqlx(default)]
@@ -470,6 +473,22 @@ pub struct Playlist {
     #[sqlx(default)]
     #[serde(default)]
     pub provider_track_total: Option<i64>,
+    /// P-04: última sincronización con el servicio (`playlists.last_synced`).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_synced: Option<String>,
+    /// P-04: duración total de sus pistas, en milisegundos.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub total_duration_ms: i64,
+    /// P-04: lo que ocupan en disco las pistas ya descargadas, en bytes.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub downloaded_size_bytes: i64,
+    /// P-04: servicios enlazados (`playlist_sources`), separados por comas.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub linked_services: Option<String>,
 }
 
 /// Per-account provider collection snapshot. Counts include overlaps across accounts.

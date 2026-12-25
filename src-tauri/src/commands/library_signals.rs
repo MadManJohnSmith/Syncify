@@ -5,6 +5,13 @@ use crate::AppState;
 use tauri::State;
 
 #[tauri::command]
+pub async fn delete_decision_history(state: State<'_, AppState>) -> Result<u64, String> {
+    crate::services::decision_log::clear(&state.db)
+        .await
+        .map_err(|e| format!("Database error: {e}"))
+}
+
+#[tauri::command]
 pub async fn list_library_signals(state: State<'_, AppState>) -> Result<LibrarySignals, String> {
     library_signals::list_signals(&state.db).await
 }

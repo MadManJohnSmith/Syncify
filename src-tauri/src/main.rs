@@ -1689,6 +1689,7 @@ fn main() {
             commands::update_track_metadata,
             commands::get_metadata_stats,
             // 80c (#437): revisión y resolución de contradicciones de metadatos.
+            commands::delete_decision_history,
             commands::list_library_signals,
             commands::resolve_library_signal,
             commands::list_metadata_reviews,
