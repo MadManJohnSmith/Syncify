@@ -235,6 +235,28 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         check();
     });
 
+    it('L-81: reproducir un álbum usa el artista de cada pista', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { artist: 'Various Artists' })];
+            if (cmd === 'get_album') {
+                return {
+                    id: 5, title: 'Album 5', artist_name: 'Various Artists', release_year: null, cover_art_url: null,
+                    track_count: 2, total_duration_ms: 0, genre: null,
+                    tracks: [
+                        { id: 51, title: 'One', artist_name: 'Singer A', duration_ms: null, track_number: 1 },
+                        { id: 52, title: 'Two', artist_name: null, duration_ms: null, track_number: 2 },
+                    ],
+                };
+            }
+            return null;
+        });
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
+        await flushPromises();
+        const queued = mockPlayerReplaceQueue.mock.calls[0][0] as Array<{ artist: string }>;
+        expect(queued.map((t) => t.artist)).toEqual(['Singer A', 'Various Artists']);
+    });
+
     it('el filtro de servicio viaja al backend y recarga ambas rejillas desde offset 0', async () => {
         const albumCalls: any[] = [];
         const artistCalls: any[] = [];

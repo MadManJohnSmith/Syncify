@@ -384,17 +384,18 @@ async function syncAllFavorites(): Promise<void> {
   }
 }
 
-function toPlayerTrack(track: { id: number; title: string }, album: FavoriteAlbumItem): PlayerTrack {
+/** L-81: cada pista lleva su propio artista; el del álbum solo si falta. */
+function toPlayerTrack(track: { id: number; title: string; artist_name?: string | null }, album: FavoriteAlbumItem): PlayerTrack {
   return {
     id: track.id,
     title: track.title,
-    artist: album.artist || 'Unknown Artist',
+    artist: track.artist_name || album.artist || 'Unknown Artist',
     album: album.title || null,
     coverUrl: album.cover_art_url ?? null,
   }
 }
 
-async function withAlbumTracks(album: FavoriteAlbumItem): Promise<{ id: number; title: string }[] | null> {
+async function withAlbumTracks(album: FavoriteAlbumItem): Promise<{ id: number; title: string; artist_name?: string | null }[] | null> {
   try {
     const detail = await getAlbum(album.id)
     const tracks = detail?.tracks ?? []
