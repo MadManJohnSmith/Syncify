@@ -114,6 +114,8 @@ mod sidecar_completeness_test;
 mod sidecar_zero_byte_guard_test;
 #[path = "../songlink_native_engines_test.rs"]
 mod songlink_native_engines_test;
+#[path = "../soundcloud_download_test.rs"]
+mod soundcloud_download_test;
 #[path = "../source_refinement_829_830_test.rs"]
 mod source_refinement_829_830_test;
 #[path = "../sync_run_qobuz_parity_test.rs"]
@@ -126,5 +128,3 @@ mod tidal_fallback_adapter_offline_test;
 mod tidal_single_track_pipeline_test;
 #[path = "../tidal_tag_and_sidecars_parity_test.rs"]
 mod tidal_tag_and_sidecars_parity_test;
-#[path = "../soundcloud_download_test.rs"]
-mod soundcloud_download_test;
