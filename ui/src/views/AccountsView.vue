@@ -2032,7 +2032,9 @@ interface AccountLoginPayload {
    *  `added`: a different user of the service, saved as a new account. */
   account_outcome?: 'reconnected' | 'added'
   /** Identity that matched an existing account (ADR-0007, decision 13). */
-  matched_by?: 'external_user_id' | 'email' | 'no_identity' | null
+  matched_by?: 'external_user_id' | 'email' | 'no_identity' | 'selected_account' | null
+  /** `false` when the provider did not say which user signed in. */
+  identified?: boolean
   display_name?: string
   error?: string | null
 }
@@ -2057,7 +2059,9 @@ function describeLoginResolution(serviceId: string, payload: AccountLoginPayload
       ? 'the same email'
       : payload.matched_by === 'no_identity'
         ? `the existing ${serviceName} account (the provider reports no user id)`
-        : `the same ${serviceName} user`
+        : payload.matched_by === 'selected_account'
+          ? 'the account you chose to reconnect'
+          : `the same ${serviceName} user`
     return {
       outcome: 'reconnected',
       serviceId,
@@ -2070,7 +2074,9 @@ function describeLoginResolution(serviceId: string, payload: AccountLoginPayload
     outcome: 'added',
     serviceId,
     accountId,
-    message: siblings > 0
+    message: payload.identified === false && siblings > 0
+      ? `${serviceName} did not say which user signed in, so it was added as a new account instead of replacing one. To update an existing account, use Reauthenticate on it.`
+      : siblings > 0
       ? `${label} is a different ${serviceName} user, so it was added as a new account. Your other ${serviceName} accounts are unchanged.`
       : `${label} was added as a new ${serviceName} account.`,
   }

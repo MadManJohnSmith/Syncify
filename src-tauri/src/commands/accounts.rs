@@ -764,6 +764,8 @@ pub async fn reset_account_sync_data(
 pub struct ProviderIdentity {
     pub display_name: Option<String>,
     pub email: Option<String>,
+    /// Id de usuario en el proveedor, cuando el login no lo trae (SoundCloud).
+    pub external_user_id: Option<String>,
 }
 
 /// Syntactically plausible email for display as account identity.
@@ -834,6 +836,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: (!name.is_empty()).then(|| name.to_string()),
                 email: None,
+                external_user_id: Some(user.id.to_string()),
             })
         }
         "tidal" => {
@@ -863,6 +866,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: profile.best_display_name(),
                 email: profile.email.as_deref().and_then(plausible_identity_email),
+                external_user_id: None,
             })
         }
         "deezer" => {
@@ -878,6 +882,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name: client.user_display_name().map(str::to_string),
                 email: client.user_email().and_then(plausible_identity_email),
+                external_user_id: None,
             })
         }
         "qobuz" => {
@@ -935,6 +940,7 @@ pub async fn resolve_provider_identity(
             Ok(ProviderIdentity {
                 display_name,
                 email,
+                external_user_id: None,
             })
         }
         // Spotify's native PKCE login already stores email + display_name, and

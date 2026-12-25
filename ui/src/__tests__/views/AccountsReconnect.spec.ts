@@ -158,6 +158,29 @@ describe('Reconnecting an existing account (#94)', () => {
     wrapper.unmount()
   })
 
+  it('does not claim it is another user when the service did not say who signed in', async () => {
+    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    await wrapper.find('.service-card [title="Link another account for this service"]').trigger('click')
+    await flushPromises()
+    state.accounts = [ANA, BEA]
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, {
+      profile_key: 'pk-reconnect',
+      account_id: BEA.id,
+      account_outcome: 'added',
+      matched_by: null,
+      identified: false,
+    })
+    await flushPromises()
+
+    const text = wrapper.find('[data-testid="login-resolution-notice"]').text()
+    expect(text).toContain('did not say which user signed in')
+    expect(text).not.toContain('different Spotify user')
+    wrapper.unmount()
+  })
+
   it('explains that the login refreshed the existing account instead of duplicating it (#662)', async () => {
     const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
     installBackend(state)

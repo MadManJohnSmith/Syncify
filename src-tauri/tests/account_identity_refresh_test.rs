@@ -127,6 +127,7 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
         &pool,
         generic,
         &ProviderIdentity {
+            external_user_id: None,
             display_name: Some("Ana Sounds".into()),
             email: Some("Ana@Example.com".into()),
         },
@@ -146,6 +147,7 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
         &pool,
         custom_row,
         &ProviderIdentity {
+            external_user_id: None,
             display_name: Some("Other Name".into()),
             email: Some("studio@example.com".into()),
         },
@@ -166,6 +168,7 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
         &pool,
         real,
         &ProviderIdentity {
+            external_user_id: None,
             display_name: Some("Distinta".into()),
             email: Some("otra@example.com".into()),
         },
@@ -184,6 +187,7 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
         &pool,
         opaque,
         &ProviderIdentity {
+            external_user_id: None,
             display_name: Some("123456789".into()),
             email: Some("not-an-email".into()),
         },
@@ -203,6 +207,7 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
         &pool,
         still_generic,
         &ProviderIdentity {
+            external_user_id: None,
             display_name: Some("Tidal User".into()),
             email: None,
         },
