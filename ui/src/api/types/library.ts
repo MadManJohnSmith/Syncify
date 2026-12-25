@@ -58,6 +58,8 @@ export interface LibraryTrack {
     // las repeticiones de la misma pista; las consultas de biblioteca no la
     // proyectan (queda undefined).
     position?: number | null;
+    /** P-04: cuándo se añadió a la playlist (solo en las filas de una playlist). */
+    playlist_added_at?: string | null;
     // Extended metadata fields
     track_number: number | null;
     disc_number: number | null;

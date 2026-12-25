@@ -1516,6 +1516,7 @@ pub async fn fetch_local_playlist_tracks_page(
         SELECT
             t.id,
             pt.position as position,
+            pt.added_at as playlist_added_at,
             t.title,
             (SELECT a2.name FROM track_artists ta2
              JOIN artists a2 ON a2.id = ta2.artist_id
@@ -2251,7 +2252,11 @@ async fn search_tracks_inner(
 #[tauri::command]
 pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
     tracing::info!("get_playlists called");
+    get_playlists_core(&state.db).await
+}
 
+/// Núcleo testeable de `get_playlists`.
+pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, String> {
     let playlists = sqlx::query_as::<_, Playlist>(&format!(
         r#"
         SELECT
@@ -2277,7 +2282,14 @@ pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, 
             COALESCE(p.source_service, s.name) as service_name,
             p.is_smart,
             p.rules_json,
-            {missing_total} AS provider_track_total
+            {missing_total} AS provider_track_total,
+            p.last_synced,
+            (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_tracks pt
+             JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = p.id) AS total_duration_ms,
+            (SELECT COALESCE(SUM(d.file_size_bytes), 0) FROM playlist_tracks pt
+             JOIN downloads d ON d.track_id = pt.track_id WHERE pt.playlist_id = p.id) AS downloaded_size_bytes,
+            (SELECT GROUP_CONCAT(DISTINCT s2.name) FROM playlist_sources ps
+             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
@@ -2286,7 +2298,7 @@ pub async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, 
         "#,
         missing_total = super::playlists::MISSING_TRACKS_TOTAL_SQL,
     ))
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .map_err(|e| format!("Database error: {}", e))?;
 
