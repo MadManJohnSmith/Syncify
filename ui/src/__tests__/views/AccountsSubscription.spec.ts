@@ -320,7 +320,7 @@ describe('subscription validity on the account card (#445)', () => {
     expect(icon.attributes('title')).toBe('Only getting 30-second previews')
 
     const dialog = await openAccountDetails(wrapper, 400)
-    expect(dialog.find('[data-testid="account-previews-400"]').text()).toContain('30-second previews, not full songs')
+    expect(dialog.find('[data-testid="account-previews-400"]').attributes('role')).toBe('alert')
     expect(dialog.find('[data-testid="account-subscription-400"]').attributes('data-status')).toBe('active')
     expect((await openAccountDetails(wrapper, 404)).find('[data-testid="account-previews-404"]').exists()).toBe(false)
 
