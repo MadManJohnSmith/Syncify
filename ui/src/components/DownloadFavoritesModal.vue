@@ -219,6 +219,7 @@
             </div>
             <input
               type="checkbox"
+              data-testid="job-sync-first"
               v-model="syncBeforeDownload"
             />
           </div>
@@ -450,23 +451,42 @@ function buildRequest(): DownloadJobRequest {
   }
 }
 
+/** Servicios con sync de favoritos en `sync_favorites` (favorites.rs). */
+const FAVORITES_SYNC_SERVICES = new Set(['tidal', 'qobuz', 'spotify', 'deezer', 'soundcloud', 'apple_music'])
+
+/**
+ * L-71: «Sync cloud favorites first» sincroniza cada cuenta activa del
+ * servicio elegido (o de todos), con tipo «all» cuando no hay filtro (antes
+ * mandaba '' y el backend no entraba en ninguna rama), y avisa de los fallos
+ * en vez de dejarlos en la consola.
+ */
 async function syncFavoritesIfRequested(serviceParam: string | undefined, typeParam: string): Promise<void> {
   if (!syncBeforeDownload.value) return
   isSyncing.value = true
   try {
-    if (serviceParam) {
-      await syncFavorites(serviceParam, typeParam)
-      return
-    }
-    for (const service of ['qobuz', 'spotify', 'tidal']) {
+    const favType = typeParam || 'all'
+    const targets = accounts.value.filter(a =>
+      a.is_active
+      && FAVORITES_SYNC_SERVICES.has(a.service_name.toLowerCase())
+      && (!serviceParam || a.service_name.toLowerCase() === serviceParam))
+    const failed: string[] = []
+    if (targets.length === 0 && serviceParam) {
       try {
-        await syncFavorites(service, typeParam)
+        await syncFavorites(serviceParam, favType)
       } catch (syncError) {
-        console.warn(`Optional sync for ${service} skipped:`, syncError)
+        failed.push(`${serviceParam}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
       }
     }
-  } catch (syncError) {
-    console.warn('Pre-download sync encountered notice:', syncError)
+    for (const account of targets) {
+      try {
+        await syncFavorites(account.service_name, favType, account.id)
+      } catch (syncError) {
+        failed.push(`${account.service_name}: ${syncError instanceof Error ? syncError.message : String(syncError)}`)
+      }
+    }
+    if (failed.length > 0) {
+      toast.warning('Some favorites could not be synced first', `${failed.join('; ')}. The download uses what is already in your library.`)
+    }
   } finally {
     isSyncing.value = false
   }
