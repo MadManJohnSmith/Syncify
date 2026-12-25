@@ -720,6 +720,8 @@ export interface FavoriteTrackItem {
     cover_art_url?: string | null;
     service?: string;
     favorited_at?: string | null;
+    /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
+    favorite_services?: string[];
 }
 
 export interface FavoriteAlbumItem {
@@ -733,6 +735,8 @@ export interface FavoriteAlbumItem {
     total_tracks?: number | null;
     release_date?: string | null;
     favorited_at?: string | null;
+    /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
+    favorite_services?: string[];
 }
 
 export interface FavoriteArtistItem {
@@ -742,6 +746,8 @@ export interface FavoriteArtistItem {
     image_url?: string | null;
     service?: string;
     favorited_at?: string | null;
+    /** L-67: servicios donde está marcado de verdad (tabla `favorites`). */
+    favorite_services?: string[];
 }
 
 export interface FavoritesSyncResult {
