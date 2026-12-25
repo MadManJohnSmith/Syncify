@@ -2070,7 +2070,9 @@ impl EnrichmentEngine {
                 )
                 .await;
             }
-            if let Some(rel_date) = meta.original_date.value() {
+            if let Some(rel_date) =
+                crate::services::library_values::release_date_opt(meta.original_date.value())
+            {
                 let _ = crate::db::write_or_log(
                     "apply_to_database",
                     sqlx::query("UPDATE albums SET release_date = ? WHERE id = ?")
@@ -2556,6 +2558,72 @@ impl EnrichmentEngine {
                 }
             }
 
+            // #890: the same release first arrived without a barcode (another
+            // service, a partial import). Absorb it instead of creating a twin:
+            // same title and primary artist, no conflicting total, provider id
+            // or track position.
+            if album_row.is_none() && !is_compilation {
+                if let Some(barcode) = enriched.barcode.value() {
+                    let provider_column = match input.service_name.as_str() {
+                        "qobuz" => Some("qobuz_id"),
+                        "spotify" => Some("spotify_id"),
+                        "tidal" => Some("tidal_id"),
+                        _ => None,
+                    };
+                    let provider_guard = match (provider_column, &input.album_provider_track_id) {
+                        (Some(column), Some(_)) => {
+                            format!("AND (a.{column} IS NULL OR a.{column} = ?6)")
+                        }
+                        _ => "AND ?6 IS ?6".to_string(),
+                    };
+                    let sql = format!(
+                        "SELECT a.id FROM albums a \
+                         JOIN album_artists aa ON aa.album_id = a.id AND aa.artist_id = ?2 \
+                         WHERE a.title = ?1 COLLATE NOCASE \
+                           AND NULLIF(TRIM(COALESCE(a.upc, '')), '') IS NULL \
+                           AND NULLIF(TRIM(?7), '') IS NOT NULL \
+                           AND (?3 IS NULL OR (a.local_track_count <= ?3 \
+                                AND a.declared_total_tracks IN (0, ?3))) \
+                           AND (?4 IS NULL OR a.musicbrainz_id IS NULL OR a.musicbrainz_id = ?4) \
+                           AND (?5 IS NULL OR NOT EXISTS (SELECT 1 FROM tracks t \
+                                WHERE t.album_id = a.id AND t.track_number = ?5 \
+                                  AND COALESCE(t.disc_number, 1) = ?8 \
+                                  AND t.title <> ?9 COLLATE NOCASE)) \
+                           {provider_guard} \
+                         ORDER BY a.id LIMIT 1"
+                    );
+                    album_row = sqlx::query_as(&sql)
+                        .bind(&album_title)
+                        .bind(album_artist_id)
+                        .bind(
+                            enriched
+                                .track_total
+                                .value()
+                                .and_then(|s| s.parse::<i64>().ok()),
+                        )
+                        .bind(enriched.musicbrainz_release_id.value())
+                        .bind(
+                            enriched
+                                .track_number
+                                .value()
+                                .and_then(|s| s.parse::<i64>().ok()),
+                        )
+                        .bind(input.album_provider_track_id.as_deref())
+                        .bind(barcode)
+                        .bind(
+                            enriched
+                                .disc_number
+                                .value()
+                                .and_then(|s| s.parse::<i64>().ok())
+                                .unwrap_or(1),
+                        )
+                        .bind(&track_title)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| format!("Failed to match release without barcode: {e}"))?;
+                }
+            }
+
             // Strategy C: Only unidentified releases may use weak title matching.
             // Different UPCs or provider release IDs must retain separate albums.
             let has_release_identity = enriched.barcode.value().is_some()
@@ -2625,12 +2693,12 @@ impl EnrichmentEngine {
                     WHERE id = ?
                     "#,
                     )
-                    .bind(
+                    .bind(crate::services::library_values::release_date_opt(
                         enriched
                             .original_date
                             .value()
                             .or_else(|| enriched.release_date.value()),
-                    )
+                    ))
                     .bind(enriched.musicbrainz_release_id.value())
                     .bind(enriched.barcode.value())
                     .bind(
@@ -2655,7 +2723,7 @@ impl EnrichmentEngine {
                     "#
                 )
                 .bind(&album_title)
-                .bind(enriched.original_date.value().or_else(|| enriched.release_date.value()))
+                .bind(crate::services::library_values::release_date_opt(enriched.original_date.value().or_else(|| enriched.release_date.value())))
                 .bind(enriched.musicbrainz_release_id.value())
                 .bind(enriched.barcode.value())
                 .bind(enriched.track_total.value().and_then(|s| s.parse::<i32>().ok()))

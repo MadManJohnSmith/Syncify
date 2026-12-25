@@ -1513,7 +1513,9 @@ impl SpotifyClient {
              RETURNING id"
         )
         .bind(&album.name)
-        .bind(&album.release_date)
+        .bind(crate::services::library_values::release_date_opt(
+            album.release_date.as_deref(),
+        ))
         .bind(album.total_tracks)
         .bind(&cover_url)
         .bind(&album.id)

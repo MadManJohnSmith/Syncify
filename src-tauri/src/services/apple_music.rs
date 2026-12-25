@@ -1653,7 +1653,9 @@ impl AppleMusicClient {
                 upc = COALESCE(?, upc)
              WHERE id = ?",
             )
-            .bind(attrs.release_date.as_deref())
+            .bind(crate::services::library_values::release_date_opt(
+                attrs.release_date.as_deref(),
+            ))
             .bind(attrs.track_count)
             .bind(upc)
             .bind(album_id)
