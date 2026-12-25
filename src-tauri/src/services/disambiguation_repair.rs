@@ -106,9 +106,69 @@ pub fn resolve_disambiguated_target_path(
     Ok(parent.join(&target_filename))
 }
 
+/// #885: cada plan recibe un número al empezar; cancelar para todos los planes
+/// que ya habían empezado y ninguno de los que empiecen después, así reabrir el
+/// modal no borra la cancelación del plan anterior ni la consume. El plan solo
+/// lee y hashea, así que pararlo a mitad no deja nada a medias.
+/// Cancelación por número de plan: `start` da un número a cada plan; `cancel`
+/// para los que ya habían empezado y ninguno de los que empiecen después.
+#[derive(Debug, Default)]
+pub struct PlanCancellation {
+    generation: std::sync::atomic::AtomicU64,
+    cancelled_up_to: std::sync::atomic::AtomicU64,
+}
+
+impl PlanCancellation {
+    pub const fn new() -> Self {
+        Self {
+            generation: std::sync::atomic::AtomicU64::new(0),
+            cancelled_up_to: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Número del plan que empieza ahora.
+    pub fn start(&self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Para todos los planes que ya habían empezado.
+    pub fn cancel(&self) {
+        let current = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+        self.cancelled_up_to
+            .fetch_max(current, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self, run: u64) -> bool {
+        self.cancelled_up_to
+            .load(std::sync::atomic::Ordering::SeqCst)
+            >= run
+    }
+}
+
+static PLAN_CANCELLATION: PlanCancellation = PlanCancellation::new();
+
+/// Mensaje con el que termina un plan cancelado.
+pub const PLAN_CANCELLED: &str = "Cancelled: the repair plan was stopped";
+
+/// Pide parar los planes de reparación que se estén calculando ahora.
+pub fn cancel_disambiguation_plan() {
+    PLAN_CANCELLATION.cancel();
+}
+
 /// Build dry-run repair plan without altering filesystem or database
 pub async fn plan_disambiguation_repair(
     db: &SqlitePool,
+) -> Result<DisambiguationRepairReport, String> {
+    let run = PLAN_CANCELLATION.start();
+    plan_disambiguation_repair_with(db, || PLAN_CANCELLATION.is_cancelled(run)).await
+}
+
+/// El plan, con la pregunta «¿me cancelaron?» inyectada (pruebas y comando).
+pub async fn plan_disambiguation_repair_with(
+    db: &SqlitePool,
+    cancelled: impl Fn() -> bool,
 ) -> Result<DisambiguationRepairReport, String> {
     let mut items = Vec::new();
 
@@ -143,6 +203,9 @@ pub async fn plan_disambiguation_repair(
 
     for (track_id, title, isrc, _album, track_num, album_id, file_path, file_disambiguator) in rows
     {
+        if cancelled() {
+            return Err(PLAN_CANCELLED.to_string());
+        }
         let current_path = PathBuf::from(&file_path);
         if !current_path.exists() {
             continue;
@@ -304,6 +367,11 @@ pub async fn plan_disambiguation_repair(
     }
 
     let total_candidates = items.len();
+    // Una cancelación que llegó durante la última fila (o sin filas) también
+    // cuenta: no se publica el informe.
+    if cancelled() {
+        return Err(PLAN_CANCELLED.to_string());
+    }
     let total_renamed = items.iter().filter(|i| i.status == "ready").count();
     let total_skipped = items.iter().filter(|i| i.status != "ready").count();
 

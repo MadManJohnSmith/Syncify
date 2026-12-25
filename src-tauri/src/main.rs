@@ -1705,6 +1705,7 @@ fn main() {
             commands::apply_catalog_identity_repair,
             // S143B/S159: retroactive track version disambiguation repair
             commands::plan_disambiguation_repair,
+            commands::cancel_disambiguation_plan,
             commands::execute_disambiguation_repair,
             commands::plan_uuid_rename_revert,
             commands::execute_uuid_rename_revert,
