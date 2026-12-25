@@ -112,6 +112,16 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
             actions: ['search', 'review', 'retry'],
         }),
     },
+    needs_review: {
+        cause: 'identity',
+        // #939: el fichero está en la cuarentena y espera Keep anyway / Reject.
+        describe: () => ({
+            title: 'Waiting for your decision in Reviews',
+            what: 'The file could not be confirmed as this exact track, so it was kept aside in Rejected downloads.',
+            todo: 'Open Reviews → Downloads and choose Keep anyway or Reject.',
+            actions: ['review'],
+        }),
+    },
     metadata_resolution_failed: {
         cause: 'identity',
         describe: () => ({

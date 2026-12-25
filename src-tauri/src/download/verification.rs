@@ -391,10 +391,14 @@ pub fn verify_delivery_snapshot(
     }
 }
 
-/// Prefijos de los dos incumplimientos que una edición distinta de la misma
-/// grabación produce. Cualquier otro (título, artista, portada, tags ilegibles,
-/// ISRC del fichero contra el del ítem…) deja el rechazo como rechazo.
-const EDITION_VARIANT_FAILURES: [&str; 2] = ["isrc mismatch: delivered item", "duration out of tolerance"];
+/// Prefijos de lo que una edición distinta de la misma grabación produce: ISRC
+/// o duración frente al catálogo (al menos uno de los dos) y, en una edición
+/// con más pistas, otra posición. Cualquier otro incumplimiento (título,
+/// artista, álbum, portada, tags ilegibles, ISRC del fichero contra el del
+/// ítem…) deja el rechazo como rechazo.
+const EDITION_VARIANT_FAILURES: [&str; 2] =
+    ["isrc mismatch: delivered item", "duration out of tolerance"];
+const EDITION_POSITION_FAILURES: [&str; 2] = ["track number mismatch", "disc number mismatch"];
 
 /// #939 (punto 3): el rechazo es de otra edición, no de un fichero malo.
 ///
@@ -408,19 +412,22 @@ fn is_edition_variant(
     physical_secs: Option<f64>,
     tolerance: f64,
 ) -> bool {
-    let only_edition_failures = !failures.is_empty()
-        && failures.iter().all(|failure| {
-            EDITION_VARIANT_FAILURES
-                .iter()
-                .any(|prefix| failure.starts_with(prefix))
-        });
-    let lasts_what_the_api_declares = match (
-        physical_secs,
-        item.and_then(|item| item.duration_secs),
-    ) {
-        (Some(physical), Some(declared)) => declared > 0.0 && (physical - declared).abs() <= tolerance,
-        _ => false,
+    let is_any = |failure: &String, prefixes: &[&str]| {
+        prefixes.iter().any(|prefix| failure.starts_with(prefix))
     };
+    let only_edition_failures = failures
+        .iter()
+        .any(|f| is_any(f, &EDITION_VARIANT_FAILURES))
+        && failures
+            .iter()
+            .all(|f| is_any(f, &EDITION_VARIANT_FAILURES) || is_any(f, &EDITION_POSITION_FAILURES));
+    let lasts_what_the_api_declares =
+        match (physical_secs, item.and_then(|item| item.duration_secs)) {
+            (Some(physical), Some(declared)) => {
+                declared > 0.0 && (physical - declared).abs() <= tolerance
+            }
+            _ => false,
+        };
     only_edition_failures && lasts_what_the_api_declares
 }
 
@@ -3212,11 +3219,21 @@ mod tests {
         };
 
         assert!(gate(182, ISRC, Some(183.0)).is_ok());
-        for (secs, isrc, declared) in [
-            (182, ISRC, None),
-            (182, "QM6P42200000", Some(183.0)),
-            (30, ISRC, Some(183.0)),
-        ] {
+        // #939 (punto 3): otro ISRC con un fichero que dura lo que la API
+        // declara es otra edición: sigue sin pasar, pero puede ir a Reviews.
+        match gate(182, "QM6P42200000", Some(183.0)) {
+            Err(DeliveryFailure::EditionVariant(failures)) => assert!(
+                failures
+                    .iter()
+                    .any(|f| f.contains("duration out of tolerance"))
+                    && failures.iter().any(|f| f.contains("isrc mismatch")),
+                "{failures:?}"
+            ),
+            other => panic!("otra edición: se esperaba EditionVariant, obtuve {other:?}"),
+        }
+        // Sin duración declarada no hay prueba de que no sea un truncado, y un
+        // avance de 30 s no dura lo que la API declara: rechazo sin revisión.
+        for (secs, isrc, declared) in [(182, ISRC, None), (30, ISRC, Some(183.0))] {
             let failures = rejected_failures(gate(secs, isrc, declared));
             assert!(
                 failures
@@ -3893,5 +3910,91 @@ mod tests {
             failures.iter().any(|f| f.contains("tag 'title' mismatch")),
             "{failures:?}"
         );
+    }
+
+    // ---- #939 (punto 3): otra edición frente a un fichero malo ----
+
+    fn item_lasting(declared: Option<f64>) -> DeliveredItemEvidence {
+        DeliveredItemEvidence {
+            isrc: Some("USEP41429017".to_string()),
+            album: None,
+            release_kind: ReleaseKind::Album,
+            duration_secs: declared,
+        }
+    }
+
+    #[test]
+    fn only_isrc_and_duration_against_the_catalog_make_an_edition_variant() {
+        let isrc =
+            "isrc mismatch: delivered item 'USEP41429017' vs catalog 'USEP41429003'".to_string();
+        let duration =
+            "duration out of tolerance: physical 181.8s vs catalog 177.1s (allowed ±4.0s)"
+                .to_string();
+        let item = item_lasting(Some(181.0));
+        assert!(is_edition_variant(
+            &[isrc.clone()],
+            Some(&item),
+            Some(181.8),
+            4.0
+        ));
+        assert!(is_edition_variant(
+            &[isrc.clone(), duration.clone()],
+            Some(&item),
+            Some(181.8),
+            4.0
+        ));
+        assert!(is_edition_variant(
+            &[duration.clone()],
+            Some(&item),
+            Some(181.8),
+            4.0
+        ));
+        // La edición deluxe pone la pista en otra posición.
+        let track = "track number mismatch: file Some(14) vs catalog 9".to_string();
+        assert!(is_edition_variant(
+            &[isrc.clone(), track.clone()],
+            Some(&item),
+            Some(181.8),
+            4.0
+        ));
+        // Otra posición sola no es prueba de edición.
+        assert!(!is_edition_variant(&[track], Some(&item), Some(181.8), 4.0));
+
+        // Un título distinto, una portada que falta o el ISRC del fichero contra
+        // el del ítem no son de edición: rechazo sin revisión.
+        for other in [
+            "tag 'title' mismatch: file 'Better With You' vs catalog 'Sex E Bizarre'",
+            "cover art missing or invalid in the delivered file",
+            "tag 'isrc' mismatch: file 'A' vs delivered item 'B'",
+        ] {
+            assert!(!is_edition_variant(
+                &[isrc.clone(), other.to_string()],
+                Some(&item),
+                Some(181.8),
+                4.0
+            ));
+        }
+        // Un truncado o un avance no dura lo que la API declara.
+        assert!(!is_edition_variant(
+            &[duration.clone()],
+            Some(&item),
+            Some(30.0),
+            4.0
+        ));
+        // Sin duración declarada, sin ítem o sin medida física, no hay prueba.
+        assert!(!is_edition_variant(
+            &[duration.clone()],
+            Some(&item_lasting(None)),
+            Some(181.8),
+            4.0
+        ));
+        assert!(!is_edition_variant(
+            &[duration.clone()],
+            None,
+            Some(181.8),
+            4.0
+        ));
+        assert!(!is_edition_variant(&[duration], Some(&item), None, 4.0));
+        assert!(!is_edition_variant(&[], Some(&item), Some(181.8), 4.0));
     }
 }

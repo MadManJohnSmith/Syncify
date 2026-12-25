@@ -1557,19 +1557,20 @@ impl DownloadWorker {
                     crate::download::delivery_review::reviewable_kind(&reason),
                     &quarantined,
                 ) {
-                    (Some(kind), Some(path)) => Some(crate::download::delivery_review::HeldReview {
-                        kind,
-                        evidence: reason.clone(),
-                        quarantined_path: path.clone(),
-                        result: res.clone(),
-                    }),
+                    (Some(kind), Some(path)) => {
+                        Some(crate::download::delivery_review::HeldReview {
+                            kind,
+                            evidence: reason.clone(),
+                            quarantined_path: path.clone(),
+                            result: res.clone(),
+                        })
+                    }
                     _ => None,
                 };
                 let reason = match quarantined {
-                    Some(path) => format!(
-                        "{reason} (rejected file quarantined at {})",
-                        path.display()
-                    ),
+                    Some(path) => {
+                        format!("{reason} (rejected file quarantined at {})", path.display())
+                    }
                     None => reason,
                 };
                 Err(GateFailure { reason, review })
@@ -4060,8 +4061,10 @@ impl DownloadWorker {
                         // (la del plan) sobre la de este intento.
                         let err_msg = match retry.held_review.as_ref().or(review.as_ref()) {
                             Some(held) => {
-                                self.send_to_reviews(queue_id, track_id, title, artist, held, err_msg)
-                                    .await
+                                self.send_to_reviews(
+                                    queue_id, track_id, title, artist, held, err_msg,
+                                )
+                                .await
                             }
                             None => err_msg,
                         };

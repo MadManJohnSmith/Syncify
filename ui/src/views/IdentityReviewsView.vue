@@ -29,6 +29,8 @@ import { useRouter, useRoute } from 'vue-router'
 import { listPlaylistConflictReviews } from '@/api/playlists'
 import { listMetadataReviews } from '@/api/metadataReviews'
 import { getTrackDuplicateClusters } from '@/api/trackDuplicates'
+import { listDownloadReviews, type DownloadReview } from '@/api/downloadReviews'
+import DownloadReviewsPanel from '@/components/DownloadReviewsPanel.vue'
 import {
   getPendingTrackIdentityReviews,
   resolveTrackIdentityReview,
@@ -45,16 +47,16 @@ const reviews = ref<TrackIdentityReview[]>([])
 
 // Cola unificada (Stitch 05): identidades se resuelven aquí; el resto de tipos
 // se listan y se resuelven en su pantalla, que ya trae sus acciones.
-type ReviewKind = 'all' | 'identity' | 'conflict' | 'duplicate' | 'metadata'
+type ReviewKind = 'all' | 'identity' | 'download' | 'conflict' | 'duplicate' | 'metadata'
 interface QueueItem {
   key: string
-  kind: Exclude<ReviewKind, 'all' | 'identity'>
+  kind: Exclude<ReviewKind, 'all' | 'identity' | 'download'>
   title: string
   detail: string
 }
 // C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
 const route = useRoute()
-const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'conflict', 'duplicate', 'metadata']
+const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'download', 'conflict', 'duplicate', 'metadata']
 function kindFromQuery(value: unknown): ReviewKind {
   return typeof value === 'string' && (REVIEW_KINDS as readonly string[]).includes(value) ? value as ReviewKind : 'all'
 }
@@ -62,7 +64,9 @@ const kind = ref<ReviewKind>(kindFromQuery(route?.query?.tab))
 watch(() => route?.query?.tab, (tab) => { kind.value = kindFromQuery(tab) })
 const queueItems = ref<QueueItem[]>([])
 const identityFailed = ref(false)
-const queueSources = ref({ conflict: true, duplicate: true, metadata: true })
+const queueSources = ref({ conflict: true, duplicate: true, metadata: true, download: true })
+// #939: descargas que esperan Keep anyway / Reject; se resuelven aquí mismo.
+const downloadReviews = ref<DownloadReview[]>([])
 const KIND_LABEL: Record<QueueItem['kind'], string> = {
   conflict: 'Playlist conflict',
   duplicate: 'Duplicate',
@@ -75,21 +79,24 @@ const KIND_ROUTE: Record<QueueItem['kind'], { name: string; label: string }> = {
 }
 const countOf = (k: QueueItem['kind']): number => queueItems.value.filter(i => i.kind === k).length
 const tabs = computed(() => [
-  { id: 'all' as const, label: 'All', count: reviews.value.length + queueItems.value.length },
+  { id: 'all' as const, label: 'All', count: totalPending.value },
   { id: 'identity' as const, label: 'Identities', count: reviews.value.length },
+  { id: 'download' as const, label: 'Downloads', count: downloadReviews.value.length },
   { id: 'conflict' as const, label: 'Playlist conflicts', count: countOf('conflict') },
   { id: 'duplicate' as const, label: 'Duplicates', count: countOf('duplicate') },
   { id: 'metadata' as const, label: 'Metadata', count: countOf('metadata') },
 ])
 const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
+const showDownloads = computed(() => (kind.value === 'all' || kind.value === 'download') && downloadReviews.value.length > 0)
 const visibleQueue = computed(() =>
   kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
 )
 const partial = computed(
-  () => identityFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata,
+  () => identityFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download,
 )
 const emptyTitle = computed(() => {
   switch (kind.value) {
+    case 'download': return 'No downloads waiting for a decision'
     case 'conflict': return 'No playlist conflicts'
     case 'duplicate': return 'No duplicates'
     case 'metadata': return 'No metadata reviews'
@@ -97,8 +104,8 @@ const emptyTitle = computed(() => {
     default: return 'No ambiguous identities'
   }
 })
-const nothingVisible = computed(() => !showIdentity.value && visibleQueue.value.length === 0)
-const totalPending = computed(() => reviews.value.length + queueItems.value.length)
+const nothingVisible = computed(() => !showIdentity.value && !showDownloads.value && visibleQueue.value.length === 0)
+const totalPending = computed(() => reviews.value.length + downloadReviews.value.length + queueItems.value.length)
 
 function openQueueItem(item: QueueItem): void {
   void router.push({ name: KIND_ROUTE[item.kind].name })
@@ -106,17 +113,20 @@ function openQueueItem(item: QueueItem): void {
 
 /** Cada fuente falla por separado: una caída no esconde las demás colas. */
 async function loadQueue(): Promise<void> {
-  const [conflicts, duplicates, metadata] = await Promise.allSettled([
+  const [conflicts, duplicates, metadata, downloads] = await Promise.allSettled([
     listPlaylistConflictReviews(),
     getTrackDuplicateClusters(),
     listMetadataReviews('pending'),
+    listDownloadReviews(),
   ])
   const items: QueueItem[] = []
   queueSources.value = {
     conflict: conflicts.status === 'fulfilled',
     duplicate: duplicates.status === 'fulfilled',
     metadata: metadata.status === 'fulfilled',
+    download: downloads.status === 'fulfilled',
   }
+  downloadReviews.value = downloads.status === 'fulfilled' ? downloads.value : []
   if (conflicts.status === 'fulfilled') {
     for (const c of conflicts.value) {
       items.push({
@@ -251,7 +261,7 @@ async function load(): Promise<void> {
     // Las demás colas cargan aunque falle la de identidades.
     await loadQueue()
     identityFailed.value = identityError !== null
-    if (identityError !== null && queueItems.value.length === 0) {
+    if (identityError !== null && queueItems.value.length === 0 && downloadReviews.value.length === 0) {
       error.value = errorMessage(identityError)
     }
   } catch (cause) {
@@ -307,6 +317,17 @@ async function applyResolution(resolution: IdentityReviewResolution): Promise<vo
   } finally {
     resolving.value = false
   }
+}
+
+async function onDownloadResolved(message: string): Promise<void> {
+  resolutionError.value = null
+  await load()
+  notice.value = message
+}
+
+function onDownloadFailed(message: string): void {
+  notice.value = null
+  resolutionError.value = message
 }
 
 onMounted(load)
@@ -608,6 +629,14 @@ onMounted(load)
           </div>
         </section>
       </div>
+
+      <DownloadReviewsPanel
+        v-if="showDownloads"
+        :class="showIdentity ? 'mt-4' : ''"
+        :reviews="downloadReviews"
+        @resolved="onDownloadResolved"
+        @failed="onDownloadFailed"
+      />
 
       <section
         v-if="visibleQueue.length > 0"

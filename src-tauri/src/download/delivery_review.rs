@@ -291,9 +291,7 @@ pub async fn keep(
     .await;
     match claimed {
         Ok(done) if done.rows_affected() == 1 => {}
-        Ok(_) => {
-            return Err(put_back("The download changed while keeping it.".to_string()).await)
-        }
+        Ok(_) => return Err(put_back("The download changed while keeping it.".to_string()).await),
         Err(e) => return Err(put_back(e.to_string()).await),
     }
 
@@ -346,8 +344,14 @@ mod tests {
             reviewable_kind("IdentityConflict: delivery needs manual review: title differs"),
             Some(ReviewKind::IdentityConflict)
         );
-        assert_eq!(reviewable_kind("duration out of tolerance: physical 30.0s"), None);
-        assert_eq!(reviewable_kind("IdentityConflict: forbidden fallback"), None);
+        assert_eq!(
+            reviewable_kind("duration out of tolerance: physical 30.0s"),
+            None
+        );
+        assert_eq!(
+            reviewable_kind("IdentityConflict: forbidden fallback"),
+            None
+        );
         assert_eq!(reviewable_kind("RejectedQuality: requested hires"), None);
     }
 
