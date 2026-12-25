@@ -52,4 +52,6 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
-lto = true
+# Thin en vez de completo: compila la app un 40 % antes sin perder rendimiento
+# medible (cifras en docs/agents/compilacion.md).
+lto = "thin"

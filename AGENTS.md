@@ -29,6 +29,8 @@ En local solo van el `cargo check` incremental de un cambio pequeño, `cargo fmt
 `npm run dev` y el plan B si `cloud-build` falla dos veces seguidas. El reporte
 dice dónde corrió cada puerta. El bloque de abajo es la lista de puertas, no una
 orden de correrlas en local.
+`docs/agents/compilacion.md` explica cómo compartir lo compilado entre worktrees
+con `sccache` (opcional) y guarda las medidas del perfil de release.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
