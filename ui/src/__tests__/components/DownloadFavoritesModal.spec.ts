@@ -90,6 +90,27 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
     });
 
+    it('L-73: defaults to every favorite and pre-fills the open tab and service', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true, initialType: 'albums', initialService: 'Tidal' },
+            global: { stubs: { teleport: true } },
+        });
+        await flushPromises();
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        const estimate = invokeCalls.find(c => c.cmd === 'estimate_download_job');
+        const request = estimate?.args?.request ?? estimate?.args;
+        expect(request.limit).toBeUndefined();
+        expect(request.sourceService).toBe('tidal');
+        expect(request.filter.itemType).toBe('albums');
+    });
+
     it('keeps the modal open when the estimate has no candidates', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

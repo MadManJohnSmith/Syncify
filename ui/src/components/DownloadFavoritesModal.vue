@@ -301,6 +301,10 @@ const props = defineProps<{
   modelValue: boolean
   /** Calidad elegida en la flecha del botón; sin ella, la de Ajustes. */
   initialQuality?: JobQuality
+  /** L-73: la pestaña abierta en Favorites (tracks, albums o artists). */
+  initialType?: 'tracks' | 'albums' | 'artists'
+  /** L-73: el servicio filtrado en Favorites; vacío o «local» es «All services». */
+  initialService?: string
 }>()
 
 const emit = defineEmits<{
@@ -317,7 +321,8 @@ const selectedType = ref<string>('all')
 /** `''` es «Default»: no se envía calidad y manda lo que digan los Ajustes. */
 const selectedQuality = ref<JobQuality | ''>('')
 const qualityCeiling = ref<string>('any')
-const selectedLimit = ref<number | undefined>(5)
+// L-73: por defecto todo lo que muestra Favorites, no una muestra de 5.
+const selectedLimit = ref<number | undefined>(undefined)
 const highPriority = ref<boolean>(true)
 const syncBeforeDownload = ref<boolean>(false)
 
@@ -404,12 +409,13 @@ function formatSizeMb(sizeMb: number): string {
 }
 
 function resetForm() {
-  selectedService.value = 'all'
+  const service = (props.initialService ?? '').toLowerCase()
+  selectedService.value = sourceOptions.some(o => o.value === service) ? service : 'all'
   selectedDestination.value = ''
   selectedAccountId.value = undefined
-  selectedType.value = 'all'
+  selectedType.value = props.initialType ?? 'all'
   selectedQuality.value = props.initialQuality ?? ''
-  selectedLimit.value = 5
+  selectedLimit.value = undefined
   highPriority.value = true
   syncBeforeDownload.value = false
   isEstimating.value = false

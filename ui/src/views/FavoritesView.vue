@@ -937,6 +937,8 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
     <DownloadFavoritesModal
       v-model="downloadModalOpen"
       :initial-quality="downloadModalQuality"
+      :initial-type="activeTab"
+      :initial-service="service"
     />
   </div>
 </template>
