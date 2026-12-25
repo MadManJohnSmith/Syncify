@@ -865,7 +865,7 @@ fn m3u8_files(root: &std::path::Path) -> std::collections::BTreeMap<String, Stri
 
 /// Lo que hacen los comandos: apuntar el fichero, cambiar la fila y ajustarlo.
 async fn rename(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64, name: &str) {
-    let previous = current_playlist_m3u8(db, id).await.unwrap();
+    let previous = current_playlist_m3u8(db, id, root).await.unwrap();
     sqlx::query("UPDATE playlists SET name = ? WHERE id = ?")
         .bind(name)
         .bind(id)
@@ -878,7 +878,7 @@ async fn rename(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64, 
 }
 
 async fn delete(db: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path, id: i64) {
-    let previous = current_playlist_m3u8(db, id).await.unwrap();
+    let previous = current_playlist_m3u8(db, id, root).await.unwrap();
     sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
         .bind(id)
         .execute(db)
@@ -899,6 +899,12 @@ async fn renaming_or_deleting_a_playlist_leaves_no_orphan_m3u8() {
     let db = create_test_db().await;
     let root = library_root();
     playlist_with_m3u8(&db, root.path(), 1, "Road").await;
+    // Escrito antes de la 0156: la fila no lo tiene apuntado.
+    sqlx::query("UPDATE playlists SET library_m3u8 = NULL")
+        .execute(&db)
+        .await
+        .unwrap();
+
     rename(&db, root.path(), 1, "Trip").await;
     let files = m3u8_files(root.path());
     assert_eq!(files.keys().collect::<Vec<_>>(), ["Trip.m3u8"]);
@@ -930,52 +936,88 @@ async fn a_rename_onto_another_playlists_name_keeps_both_files() {
     assert_eq!(files.keys().collect::<Vec<_>>(), ["Mix [2].m3u8"]);
 }
 
+/// La cabecera `#EXTM3U` es de cualquier reproductor, no prueba que el fichero
+/// sea de Syncify: solo lo prueban la fila que lo apunta o el mismo contenido.
 #[tokio::test]
 async fn a_file_syncify_did_not_write_is_never_deleted_or_replaced_by_a_rename() {
     let db = create_test_db().await;
     let root = library_root();
-    std::fs::create_dir_all(root.path().join("Playlists")).unwrap();
-    // Con la cabecera de una lista de verdad: el formato no dice de quién es.
-    let own = "#EXTM3U\nmy own notes";
-    std::fs::write(root.path().join("Playlists/Notes.m3u8"), own).unwrap();
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (1, 'Notes'), (2, 'No file')")
+    playlist_with_m3u8(&db, root.path(), 2, "Road").await;
+    let mine = "#EXTM3U\n../mine.flac\n";
+    std::fs::write(root.path().join("Playlists/Notes.m3u8"), mine).unwrap();
+    sqlx::query("INSERT INTO playlists (id, name) VALUES (1, 'Notes'), (3, 'No file')")
         .execute(&db)
         .await
         .unwrap();
 
     delete(&db, root.path(), 1).await;
     // Sin fichero previo, renombrar no crea uno.
-    rename(&db, root.path(), 2, "Still no file").await;
+    rename(&db, root.path(), 3, "Still no file").await;
+    rename(&db, root.path(), 2, "Notes").await;
 
-    let files = m3u8_files(root.path());
-    assert_eq!(files.len(), 1);
-    assert_eq!(files["Notes.m3u8"], own);
-
-    // Renombrar una con fichero al nombre del usuario tampoco lo pisa.
-    playlist_with_m3u8(&db, root.path(), 3, "Road").await;
-    rename(&db, root.path(), 3, "Notes").await;
     let files = m3u8_files(root.path());
     assert_eq!(
         files.keys().collect::<Vec<_>>(),
-        ["Notes [3].m3u8", "Notes.m3u8"]
+        ["Notes [2].m3u8", "Notes.m3u8"]
     );
-    assert_eq!(files["Notes.m3u8"], own);
+    assert_eq!(files["Notes.m3u8"], mine);
 }
 
+/// Con el disco de música desconectado no hay pistas que verificar, y aun así
+/// los dos ficheros siguen a sus playlists con el contenido que tenían.
 #[tokio::test]
-async fn a_playlist_named_like_anothers_suffixed_file_gets_its_own() {
+async fn a_rename_without_the_audio_files_moves_the_lists_as_they_were() {
+    let db = create_test_db().await;
+    let root = library_root();
+    playlist_with_m3u8(&db, root.path(), 1, "Road").await;
+    playlist_with_m3u8(&db, root.path(), 2, "Mix").await;
+    std::fs::remove_dir_all(root.path().join("Artist")).unwrap();
+
+    rename(&db, root.path(), 1, "Mix").await;
+
+    let files = m3u8_files(root.path());
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        ["Mix [2].m3u8", "Mix.m3u8"]
+    );
+    assert!(files["Mix.m3u8"].contains("Song 1"));
+    assert!(files["Mix [2].m3u8"].contains("Song 2"));
+}
+
+/// «Mix [2]» es a la vez el nombre de la playlist 3 y el sufijo que le toca a la
+/// 2: cada una acaba con el suyo y la escritura termina.
+#[tokio::test]
+async fn a_playlist_named_like_a_suffix_gets_its_own_file() {
+    let db = create_test_db().await;
+    let root = library_root();
+    playlist_with_m3u8(&db, root.path(), 3, "Mix [2]").await;
+    playlist_with_m3u8(&db, root.path(), 1, "Mix").await;
+    playlist_with_m3u8(&db, root.path(), 2, "Mix").await;
+
+    let files = m3u8_files(root.path());
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(files["Mix.m3u8"].contains("Song 1"));
+    assert!(files["Mix [2].m3u8"].contains("Song 2"));
+    assert!(files["Mix [2] [3].m3u8"].contains("Song 3"));
+}
+
+/// El proveedor renombró la 1 y su fichero viejo sigue apuntado; la 2 toma ese
+/// nombre y la 1 pasa al suyo.
+#[tokio::test]
+async fn a_stale_record_gives_way_to_the_playlist_that_has_the_name() {
     let db = create_test_db().await;
     let root = library_root();
     playlist_with_m3u8(&db, root.path(), 1, "Mix").await;
+    sqlx::query("UPDATE playlists SET name = 'Other' WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
     playlist_with_m3u8(&db, root.path(), 2, "Mix").await;
-    playlist_with_m3u8(&db, root.path(), 3, "Mix [2]").await;
 
     let files = m3u8_files(root.path());
-    assert_eq!(
-        files.keys().collect::<Vec<_>>(),
-        ["Mix [2] [3].m3u8", "Mix [2].m3u8", "Mix.m3u8"]
-    );
-    assert!(files["Mix [2].m3u8"].contains("Song 2"));
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["Mix.m3u8", "Other.m3u8"]);
+    assert!(files["Mix.m3u8"].contains("Song 2"));
+    assert!(files["Other.m3u8"].contains("Song 1"));
 }
 
 /// El temporal del `.m3u8` se crea en exclusiva: un symlink preexistente con

@@ -175,7 +175,7 @@ describe('SendPlaylistDialog (#888)', () => {
 
         const text = find('send-playlist-result')!.textContent!;
         expect(text).toContain('Qobuz API error (500): boom');
-        expect(text).toContain('1 of 2 tracks reached Qobuz');
+        expect(text).toContain('1 of 2 tracks reached Qobuz.');
 
         await click('send-playlist-review-again');
         expect(find('send-playlist-preview')).not.toBeNull();

@@ -5,7 +5,7 @@
 //!
 //! 1. [`prepare_playlist_send`] lee la playlist que haya en el servicio, busca
 //!    cada pista que falta y devuelve un [`PlaylistSendPlan`]. No escribe nada en
-//!    el servicio ni en la base.
+//!    el servicio; en la base, como mucho, retira un aviso que ya no es cierto.
 //! 2. [`execute_playlist_send`] ejecuta exactamente ese plan. Si la playlist
 //!    cambió desde la vista previa, se niega.
 //!
@@ -24,7 +24,7 @@
 //! copia. Una importada de otro servicio solo se apunta en `playlist_sends`: su
 //! fuente sigue siendo la de origen.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
@@ -33,7 +33,10 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::services::playlist_canonical::PlaylistConflictMode;
-use crate::services::playlist_push::{mark_push_given_up, mark_push_orphaned, mark_push_succeeded};
+use crate::services::playlist_push::{
+    enqueue_after_local_save, get_push_state, mark_push_given_up, mark_push_orphaned,
+    mark_push_succeeded, PushStatus,
+};
 use crate::sync::playlist_write::{
     PlaylistReader, PlaylistWriteError, PlaylistWriteErrorKind, PlaylistWriteGateway,
     PlaylistWriteOperation, PlaylistWriteOutcome, PlaylistWriteRequest, RemotePlaylist,
@@ -44,8 +47,11 @@ pub const SEND_CHUNK: usize = 100;
 
 /// Búsquedas simultáneas en el catálogo del destino.
 const LOOKUP_CONCURRENCY: usize = 4;
-/// Tope de la lectura final: mientras dura, ningún otro envío puede empezar.
-const READ_BACK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Límites de lectura. No todos los clientes HTTP ponen uno, y una lectura
+/// colgada dejaría el envío sin terminar y los demás esperando.
+const READ_DEADLINE: Duration = Duration::from_secs(120);
+const LOOKUP_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Una pista local con lo que hace falta para encontrarla en otro catálogo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +140,12 @@ pub struct PlaylistSendPlan {
     pub same_name_exists: bool,
     service_id: i64,
     is_local: bool,
+    conflict_mode: PlaylistConflictMode,
+    /// Último nombre que las dos partes compartieron. Si el usuario cambia el de
+    /// su servicio, añadir pistas no lo pisa ni lo toma por un cambio de aquí.
+    shared_name: String,
+    /// Ids del servicio que ocupan las pistas que ya estaban.
+    there_ids: Vec<String>,
     /// Ids del servicio que ya se conocen para las pistas de la playlist.
     known_ids: BTreeMap<i64, String>,
 }
@@ -237,6 +249,7 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
         *remaining.entry(id.clone()).or_default() += 1;
     }
     let mut already_there = Vec::new();
+    let mut there_ids = Vec::new();
     let mut pending = Vec::new();
     for track in &tracks {
         let found = known
@@ -251,6 +264,7 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
                     *count -= 1;
                 }
                 already_there.push(track.track_id);
+                there_ids.push(id.clone());
                 known.insert(track.track_id, id);
             }
             None => pending.push(track.clone()),
@@ -295,20 +309,20 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
     for track in pending {
         match &found[&track.track_id] {
             Ok(Some(found)) => {
-                known.insert(track.track_id, found.service_track_id.clone());
-                // El catálogo puede descubrir que la pista ya estaba allí.
-                if let Some(count) = remaining
-                    .get_mut(&found.service_track_id)
-                    .filter(|count| **count > 0)
-                {
-                    *count -= 1;
-                    already_there.push(track.track_id);
-                    continue;
+                let id = &found.service_track_id;
+                known.insert(track.track_id, id.clone());
+                // La búsqueda puede dar con una que ya está en el servicio.
+                match remaining.get_mut(id) {
+                    Some(count) if *count > 0 => {
+                        *count -= 1;
+                        already_there.push(track.track_id);
+                        there_ids.push(id.clone());
+                    }
+                    _ => to_add.push(SendItem {
+                        track,
+                        found: found.clone(),
+                    }),
                 }
-                to_add.push(SendItem {
-                    track,
-                    found: found.clone(),
-                });
             }
             Ok(None) => unmatched.push(UnmatchedTrack { track, error: None }),
             Err(error) => unmatched.push(UnmatchedTrack {
@@ -325,13 +339,20 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
         }
         _ => false,
     };
+    let shared_name = match (&remote, &link) {
+        (Some(remote), Some(link)) if remote.name != playlist.name => link
+            .last_name
+            .clone()
+            .unwrap_or_else(|| remote.name.clone()),
+        _ => playlist.name.clone(),
+    };
     let can_rename = provider
         .capabilities()
         .supports(PlaylistWriteOperation::Update);
     let same_name_exists = remote.is_none()
         && same_name_in_account(db, playlist_id, account_id, &playlist.name).await?;
 
-    Ok(PlaylistSendPlan {
+    let plan = PlaylistSendPlan {
         playlist_id,
         account_id,
         service_name,
@@ -358,8 +379,30 @@ pub async fn prepare_playlist_send<P: PlaylistSendProvider>(
         same_name_exists,
         service_id,
         is_local: playlist.is_local,
+        conflict_mode: playlist.conflict_mode,
+        shared_name,
+        there_ids,
         known_ids: known,
-    })
+    };
+    settle_if_complete(db, &plan).await?;
+    Ok(plan)
+}
+
+/// La lectura demuestra que no falta nada por enviar: retira un aviso viejo, por
+/// ejemplo el de un envío que el servicio guardó pero cuya respuesta se perdió.
+async fn settle_if_complete(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {
+    let complete = !plan.has_changes()
+        && plan.unmatched.is_empty()
+        && matches!(plan.destination, SendDestination::Existing { .. });
+    let stale = get_push_state(db, plan.playlist_id, plan.account_id)
+        .await?
+        .is_some_and(|state| {
+            matches!(state.status_kind(), PushStatus::Error | PushStatus::Pending)
+        });
+    if complete && stale {
+        mark_push_succeeded(db, plan.playlist_id, plan.account_id, None).await?;
+    }
+    Ok(())
 }
 
 /// Ejecuta un plan ya confirmado. Los fallos del servicio vuelven dentro del
@@ -370,6 +413,17 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
     plan: &PlaylistSendPlan,
 ) -> Result<PlaylistSendResult, String> {
     ensure_unchanged(db, plan).await?;
+    if load_local_playlist(db, plan.playlist_id)
+        .await?
+        .conflict_mode
+        != plan.conflict_mode
+    {
+        return Err(
+            "The playlist's conflict mode changed after the preview. Nothing was sent: review it \
+             again."
+                .to_string(),
+        );
+    }
     if !plan.has_changes() {
         return Err("There is nothing to send.".to_string());
     }
@@ -390,134 +444,176 @@ pub async fn execute_playlist_send<P: PlaylistSendProvider>(
         error: None,
     };
 
-    let (remote_id, remote_name) = match &plan.destination {
-        SendDestination::Existing { remote_id, name } => (remote_id.clone(), name.clone()),
+    let remote_id = match &plan.destination {
+        SendDestination::Existing { remote_id, .. } => {
+            save_link(db, plan, remote_id).await?;
+            remote_id.clone()
+        }
         SendDestination::Create { .. } => {
             let request = PlaylistWriteRequest::Create {
                 name: plan.name.clone(),
                 description: plan.description.clone(),
             };
-            match gateway.execute(request).await {
-                Ok(PlaylistWriteOutcome::Created { playlist_id }) => {
-                    result.created = true;
-                    (playlist_id, plan.name.clone())
-                }
+            let remote_id = match gateway.execute(request).await {
+                Ok(PlaylistWriteOutcome::Created { playlist_id }) => playlist_id,
                 Ok(other) => return Err(format!("Unexpected result creating playlist: {other:?}")),
                 Err(error) => {
-                    let timed_out = error.kind == PlaylistWriteErrorKind::Timeout;
-                    let mut failed = fail(db, plan, result, &error).await?;
-                    if timed_out {
-                        // Sin id no hay enlace: la vista previa no la encontraría.
-                        failed.error = Some(format!(
-                            "{error}. {} may have created the playlist anyway. Look for it in your \
-                             account before sending again, or you could end up with two.",
+                    let message = if error.kind == PlaylistWriteErrorKind::Timeout {
+                        format!(
+                            "{error}. {} may have created the playlist anyway. Check your account \
+                             before sending again, or you could end up with two.",
                             plan.service_name
-                        ));
-                    }
-                    return Ok(failed);
+                        )
+                    } else {
+                        describe_write_error(&error)
+                    };
+                    record_failure(db, plan, &message, false).await;
+                    result.error = Some(message);
+                    return Ok(result);
                 }
+            };
+            result.created = true;
+            // Enlazar antes de añadir: si el añadido falla, el siguiente envío
+            // tiene que encontrar esta playlist en vez de crear otra.
+            if let Err(error) = save_link(db, plan, &remote_id).await {
+                let message = format!(
+                    "The empty playlist was created on {}, but Syncify couldn't save its link, so \
+                     no tracks were added. Delete that copy before sending again. {error}",
+                    plan.service_name
+                );
+                record_failure(db, plan, &message, false).await;
+                result.error = Some(message);
+                return Ok(result);
             }
+            remote_id
         }
     };
 
-    // Enlazar antes de añadir: si el añadido falla, el siguiente envío tiene que
-    // encontrar esta playlist en vez de crear otra.
-    save_link(db, plan, &remote_id, &remote_name).await?;
-
-    for chunk in plan.to_add.chunks(SEND_CHUNK) {
-        let request = PlaylistWriteRequest::AddTracks {
-            playlist_id: remote_id.clone(),
-            track_ids: chunk
-                .iter()
-                .map(|item| item.found.service_track_id.clone())
-                .collect(),
-        };
-        if let Err(error) = gateway.execute(request).await {
-            result.remote_total =
-                confirm_sent(db, provider, plan, &remote_id, result.added).await?;
-            return fail(db, plan, result, &error).await;
+    match write_changes(&gateway, plan, &remote_id, &mut result).await {
+        Ok(()) => {
+            if let Err(error) = record_success(db, plan).await {
+                result.error = Some(bookkeeping_error(&error));
+            }
         }
+        Err(error) => {
+            let message = describe_write_error(&error);
+            let gone =
+                error.kind == PlaylistWriteErrorKind::NotFound && !plan.is_local && !result.created;
+            record_failure(db, plan, &message, gone).await;
+            result.error = Some(message);
+        }
+    }
+
+    // Leer lo que quedó: un servicio puede aceptar la petición y omitir pistas.
+    // Solo lo que se ve en él cuenta como visto en el último sync; si no se pudo
+    // leer, el siguiente sync lo comprueba.
+    match read_playlist(provider, remote_id.clone()).await {
+        Ok(remote) => {
+            let arrived = arrived_tracks(plan, &remote);
+            if result.error.is_some() {
+                result.added = arrived.len();
+            }
+            result.remote_total = Some(remote.track_ids.len());
+            if let Err(error) = append_to_baseline(db, plan, &remote_id, &arrived).await {
+                result.error.get_or_insert(bookkeeping_error(&error));
+            }
+        }
+        Err(error) => tracing::warn!(
+            playlist_id = plan.playlist_id,
+            %error,
+            "playlist sent, but it could not be read back"
+        ),
+    }
+    Ok(result)
+}
+
+/// Añade las pistas y, si toca, cambia el nombre. La descripción no viaja: la
+/// vista previa no la enseña.
+async fn write_changes<P: PlaylistSendProvider>(
+    gateway: &PlaylistWriteGateway<'_, P>,
+    plan: &PlaylistSendPlan,
+    remote_id: &str,
+    result: &mut PlaylistSendResult,
+) -> Result<(), PlaylistWriteError> {
+    for chunk in plan.to_add.chunks(SEND_CHUNK) {
+        gateway
+            .execute(PlaylistWriteRequest::AddTracks {
+                playlist_id: remote_id.to_string(),
+                track_ids: chunk
+                    .iter()
+                    .map(|item| item.found.service_track_id.clone())
+                    .collect(),
+            })
+            .await?;
         result.added += chunk.len();
         result.expected_total += chunk.len();
     }
-
     if plan.rename {
-        let request = PlaylistWriteRequest::Update {
-            playlist_id: remote_id.clone(),
-            name: Some(plan.name.clone()),
-            description: Some(plan.description.clone()),
-        };
-        if let Err(error) = gateway.execute(request).await {
-            result.remote_total =
-                confirm_sent(db, provider, plan, &remote_id, result.added).await?;
-            return fail(db, plan, result, &error).await;
-        }
+        gateway
+            .execute(PlaylistWriteRequest::Update {
+                playlist_id: remote_id.to_string(),
+                name: Some(plan.name.clone()),
+                description: None,
+            })
+            .await?;
         result.renamed = true;
+    }
+    Ok(())
+}
+
+/// Pistas locales enviadas que el servicio tiene de verdad.
+fn arrived_tracks(plan: &PlaylistSendPlan, remote: &RemotePlaylist) -> Vec<i64> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for id in &remote.track_ids {
+        *counts.entry(id).or_default() += 1;
+    }
+    for id in &plan.there_ids {
+        if let Some(count) = counts.get_mut(id.as_str()) {
+            *count = count.saturating_sub(1);
+        }
+    }
+    plan.to_add
+        .iter()
+        .filter(
+            |item| match counts.get_mut(item.found.service_track_id.as_str()) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    true
+                }
+                _ => false,
+            },
+        )
+        .map(|item| item.track.track_id)
+        .collect()
+}
+
+fn bookkeeping_error(error: &str) -> String {
+    format!("The service saved the changes, but Syncify couldn't record it. {error}")
+}
+
+async fn record_success(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {
+    if plan.rename {
         save_remote_name(db, plan).await?;
     }
-
-    result.remote_total = confirm_sent(db, provider, plan, &remote_id, result.added).await?;
     mark_push_succeeded(db, plan.playlist_id, plan.account_id, None).await?;
+    // Un cambio guardado durante el envío no iba en él. Se mira después de
+    // marcar: uno posterior a esta lectura ya encuentra la marca y la quita.
     if ensure_unchanged(db, plan).await.is_err() {
-        mark_push_outdated(db, plan.playlist_id, plan.account_id).await?;
+        enqueue_after_local_save(db, plan.playlist_id, None).await?;
     }
-    Ok(result)
+    Ok(())
 }
 
-/// Lee lo que quedó en el servicio, que puede aceptar la petición y omitir
-/// pistas, y apunta en la huella solo las que llegaron: una omitida que figurase
-/// en ella parecería quitada por el usuario y no se volvería a ofrecer.
-/// Devuelve cuántas pistas tiene allí la playlist, si se pudo leer.
-async fn confirm_sent<P: PlaylistSendProvider>(
-    db: &SqlitePool,
-    provider: &P,
-    plan: &PlaylistSendPlan,
-    remote_id: &str,
-    added: usize,
-) -> Result<Option<usize>, String> {
-    let read = provider.read_playlist(remote_id.to_string());
-    let remote = match tokio::time::timeout(READ_BACK_TIMEOUT, read).await {
-        Ok(Ok(remote)) => remote,
-        Ok(Err(error)) => {
-            tracing::warn!(
-                playlist_id = plan.playlist_id,
-                %error,
-                "playlist sent, but it could not be read back"
-            );
-            return Ok(None);
-        }
-        Err(_) => {
-            tracing::warn!(
-                playlist_id = plan.playlist_id,
-                "playlist sent, but reading it back timed out"
-            );
-            return Ok(None);
-        }
-    };
-    let there: HashSet<&String> = remote.track_ids.iter().collect();
-    let arrived: Vec<i64> = plan.to_add[..added]
-        .iter()
-        .filter(|item| there.contains(&item.found.service_track_id))
-        .map(|item| item.track.track_id)
-        .collect();
-    append_to_baseline(db, plan, remote_id, &arrived).await?;
-    Ok(Some(remote.track_ids.len()))
-}
-
-async fn fail(
-    db: &SqlitePool,
-    plan: &PlaylistSendPlan,
-    mut result: PlaylistSendResult,
-    error: &PlaylistWriteError,
-) -> Result<PlaylistSendResult, String> {
-    let message = describe_write_error(error);
-    if error.kind == PlaylistWriteErrorKind::NotFound && !plan.is_local && !result.created {
-        mark_push_orphaned(db, plan.playlist_id, plan.account_id, &message).await?;
+/// El resultado ya lleva el error; si además no se puede guardar, queda en el log.
+async fn record_failure(db: &SqlitePool, plan: &PlaylistSendPlan, message: &str, gone: bool) {
+    let saved = if gone {
+        mark_push_orphaned(db, plan.playlist_id, plan.account_id, message).await
     } else {
-        mark_push_given_up(db, plan.playlist_id, plan.account_id, &message).await?;
+        mark_push_given_up(db, plan.playlist_id, plan.account_id, message).await
+    };
+    if let Err(error) = saved {
+        tracing::warn!(playlist_id = plan.playlist_id, %error, "could not record the failed send");
     }
-    result.error = Some(message);
-    Ok(result)
 }
 
 /// Error completo para el usuario, con lo que puede hacer cuando se sabe.
@@ -544,13 +640,29 @@ pub fn describe_write_error(error: &PlaylistWriteError) -> String {
 // Lectura del servicio y del catálogo
 // ---------------------------------------------------------------------------
 
+async fn read_playlist<P: PlaylistSendProvider>(
+    provider: &P,
+    remote_id: String,
+) -> Result<RemotePlaylist, PlaylistWriteError> {
+    tokio::time::timeout(READ_DEADLINE, provider.read_playlist(remote_id))
+        .await
+        .unwrap_or_else(|_| {
+            Err(PlaylistWriteError::new(
+                provider.service_name(),
+                PlaylistWriteOperation::Read,
+                PlaylistWriteErrorKind::Timeout,
+                "the service took too long to answer",
+            ))
+        })
+}
+
 /// Primera playlist enlazada que sigue existiendo en el servicio.
 async fn read_first_existing<P: PlaylistSendProvider>(
     provider: &P,
     links: &[RemoteLink],
 ) -> Result<(Option<RemotePlaylist>, Option<RemoteLink>), String> {
     for link in links {
-        match provider.read_playlist(link.remote_id.clone()).await {
+        match read_playlist(provider, link.remote_id.clone()).await {
             Ok(remote) => return Ok((Some(remote), Some(link.clone()))),
             Err(error) if error.kind == PlaylistWriteErrorKind::NotFound => continue,
             Err(error) => return Err(describe_write_error(&error)),
@@ -602,7 +714,10 @@ async fn look_up_tracks<P: PlaylistSendProvider>(
     let mut results = futures_util::stream::iter(searches)
         .map(|track| async move {
             let track_id = track.track_id;
-            (track_id, provider.find_track(track).await)
+            let found = tokio::time::timeout(LOOKUP_DEADLINE, provider.find_track(track))
+                .await
+                .unwrap_or_else(|_| Err("The search took too long.".to_string()));
+            (track_id, found)
         })
         .buffer_unordered(LOOKUP_CONCURRENCY);
     let mut done = 0;
@@ -686,12 +801,15 @@ async fn load_links(
     playlist_id: i64,
     account_id: i64,
 ) -> Result<Vec<RemoteLink>, String> {
+    // `mix:<id>` identifica un mix de Tidal: ni se lee ni se escribe como una
+    // playlist, así que enviarlo crea una.
     let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
         "SELECT 0, remote_playlist_id, remote_name FROM playlist_sends
          WHERE playlist_id = ?1 AND account_id = ?2
          UNION ALL
          SELECT 1, service_playlist_id, provider_name FROM playlist_sources
          WHERE playlist_id = ?1 AND account_id = ?2
+           AND service_playlist_id NOT LIKE 'mix:%'
          UNION ALL
          SELECT 2, ps.service_playlist_id, ps.provider_name
          FROM playlist_canonical_members mine
@@ -700,6 +818,7 @@ async fn load_links(
          JOIN playlists p ON p.id = other.playlist_id AND p.deleted_at IS NULL
          JOIN playlist_sources ps ON ps.playlist_id = p.id
          WHERE mine.playlist_id = ?1 AND ps.account_id = ?2
+           AND ps.service_playlist_id NOT LIKE 'mix:%'
          ORDER BY 1, 2",
     )
     .bind(playlist_id)
@@ -712,10 +831,6 @@ async fn load_links(
     // que es la que lleva la huella del último sync.
     let mut links: Vec<RemoteLink> = Vec::new();
     for (kind, remote_id, last_name) in rows {
-        // Un mix de Tidal no admite escrituras: se envía a una playlist nueva.
-        if crate::services::tidal_mix::mix_id_of(&remote_id).is_some() {
-            continue;
-        }
         let kind = match kind {
             0 => LinkKind::Sent,
             1 => LinkKind::Source,
@@ -868,7 +983,6 @@ async fn save_link(
     db: &SqlitePool,
     plan: &PlaylistSendPlan,
     remote_id: &str,
-    remote_name: &str,
 ) -> Result<(), String> {
     let known = serde_json::to_string(&plan.known_ids)
         .map_err(|e| format!("Failed to encode the sent tracks: {e}"))?;
@@ -890,7 +1004,7 @@ async fn save_link(
     .bind(plan.playlist_id)
     .bind(plan.account_id)
     .bind(remote_id)
-    .bind(remote_name)
+    .bind(&plan.shared_name)
     .bind(known)
     .execute(&mut *tx)
     .await
@@ -925,7 +1039,7 @@ async fn save_link(
         .bind(plan.account_id)
         .bind(plan.service_id)
         .bind(remote_id)
-        .bind(remote_name)
+        .bind(&plan.shared_name)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to link the sent playlist: {e}"))?;
@@ -947,7 +1061,7 @@ async fn save_link(
         .map_err(|e| format!("Failed to commit the send: {e}"))
 }
 
-/// Suma lo enviado a la huella de la fuente, si la hay, para que el siguiente
+/// Suma lo que llegó a la huella de la fuente, si la hay, para que el siguiente
 /// sync no lo tome por un cambio hecho en el servicio.
 async fn append_to_baseline(
     db: &SqlitePool,
@@ -955,23 +1069,12 @@ async fn append_to_baseline(
     remote_id: &str,
     arrived: &[i64],
 ) -> Result<(), String> {
-    // La fuente de la cuenta puede ser otra playlist, como un mix de Tidal.
-    let is_source: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM playlist_sources
-                        WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?)",
-    )
-    .bind(plan.playlist_id)
-    .bind(plan.account_id)
-    .bind(remote_id)
-    .fetch_one(db)
-    .await
-    .map_err(|e| format!("Failed to read the playlist source: {e}"))?;
-    if !is_source || arrived.is_empty() {
-        return Ok(());
-    }
     let Some(mut baseline) = load_baseline(db, plan.playlist_id, plan.account_id).await? else {
         return Ok(());
     };
+    if arrived.is_empty() {
+        return Ok(());
+    }
     baseline.extend(arrived);
     let json = serde_json::to_string(&baseline)
         .map_err(|e| format!("Failed to encode the synced tracks: {e}"))?;
@@ -979,40 +1082,24 @@ async fn append_to_baseline(
         "UPDATE playlist_sources
          SET provider_track_ids = ?, provider_snapshot_at = CURRENT_TIMESTAMP,
              reported_track_count = reported_track_count + ?
-         WHERE playlist_id = ? AND account_id = ?",
+         WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?",
     )
     .bind(json)
     .bind(arrived.len() as i64)
     .bind(plan.playlist_id)
     .bind(plan.account_id)
+    .bind(remote_id)
     .execute(db)
     .await
     .map(|_| ())
     .map_err(|e| format!("Failed to save the send progress: {e}"))
 }
 
-/// La playlist cambió mientras se enviaba: la copia ya está desfasada.
-async fn mark_push_outdated(
-    db: &SqlitePool,
-    playlist_id: i64,
-    account_id: i64,
-) -> Result<(), String> {
-    sqlx::query(
-        "UPDATE playlist_push_state SET status = 'pending', updated_at = CURRENT_TIMESTAMP
-         WHERE playlist_id = ? AND account_id = ?",
-    )
-    .bind(playlist_id)
-    .bind(account_id)
-    .execute(db)
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("Failed to mark the sent copy as outdated: {e}"))
-}
-
 async fn save_remote_name(db: &SqlitePool, plan: &PlaylistSendPlan) -> Result<(), String> {
     for sql in [
         "UPDATE playlist_sends SET remote_name = ? WHERE playlist_id = ? AND account_id = ?",
-        "UPDATE playlist_sources SET provider_name = ? WHERE playlist_id = ? AND account_id = ?",
+        "UPDATE playlist_sources SET provider_name = ?
+         WHERE playlist_id = ? AND account_id = ? AND service_playlist_id NOT LIKE 'mix:%'",
     ] {
         sqlx::query(sql)
             .bind(&plan.name)
@@ -1049,6 +1136,9 @@ pub(crate) fn empty_plan_for_test(playlist_id: i64, account_id: i64) -> Playlist
         same_name_exists: false,
         service_id: 0,
         is_local: true,
+        conflict_mode: PlaylistConflictMode::default(),
+        shared_name: String::new(),
+        there_ids: Vec::new(),
         known_ids: BTreeMap::new(),
     }
 }

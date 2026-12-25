@@ -110,6 +110,11 @@ const skippedByService = computed(() => {
   return Math.max(0, sent.expected_total - sent.remote_total)
 })
 
+const everythingArrived = computed(() => {
+  const sent = result.value
+  return !!sent && sent.added >= sent.requested && (sent.requested > 0 || sent.renamed)
+})
+
 const resultTitle = computed(() => {
   const sent = result.value
   if (!sent) return ''
@@ -132,9 +137,13 @@ function lastSent(item: PlaylistSendAccount): string {
 }
 
 function copyUnmatched() {
-  void copyList((preview.value?.unmatched ?? [])
+  const plan = preview.value
+  if (!plan) return
+  const lines = plan.unmatched
     .map(track => track.error ? `${trackLabel(track)} (${track.error})` : trackLabel(track))
-    .join('\n'))
+  const rest = plan.unmatched_count - plan.unmatched.length
+  if (rest > 0) lines.push(`…and ${rest.toLocaleString()} more`)
+  void copyList(lines.join('\n'))
 }
 
 function reset() {
@@ -379,7 +388,7 @@ onBeforeUnmount(() => {
           <div class="flex flex-wrap gap-2 mt-2">
             <button type="button" class="btn btn--ghost btn--compact target-min" @click="copyUnmatched">
               <AppIcon :name="listCopied ? ICONS.status.check : ICONS.action.copy" size="xs" />
-              {{ listCopied ? 'Copied' : 'Copy list' }}
+              {{ listCopied ? 'Copied' : preview.unmatched_count > preview.unmatched.length ? `Copy first ${preview.unmatched.length.toLocaleString()}` : 'Copy list' }}
             </button>
             <button
               v-if="failedLookups"
@@ -411,9 +420,9 @@ onBeforeUnmount(() => {
       <ErrorMessage v-if="sendError" title="The playlist was not sent" :message="sendError" />
       <template v-else-if="result">
         <template v-if="result.error">
-          <ErrorMessage title="The playlist was only partly sent" :message="result.error" />
-          <p class="text-xs text-ink-2">
-            {{ result.added.toLocaleString() }} of {{ tracks(result.requested) }} reached {{ serviceName }} and stay there.
+          <ErrorMessage :title="everythingArrived ? 'The playlist was sent, with a problem' : 'The playlist was not sent completely'" :message="result.error" />
+          <p v-if="!everythingArrived && result.requested" class="text-xs text-ink-2">
+            {{ result.added.toLocaleString() }} of {{ tracks(result.requested) }} reached {{ serviceName }}.
             Review again to send the rest.
           </p>
         </template>

@@ -93,7 +93,8 @@ pub struct SpotifyTokenResponse {
     pub token_type: String,
     pub expires_in: i64,
     pub refresh_token: Option<String>,
-    pub scope: String,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Spotify user profile
@@ -349,6 +350,25 @@ pub fn spotify_can_write_playlists(credentials: &serde_json::Value) -> bool {
         .all(|scope| granted.contains(scope))
 }
 
+/// Scope guardado con la credencial de la cuenta (`account_id` 0: la única que
+/// haya de Spotify).
+async fn stored_scope(db: &SqlitePool, account_id: i64) -> Option<String> {
+    let encrypted: String = sqlx::query_scalar(
+        "SELECT credentials_json FROM accounts
+         WHERE id = ?1
+            OR (?1 <= 0 AND service_id = (SELECT id FROM services WHERE name = 'spotify'))
+         LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()?;
+    let credentials: serde_json::Value =
+        serde_json::from_str(&crate::crypto::decrypt(&encrypted).ok()?).ok()?;
+    credentials["scope"].as_str().map(str::to_string)
+}
+
 impl SpotifyConfig {
     /// Single constructor from explicit parts. `redirect_uri` that is None or
     /// blank falls back to [`SPOTIFY_DEFAULT_REDIRECT_URI`].
@@ -567,13 +587,20 @@ impl SpotifyClient {
                                 self.refresh_token = Some(new_rt);
                             }
 
+                            // Spotify omite `scope` si no cambió: perderlo haría creer
+                            // que la cuenta no puede escribir playlists.
+                            let scope = match new_auth.scope {
+                                Some(scope) => Some(scope),
+                                None => stored_scope(db, account_id).await,
+                            };
+
                             // Persist new token in accounts.credentials_json
                             let updated_creds = serde_json::json!({
                                 "token_type": "Bearer",
                                 "access_token": self.access_token,
                                 "refresh_token": self.refresh_token,
                                 "expires_at": self.expires_at,
-                                "scope": new_auth.scope
+                                "scope": scope
                             });
                             let encrypted = crate::crypto::encrypt(&updated_creds.to_string())
                                 .map_err(|e| format!("Encryption error: {}", e))?;

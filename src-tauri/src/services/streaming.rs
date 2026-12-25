@@ -601,20 +601,10 @@ async fn resolve_spotify_bearer_token(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "respuesta de refresco sin access_token".to_string())?
         .to_string();
-    let new_refresh_token = token_data["refresh_token"]
-        .as_str()
-        .unwrap_or(refresh_token)
-        .to_string();
-    let expires_in = token_data["expires_in"].as_i64().unwrap_or(3600);
-    // Sin `scope`, la cuenta perdería el permiso de escribir playlists (#888).
-    let scope = token_data["scope"].as_str().or(creds["scope"].as_str());
-    let updated_creds = serde_json::json!({
-        "token_type": "Bearer",
-        "access_token": new_access_token,
-        "refresh_token": new_refresh_token,
-        "expires_at": now + expires_in,
-        "scope": scope,
-    });
+    // Mismo payload que el refresco de cuenta: conserva el `scope`, que dice si
+    // la cuenta puede recibir playlists.
+    let updated_creds =
+        crate::commands::account_refresh::spotify_refresh_payload(&token_data, creds, now)?;
 
     if let Ok(encrypted) = crate::crypto::encrypt(&updated_creds.to_string()) {
         if let Err(e) = sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
