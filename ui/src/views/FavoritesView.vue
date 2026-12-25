@@ -695,7 +695,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                   {{ track.artist || 'Unknown artist' }}<span v-if="track.album"> · {{ track.album }}</span>
                 </p>
               </div>
-              <FavoriteOriginLogos :origins="track.favorite_services" :service="track.service" data-testid="favorites-track-service" />
+              <FavoriteOriginLogos :origins="track.favorite_services" :service="track.service" :local-only="track.local_only" data-testid="favorites-track-service" />
               <span class="hidden md:block w-24 text-xs text-ink-3 text-right shrink-0" data-testid="favorites-track-date">
                 {{ formatFavoritedAt(track.favorited_at) }}
               </span>
@@ -801,7 +801,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
                 </div>
               </div>
               <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
-                <FavoriteOriginLogos :origins="album.favorite_services" :service="album.service" data-testid="favorites-album-service" />
+                <FavoriteOriginLogos :origins="album.favorite_services" :service="album.service" :local-only="album.local_only" data-testid="favorites-album-service" />
                 <span class="flex items-center gap-1">
                   <button
                     type="button"
@@ -915,6 +915,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
               <FavoriteOriginLogos
                 :origins="artist.favorite_services"
                 :service="artist.service"
+                :local-only="artist.local_only"
                 :class="viewMode === 'grid' ? 'mt-2' : 'shrink-0'"
                 data-testid="favorites-artist-service"
               />

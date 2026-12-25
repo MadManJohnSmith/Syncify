@@ -154,7 +154,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             }
             if (cmd === 'get_favorites_artists') {
                 artistCalls.push(args);
-                return [favoriteArtist(7)];
+                return [favoriteArtist(7, { local_only: true })];
             }
             return null;
         });
@@ -175,6 +175,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         const origins = cards[2].find('[data-testid="favorites-album-service"]');
         expect(origins.attributes('title')).toBe('Favorite on Qobuz, Tidal');
         expect(origins.findAll('[data-service-logo]').map(l => l.attributes('data-service-logo'))).toEqual(['qobuz', 'tidal']);
+        // L-65: un corazón que ningún servicio aceptó se marca como «Local favorite».
+        const artistBadge = wrapper.find('[data-testid="favorites-artist-service"]');
+        expect(artistBadge.attributes('data-local-favorite')).toBe('true');
 
         // Contrato IPC: stubs incluidos, primera página, tamaño de página fijo.
         expect(albumCalls[0]).toMatchObject({ offset: 0, limit: 100, includeStubs: true });
