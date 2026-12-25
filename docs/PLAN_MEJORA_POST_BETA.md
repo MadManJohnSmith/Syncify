@@ -293,10 +293,22 @@ todo: puede que ningún equipo tenga la biblioteca entera.
 Aceptado («sí», 2026-12-25): avisar del espacio antes de empezar; destino por playlist
 o por artista; ver en qué equipo está cada pista; cola de espera cuando el equipo destino
 está apagado. Alan agregó la opción de **mover todo a un solo equipo**, y pidió aprovechar
-más opciones y funciones de T3 Code. Ideas aún no aceptadas (de páginas de terceros sobre
-T3 Code, sin cotejar con su repo): aviso en el teléfono cuando una descarga termina, falla
+más opciones y funciones de T3 Code. Aceptado («Sí, continúa aprendiendo lecciones de
+T3 Code»): aviso en el teléfono cuando una descarga termina, falla
 o necesita una decisión en Reviews; buscar en todos los equipos a la vez; espacio libre de
 cada equipo a la vista; trabajos programados que corren cuando vuelve un equipo apagado.
+Lecciones de la documentación oficial de T3 Code (`docs/internals/09_connection-runtime.md`,
+`docs/user/remote-access.md`, `background-service.md`, `mobile-notifications.md` de
+pingdotgg/t3code), aún no aceptadas: correr en segundo plano como servicio (bandeja);
+reconectar por la última ruta que funcionó y pasar a una mejor sin cortar; datos en caché
+legibles sin conexión y marcados como no actuales; retomar la sync desde un cursor ligado
+al id de la base de datos, para detectar una copia restaurada; nunca repetir acciones
+solas al reconectar, que sean idempotentes; que una pista falte en un equipo nunca prueba
+que se borró; detectar equipos que suelen estar apagados y no esperarlos; avisar de disco
+bajo; preferencia por equipo (preferido, normal, solo manual) para el destino de las
+descargas. Por decidir: los avisos en segundo plano de T3 Code usan su propia nube (T3
+Connect); con conexión directa o Tailscale no hay avisos push, así que los avisos en el
+teléfono pueden llegar tarde sin un servidor de push (inferido).
 Propuestas anteriores aún no aceptadas: cada equipo ve en vivo biblioteca, favoritos, playlists,
 historial y cola de descargas; los cambios hechos sin conexión se aplican al reconectar
 (hace falta una regla de conflictos); fuera de casa por una VPN como Tailscale, sin
