@@ -249,6 +249,34 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(router.currentRoute.value.fullPath).toBe('/album/5');
     });
 
+    it('L-82: filtro, búsqueda, orden y vista sobreviven a volver a la vista', async () => {
+        const trackCalls: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_tracks') {
+                trackCalls.push(args?.service);
+                return [favoriteTrack(1, { title: 'Beta' }), favoriteTrack(2, { title: 'Alpha' })];
+            }
+            return [];
+        });
+        const { wrapper, router } = await mountFavorites('/favorites?tab=tracks&service=qobuz&q=a&sort=title');
+        expect(trackCalls[0]).toBe('qobuz');
+        expect((wrapper.find('[data-testid="favorites-tracks-filter"]').element as HTMLInputElement).value).toBe('a');
+        expect((wrapper.find('[data-testid="favorites-tracks-sort"]').element as HTMLSelectElement).value).toBe('title');
+        const ids = wrapper.findAll('[data-testid="favorites-track-row"]').map((r) => r.attributes('data-track-id'));
+        expect(ids).toEqual(['2', '1']);
+
+        await wrapper.find('[data-testid="favorites-tracks-sort"]').setValue('artist');
+        await flushPromises();
+        expect(router.currentRoute.value.query.sort).toBe('artist');
+        expect(router.currentRoute.value.query.service).toBe('qobuz');
+    });
+
+    it('L-88: mientras carga, el conteo no dice «0»', async () => {
+        mockInvoke((cmd) => (cmd === 'get_favorites_tracks' ? new Promise(() => {}) : []));
+        const { wrapper } = await mountFavorites();
+        expect(wrapper.find('[data-testid="favorites-total"]').text().startsWith('… tracks')).toBe(true);
+    });
+
     it('L-81: reproducir un álbum usa el artista de cada pista', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { artist: 'Various Artists' })];
