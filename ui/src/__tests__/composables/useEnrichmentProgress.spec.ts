@@ -52,6 +52,24 @@ describe('useEnrichmentProgress', () => {
     scope.stop()
   })
 
+  it('sigue también el resumen de un trabajo sobre una selección', async () => {
+    const scope = effectScope()
+    const useProgress = scope.run(() => useEnrichmentProgress())!
+
+    await useProgress.start()
+    listeners[0]({
+      payload: {
+        kind: 'incrementalSummary', jobId: 'j', mode: 'selection', status: 'running',
+        totalTracks: 5, processedTracks: 2, modifiedTracks: 1, failedTracks: 1, currentTrack: 'Artist - Title',
+      },
+    })
+
+    expect(useProgress.progress.value).toMatchObject({
+      total: 5, current: 2, enriched: 1, failed: 1, currentTrack: 'Artist - Title',
+    })
+    scope.stop()
+  })
+
   it('ignora eventos que no son del contrato', async () => {
     const scope = effectScope()
     const useProgress = scope.run(() => useEnrichmentProgress())!

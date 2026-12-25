@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import MetadataView from '@/views/MetadataView.vue';
+import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 
@@ -169,9 +170,9 @@ describe('MetadataView (fully wired tab)', () => {
             },
         },
         {
-            label: 'MusicBrainz enrichment is scoped per-track when a selection exists',
+            label: 'Fix Selected runs the native job on the selection and reports its failures',
             async run() {
-                const enrichedIds: number[] = [];
+                let selection: unknown;
                 let globalCalled = false;
                 mockInvoke((cmd, args) => {
                     if (cmd === 'get_library') return {
@@ -183,9 +184,13 @@ describe('MetadataView (fully wired tab)', () => {
                     };
                     if (cmd === 'get_metadata_stats') return STATS;
                     if (cmd === 'get_metadata_preferences') return PREFS;
-                    if (cmd === 'enrich_metadata') {
-                        enrichedIds.push(Number((args as { trackId: number }).trackId));
-                        return { success: true, updatedFields: [] };
+                    if (cmd === 'start_library_enrichment') {
+                        selection = args;
+                        return {
+                            jobId: 'j', mode: 'selection', status: 'completed',
+                            totalTracks: 2, processedTracks: 2, modifiedTracks: 1, failedTracks: 1,
+                            items: [{ trackId: 2, error: 'MusicBrainz is offline' }],
+                        };
                     }
                     if (cmd === 'enrich_metadata_musicbrainz') {
                         globalCalled = true;
@@ -210,7 +215,11 @@ describe('MetadataView (fully wired tab)', () => {
                 await flushPromises();
 
                 expect(globalCalled).toBe(false);
-                expect(enrichedIds.sort()).toEqual([1, 2]);
+                expect(selection).toEqual({ mode: 'selection', trackIds: [1, 2] });
+                const errors = useToast().toasts.value.filter((toast) => toast.type === 'error');
+                expect(errors.map(({ title, description }) => [title, description])).toEqual([
+                    ['Enriched 1 of 2 tracks, 1 failed', 'MusicBrainz is offline'],
+                ]);
             },
         },
     ];

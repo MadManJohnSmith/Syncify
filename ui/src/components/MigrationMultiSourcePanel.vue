@@ -220,7 +220,30 @@ async function runDryRun(): Promise<void> {
 }
 
 // Lanzamiento: un trabajo por origen, en serie (start_migration resuelve al terminar el trabajo).
-type RunState = 'queued' | 'running' | 'done' | 'failed'
+type RunState = 'queued' | 'running' | 'done' | 'partial' | 'failed' | 'cancelled'
+const RUN_LABEL: Record<RunState, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  done: 'Done',
+  partial: 'Done with failures',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+}
+/** M-14: cancelar para la serie; los orígenes que faltan no arrancan. */
+const cancelRequested = ref(false)
+async function cancelLiveTransfer(): Promise<void> {
+  cancelRequested.value = true
+  await props.migration.cancel()
+}
+/** M-14: el estado de un origen sale de los conteos finales, no solo del id. */
+function finishedState(): RunState {
+  const p = props.migration.progress
+  if (p.status === 'cancelled') return 'cancelled'
+  if (p.status === 'failed') return 'failed'
+  if (p.failed_count > 0 && p.completed_count === 0) return 'failed'
+  if (p.failed_count > 0) return 'partial'
+  return 'done'
+}
 const runStates = reactive<Record<string, RunState>>({})
 const running = ref(false)
 const runError = ref<string | null>(null)
@@ -242,10 +265,15 @@ async function runLiveTransfer(): Promise<void> {
   running.value = true
   runError.value = null
   jobIds.value = []
+  cancelRequested.value = false
   for (const pair of pairs.value) runStates[pair.key] = 'queued'
   const failed: string[] = []
   const reasons: string[] = []
   for (const pair of pairs.value) {
+    if (cancelRequested.value) {
+      runStates[pair.key] = 'cancelled'
+      continue
+    }
     runStates[pair.key] = 'running'
     const jobId = await props.migration.start(
       pair.account.service_name,
@@ -257,7 +285,8 @@ async function runLiveTransfer(): Promise<void> {
       pair.collections,
     )
     if (jobId) {
-      runStates[pair.key] = 'done'
+      runStates[pair.key] = finishedState()
+      if (runStates[pair.key] === 'failed') failed.push(formatAccountLabel(pair.account))
       jobIds.value.push(jobId)
     } else {
       runStates[pair.key] = 'failed'
@@ -356,7 +385,7 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
                 </label>
               </div>
               <p v-if="runStates[sourceKey(account)]" class="mt-1 text-xs text-ink-2" :data-testid="`multi-run-${account.id}`">
-                {{ runStates[sourceKey(account)] }}
+                {{ RUN_LABEL[runStates[sourceKey(account)]] }}
               </p>
               <p v-else-if="dryRuns[sourceKey(account)]" class="mt-1 text-xs text-ink-2" :data-testid="`multi-dry-${account.id}`">
                 Dry run: {{ dryRuns[sourceKey(account)].matched }} matched · {{ dryRuns[sourceKey(account)].unmatched }} unmatched
@@ -415,6 +444,20 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
       <button type="button" class="btn btn--primary ml-auto" data-testid="multi-run" :disabled="!!blockReason || running" @click="runLiveTransfer">
         {{ running ? 'Transferring…' : 'Run Live Transfer' }}
       </button>
+      <button v-if="running" type="button" class="btn btn--secondary" data-testid="multi-cancel" :disabled="cancelRequested" @click="cancelLiveTransfer">
+        {{ cancelRequested ? 'Cancelling…' : 'Cancel' }}
+      </button>
+      <!-- M-14: el progreso del origen en curso, con los conteos reales del backend. -->
+      <div v-if="running" class="w-full text-xs text-ink-2" data-testid="multi-progress">
+        <div class="h-1.5 w-full rounded-full bg-elevated overflow-hidden mb-1">
+          <div class="h-full bg-accent" :style="{ width: `${migration.progress.total_items > 0 ? Math.round((migration.progress.current_item / migration.progress.total_items) * 100) : 0}%` }"></div>
+        </div>
+        <span>{{ migration.progress.current_item }} / {{ migration.progress.total_items }}</span>
+        · <span class="text-ok">{{ migration.progress.completed_count }} done</span>
+        · <span class="text-error">{{ migration.progress.failed_count }} failed</span>
+        · <span>{{ migration.progress.skipped_count }} skipped</span>
+        <span v-if="migration.progress.current_action"> · {{ migration.progress.current_action }}</span>
+      </div>
       <p v-if="blockReason && !running" class="w-full text-xs text-ink-2" data-testid="multi-block-reason">{{ blockReason }}</p>
       <p v-if="dryRunError" class="w-full text-xs text-error" data-testid="multi-dry-error">{{ dryRunError }}</p>
       <p v-if="runError" class="w-full text-xs text-error" data-testid="multi-run-error">{{ runError }}</p>

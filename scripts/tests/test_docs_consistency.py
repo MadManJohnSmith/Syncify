@@ -379,34 +379,41 @@ class CiNarrativeTests(unittest.TestCase):
         creates, so each 149 MB entry held only `~/.cargo/registry` and every
         run compiled the dependencies from scratch. The manifest at the
         repository root is the virtual workspace, so the target to cache is
-        `./target` (also the action's documented default).
+        `./target` (also the action's documented default). Every workflow is
+        checked: ci.yml was fixed first and the two release builds kept the
+        broken value until run 51450993498 (2026-12-23) showed it.
         """
-        step = self._rust_cache_step()
-        workspaces = (step.get("with") or {}).get("workspaces")
-        if workspaces is None or not str(workspaces).strip():
-            return  # the documented default is already `. -> target`
-        cached = []
-        for entry in str(workspaces).splitlines():
-            if not entry.strip():
-                continue
-            workspace, _, target = entry.partition("->")
-            cached.append((Path(workspace.strip()).as_posix(), target.strip() or "target"))
-        self.assertIn(
-            (".", "target"),
-            cached,
-            "rust-cache must cache the workspace target at ./target: the "
-            f"repository-root Cargo.toml is the virtual workspace, not "
-            f"src-tauri; ci.yml declares {cached}",
-        )
+        steps = self._rust_cache_steps()
+        self.assertIn("ci.yml", {name for name, _ in steps})
+        for name, step in steps:
+            workspaces = (step.get("with") or {}).get("workspaces")
+            if workspaces is None or not str(workspaces).strip():
+                continue  # the documented default is already `. -> target`
+            cached = []
+            for entry in str(workspaces).splitlines():
+                if not entry.strip():
+                    continue
+                workspace, _, target = entry.partition("->")
+                cached.append((Path(workspace.strip()).as_posix(), target.strip() or "target"))
+            with self.subTest(workflow=name):
+                self.assertIn(
+                    (".", "target"),
+                    cached,
+                    "rust-cache must cache the workspace target at ./target: the "
+                    f"repository-root Cargo.toml is the virtual workspace, not "
+                    f"src-tauri; {name} declares {cached}",
+                )
 
-    def _rust_cache_step(self):
-        workflow = yaml.safe_load(self.ci)
-        for job in (workflow.get("jobs") or {}).values():
-            for step in job.get("steps") or []:
-                uses = step.get("uses") if isinstance(step, dict) else None
-                if isinstance(uses, str) and uses.strip().startswith("Swatinem/rust-cache@"):
-                    return step
-        self.fail("ci.yml no usa Swatinem/rust-cache: la cache de cargo desaparecio")
+    def _rust_cache_steps(self):
+        found = []
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job in (workflow.get("jobs") or {}).values():
+                for step in job.get("steps") or []:
+                    uses = step.get("uses") if isinstance(step, dict) else None
+                    if isinstance(uses, str) and uses.strip().startswith("Swatinem/rust-cache@"):
+                        found.append((path.name, step))
+        return found
 
 
 class ReadmeTests(unittest.TestCase):

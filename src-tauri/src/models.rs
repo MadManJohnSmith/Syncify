@@ -452,6 +452,10 @@ pub struct MigrationProgress {
     pub batch_failed: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_skipped: Option<i64>,
+    /// M-16: de `completed_count`, cuántos ya estaban en el destino (no se
+    /// escribieron). Total del job, no del lote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preexisting_count: Option<i64>,
 }
 
 /// Migration schema audit report

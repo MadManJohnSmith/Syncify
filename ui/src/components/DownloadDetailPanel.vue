@@ -36,7 +36,7 @@
     </section>
 
     <p v-if="row.status === 'downloading'" class="mt-3 rounded-lg bg-elevated p-2 text-ink-2" data-testid="detail-active-notice">
-      {{ row.note }}. The active download will finish; only queued rows can be cancelled.
+      {{ row.note }}
     </p>
     <p v-else-if="row.status === 'queued'" class="mt-3 text-ink-2">{{ row.note }}</p>
 
@@ -65,6 +65,10 @@
     <div class="mt-3 flex flex-wrap gap-2">
       <button v-if="row.status === 'complete'" type="button" data-testid="detail-folder" :disabled="!row.trackId" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-50" @click="$emit('folder')">
         Show in folder
+      </button>
+      <!-- D-08: una descarga en curso se puede cancelar; el backend aborta la transferencia. -->
+      <button v-if="row.status === 'downloading'" type="button" data-testid="detail-cancel" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('cancel')">
+        Cancel download
       </button>
       <button v-if="row.status !== 'downloading'" type="button" data-testid="detail-remove" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('remove')">
         Remove from list
@@ -130,6 +134,7 @@ const props = defineProps<{
 defineEmits<{
   (e: 'action', action: FailureAction): void
   (e: 'remove'): void
+  (e: 'cancel'): void
   (e: 'folder'): void
   (e: 'copy'): void
   (e: 'close'): void

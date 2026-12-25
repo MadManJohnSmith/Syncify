@@ -3700,6 +3700,9 @@ impl QobuzDownloader {
                 item_duration_secs,
                 item_release_id,
                 item_release_kind,
+                // #939: el ítem bajado, que puede ser un reemplazo verificado
+                // del fijado; el enrutado sigue nombrando el pedido.
+                item_service_track_id: Some(track.id.to_string()),
                 service: "qobuz".to_string(),
                 phase_timings: Some(phase_timings),
                 unsaved_files: unsaved.into_messages(),

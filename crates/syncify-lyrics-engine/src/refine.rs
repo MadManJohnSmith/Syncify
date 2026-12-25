@@ -134,7 +134,14 @@ impl LyricsResponse {
             .plain_lyrics
             .take()
             .unwrap_or_else(|| strip_lrc_timestamps(&self.full_text()));
-        self.plain_lyrics = Some(plain);
+        // `[offset:…]` solo sirve con tiempos: aquí se leería como un verso, y
+        // sola haría pasar por letra una respuesta vacía.
+        let plain = plain
+            .lines()
+            .filter(|line| !line.trim().to_lowercase().starts_with("[offset:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.plain_lyrics = Some(plain).filter(|plain| !plain.trim().is_empty());
         self.lines.clear();
         self.elrc_content = None;
         self.sync_type = "UNSYNCED".to_string();
