@@ -568,11 +568,13 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
                     { id: 1, service_id: 1, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                     { id: 2, service_id: 2, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                     { id: 3, service_id: 3, service_name: 'spotify', display_name: null, email: null, is_active: false, last_synced: null, created_at: null },
+                    // L-70: la Local Library no tiene sync de favoritos.
+                    { id: 4, service_id: 4, service_name: 'local', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                 ]
             }
             if (cmd === 'sync_favorites') {
                 synced.push(args)
-                if (args?.service === 'tidal') throw new Error('boom')
+                if (args?.service === 'tidal') throw new Error('Missing access token for Tidal')
                 return { service: 'qobuz', item_type: 'all', total_found: 3, imported: 3, cached: 0, message: 'ok' }
             }
             return []
@@ -581,6 +583,8 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         await wrapper.find('[data-testid="favorites-sync"]').trigger('click')
         await flushPromises()
         expect(synced.map((a) => a?.service)).toEqual(['qobuz', 'tidal'])
-        expect(useToast().toasts.value.some((t) => t.title === 'Favorites sync incomplete')).toBe(true)
+        const toast = useToast().toasts.value.find((t) => t.title === 'Favorites sync incomplete')
+        expect(toast?.description).toMatch(/tidal \(reconnect it in Accounts\)/)
+        expect(toast?.description?.includes('local')).toBe(false)
     })
 })
