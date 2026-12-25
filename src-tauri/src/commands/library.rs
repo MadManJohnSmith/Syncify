@@ -1950,6 +1950,8 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "account_import_counts",
     "favorites",
     "favorites_cache",
+    // L-65: decisiones locales de corazón; sin biblioteca no tienen a quién aplicarse.
+    "favorite_local_overrides",
     "sync_quarantine",
     "track_appearances",
     // Playlists
