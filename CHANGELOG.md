@@ -8,6 +8,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Your review choices are saved on this device so suggestions can improve; Settings > Advanced deletes that history. Suggestions you almost always dismiss go to the end of the Quality list.
 - Paste a Tidal mix link in Playlists > Import to import that mix as a playlist. Importing it again, or refreshing it, updates the same playlist.
 - Censored words in new lyrics are filled in when another source has the same line uncensored. Nothing is guessed (#852).
 - Instrumental breaks of 5 seconds or more show as a pause in word- and syllable-synced lyrics (#852).

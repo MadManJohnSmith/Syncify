@@ -8,6 +8,10 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::metadata::clean_title_and_extract_featured;
 
+/// Sube cuando una regla cambia lo que marca: cada decisión guarda con cuál se
+/// tomó.
+pub const RULES_VERSION: i64 = 2;
+
 // ── DT-04: impostores ───────────────────────────────────────────────────────
 
 /// Por qué un candidato parece otra cosa que lo pedido.

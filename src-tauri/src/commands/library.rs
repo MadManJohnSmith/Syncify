@@ -1967,6 +1967,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "lyrics_deletion_marks",
     "lyrics_resolution_failures",
     "lyrics_restored_formats",
+    "decision_log",
     "library_signal_decisions",
     "metadata_reviews",
     "enrichment_progress",
