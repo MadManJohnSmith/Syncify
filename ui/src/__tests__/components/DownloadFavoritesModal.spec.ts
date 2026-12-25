@@ -90,6 +90,89 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
     });
 
+    it('L-73: defaults to every favorite and pre-fills the open tab and service', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true, initialType: 'albums', initialService: 'Tidal' },
+            global: { stubs: { teleport: true } },
+        });
+        await flushPromises();
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        const estimate = invokeCalls.find(c => c.cmd === 'estimate_download_job');
+        const request = estimate?.args?.request ?? estimate?.args;
+        expect(request.limit).toBeUndefined();
+        expect(request.sourceService).toBe('tidal');
+        expect(request.filter.itemType).toBe('albums');
+    });
+
+    it('L-71: sync first covers every active account with type all and reports failures', async () => {
+        const synced: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_accounts') {
+                return [
+                    { id: 1, service_id: 1, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 2, service_id: 1, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    { id: 3, service_id: 2, service_name: 'local', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                ];
+            }
+            if (cmd === 'sync_favorites') {
+                synced.push(args);
+                if (args?.accountId === 2) throw new Error('Missing access token for Tidal');
+                return { service: 'tidal', item_type: 'all', total_found: 0, imported: 0, cached: 0, message: 'ok' };
+            }
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+            global: { stubs: { teleport: true } },
+        });
+        await flushPromises();
+        await wrapper.find('[data-testid="job-sync-first"]').setValue(true);
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        expect(synced.map(a => [a.service, a.favType, a.accountId])).toEqual([['tidal', 'all', 1], ['tidal', 'all', 2]]);
+        const warning = useToast().toasts.value.find(t => t.title === 'Some favorites could not be synced first');
+        expect(warning?.description).toMatch(/Missing access token/);
+    });
+
+    it('sync first waits for the accounts that are still loading', async () => {
+        const synced: any[] = [];
+        let releaseAccounts: () => void = () => {};
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_accounts') {
+                return new Promise(resolve => {
+                    releaseAccounts = () => resolve([
+                        { id: 5, service_id: 1, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
+                    ]);
+                });
+            }
+            if (cmd === 'sync_favorites') {
+                synced.push(args);
+                return { service: 'qobuz', item_type: 'all', total_found: 0, imported: 0, cached: 0, message: 'ok' };
+            }
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+            global: { stubs: { teleport: true } },
+        });
+        await wrapper.find('[data-testid="job-sync-first"]').setValue(true);
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        expect(synced).toHaveLength(0);
+        releaseAccounts();
+        await flushPromises();
+        expect(synced.map(a => [a.service, a.accountId])).toEqual([['qobuz', 5]]);
+    });
+
     it('keeps the modal open when the estimate has no candidates', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

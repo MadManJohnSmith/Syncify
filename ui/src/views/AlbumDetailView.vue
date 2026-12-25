@@ -112,6 +112,7 @@
                   :class="isFavorite ? 'text-heart' : 'text-ink-3'"
                 />
               </button>
+              <span v-if="isFavorite && isLocalFavorite" data-testid="local-favorite-label" class="self-center rounded px-2 py-0.5 text-xs font-medium bg-elevated text-ink-2" title="No connected service took this favorite. Syncify keeps it, and syncs won't turn it off.">Local favorite</span>
             </div>
           </div>
         </div>
@@ -215,7 +216,7 @@ import { defaultDownloadQuality } from '@/api/settings'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getAlbum, getTrackMetadata, toggleAlbumFavorite } from '@/api/library'
+import { getAlbum, getTrackMetadata, setFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -236,6 +237,8 @@ const album = ref<AlbumDetail | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 const isFavorite = ref(false)
+/** L-65: el corazón no llegó a ningún servicio. */
+const isLocalFavorite = ref(false)
 
 // C-04: el id sigue a la ruta; ir de /album/1 a /album/2 reutiliza la vista.
 const albumIdRef = computed(() => Number(route.params.id))
@@ -340,8 +343,16 @@ async function handleToggleFavorite() {
   const previousState = isFavorite.value
   isFavorite.value = !previousState
   try {
-    const newState = await toggleAlbumFavorite(albumIdRef.value)
-    isFavorite.value = newState
+    // C-01 / L-65: se fija el estado pedido y se lleva a los servicios.
+    const result = await setFavorite('album', albumIdRef.value, !previousState)
+    isFavorite.value = result.isFavorite
+    isLocalFavorite.value = result.isFavorite && result.localOnly
+    if (result.failed.length > 0) {
+      toast.warning(
+        result.isFavorite ? 'Saved as a local favorite' : 'Removed here only',
+        result.failed.map(f => `${f.service}: ${f.message}`).join('\n'),
+      )
+    }
   } catch (err) {
     isFavorite.value = previousState
     console.error('Failed to toggle album favorite:', err)
@@ -394,6 +405,7 @@ async function loadAlbum() {
     if (result) {
       album.value = result
       isFavorite.value = result.is_favorite === true
+      isLocalFavorite.value = result.favorite_local_only === true
     } else {
       error.value = 'Failed to load album'
     }

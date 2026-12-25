@@ -113,7 +113,7 @@ async fn test_s161_live_network_single_track_creation() {
     let attempt_id = "run-1";
 
     // 1. Decrypt runtime keychain tokens
-    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let crypto_init = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
     assert!(
         crypto_init.is_ok(),
         "Keychain crypto initialization must succeed"

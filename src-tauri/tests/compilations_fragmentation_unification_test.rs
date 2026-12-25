@@ -235,7 +235,8 @@ fn test_spotify_and_tidal_compilation_detection() {
     spotify_comp.album_type = Some("compilation".to_string());
     assert!(spotify_comp.is_compilation());
 
-    // 2. SpotifyAlbum: compilation via multiple artists
+    // 2. SpotifyAlbum: several artists are a collaboration (#890) unless
+    // Spotify itself calls the release a compilation.
     let mut spotify_multi = SpotifyAlbum::default();
     spotify_multi.name = "50 najlepszych polskich piosenek".to_string();
     spotify_multi.artists = vec![
@@ -248,6 +249,10 @@ fn test_spotify_and_tidal_compilation_detection() {
             name: "Artist 2".to_string(),
         },
     ];
+    assert!(!spotify_multi.is_compilation());
+    spotify_multi.album_type = Some("album".to_string());
+    assert!(!spotify_multi.is_compilation());
+    spotify_multi.album_type = Some("compilation".to_string());
     assert!(spotify_multi.is_compilation());
 
     // 3. SpotifyAlbum: compilation via Various Artists

@@ -21,6 +21,8 @@ export interface MissingDownloads {
 /** Con `recheck` mira antes el disco. */
 export async function getMissingDownloads(recheck = false): Promise<MissingDownloads> {
     const rec = asRecord(await invoke<unknown>('get_missing_downloads', { recheck }))
+    // Los ficheros que han vuelto cuentan otra vez como descargados.
+    if (recheck) invalidateLibraryPages('download')
     return {
         trackIds: asArray<number>(rec?.track_ids),
         listed: asArray<unknown>(rec?.listed).map(raw => {

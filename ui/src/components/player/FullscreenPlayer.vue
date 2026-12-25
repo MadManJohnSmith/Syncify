@@ -1520,8 +1520,18 @@ async function syncNativeFullscreen() {
   if (typeof document !== 'undefined') isNativeFullscreen.value = !!document.fullscreenElement
 }
 
-async function toggleNativeFullscreen() {
-  if (nativeFullscreenBusy) return
+/** El cambio de pantalla completa en curso; cerrar el reproductor lo espera. */
+let nativeFullscreenOp: Promise<void> | null = null
+
+function toggleNativeFullscreen(): Promise<void> {
+  if (nativeFullscreenBusy) return nativeFullscreenOp ?? Promise.resolve()
+  nativeFullscreenOp = runNativeFullscreenToggle().finally(() => {
+    nativeFullscreenOp = null
+  })
+  return nativeFullscreenOp
+}
+
+async function runNativeFullscreenToggle() {
   nativeFullscreenBusy = true
   try {
     const win = await tauriWindow()
@@ -1563,8 +1573,33 @@ watch(isFullscreenOpen, (isOpen) => {
     })
   } else {
     window.removeEventListener('keydown', handleKeydown)
+    // PL-25: la pantalla completa de la ventana la pidió el reproductor; al
+    // cerrarlo se sale de ella, para no dejar la app entera a pantalla completa.
+    void exitNativeFullscreen()
   }
 })
+
+async function exitNativeFullscreen() {
+  // Si al cerrar aún se estaba entrando en pantalla completa, se espera a que
+  // termine y se mira el estado real de la ventana, no el último conocido.
+  if (nativeFullscreenOp) {
+    await nativeFullscreenOp
+    await syncNativeFullscreen()
+  }
+  if (!isNativeFullscreen.value) return
+  try {
+    const win = await tauriWindow()
+    if (win) {
+      if (await win.isFullscreen().catch(() => true)) await win.setFullscreen(false)
+    } else if (typeof document !== 'undefined' && document.fullscreenElement) {
+      await document.exitFullscreen?.()
+    }
+  } catch (error) {
+    console.warn('[FullscreenPlayer] leaving window fullscreen failed:', error)
+  } finally {
+    isNativeFullscreen.value = false
+  }
+}
 
 // El contenedor de la cola se desmonta al cambiar de pestaña: al volver a
 // montarlo el scroll empieza en 0 y la ventana debe seguir esa posición, no

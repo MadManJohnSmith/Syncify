@@ -5,7 +5,7 @@ use syncify_tauri_lib::crypto;
 use tempfile::TempDir;
 
 async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("test_gate.db");
@@ -147,7 +147,7 @@ fn test_version_derivation_confidence_levels() {
 
 #[tokio::test]
 async fn test_reopen_persistence_across_app_restart() {
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("restart_test.db");

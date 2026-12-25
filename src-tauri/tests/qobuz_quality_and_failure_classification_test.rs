@@ -104,23 +104,6 @@ fn unknown_quality_starts_the_cascade_at_the_best_tier() {
 
 #[test]
 fn http_status_maps_to_the_shared_error_taxonomy() {
-    // 401/403: veredicto de credenciales, no reintentable, pide acción del usuario.
-    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
-        let taxonomy = classify_qobuz_http_failure(status, "item-1");
-        assert!(
-            matches!(taxonomy, ErrorTaxonomy::AuthInvalid { .. }),
-            "HTTP {status} debe ser AuthInvalid, fue {taxonomy:?}"
-        );
-        assert!(!taxonomy.is_retryable(), "HTTP {status} no se reintenta");
-        assert!(taxonomy.requires_user_action());
-        // El status viaja textual: el worker lo re-clasifica escaneando el mensaje.
-        assert!(
-            taxonomy.ui_message().contains(&status.to_string()),
-            "el mensaje conserva el HTTP {status}: {}",
-            taxonomy.ui_message()
-        );
-    }
-
     // 429: rate limit, reintentable, sin Retry-After conocido en este punto.
     let rate_limited = classify_qobuz_http_failure(StatusCode::TOO_MANY_REQUESTS, "item-1");
     assert!(matches!(
@@ -133,8 +116,11 @@ fn http_status_maps_to_the_shared_error_taxonomy() {
     assert!(rate_limited.is_retryable());
     assert_eq!(rate_limited.max_attempts(), 3);
 
-    // 5xx y 408: fallo temporal de red, reintentable con 3 intentos.
+    // 401/403: el enlace del audio va firmado y no lleva la sesión, así que no
+    // dice nada de la cuenta y se pide otro. 5xx y 408: fallo temporal de red.
     for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
         StatusCode::INTERNAL_SERVER_ERROR,
         StatusCode::BAD_GATEWAY,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -147,6 +133,7 @@ fn http_status_maps_to_the_shared_error_taxonomy() {
             "HTTP {status} debe ser TemporaryNetworkFailure, fue {taxonomy:?}"
         );
         assert!(taxonomy.is_retryable(), "HTTP {status} es reintentable");
+        assert!(!taxonomy.requires_user_action(), "HTTP {status}");
         assert_eq!(taxonomy.max_attempts(), 3);
         assert!(
             taxonomy.ui_message().contains(&status.to_string()),

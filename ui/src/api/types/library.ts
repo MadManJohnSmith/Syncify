@@ -576,6 +576,8 @@ export interface ArtistDetail {
     tracks_total?: number;
     /** C-01: estado real del favorito del artista. */
     is_favorite?: boolean;
+    /** L-65: ningún servicio aceptó el corazón: «Local favorite». */
+    favorite_local_only?: boolean;
     /** C-50: pistas donde el artista aparece en discos de otros (featured o invitado). */
     appearances?: ArtistAppearanceTrack[];
 }
@@ -616,6 +618,8 @@ export interface AlbumDetail {
     tracks: AlbumTrack[];
     /** C-01: estado real del favorito del álbum. */
     is_favorite?: boolean;
+    /** L-65: ningún servicio aceptó el corazón: «Local favorite». */
+    favorite_local_only?: boolean;
 }
 
 export interface AlbumTrack {
@@ -625,4 +629,16 @@ export interface AlbumTrack {
     duration_ms: number | null;
     track_number: number | null;
     disc_number?: number | null;
+}
+
+/** L-65: resultado de `set_favorite` (corazón de pista, álbum o artista). */
+export interface SetFavoriteResult {
+    entityType: 'track' | 'album' | 'artist';
+    entityId: number;
+    isFavorite: boolean;
+    /** Ningún servicio aceptó el cambio: queda como decisión local. */
+    localOnly: boolean;
+    pushed: string[];
+    failed: Array<{ service: string; message: string }>;
+    unsupported: string[];
 }

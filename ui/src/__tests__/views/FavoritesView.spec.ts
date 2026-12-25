@@ -150,7 +150,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_albums') {
                 albumCalls.push(args);
-                return [favoriteAlbum(1), favoriteAlbum(2, { service: 'qobuz' })];
+                return [favoriteAlbum(1), favoriteAlbum(2, { service: 'qobuz' }), favoriteAlbum(3, { service: 'tidal', favorite_services: ['qobuz', 'tidal'] })];
             }
             if (cmd === 'get_favorites_artists') {
                 artistCalls.push(args);
@@ -160,9 +160,9 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         });
 
         const { wrapper } = await mountFavorites();
-        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(3);
         expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
-        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('2 albums');
+        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('3 albums');
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('1 artists');
 
         // Datos reales en pantalla, no decoraciones.
@@ -171,6 +171,10 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(cards[0].text()).toContain('Artist 1');
         expect(cards[0].find('[data-testid="favorites-album-service"]').text()).toBe('spotify');
         expect(cards[1].find('[data-testid="favorites-album-service"]').text()).toBe('qobuz');
+        // L-67: con orígenes reales se ven los logos de cada servicio.
+        const origins = cards[2].find('[data-testid="favorites-album-service"]');
+        expect(origins.attributes('title')).toBe('Favorite on Qobuz, Tidal');
+        expect(origins.findAll('[data-service-logo]').map(l => l.attributes('data-service-logo'))).toEqual(['qobuz', 'tidal']);
 
         // Contrato IPC: stubs incluidos, primera página, tamaño de página fijo.
         expect(albumCalls[0]).toMatchObject({ offset: 0, limit: 100, includeStubs: true });
@@ -568,11 +572,13 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
                     { id: 1, service_id: 1, service_name: 'qobuz', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                     { id: 2, service_id: 2, service_name: 'tidal', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                     { id: 3, service_id: 3, service_name: 'spotify', display_name: null, email: null, is_active: false, last_synced: null, created_at: null },
+                    // L-70: la Local Library no tiene sync de favoritos.
+                    { id: 4, service_id: 4, service_name: 'local', display_name: null, email: null, is_active: true, last_synced: null, created_at: null },
                 ]
             }
             if (cmd === 'sync_favorites') {
                 synced.push(args)
-                if (args?.service === 'tidal') throw new Error('boom')
+                if (args?.service === 'tidal') throw new Error('Missing access token for Tidal')
                 return { service: 'qobuz', item_type: 'all', total_found: 3, imported: 3, cached: 0, message: 'ok' }
             }
             return []
@@ -581,6 +587,8 @@ describe('FavoritesView — pestaña Tracks, filtro, orden y cabecera (Stitch)',
         await wrapper.find('[data-testid="favorites-sync"]').trigger('click')
         await flushPromises()
         expect(synced.map((a) => a?.service)).toEqual(['qobuz', 'tidal'])
-        expect(useToast().toasts.value.some((t) => t.title === 'Favorites sync incomplete')).toBe(true)
+        const toast = useToast().toasts.value.find((t) => t.title === 'Favorites sync incomplete')
+        expect(toast?.description).toMatch(/tidal \(reconnect it in Accounts\)/)
+        expect(toast?.description?.includes('local')).toBe(false)
     })
 })

@@ -174,6 +174,8 @@ y las descargas ya marcan al 401/403.
 | `accounts`  | `external_user_id`  | TEXT   | upsert_service_account | Identidad estable del proveedor (migration 0089); clave de deduplicación |
 | `accounts`  | `invalid_reason`    | TEXT   | Startup purge     | Por qué las credenciales se marcaron inválidas (migration 0051) |
 | `accounts`  | `streaming_entitled` | INT   | start_auth_and_save | Entitlement Qobuz: 1 = sí, 0 = no, -1 = desconocido (migration 0095) |
+| `accounts`  | `preview_streak` | INT   | download/qobuz.rs (`record_delivery`) | Pistas distintas y seguidas de las que Qobuz solo entregó un fragmento de 30 s; a la tercera la ficha avisa y la primera entrega completa lo pone a 0. No decide el enrutado (migration 0162, #585) |
+| `accounts`  | `preview_last_track` | INT   | download/qobuz.rs (`record_delivery`) | Última pista contada en `preview_streak`: repetirla no alarga la racha (migration 0162) |
 | `accounts`  | `display_name_custom` | INT  | Rename en UI (`commands/accounts.rs`) | 1 = el usuario renombró la cuenta; un re-login no la pisa (migration 0101) |
 
 ---

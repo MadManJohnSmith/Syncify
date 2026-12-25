@@ -44,6 +44,9 @@ pub use enrichment::*;
 pub mod favorites;
 pub use favorites::*;
 
+pub mod favorite_state;
+pub use favorite_state::*;
+
 pub mod integrity;
 pub use integrity::*;
 

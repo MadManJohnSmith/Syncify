@@ -172,8 +172,9 @@ El arranque marca `downloads.missing_since` cuando la ausencia es demostrable
 es) y avisa solo de las nuevas. `MissingDownloadsNotice.vue`, fijo en Downloads
 hasta que el usuario decide, ofrece volver a descargarlas, quitarlas del
 registro o dejarlas. `forget_missing_downloads` recibe las pistas confirmadas,
-vuelve a mirar el disco y borra solo filas de `downloads`: ni ficheros ni
-pistas. Todo listado que lea `downloads` para el estado o la calidad filtra
+vuelve a mirar el disco y borra solo filas de `downloads` cuya ausencia
+demuestra esa pasada (una marca anterior no basta): ni ficheros ni pistas. Las
+que están otra vez en la cola dejan de contar, y vuelven si su descarga falla. Todo listado que lea `downloads` para el estado o la calidad filtra
 `missing_since IS NULL`.
 
 ### Download Sources (pipeline Rust-nativo: `download/orchestrator.rs`)
@@ -452,6 +453,14 @@ La fila declara su `.part` en `download_queue.staging_path` al empezar;
 `cancel_download` y la recuperación lo borran solo si es de verdad un fichero de
 staging (`operation_recovery::is_staging_file`).
 
+### Portada y letra durante la transferencia (#43)
+
+Con la edición y la cuenta ya fijadas, Qobuz y Tidal piden portada y letra a la
+vez que el audio (`download/complements.rs`). Las etapas de portada y letra
+encuentran el resultado en su caché; si no está, lo piden como siempre. Corre
+dentro de la descarga, sin tareas sueltas: si el audio falla o el usuario
+cancela, se abandona.
+
 ### Lo que falta y lo que falla se dice (#660)
 
 - **Junto al audio.** La letra, las portadas y el booklet no invalidan la entrega,
@@ -474,6 +483,11 @@ staging (`operation_recovery::is_staging_file`).
   compartida hacen lo mismo: cierran su intento para no bloquear a los siguientes. Un
   intento de login que quedó `pending` al cerrar la app consta como `failed` al
   arrancar.
+- **El enlace rechazado.** El audio de Qobuz se baja con un enlace firmado que no
+  lleva la sesión, así que un 401/403 de ese servidor no dice nada de la cuenta: se
+  pide otro enlace hasta tres veces, luego se prueba la misma edición con las demás
+  cuentas del plan y, si nadie la entrega, la fila se reintenta más tarde. Solo se
+  pide reconectar cuando la API rechaza la sesión al pedir el enlace nuevo.
 - **Las escrituras.** `scripts/tests/test_silent_write_ratchet.py` tampoco admite
   `if let Ok(..) = sqlx::query("INSERT ..`, que perdía el error igual que `let _ =`.
 

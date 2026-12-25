@@ -3516,7 +3516,18 @@ pub async fn perform_force_redownload_tracks(
         )
         .await;
         match add_result {
-            Ok(_) => re_queued += 1,
+            Ok(queue_id) => {
+                // Otra petición simultánea pudo encolarla: su fila es de aquel job.
+                let own: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM download_queue WHERE id = ? AND job_id = ?)",
+                )
+                .bind(queue_id)
+                .bind(job_id)
+                .fetch_one(&state.db)
+                .await
+                .map_err(|e| e.to_string())?;
+                re_queued += i64::from(own);
+            }
             Err(error) => {
                 if let Err(warn) =
                     crate::download::jobs::mark_job_failed(&state.db, job_id, &error).await

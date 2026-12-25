@@ -10,6 +10,7 @@ const positionSec = ref(30)
 const durationSec = ref(120)
 const isPlaying = ref(true)
 const seek = vi.fn()
+const toggle = vi.fn()
 
 vi.mock('@/composables/usePlayer', () => ({
   usePlayer: () => ({
@@ -19,7 +20,7 @@ vi.mock('@/composables/usePlayer', () => ({
     playbackRate: ref(1),
     playbackStatus: ref('playing'),
     playbackStatusDetail: ref(null),
-    toggle: vi.fn(),
+    toggle,
     next: vi.fn(),
     previous: vi.fn(),
     seek,
@@ -132,6 +133,16 @@ describe('SidebarPlayerDock', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-lyrics-peek"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="sidebar-player-seek"]').exists()).toBe(true)
+  })
+
+  // X-52: con la barra plegada sigue habiendo play/pause.
+  it('keeps play/pause in the collapsed sidebar', async () => {
+    const wrapper = mountDock({ collapsed: true })
+    const button = wrapper.find('[data-testid="sidebar-player-toggle-collapsed"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+    expect(toggle).toHaveBeenCalledTimes(1)
+    expect(mountDock({ collapsed: false }).find('[data-testid="sidebar-player-toggle-collapsed"]').exists()).toBe(false)
   })
 
   it('pressing a lyric line seeks the song', async () => {

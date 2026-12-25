@@ -30,16 +30,19 @@ metadata y fusionarlos a `main`. Este registro dice cómo se resolvieron #890
 - El id de biblioteca de Apple (`i.…`) sirve de fuente provisional: el id de
   catálogo lo reemplaza en la siguiente sincronización.
 - Dos ISRC distintos siguen sin unirse solos (ADR-0027, sección 1).
+- En Spotify, varios artistas propios son una colaboración: solo es
+  recopilatorio un «Various Artists» explícito, o un lanzamiento de tipo
+  `compilation` que no sea de un solo artista (dueño, 2026-12-25: «Sí,
+  cámbialo»).
 
 ## Fuera de este cambio
 
 - Enlazar pistas sin ISRC por huella solo es posible con el fichero
   descargado; el detector ya usa las huellas guardadas y título, artista y
   duración para proponer. No se calculan huellas nuevas.
-- Spotify sigue marcando como recopilatorio un álbum con varios artistas
-  propios (lo fija `compilations_fragmentation_unification_test`), aunque la
-  segunda pasada de la auditoría en #890 lo señala como causa de recopilatorios
-  falsos. Cambiarlo es decisión del dueño. Las filas ya marcadas tampoco se
+- Las filas que ya quedaron marcadas como recopilatorio por error no se
   reescriben.
+- Los álbumes vacíos con UPC solo se proponen si tienen gemelo por UPC o por
+  título; los demás no se envían a Reviews.
 - `total_tracks` igual al recuento local: causa sin establecer en el issue.
 - El disparador de 0079 sigue rechazando «Unknown Artist» (caso latente).

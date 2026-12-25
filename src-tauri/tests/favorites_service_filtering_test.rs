@@ -335,3 +335,99 @@ async fn test_push_favorite_canonical_flags_and_library_entries() {
         "favorite_at must be cleared to NULL"
     );
 }
+
+/// L-69: una pista fusionada en otra no sale en Favorites. L-68: «Local» es
+/// sin ningún proveedor; una pista con fuente de Tidal y una fila local, o un
+/// álbum o artista stub con id de Tidal, no salen bajo Local.
+#[tokio::test]
+async fn favorites_hide_merged_tracks_and_local_means_no_provider() {
+    let db = create_test_db().await;
+    sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (9, 'local', 0, 'lossless')")
+        .execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (id, title, is_favorite, favorite_at) VALUES \
+           (101, 'Kept', 1, '2026-12-01'), (102, 'Folded', 1, '2026-12-02'), \
+           (103, 'Only local', 1, '2026-12-03'), (104, 'Tidal and local', 1, '2026-12-04'); \
+         INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json) \
+           VALUES (102, 101, 'isrc', '{}'); \
+         INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES \
+           (103, 9, 'file-103'), (104, 9, 'file-104'), (104, 3, 'td-104'); \
+         INSERT INTO albums (id, title, tidal_id, is_favorite, is_stub) VALUES (201, 'Stub Tidal', 'td-alb', 1, 0); \
+         INSERT INTO artists (id, name, tidal_id, is_favorite) VALUES (301, 'Stub Artist', 'td-art', 1);",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let all = perform_get_favorites_tracks(&db, None, None, None)
+        .await
+        .unwrap();
+    let ids: Vec<i64> = all.iter().map(|t| t.id).collect();
+    assert!(ids.contains(&101));
+    assert!(!ids.contains(&102), "la pista fusionada no sale: {ids:?}");
+
+    let local = perform_get_favorites_tracks(&db, Some("local".into()), None, None)
+        .await
+        .unwrap();
+    let local_ids: Vec<i64> = local.iter().map(|t| t.id).collect();
+    assert!(local_ids.contains(&103));
+    assert!(
+        !local_ids.contains(&104),
+        "con fuente de Tidal no es local: {local_ids:?}"
+    );
+    assert!(!local_ids.contains(&102));
+
+    let local_albums = perform_get_favorites_albums(&db, Some("local".into()), None, None)
+        .await
+        .unwrap();
+    assert!(
+        local_albums.iter().all(|a| a.id != 201),
+        "stub con tidal_id no es local"
+    );
+    let local_artists = perform_get_favorites_artists(&db, Some("local".into()), None, None)
+        .await
+        .unwrap();
+    assert!(
+        local_artists.iter().all(|a| a.id != 301),
+        "artista con tidal_id no es local"
+    );
+}
+
+/// L-67: cada fila trae los servicios donde de verdad es favorita, leídos de
+/// la tabla `favorites` por el id del proveedor.
+#[tokio::test]
+async fn favorites_rows_carry_their_real_origins() {
+    let db = create_test_db().await;
+    sqlx::query(
+        "INSERT INTO tracks (id, title, is_favorite) VALUES (111, 'Both', 1), (112, 'Heart only', 1); \
+         INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES \
+           (111, 2, 'qb-111'), (111, 3, 'td-111'), (112, 3, 'td-112'); \
+         INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title) VALUES \
+           (2, 2, 'track', 'qb-111', 'x'), (3, 3, 'track', 'td-111', 'x'), \
+           (3, 3, 'album', 'td-alb-9', 'x'); \
+         INSERT INTO albums (id, title, tidal_id, is_favorite, is_stub) VALUES (211, 'Album', 'td-alb-9', 1, 0);",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let tracks = perform_get_favorites_tracks(&db, None, None, None)
+        .await
+        .unwrap();
+    let both = tracks.iter().find(|t| t.id == 111).unwrap();
+    assert_eq!(
+        both.favorite_services,
+        vec!["qobuz".to_string(), "tidal".to_string()]
+    );
+    let heart_only = tracks.iter().find(|t| t.id == 112).unwrap();
+    assert!(
+        heart_only.favorite_services.is_empty(),
+        "sin fila en favorites no hay origen"
+    );
+
+    let albums = perform_get_favorites_albums(&db, None, None, None)
+        .await
+        .unwrap();
+    let album = albums.iter().find(|a| a.id == 211).unwrap();
+    assert_eq!(album.favorite_services, vec!["tidal".to_string()]);
+}

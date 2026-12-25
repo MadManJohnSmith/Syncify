@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
-use syncify_core_domain::library_signals::{explicit_word_count, lyrics_issues, tag_issues};
+use syncify_core_domain::library_signals::{
+    explicit_word_count, lyrics_issues, tag_issues, title_declares_explicit,
+};
 use syncify_metadata_domain::genre::{genre_family, GENRE_TAXONOMY_VERSION};
 
 /// Cuántas señales viajan a la interfaz; el total se cuenta entero.
@@ -201,6 +203,14 @@ pub async fn resolve_signal(
             if changed != 1 {
                 return Err("The track changed. Refresh the list.".to_string());
             }
+            // El dato no se pierde al quitar «(Explicit)» del título.
+            if signal.code == "qualifier_in_title" && title_declares_explicit(&signal.title) {
+                sqlx::query("UPDATE tracks SET explicit = 1 WHERE id = ?")
+                    .bind(track_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            }
         } else {
             sqlx::query("UPDATE tracks SET explicit = 1 WHERE id = ?")
                 .bind(track_id)
@@ -311,6 +321,22 @@ mod tests {
             .await
             .expect("rename");
         assert_eq!(list_signals(&pool).await.expect("list").total, 1);
+    }
+
+    #[tokio::test]
+    async fn accepting_an_explicit_qualifier_keeps_the_flag() {
+        let pool = pool().await;
+        let id = track(&pool, "Song (Explicit)", None).await;
+        let s = list_signals(&pool).await.expect("list").signals[0].clone();
+        resolve_signal(&pool, id, &s.code, &s.evidence, true)
+            .await
+            .expect("accept");
+        let row: (String, i64) = sqlx::query_as("SELECT title, explicit FROM tracks WHERE id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("row");
+        assert_eq!(row, ("Song".to_string(), 1));
     }
 
     #[tokio::test]

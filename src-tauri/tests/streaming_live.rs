@@ -26,7 +26,7 @@ async fn resolves_and_starts_downloading_a_live_stream() {
         .parse()
         .expect("SYNCIFY_LIVE_TRACK_ID must be an integer");
 
-    let _ = crypto::init_keychain_crypto();
+    let _ = crypto::init_keychain_crypto(&[]);
     let db = sqlx::SqlitePool::connect(&live_db_url())
         .await
         .expect("open syncify.db read-only");
@@ -151,7 +151,7 @@ async fn probes_qobuz_formats_for_the_live_track() {
         .parse()
         .expect("SYNCIFY_LIVE_TRACK_ID must be an integer");
 
-    let _ = crypto::init_keychain_crypto();
+    let _ = crypto::init_keychain_crypto(&[]);
     let db = sqlx::SqlitePool::connect(&live_db_url())
         .await
         .expect("open syncify.db read-only");
@@ -264,7 +264,7 @@ async fn isrc_cascade_resolves_a_track_without_direct_sources() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(24_437);
 
-    let _ = crypto::init_keychain_crypto();
+    let _ = crypto::init_keychain_crypto(&[]);
     let db = sqlx::SqlitePool::connect(&live_db_url())
         .await
         .expect("open syncify.db read-only");
@@ -367,7 +367,7 @@ async fn isrc_cascade_resolves_a_track_without_direct_sources() {
 #[tokio::test]
 #[ignore = "live: descarga un manifiesto DASH completo de Tidal"]
 async fn dash_download_to_cache_produces_a_playable_flac() {
-    let _ = crypto::init_keychain_crypto();
+    let _ = crypto::init_keychain_crypto(&[]);
     let db = sqlx::SqlitePool::connect(&live_db_url())
         .await
         .expect("open syncify.db read-only");

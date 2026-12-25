@@ -16,7 +16,7 @@ use syncify_tauri_lib::services::enrichment::{
 };
 
 async fn setup_test_db() -> sqlx::SqlitePool {
-    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+    let _ = crypto::init_keychain_crypto(&[]).or_else(|_| crypto::init_crypto([42u8; 32]));
 
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
@@ -588,7 +588,7 @@ async fn test_live_runtime_tidal_sync_account_50() {
         return;
     }
 
-    let _ = syncify_tauri_lib::crypto::init_keychain_crypto();
+    let _ = syncify_tauri_lib::crypto::init_keychain_crypto(&[]);
 
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
         .await

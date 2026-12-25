@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use syncify_tauri_lib::commands::accounts::perform_get_accounts_subscription_validity;
 use syncify_tauri_lib::commands::queue::perform_cancel_download;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::job_events::refresh_and_snapshot;
@@ -30,6 +31,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const ARTIST: &str = "Queue Artist";
 const ALBUM: &str = "Queue Album";
+const ACTIVE_SESSION: &str = "qobuz_e2e_token_0123456789";
 const FAVORITES: i64 = 3;
 /// Más de lo que el descargador guarda en memoria antes de escribir, para que
 /// media transferencia deje datos en disco.
@@ -57,8 +59,18 @@ fn service_track_id(track: i64) -> i64 {
 struct Faults {
     /// Pistas que el servicio se niega a entregar.
     refused: HashSet<i64>,
+    /// Sesión cuyos enlaces de audio rechaza el servidor de ficheros.
+    refused_session: Option<String>,
+    /// Pistas de las que solo entrega el fragmento de 30 s.
+    previews: HashSet<i64>,
     /// Pistas cuya transferencia se queda a la mitad.
     stalled: HashSet<i64>,
+    /// El audio no llega hasta que se hayan pedido estas pistas distintas y,
+    /// si es `true`, también la portada.
+    audio_waits_for: (usize, bool),
+    /// Lo que se ha pedido hasta ahora.
+    streams_requested: HashSet<i64>,
+    cover_requested: bool,
 }
 
 #[derive(Clone)]
@@ -88,6 +100,12 @@ impl Provider {
         change(&mut self.faults.lock().expect("faults"));
     }
 
+    fn audio_may_arrive(&self) -> bool {
+        let faults = self.faults.lock().expect("faults");
+        let (streams, cover) = faults.audio_waits_for;
+        faults.streams_requested.len() >= streams && (faults.cover_requested || !cover)
+    }
+
     async fn answer(self, mut socket: TcpStream, flac: Arc<Vec<u8>>) {
         let mut buffer = vec![0u8; 32 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -99,6 +117,16 @@ impl Provider {
         let requested = |id: &str| id.parse::<i64>().unwrap_or_default() - service_track_id(0);
 
         let mut stalled = false;
+        if path == "/cover.jpg" {
+            self.set(|faults| faults.cover_requested = true);
+        } else if let Some(id) = path.strip_prefix("/stream/") {
+            self.set(|faults| {
+                faults.streams_requested.insert(requested(id));
+            });
+            while !self.audio_may_arrive() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let (status, kind, body) = match path {
             "/track/get" => {
                 let track = requested(params.get("track_id").unwrap_or(&""));
@@ -110,8 +138,16 @@ impl Provider {
             }
             "/track/getFileUrl" => {
                 let id = params.get("track_id").unwrap_or(&"");
+                let faults = self.faults.lock().expect("faults");
+                let preview = faults.previews.contains(&requested(id));
+                let session = request
+                    .lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-user-auth-token"))
+                    .map_or("", |(_, token)| token);
                 let url = serde_json::json!({
-                    "url": format!("{}/stream/{id}", self.base), "mime_type": "audio/flac",
+                    "url": format!("{}/stream/{id}?session={session}", self.base),
+                    "mime_type": if preview { "audio/mpeg" } else { "audio/flac" },
                 });
                 (200, "application/json", url.to_string().into_bytes())
             }
@@ -124,8 +160,15 @@ impl Provider {
                 let track = requested(&stream["/stream/".len()..]);
                 let faults = self.faults.lock().expect("faults");
                 stalled = faults.stalled.contains(&track);
-                if faults.refused.contains(&track) {
+                let session = params.get("session").map(|token| token.to_string());
+                if faults.refused.contains(&track) || session == faults.refused_session {
                     (403, "text/plain", Vec::new())
+                } else if faults.previews.contains(&track) {
+                    (
+                        200,
+                        "audio/mpeg",
+                        b"ID3\x04\0\0\0\0\0\0\xff\xfb\x90\0".to_vec(),
+                    )
                 } else {
                     (200, "audio/flac", flac.to_vec())
                 }
@@ -189,9 +232,9 @@ async fn open_db(folder: &Path) -> SqlitePool {
         .expect("open database")
 }
 
-/// Tres favoritas descargables, una canción que no lo es, y nada que salga a la
+/// Favoritas descargables, una canción que no lo es, y nada que salga a la
 /// red: letras y sidecars apagados, MusicBrainz y portada animada desde caché.
-async fn seed_library(db: &SqlitePool, music: &Path) {
+async fn seed_library(db: &SqlitePool, music: &Path, favorites: i64, parallel: i64) {
     sqlx::migrate!("./migrations")
         .run(db)
         .await
@@ -200,8 +243,7 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
         .fetch_one(db)
         .await
         .expect("qobuz service");
-    let credentials =
-        serde_json::json!({"user_auth_token": "qobuz_e2e_token_0123456789", "user_id": "1"});
+    let credentials = serde_json::json!({"user_auth_token": ACTIVE_SESSION, "user_id": "1"});
     sqlx::query(
         "INSERT INTO accounts \
          (service_id, display_name, credentials_json, is_active, state, subscription_status) \
@@ -220,7 +262,7 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
     .execute(db)
     .await
     .expect("catalog");
-    for track in 1..=FAVORITES + 1 {
+    for track in 1..=favorites + 1 {
         sqlx::query(
             "INSERT INTO tracks \
              (id, title, duration_ms, isrc, track_number, disc_number, album_id, is_favorite) \
@@ -231,7 +273,7 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
         .bind(SECONDS * 1000)
         .bind(isrc(track))
         .bind(track)
-        .bind(track <= FAVORITES)
+        .bind(track <= favorites)
         .execute(db)
         .await
         .expect("track");
@@ -265,6 +307,11 @@ async fn seed_library(db: &SqlitePool, music: &Path) {
             }),
         );
     }
+    sqlx::query("UPDATE sync_settings SET max_concurrent_downloads = ? WHERE id = 1")
+        .bind(parallel)
+        .execute(db)
+        .await
+        .expect("parallel downloads");
     set_cached_animated_cover_bytes(ARTIST, ALBUM, b"offline".to_vec());
     sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
         .bind(music.to_string_lossy().into_owned())
@@ -294,6 +341,11 @@ struct App {
 
 impl App {
     async fn new() -> Self {
+        Self::with(FAVORITES, 2).await
+    }
+
+    /// `favorites` pistas y `parallel` descargas a la vez.
+    async fn with(favorites: i64, parallel: i64) -> Self {
         let _ = crypto::init_crypto([42u8; 32]);
         for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
             std::env::remove_var(var);
@@ -302,7 +354,7 @@ impl App {
         std::env::set_var(QOBUZ_API_BASE_ENV, &provider.base);
         let folder = TempDir::new().expect("app folder");
         let db = open_db(folder.path()).await;
-        seed_library(&db, &folder.path().join("Music")).await;
+        seed_library(&db, &folder.path().join("Music"), favorites, parallel).await;
         App {
             folder,
             db,
@@ -326,8 +378,12 @@ impl App {
         let queued = jobs::run_job(&self.db, job, &request)
             .await
             .expect("run job");
+        let favorites: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE is_favorite")
+            .fetch_one(&self.db)
+            .await
+            .expect("favorites");
         assert_eq!(
-            queued.enqueued, FAVORITES,
+            queued.enqueued, favorites,
             "solo las favoritas entran en la cola"
         );
         job
@@ -445,6 +501,12 @@ async fn favoritas_con_un_fallo_quedan_parciales_y_reintentar_las_completa() {
 
     let row = jobs::get_job(&app.db, job).await.expect("job");
     assert_eq!((row.completed_count, row.failed_count), (2, 1));
+    let error: String =
+        sqlx::query_scalar("SELECT error_message FROM download_queue WHERE status = 'failed'")
+            .fetch_one(&app.db)
+            .await
+            .expect("failed row");
+    assert!(!error.contains("RequiresAuth"), "{error}");
     assert_eq!(app.downloaded().await, [1, 3]);
 
     app.provider.set(|faults| faults.refused.clear());
@@ -454,6 +516,75 @@ async fn favoritas_con_un_fallo_quedan_parciales_y_reintentar_las_completa() {
 
     assert_eq!(app.downloaded().await, [1, 2, 3]);
     assert_eq!(app.queue().await.len(), 3, "reintentar no duplica filas");
+    app.worker.stop();
+}
+
+/// El servidor de ficheros rechaza los enlaces de una cuenta que funciona: la
+/// otra termina la descarga y a ninguna se le pide reconectar.
+#[tokio::test(flavor = "multi_thread")]
+async fn un_enlace_rechazado_se_baja_con_otra_cuenta_sin_marcar_ninguna() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    let credentials =
+        serde_json::json!({"user_auth_token": "qobuz_e2e_other_0123456789", "user_id": "2"});
+    sqlx::query(
+        "INSERT INTO accounts \
+         (service_id, display_name, credentials_json, is_active, state, subscription_status) \
+         SELECT service_id, 'Other', ?, 0, 'enabled', 'active' FROM accounts",
+    )
+    .bind(crypto::encrypt(&credentials.to_string()).expect("encrypt credentials"))
+    .execute(&app.db)
+    .await
+    .expect("second account");
+    app.provider
+        .set(|faults| faults.refused_session = Some(ACTIVE_SESSION.to_string()));
+
+    let job = app.download_favorites().await;
+    app.start_worker();
+    app.wait_for_job(job, "completed").await;
+
+    assert_eq!(app.downloaded().await, [1, 2, 3]);
+    let marked: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE credentials_invalid = 1")
+            .fetch_one(&app.db)
+            .await
+            .expect("accounts");
+    assert_eq!(marked, 0);
+    app.worker.stop();
+}
+
+/// #585: una cuenta que solo entrega fragmentos queda señalada hasta que vuelve
+/// a entregar una canción entera.
+#[tokio::test(flavor = "multi_thread")]
+async fn una_cuenta_que_solo_entrega_fragmentos_queda_avisada() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::new().await;
+    app.provider
+        .set(|faults| faults.previews.extend(1..=FAVORITES));
+    let suspected = || async {
+        let card = perform_get_accounts_subscription_validity(&app.db)
+            .await
+            .expect("account card");
+        card[0].serves_previews
+    };
+
+    let job = app.download_favorites().await;
+    // Con otro servicio permitido, tras el fragmento preguntaría al Tidal real.
+    sqlx::query("UPDATE download_queue SET allow_fallback = 0")
+        .execute(&app.db)
+        .await
+        .expect("only Qobuz");
+    assert!(!suspected().await);
+    app.start_worker();
+    app.wait_for_job(job, "failed").await;
+    assert_eq!(app.downloaded().await, Vec::<i64>::new());
+    assert!(suspected().await);
+
+    app.provider.set(|faults| faults.previews.clear());
+    jobs::retry_job_failed(&app.db, job).await.expect("retry");
+    app.worker.notify_available();
+    app.wait_for_job(job, "completed").await;
+    assert!(!suspected().await);
     app.worker.stop();
 }
 
@@ -516,4 +647,30 @@ fn reiniciar_a_media_descarga_la_termina_sin_duplicarla() {
         assert_eq!(app.queue().await.len(), 3);
         app.worker.stop();
     });
+}
+
+/// Baja `parallel` favoritas con el audio retenido hasta que se cumpla
+/// `audio_waits_for`: si la app no llega a pedirlo todo, el job no termina.
+async fn download_held(parallel: i64, audio_waits_for: (usize, bool)) {
+    let _process_state = PROCESS_STATE.lock().await;
+    let app = App::with(parallel, parallel).await;
+    app.provider
+        .set(|faults| faults.audio_waits_for = audio_waits_for);
+    let job = app.download_favorites().await;
+    app.start_worker();
+    app.wait_for_job(job, "completed").await;
+    app.worker.stop();
+    assert_eq!(app.downloaded().await.len() as i64, parallel);
+}
+
+/// #43: la portada se pide mientras llega el audio, no al terminar.
+#[tokio::test(flavor = "multi_thread")]
+async fn la_portada_se_pide_mientras_llega_el_audio() {
+    download_held(1, (1, true)).await;
+}
+
+/// #47: con cuatro descargas permitidas hay cuatro transferencias a la vez.
+#[tokio::test(flavor = "multi_thread")]
+async fn cuatro_descargas_permitidas_son_cuatro_transferencias_a_la_vez() {
+    download_held(4, (4, false)).await;
 }

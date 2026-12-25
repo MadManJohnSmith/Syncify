@@ -10,13 +10,25 @@ use sqlx::Executor;
 // SHARED IMPORT HELPERS
 // ==============================================
 
+/// Descifra las credenciales de una cuenta. Sin nada guardado no hay fallo de
+/// cifrado que contar: la cuenta necesita un login.
+fn read_stored_credentials(service_name: &str, stored: &str) -> Result<serde_json::Value, String> {
+    if stored.trim().is_empty() {
+        return Err(format!(
+            "RequiresAuth: {service_name} account has no saved sign-in. Please reconnect in Settings > Accounts."
+        ));
+    }
+    let decrypted = crate::crypto::decrypt(stored)?;
+    serde_json::from_str(&decrypted).map_err(|e| format!("Invalid credentials: {}", e))
+}
+
 /// Load account credentials for a service (internal helper)
 pub(crate) async fn load_service_credentials(
     db: &sqlx::SqlitePool,
     service_name: &str,
 ) -> Result<(i64, serde_json::Value), String> {
     let account: (i64, String, Option<i64>) = sqlx::query_as(
-        "SELECT a.id, a.credentials_json, a.credentials_invalid FROM accounts a
+        "SELECT a.id, COALESCE(a.credentials_json, ''), a.credentials_invalid FROM accounts a
          JOIN services s ON s.id = a.service_id
          WHERE LOWER(s.name) = LOWER(?) AND a.is_active = 1
          ORDER BY a.id DESC LIMIT 1",
@@ -30,11 +42,10 @@ pub(crate) async fn load_service_credentials(
         return Err(format!("RequiresAuth: {} account credentials marked invalid. Please reconnect in Settings > Accounts.", service_name));
     }
 
-    let decrypted = crate::crypto::decrypt(&account.1)?;
-    let creds: serde_json::Value =
-        serde_json::from_str(&decrypted).map_err(|e| format!("Invalid credentials: {}", e))?;
-
-    Ok((account.0, creds))
+    Ok((
+        account.0,
+        read_stored_credentials(service_name, &account.1)?,
+    ))
 }
 
 /// Multi-cuenta: credenciales de UNA cuenta concreta, validando que pertenezca al
@@ -51,7 +62,7 @@ pub(crate) async fn load_service_credentials_for_account(
     account_id: i64,
 ) -> Result<(i64, serde_json::Value), String> {
     let account: (i64, String, Option<i64>) = sqlx::query_as(
-        "SELECT a.id, a.credentials_json, a.credentials_invalid FROM accounts a
+        "SELECT a.id, COALESCE(a.credentials_json, ''), a.credentials_invalid FROM accounts a
          JOIN services s ON s.id = a.service_id
          WHERE a.id = ? AND LOWER(s.name) = LOWER(?)",
     )
@@ -74,11 +85,10 @@ pub(crate) async fn load_service_credentials_for_account(
         ));
     }
 
-    let decrypted = crate::crypto::decrypt(&account.1)?;
-    let creds: serde_json::Value =
-        serde_json::from_str(&decrypted).map_err(|e| format!("Invalid credentials: {}", e))?;
-
-    Ok((account.0, creds))
+    Ok((
+        account.0,
+        read_stored_credentials(service_name, &account.1)?,
+    ))
 }
 
 /// Resolve the account a sync will run against BEFORE taking the writer lock.
@@ -10192,6 +10202,27 @@ mod sync_arm_contracts {
     async fn fixture_pool() -> sqlx::SqlitePool {
         let pool = crate::db::test_migrated_memory_pool().await;
         pool
+    }
+
+    #[tokio::test]
+    async fn una_cuenta_sin_credenciales_pide_reconectar() {
+        let pool = fixture_pool().await;
+        for stored in [None, Some("")] {
+            let account: i64 = sqlx::query_scalar(
+                "INSERT INTO accounts (service_id, display_name, is_active, credentials_json)
+                 VALUES ((SELECT id FROM services WHERE name = 'tidal'), 'Sin login', 1, ?)
+                 RETURNING id",
+            )
+            .bind(stored)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let active = load_service_credentials(&pool, "tidal").await;
+            let chosen = load_service_credentials_for_account(&pool, "tidal", account).await;
+            for error in [active.unwrap_err(), chosen.unwrap_err()] {
+                assert!(error.starts_with("RequiresAuth:"), "{error}");
+            }
+        }
     }
 
     fn prefs_sin_fases() -> ImportPreferences {
