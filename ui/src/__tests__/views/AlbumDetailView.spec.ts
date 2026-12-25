@@ -8,6 +8,7 @@ import AlbumDetailView from '@/views/AlbumDetailView.vue';
 import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks } from '../setup';
 
+const { mockRouterReplace } = vi.hoisted(() => ({ mockRouterReplace: vi.fn() }));
 vi.mock('vue-router', () => ({
     useRoute: () => ({
         params: { id: '77' },
@@ -16,6 +17,7 @@ vi.mock('vue-router', () => ({
     useRouter: () => ({
         push: vi.fn(),
         back: vi.fn(),
+        replace: mockRouterReplace,
     }),
 }));
 
@@ -60,6 +62,57 @@ describe('AlbumDetailView', () => {
         expect(sets).toEqual([{ entityType: 'album', entityId: 77, isFavorite: true }]);
         expect(wrapper.find('[data-testid="local-favorite-label"]').text()).toBe('Local favorite');
         expect(wrapper.find('button[aria-label="Remove from favorites"]').exists()).toBe(true);
+    });
+
+    // L-75: «Refresh Album» pide la lista de pistas, no solo relee la base.
+    it('Refresh Album hydrates the stub and shows the tracks it found', async () => {
+        const calls: string[] = [];
+        let hydrated = false;
+        mockInvoke((cmd, args) => {
+            calls.push(cmd);
+            if (cmd === 'get_album') return hydrated ? mockAlbum : { ...mockAlbum, tracks: [] };
+            if (cmd === 'hydrate_stub_album') {
+                expect(args).toEqual({ albumId: 77 });
+                hydrated = true;
+                return { duplicate_stubs_merged: 0, albums_hydrated: 1, tracks_inserted: 2, total_processed: 1 };
+            }
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        await wrapper.find('[data-testid="album-refresh-tracklist"]').trigger('click');
+        await flushPromises();
+        expect(calls.includes('hydrate_stub_album')).toBe(true);
+        expect(wrapper.text().includes('Breathe')).toBe(true);
+    });
+
+    it('Refresh Album opens the album it was merged into', async () => {
+        mockRouterReplace.mockClear();
+        mockInvoke((cmd) => {
+            if (cmd === 'get_album') return { ...mockAlbum, tracks: [] };
+            if (cmd === 'hydrate_stub_album') {
+                return { duplicate_stubs_merged: 1, albums_hydrated: 0, tracks_inserted: 0, total_processed: 1, merged_into: 12 };
+            }
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        await wrapper.find('[data-testid="album-refresh-tracklist"]').trigger('click');
+        await flushPromises();
+        expect(mockRouterReplace).toHaveBeenCalledWith({ name: 'AlbumDetail', params: { id: '12' } });
+    });
+
+    it('Refresh Album says so when no tracklist was found', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_album') return { ...mockAlbum, tracks: [] };
+            if (cmd === 'hydrate_stub_album') return { duplicate_stubs_merged: 0, albums_hydrated: 0, tracks_inserted: 0, total_processed: 1 };
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        await wrapper.find('[data-testid="album-refresh-tracklist"]').trigger('click');
+        await flushPromises();
+        expect(useToast().toasts.value.some((t) => t.title === 'No tracklist found yet')).toBe(true);
     });
 
     it('enqueues album download through enqueue_downloads', async () => {

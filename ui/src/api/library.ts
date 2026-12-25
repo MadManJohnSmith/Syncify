@@ -1573,6 +1573,17 @@ export async function hydrateStubAlbums(): Promise<StubAlbumHydrationReport> {
     return countRecord(raw, ['duplicate_stubs_merged', 'albums_hydrated', 'tracks_inserted', 'total_processed']) as unknown as StubAlbumHydrationReport;
 }
 
+/**
+ * L-75: rellena un solo álbum favorito sin pistas («Refresh Album»). Si se unió
+ * a otro álbum con el mismo UPC, `merged_into` dice cuál abrir.
+ */
+export async function hydrateStubAlbum(albumId: number): Promise<StubAlbumHydrationReport & { merged_into: number | null }> {
+    const raw = await invokeCommand<Record<string, unknown> | null>('hydrate_stub_album', { albumId });
+    const counts = countRecord(raw, ['duplicate_stubs_merged', 'albums_hydrated', 'tracks_inserted', 'total_processed']) as unknown as StubAlbumHydrationReport;
+    const merged = raw?.merged_into;
+    return { ...counts, merged_into: typeof merged === 'number' ? merged : null };
+}
+
 /** Album total_tracks recalculation report (TASK-138). */
 export interface AlbumTotalTracksReconcileReport {
     updated_albums: number;

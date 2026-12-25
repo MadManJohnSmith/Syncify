@@ -216,6 +216,9 @@ pub struct StubAlbumHydrationReport {
     pub albums_hydrated: usize,
     pub tracks_inserted: usize,
     pub total_processed: usize,
+    /// L-75: con un solo álbum, el álbum con pistas al que se unió el stub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_into: Option<i64>,
 }
 
 use std::collections::HashMap;
@@ -1243,6 +1246,25 @@ impl MusicBrainzClient {
         &self,
         db: &sqlx::SqlitePool,
     ) -> Result<StubAlbumHydrationReport, String> {
+        self.hydrate_stubs(db, None).await
+    }
+
+    /// L-75: rellena un solo álbum favorito sin pistas (el botón «Refresh
+    /// Album» de su ficha). Solo se une a otro álbum con el mismo UPC; un
+    /// título igual no basta para borrar el stub desde un clic.
+    pub async fn hydrate_stub_album(
+        &self,
+        db: &sqlx::SqlitePool,
+        album_id: i64,
+    ) -> Result<StubAlbumHydrationReport, String> {
+        self.hydrate_stubs(db, Some(album_id)).await
+    }
+
+    async fn hydrate_stubs(
+        &self,
+        db: &sqlx::SqlitePool,
+        only: Option<i64>,
+    ) -> Result<StubAlbumHydrationReport, String> {
         let mut report = StubAlbumHydrationReport::default();
 
         let stub_albums: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
@@ -1255,9 +1277,11 @@ impl MusicBrainzClient {
               -- no es un stub: fusionarlo o rellenarlo perdería o duplicaría
               -- esas pistas (#789).
               AND a.id NOT IN (SELECT album_id FROM track_album_links)
+              AND (?1 IS NULL OR a.id = ?1)
             ORDER BY a.id
             "#
         )
+        .bind(only)
         .fetch_all(db)
         .await
         .map_err(|e| format!("DB query failed: {}", e))?;
@@ -1271,37 +1295,8 @@ impl MusicBrainzClient {
                 .map(|u| u.trim_start_matches('0'))
                 .filter(|u| !u.is_empty());
 
-            let target_populated: Option<(i64,)> = if let Some(u) = clean_upc {
-                sqlx::query_as(
-                    r#"
-                    SELECT a.id FROM albums a
-                    WHERE a.id != ?
-                      AND LTRIM(a.upc, '0') = ?
-                      AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                    LIMIT 1
-                    "#,
-                )
-                .bind(stub_id)
-                .bind(u)
-                .fetch_optional(db)
-                .await
-                .unwrap_or(None)
-            } else {
-                sqlx::query_as(
-                    r#"
-                    SELECT a.id FROM albums a
-                    WHERE a.id != ?
-                      AND LOWER(a.title) = LOWER(?)
-                      AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-                    LIMIT 1
-                    "#,
-                )
-                .bind(stub_id)
-                .bind(&stub_title)
-                .fetch_optional(db)
-                .await
-                .unwrap_or(None)
-            };
+            let target_populated =
+                stub_merge_target(db, stub_id, &stub_title, clean_upc, only.is_some()).await;
 
             if let Some((target_id,)) = target_populated {
                 let _ = crate::db::write_or_log(
@@ -1354,6 +1349,9 @@ impl MusicBrainzClient {
                 .await;
 
                 report.duplicate_stubs_merged += 1;
+                if only.is_some() {
+                    report.merged_into = Some(target_id);
+                }
             } else {
                 let artist_name_row: Option<(String,)> = sqlx::query_as(
                     r#"
@@ -1859,6 +1857,50 @@ mod mb_gate_tests {
     }
 }
 
+/// El álbum con pistas al que se une un stub: por UPC, o por título igual
+/// cuando `upc_only` es falso (la pasada de todos los stubs). L-75.
+async fn stub_merge_target(
+    db: &sqlx::SqlitePool,
+    stub_id: i64,
+    stub_title: &str,
+    clean_upc: Option<&str>,
+    upc_only: bool,
+) -> Option<(i64,)> {
+    if let Some(u) = clean_upc {
+        sqlx::query_as(
+            r#"
+            SELECT a.id FROM albums a
+            WHERE a.id != ?
+              AND LTRIM(a.upc, '0') = ?
+              AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
+            LIMIT 1
+            "#,
+        )
+        .bind(stub_id)
+        .bind(u)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None)
+    } else if upc_only {
+        None
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT a.id FROM albums a
+            WHERE a.id != ?
+              AND LOWER(a.title) = LOWER(?)
+              AND a.id IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
+            LIMIT 1
+            "#,
+        )
+        .bind(stub_id)
+        .bind(stub_title)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None)
+    }
+}
+
 #[cfg(test)]
 mod stub_album_link_tests {
     use super::MusicBrainzClient;
@@ -1908,5 +1950,55 @@ mod stub_album_link_tests {
                 .await
                 .unwrap();
         assert_eq!(links, 1);
+    }
+
+    /// L-75: rellenar un solo álbum no lo une a otro solo por el título, y sí
+    /// por el UPC (y dice a cuál).
+    #[tokio::test]
+    async fn rellenar_un_album_solo_se_une_por_upc() {
+        let db = crate::db::test_migrated_memory_pool().await;
+        let populated: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, upc) VALUES ('Greatest Hits', '00123') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO tracks (title, album_id) VALUES ('Pista', ?)")
+            .bind(populated)
+            .execute(&db)
+            .await
+            .unwrap();
+        let same_title: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, is_favorite, upc) VALUES ('Greatest Hits', 1, '999') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let same_upc: i64 = sqlx::query_scalar(
+            "INSERT INTO albums (title, is_favorite, upc) VALUES ('Otro', 1, '123') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        // Sin red: solo la elección del destino. Con un título igual y otro
+        // UPC, rellenar un álbum suelto no lo une a nada.
+        assert_eq!(
+            super::stub_merge_target(&db, same_title, "Greatest Hits", Some("999"), true).await,
+            None
+        );
+        assert_eq!(
+            super::stub_merge_target(&db, same_title, "Greatest Hits", None, true).await,
+            None
+        );
+        // La pasada de todos los stubs sí une por título (comportamiento previo).
+        assert_eq!(
+            super::stub_merge_target(&db, same_title, "Greatest Hits", None, false).await,
+            Some((populated,))
+        );
+
+        let client = MusicBrainzClient::new();
+        let report = client.hydrate_stub_album(&db, same_upc).await.unwrap();
+        assert_eq!(report.total_processed, 1);
+        assert_eq!(report.merged_into, Some(populated));
     }
 }
