@@ -29,21 +29,28 @@ En local solo van el `cargo check` incremental de un cambio pequeño, `cargo fmt
 `npm run dev` y el plan B si `cloud-build` falla dos veces seguidas. El reporte
 dice dónde corrió cada puerta. El bloque de abajo es la lista de puertas, no una
 orden de correrlas en local.
+`docs/agents/compilacion.md` explica cómo compartir lo compilado entre worktrees
+con `sccache` (opcional) y guarda las medidas del perfil de release.
 
 ```bash
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basename "$PWD")}"
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-cargo nextest run --workspace --locked --no-fail-fast   # 408 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast   # 40 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 251 ficheros de test UI
+npm --prefix ui run build && npm --prefix ui run test:run                  # 256 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
 ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 333 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 334 tests (2 skipped)
 
 ```
+
+Los ficheros de `src-tauri/tests/` no son binarios sueltos: son módulos de las
+suites de `src-tauri/tests/suites/`. Un fichero nuevo se declara en una; para
+correr uno solo: `cargo nextest run -p syncify-tauri -E 'test(/^mi_test::/)'`
+(`src-tauri/tests/README.md`).
 
 Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
 No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:

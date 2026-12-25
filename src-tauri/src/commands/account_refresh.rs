@@ -434,10 +434,11 @@ pub async fn handle_credential_rejection(
 /// Payload de Spotify desde la respuesta del token endpoint. Espeja el wire
 /// format de `get_or_refresh_spotify_token` (grant `refresh_token`, buffer de
 /// 5 min): `access_token` obligatorio, `refresh_token` conservado si la
-/// respuesta no rota, `expires_in` con piso 3600.
+/// respuesta no rota, `expires_in` con piso 3600. El `scope` concedido también
+/// se conserva: de él depende saber si la cuenta deja escribir playlists (#888).
 pub fn spotify_refresh_payload(
     response: &Value,
-    fallback_refresh_token: &str,
+    current: &Value,
     now_secs: i64,
 ) -> Result<Value, String> {
     let access_token = response["access_token"]
@@ -446,7 +447,10 @@ pub fn spotify_refresh_payload(
         .ok_or("Missing access_token in refresh response")?;
     let refresh_token = response["refresh_token"]
         .as_str()
-        .unwrap_or(fallback_refresh_token);
+        .or_else(|| current["refresh_token"].as_str());
+    let scope = response["scope"]
+        .as_str()
+        .or_else(|| current["scope"].as_str());
     let expires_in = response["expires_in"].as_i64().unwrap_or(3600);
 
     Ok(serde_json::json!({
@@ -454,6 +458,7 @@ pub fn spotify_refresh_payload(
         "access_token": access_token,
         "refresh_token": refresh_token,
         "expires_at": now_secs + expires_in,
+        "scope": scope,
     }))
 }
 
@@ -575,7 +580,7 @@ impl ProductionRefreshTransport {
             RefreshError::Transient(format!("Failed to parse refresh response: {e}"))
         })?;
 
-        spotify_refresh_payload(&token_data, refresh_token, now_epoch_secs())
+        spotify_refresh_payload(&token_data, creds, now_epoch_secs())
             .map_err(RefreshError::Transient)
     }
 
@@ -640,17 +645,21 @@ mod account_refresh_tests {
                 }),
                 "rotado",
                 NOW + 3600,
+                "user-read-email",
             ),
             (
                 json!({ "access_token": "nuevo", "expires_in": 1800 }),
                 "viejo",
                 NOW + 1800,
+                "playlist-modify-private",
             ),
         ];
 
-        for (response, expected_refresh_token, expected_expires_at) in cases {
+        let current = json!({ "refresh_token": "viejo", "scope": "playlist-modify-private" });
+        for (response, expected_refresh_token, expected_expires_at, expected_scope) in cases {
             let payload =
-                spotify_refresh_payload(&response, "viejo", NOW).expect("payload construido");
+                spotify_refresh_payload(&response, &current, NOW).expect("payload construido");
+            assert_eq!(payload["scope"], expected_scope);
             assert_eq!(payload["access_token"], "nuevo");
             assert_eq!(payload["refresh_token"], expected_refresh_token);
             assert_eq!(payload["expires_at"], expected_expires_at);

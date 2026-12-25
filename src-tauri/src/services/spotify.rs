@@ -93,7 +93,8 @@ pub struct SpotifyTokenResponse {
     pub token_type: String,
     pub expires_in: i64,
     pub refresh_token: Option<String>,
-    pub scope: String,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Spotify user profile
@@ -323,9 +324,50 @@ pub const SPOTIFY_SCOPES: &[&str] = &[
     "playlist-read-collaborative",
     // S189-F2: /me/following (followed artists) requires user-follow-read;
     // tokens granted without it get 403 "Insufficient client scope" on that
-    // endpoint. Keep in sync with the PKCE webview scope in commands/auth.rs.
+    // endpoint.
     "user-follow-read",
+    // #888: enviar playlists a la cuenta. Un token emitido antes de pedirlos
+    // recibe 403 y hay que volver a conectar la cuenta.
+    "playlist-modify-private",
+    "playlist-modify-public",
 ];
+
+/// Scopes sin los que Spotify rechaza crear o cambiar una playlist.
+pub const SPOTIFY_PLAYLIST_WRITE_SCOPES: &[&str] =
+    &["playlist-modify-private", "playlist-modify-public"];
+
+/// Si el `scope` guardado con la credencial permite escribir playlists. Las
+/// credenciales anteriores a #888 no guardaban el scope porque Syncify no pedía
+/// este permiso: la ausencia equivale a «no concedido».
+pub fn spotify_can_write_playlists(credentials: &serde_json::Value) -> bool {
+    let granted: Vec<&str> = credentials["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    SPOTIFY_PLAYLIST_WRITE_SCOPES
+        .iter()
+        .all(|scope| granted.contains(scope))
+}
+
+/// Scope guardado con la credencial de la cuenta (`account_id` 0: la única que
+/// haya de Spotify).
+async fn stored_scope(db: &SqlitePool, account_id: i64) -> Option<String> {
+    let encrypted: String = sqlx::query_scalar(
+        "SELECT credentials_json FROM accounts
+         WHERE id = ?1
+            OR (?1 <= 0 AND service_id = (SELECT id FROM services WHERE name = 'spotify'))
+         LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()?;
+    let credentials: serde_json::Value =
+        serde_json::from_str(&crate::crypto::decrypt(&encrypted).ok()?).ok()?;
+    credentials["scope"].as_str().map(str::to_string)
+}
 
 impl SpotifyConfig {
     /// Single constructor from explicit parts. `redirect_uri` that is None or
@@ -545,12 +587,20 @@ impl SpotifyClient {
                                 self.refresh_token = Some(new_rt);
                             }
 
+                            // Spotify omite `scope` si no cambió: perderlo haría creer
+                            // que la cuenta no puede escribir playlists.
+                            let scope = match new_auth.scope {
+                                Some(scope) => Some(scope),
+                                None => stored_scope(db, account_id).await,
+                            };
+
                             // Persist new token in accounts.credentials_json
                             let updated_creds = serde_json::json!({
                                 "token_type": "Bearer",
                                 "access_token": self.access_token,
                                 "refresh_token": self.refresh_token,
-                                "expires_at": self.expires_at
+                                "expires_at": self.expires_at,
+                                "scope": scope
                             });
                             let encrypted = crate::crypto::encrypt(&updated_creds.to_string())
                                 .map_err(|e| format!("Encryption error: {}", e))?;
@@ -624,14 +674,18 @@ impl SpotifyClient {
     pub async fn get_current_user(&self) -> Result<SpotifyUser, String> {
         let response = self
             .client
-            .get("https://api.spotify.com/v1/me")
+            .get(format!("{}/me", self.api_base))
             .bearer_auth(&self.access_token)
             .send()
             .await
             .map_err(|e| format!("Request failed: {}", e))?;
 
-        if !response.status().is_success() {
-            return Err("Failed to get user profile".into());
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!(
+                "Spotify API error ({}): failed to get user profile",
+                status
+            ));
         }
 
         response
@@ -1225,6 +1279,189 @@ impl SpotifyClient {
                 format!("Failed to parse: {}", e)
             });
         }
+    }
+
+    /// Petición de playlists con el limitador y el tratamiento de 429 comunes.
+    ///
+    /// Un 429 significa que Spotify no ejecutó la petición, así que repetirla es
+    /// seguro también al escribir. Cualquier otro fallo de una escritura vuelve
+    /// al llamador: pudo aplicarse.
+    async fn playlist_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let url = format!("{}{}", self.api_base, path);
+        let mut attempt = 0;
+        loop {
+            self.rate_limiter.acquire("spotify").await;
+            let mut request = self
+                .client
+                .request(method.clone(), &url)
+                .bearer_auth(&self.access_token);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+            let status = response.status();
+            let decision = self.retry_policy.evaluate_response(
+                &method,
+                status,
+                response.headers(),
+                attempt,
+                status == StatusCode::TOO_MANY_REQUESTS,
+                false,
+                SystemTime::now(),
+            );
+            match decision {
+                RetryDecision::Success => {
+                    let text = response
+                        .text()
+                        .await
+                        .map_err(|e| format!("Failed to read response: {}", e))?;
+                    // `PUT /playlists/{id}` responde sin cuerpo.
+                    if text.trim().is_empty() {
+                        return Ok(serde_json::Value::Null);
+                    }
+                    return serde_json::from_str(&text)
+                        .map_err(|e| format!("Failed to parse Spotify response: {}", e));
+                }
+                RetryDecision::RetryAfter(delay) => {
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                }
+                RetryDecision::DoNotRetry(_) | RetryDecision::MaxRetriesExceeded => {
+                    let body: String = response
+                        .text()
+                        .await
+                        .unwrap_or_default()
+                        .chars()
+                        .take(300)
+                        .collect();
+                    return Err(format!("Spotify API error ({}): {}", status, body));
+                }
+            }
+        }
+    }
+
+    /// Datos de una playlist sin su contenido (`GET /playlists/{id}`).
+    pub async fn get_playlist(&self, playlist_id: &str) -> Result<SpotifyPlaylist, String> {
+        let value = self
+            .playlist_request(
+                reqwest::Method::GET,
+                &format!(
+                    "/playlists/{}?fields=id,name,description,public,collaborative,owner(id,display_name)",
+                    urlencoding::encode(playlist_id)
+                ),
+                None,
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| format!("Failed to parse playlist: {}", e))
+    }
+
+    /// Ids de las pistas de una página y el total de elementos
+    /// (`GET /playlists/{id}/items`, que sustituye a `/tracks` desde febrero de
+    /// 2026). Episodios y ficheros locales no tienen id de pista y se omiten.
+    pub async fn get_playlist_item_ids(
+        &self,
+        playlist_id: &str,
+        offset: i32,
+        limit: i32,
+    ) -> Result<(Vec<String>, i32), String> {
+        let page = self
+            .playlist_request(
+                reqwest::Method::GET,
+                &format!(
+                    "/playlists/{}/items?offset={}&limit={}",
+                    urlencoding::encode(playlist_id),
+                    offset,
+                    limit
+                ),
+                None,
+            )
+            .await?;
+        let ids = page["items"]
+            .as_array()
+            .ok_or("Failed to parse playlist items: no items")?
+            .iter()
+            .map(|entry| {
+                // `track` es el nombre anterior del mismo campo.
+                if entry["item"].is_object() {
+                    &entry["item"]
+                } else {
+                    &entry["track"]
+                }
+            })
+            .filter(|item| item["type"].as_str() != Some("episode"))
+            .filter_map(|item| item["id"].as_str().map(str::to_string))
+            .collect();
+        Ok((ids, page["total"].as_i64().unwrap_or(0) as i32))
+    }
+
+    /// Crea una playlist privada en la cuenta (`POST /me/playlists`).
+    pub async fn create_playlist(&self, name: &str, description: &str) -> Result<String, String> {
+        let mut body = serde_json::json!({ "name": name, "public": false });
+        // Spotify rechaza una descripción vacía.
+        if !description.trim().is_empty() {
+            body["description"] = description.into();
+        }
+        let created = self
+            .playlist_request(reqwest::Method::POST, "/me/playlists", Some(&body))
+            .await?;
+        created["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "No playlist id in Spotify create response".to_string())
+    }
+
+    /// Añade pistas al final (`POST /playlists/{id}/items`, 100 como máximo).
+    pub async fn add_playlist_items(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<(), String> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let uris: Vec<String> = track_ids
+            .iter()
+            .map(|id| format!("spotify:track:{id}"))
+            .collect();
+        self.playlist_request(
+            reqwest::Method::POST,
+            &format!("/playlists/{}/items", urlencoding::encode(playlist_id)),
+            Some(&serde_json::json!({ "uris": uris })),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Cambia nombre y descripción (`PUT /playlists/{id}`).
+    pub async fn update_playlist_details(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".into(), name.into());
+        }
+        if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+            body.insert("description".into(), description.into());
+        }
+        self.playlist_request(
+            reqwest::Method::PUT,
+            &format!("/playlists/{}", urlencoding::encode(playlist_id)),
+            Some(&serde_json::Value::Object(body)),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Process a batch of Spotify tracks (public for testing)

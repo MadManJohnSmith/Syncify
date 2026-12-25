@@ -174,6 +174,87 @@ async fn a_delivery_the_database_rejects_is_not_reported_as_complete() {
     assert_eq!(failed.failure_class.as_deref(), Some("database_failed"));
 }
 
+/// #891: sin su fila en la biblioteca, la descarga no está completa.
+#[tokio::test]
+async fn a_delivery_missing_from_the_library_is_not_complete() {
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let (id, track_id) = enqueue(&db, "No ledger", "downloading").await;
+    sqlx::query(
+        "CREATE TRIGGER reject_ledger BEFORE INSERT ON downloads \
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let outcome = worker(&db).mark_complete(id, &delivery(&dir)).await;
+
+    assert!(
+        matches!(outcome, CompletionOutcome::Unrecorded(_)),
+        "{outcome:?}"
+    );
+    let failed = row(&db, id).await;
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.failure_class.as_deref(), Some("database_failed"));
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 0);
+}
+
+/// #891: la ruta entregada estaba apuntada a otra pista; su fichero ya no es ese.
+#[tokio::test]
+async fn a_delivery_takes_over_a_path_recorded_for_another_track() {
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let (_, other) = enqueue(&db, "Former owner", "complete").await;
+    let (id, track_id) = enqueue(&db, "New owner", "downloading").await;
+    let dir = tempfile::tempdir().unwrap();
+    let result = delivery(&dir);
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+        .bind(other)
+        .bind(&result.file_path)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let outcome = worker(&db).mark_complete(id, &result).await;
+
+    assert_eq!(outcome, CompletionOutcome::Completed);
+    assert_eq!(row(&db, id).await.status, "complete");
+    let owners: Vec<i64> = sqlx::query_scalar("SELECT track_id FROM downloads WHERE file_path = ?")
+        .bind(&result.file_path)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(owners, [track_id]);
+}
+
+/// #891: el esquema solo admite 16, 24 y 32 bits; un FLAC de 20 no se pierde.
+#[tokio::test]
+async fn an_unusual_bit_depth_still_reaches_the_library() {
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let (id, track_id) = enqueue(&db, "20 bit", "downloading").await;
+    let dir = tempfile::tempdir().unwrap();
+    let result = DownloadResult {
+        bit_depth: 20,
+        ..delivery(&dir)
+    };
+
+    let outcome = worker(&db).mark_complete(id, &result).await;
+
+    assert_eq!(outcome, CompletionOutcome::Completed);
+    let depth: Option<i64> =
+        sqlx::query_scalar("SELECT bit_depth FROM downloads WHERE track_id = ?")
+            .bind(track_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(depth, None);
+}
+
 /// F4: lo que faltó queda en el detalle de la fila entregada.
 #[tokio::test]
 async fn a_delivery_keeps_what_could_not_be_saved_next_to_it() {

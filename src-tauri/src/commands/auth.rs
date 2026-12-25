@@ -1277,19 +1277,14 @@ pub async fn save_auth_result_with(
     // re-login de la cuenta A puede re-encolar descargas que eran de la B.
 
     // Auto-retry downloads stuck in requires_auth / failed for this service
-    let re_queued = sqlx::query(
-        r#"
-        UPDATE download_queue
-        SET status = 'queued',
-            last_error = NULL,
-            error_message = NULL,
-            retry_count = 0,
-            started_at = NULL,
-            completed_at = NULL
-        WHERE status IN ('requires_auth', 'failed')
-          AND (LOWER(service_name) = LOWER(?) OR service_name IS NULL)
-        "#,
-    )
+    let re_queued = sqlx::query(&format!(
+        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(
+            "f.status IN ('requires_auth', 'failed') \
+             AND (LOWER(f.service_name) = LOWER(?) OR f.service_name IS NULL)"
+        )
+    ))
     .bind(service)
     .execute(db)
     .await
@@ -2345,10 +2340,9 @@ async fn spotify_pkce_inner(
     let client_id = config.client_id;
     let redirect_uri = config.redirect_uri.as_str();
     let listen_address = spotify_pkce_listen_address(redirect_uri)?;
-    // user-follow-read: sin él, /me/following (artistas seguidos, fase S189-F2)
-    // responde 403 "Insufficient client scope" para tokens emitidos antes de
-    // pedirlo; debe coincidir con SPOTIFY_SCOPES en services/spotify.rs.
-    let scope = "user-library-read playlist-read-private user-read-private user-read-email user-follow-read";
+    // Una sola lista de permisos para todas las entradas de Spotify: la copia
+    // que había aquí se quedó sin los de escritura.
+    let scope = crate::services::SPOTIFY_SCOPES.join(" ");
 
     let auth_url = format!(
         "https://accounts.spotify.com/authorize?client_id={}&response_type=code&redirect_uri={}&code_challenge_method=S256&code_challenge={}&scope={}&state={}",
@@ -2357,7 +2351,7 @@ async fn spotify_pkce_inner(
         urlencoding::encode(&client_id),
         urlencoding::encode(redirect_uri),
         code_challenge,
-        urlencoding::encode(scope),
+        urlencoding::encode(&scope),
         urlencoding::encode(&expected_state)
     );
 
@@ -2538,6 +2532,7 @@ async fn spotify_pkce_inner(
         "access_token": access_token,
         "refresh_token": refresh_token,
         "expires_at": expires_at,
+        "scope": token_data["scope"],
     });
 
     let encrypted = crate::crypto::encrypt(&credentials.to_string())?;
@@ -2567,19 +2562,14 @@ async fn spotify_pkce_inner(
     );
 
     // Auto-retry downloads stuck in requires_auth / failed for Spotify
-    let re_queued = sqlx::query(
-        r#"
-        UPDATE download_queue
-        SET status = 'queued',
-            last_error = NULL,
-            error_message = NULL,
-            retry_count = 0,
-            started_at = NULL,
-            completed_at = NULL
-        WHERE status IN ('requires_auth', 'failed')
-          AND (LOWER(service_name) = 'spotify' OR service_name IS NULL)
-        "#,
-    )
+    let re_queued = sqlx::query(&format!(
+        "UPDATE download_queue SET status = 'queued', last_error = NULL, error_message = NULL, \
+         retry_count = 0, started_at = NULL, completed_at = NULL WHERE {}",
+        crate::download::job::retryable_rows_sql(
+            "f.status IN ('requires_auth', 'failed') \
+             AND (LOWER(f.service_name) = 'spotify' OR f.service_name IS NULL)"
+        )
+    ))
     .execute(&db)
     .await
     .map(|r| r.rows_affected())

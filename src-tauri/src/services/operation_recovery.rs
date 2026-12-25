@@ -1466,6 +1466,7 @@ async fn reconcile_startup_operations_locked(
                                 let _ = tokio::fs::create_dir_all(parent).await;
                             }
                             if tokio::fs::rename(&stg_p, &dest_p).await.is_ok() {
+                                let mut persisted = true;
                                 if let Some(tid) = track_id {
                                     let f_size = tokio::fs::metadata(&dest_p)
                                         .await
@@ -1482,7 +1483,7 @@ async fn reconcile_startup_operations_locked(
 
                                     match dl_existing {
                                         Some((dl_id, _old_fp)) => {
-                                            let _ = crate::db::write_or_log(
+                                            persisted &= crate::db::write_or_log(
                                                 "reconcile_startup_operations",
                                                 sqlx::query(
                                                     "UPDATE downloads SET file_path = ?, file_size_bytes = ?, downloaded_at = CURRENT_TIMESTAMP WHERE id = ?"
@@ -1492,10 +1493,10 @@ async fn reconcile_startup_operations_locked(
                                                 .bind(dl_id)
                                                 .execute(db),
                                             )
-                                            .await;
+                                            .await.is_some();
                                         }
                                         None => {
-                                            let _ = crate::db::write_or_log(
+                                            persisted &= crate::db::write_or_log(
                                                 "reconcile_startup_operations",
                                                 sqlx::query(
                                                     r#"
@@ -1510,14 +1511,14 @@ async fn reconcile_startup_operations_locked(
                                                 .bind(f_size)
                                                 .execute(db),
                                             )
-                                            .await;
+                                            .await.is_some();
                                         }
                                     }
                                 }
 
                                 if let Some(qid_str) = entity_id.as_deref() {
                                     if let Ok(qid) = qid_str.parse::<i64>() {
-                                        let _ = crate::db::write_or_log(
+                                        persisted &= crate::db::write_or_log(
                                             "reconcile_startup_operations",
                                             sqlx::query(
                                                 "UPDATE download_queue SET status = 'complete', progress_percent = 100.0, completed_at = CURRENT_TIMESTAMP WHERE id = ?"
@@ -1525,16 +1526,24 @@ async fn reconcile_startup_operations_locked(
                                             .bind(qid)
                                             .execute(db),
                                         )
-                                        .await;
+                                        .await.is_some();
                                     }
                                 }
 
                                 action_taken = RecoveryAction::CompletePromotion;
-                                new_status = OperationStatus::Recovered;
-                                message = format!(
-                                    "Completed promotion of validated staging file to {}",
-                                    dest_str
-                                );
+                                // #660 (F1): sin las filas escritas, la operación sigue
+                                // abierta y la siguiente pasada las repone.
+                                (new_status, message) = if persisted {
+                                    (
+                                        OperationStatus::Recovered,
+                                        format!("Completed promotion of validated staging file to {dest_str}"),
+                                    )
+                                } else {
+                                    (
+                                        OperationStatus::Interrupted,
+                                        format!("Staging file promoted to {dest_str} but persisting the recovered state failed"),
+                                    )
+                                };
                             } else {
                                 action_taken = RecoveryAction::RollbackStaging;
                                 new_status = OperationStatus::Interrupted;

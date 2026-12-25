@@ -509,6 +509,7 @@ fn prefs_favorites() -> ImportPreferences {
         include_appearances: false,
         force_retry_unavailable: false,
         only_playlist_ids: None,
+        reopen_deleted_mixes: false,
     }
 }
 

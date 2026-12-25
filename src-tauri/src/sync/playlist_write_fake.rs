@@ -1,6 +1,6 @@
 use super::{
-    PlaylistWriteCapabilities, PlaylistWriteError, PlaylistWriteErrorKind, PlaylistWriteOperation,
-    PlaylistWriteProvider, PlaylistWriteRequest,
+    PlaylistReader, PlaylistWriteCapabilities, PlaylistWriteError, PlaylistWriteErrorKind,
+    PlaylistWriteOperation, PlaylistWriteProvider, PlaylistWriteRequest, RemotePlaylist,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
@@ -117,6 +117,32 @@ impl FakePlaylistWriteProvider {
     pub fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
+    }
+
+    /// Playlist que ya existía en el servicio antes de la prueba.
+    pub fn seed_playlist(&self, playlist_id: &str, name: &str, track_ids: &[&str]) {
+        let mut state = self.state.lock().expect("fake playlist state");
+        let items = track_ids
+            .iter()
+            .map(|track_id| state.allocate_item(track_id))
+            .collect();
+        state.playlists.insert(
+            playlist_id.to_string(),
+            FakePlaylist {
+                name: name.to_string(),
+                description: String::new(),
+                items,
+            },
+        );
+    }
+
+    /// Borra la playlist en el servicio, como haría el usuario desde su app.
+    pub fn drop_playlist(&self, playlist_id: &str) {
+        self.state
+            .lock()
+            .expect("fake playlist state")
+            .playlists
+            .remove(playlist_id);
     }
 
     pub fn calls(&self) -> Vec<PlaylistWriteRequest> {
@@ -380,5 +406,25 @@ impl PlaylistWriteProvider for FakePlaylistWriteProvider {
             Ok(())
         };
         self.complete(result).await
+    }
+}
+
+impl PlaylistReader for FakePlaylistWriteProvider {
+    async fn read_playlist(
+        &self,
+        playlist_id: String,
+    ) -> Result<RemotePlaylist, PlaylistWriteError> {
+        let playlist = self
+            .playlist(&playlist_id)
+            .ok_or_else(|| Self::missing_playlist(PlaylistWriteOperation::Read, &playlist_id))?;
+        Ok(RemotePlaylist {
+            name: playlist.name,
+            track_ids: playlist
+                .items
+                .into_iter()
+                .map(|item| item.track_id)
+                .collect(),
+            editable: true,
+        })
     }
 }

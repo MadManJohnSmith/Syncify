@@ -1510,12 +1510,12 @@ fn verified_isrc_hit(
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
 /// `start_migration` used to build inline.
-struct DestinationClients {
+pub(crate) struct DestinationClients {
     // Resolved account, including when the caller chose the active default.
     account_id: Option<i64>,
-    qobuz: Option<crate::services::QobuzClient>,
-    tidal: Option<crate::services::TidalClient>,
-    spotify: Option<crate::services::SpotifyClient>,
+    pub(crate) qobuz: Option<crate::services::QobuzClient>,
+    pub(crate) tidal: Option<crate::services::TidalClient>,
+    pub(crate) spotify: Option<crate::services::SpotifyClient>,
     deezer: Option<crate::services::DeezerClient>,
     soundcloud: Option<crate::services::SoundCloudClient>,
     apple_music: Option<crate::services::AppleMusicClient>,
@@ -1535,7 +1535,7 @@ impl DestinationClients {
     /// An explicitly chosen account may be inactive: credentials, not is_active,
     /// determine whether the migration can use it. Keep all tokens and identity
     /// fields from one row (in particular Tidal's token and user_id).
-    async fn for_destination(
+    pub(crate) async fn for_destination(
         db: &sqlx::SqlitePool,
         destination_service: &str,
         destination_account_id: Option<i64>,
@@ -1780,7 +1780,7 @@ impl DestinationClients {
     ///
     /// Returns `(confidence, method, destination_track_id, error)` exactly as
     /// the matching arms of start_migration used to produce them.
-    async fn search_match(
+    pub(crate) async fn search_match(
         &self,
         isrc: Option<&str>,
         title: &str,
@@ -1801,7 +1801,8 @@ impl DestinationClients {
                         // ISRC not found, try metadata
                         match client.match_by_metadata(title, artist).await {
                             Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                            _ => (0.0, "none", None, None),
+                            Ok(None) => (0.0, "none", None, None),
+                            Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                         }
                     }
                     Err(e) => {
@@ -1818,7 +1819,8 @@ impl DestinationClients {
                 // No ISRC, try metadata matching
                 match client.match_by_metadata(title, artist).await {
                     Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    _ => (0.0, "none", None, None),
+                    Ok(None) => (0.0, "none", None, None),
+                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                 }
             }
         } else if let Some(ref client) = self.tidal {
@@ -1833,7 +1835,8 @@ impl DestinationClients {
                     Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        _ => (0.0, "none", None, None),
+                        Ok(None) => (0.0, "none", None, None),
+                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                     },
                     Err(e) => {
                         tracing::warn!("Tidal ISRC search failed: {}", e);
@@ -1848,7 +1851,8 @@ impl DestinationClients {
             } else {
                 match client.match_by_metadata(title, artist).await {
                     Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    _ => (0.0, "none", None, None),
+                    Ok(None) => (0.0, "none", None, None),
+                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                 }
             }
         } else if let Some(ref client) = self.spotify {
@@ -1863,7 +1867,8 @@ impl DestinationClients {
                     Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        _ => (0.0, "none", None, None),
+                        Ok(None) => (0.0, "none", None, None),
+                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                     },
                     Err(e) => {
                         tracing::warn!("Spotify ISRC search failed: {}", e);
@@ -1878,7 +1883,8 @@ impl DestinationClients {
             } else {
                 match client.match_by_metadata(title, artist).await {
                     Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    _ => (0.0, "none", None, None),
+                    Ok(None) => (0.0, "none", None, None),
+                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                 }
             }
         } else if let Some(ref client) = self.deezer {
@@ -1893,7 +1899,8 @@ impl DestinationClients {
                     Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        _ => (0.0, "none", None, None),
+                        Ok(None) => (0.0, "none", None, None),
+                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                     },
                     Err(e) => {
                         tracing::warn!("Deezer ISRC search failed: {}", e);
@@ -1908,14 +1915,16 @@ impl DestinationClients {
             } else {
                 match client.match_by_metadata(title, artist).await {
                     Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    _ => (0.0, "none", None, None),
+                    Ok(None) => (0.0, "none", None, None),
+                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                 }
             }
         } else if let Some(ref client) = self.soundcloud {
             // Real SoundCloud matching (no ISRC support)
             match client.match_by_metadata(title, artist).await {
                 Ok(Some(result)) => (0.75, "metadata", Some(result.track_id), None),
-                _ => (0.0, "none", None, None),
+                Ok(None) => (0.0, "none", None, None),
+                Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
             }
         } else if let Some(ref client) = self.apple_music {
             // Real Apple Music matching (ISRC-first, text search fallback)
@@ -1929,7 +1938,8 @@ impl DestinationClients {
                     Ok(Some((confidence, track_id))) => (confidence, "isrc", Some(track_id), None),
                     Ok(None) => match client.match_by_metadata(title, artist).await {
                         Ok(Some(result)) => (0.85, "metadata", Some(result.track_id), None),
-                        _ => (0.0, "none", None, None),
+                        Ok(None) => (0.0, "none", None, None),
+                        Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                     },
                     Err(e) => {
                         tracing::warn!("Apple Music ISRC search failed: {}", e);
@@ -1944,7 +1954,8 @@ impl DestinationClients {
             } else {
                 match client.match_by_metadata(title, artist).await {
                     Ok(Some(result)) => (0.80, "metadata", Some(result.track_id), None),
-                    _ => (0.0, "none", None, None),
+                    Ok(None) => (0.0, "none", None, None),
+                    Err(e) => (0.0, "none", None, Some(format!("Search failed: {}", e))),
                 }
             }
         } else {
@@ -2047,7 +2058,9 @@ impl DestinationClients {
                 )
                 .await
         } else if let Some(ref client) = self.tidal {
-            client.add_playlist_tracks(playlist_id, track_ids).await
+            client
+                .add_playlist_tracks(playlist_id, track_ids, false)
+                .await
         } else {
             Err(
                 "Destination service client unavailable; remote playlists cannot be filled"
