@@ -19,6 +19,11 @@
 //! título comparable y separan. Una versión explícita y una limpia tampoco
 //! se proponen.
 //!
+//! Reglas del usuario (#44) en las dos: un directo no se junta con uno de
+//! estudio (lo dice el título del lanzamiento), una versión explícita no se
+//! junta con una limpia, y un sencillo no se pliega en su álbum cuando las dos
+//! filas están guardadas en la biblioteca.
+//!
 //! Cada grupo es una estrella: la fila que queda y filas que pasan la puerta
 //! **contra ella**. No se encadena A≈B≈C, que juntaría dos ISRC distintos a
 //! través de una fila sin código.
@@ -33,8 +38,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 
 use crate::download::identity::{
-    same_recording_by_metadata, same_recording_within, IdentityCandidate,
-    METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
+    release_title_is_live, same_recording_by_metadata, same_recording_within, same_release_title,
+    IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
 };
 use crate::services::track_duplicates::not_merged_sql;
 
@@ -55,6 +60,8 @@ struct Facts {
     has_isrc: bool,
     explicit: Option<i64>,
     album_id: Option<i64>,
+    album_title: Option<String>,
+    album_size: Option<i64>,
     track_number: Option<i64>,
     disc_number: Option<i64>,
     downloaded: bool,
@@ -81,6 +88,37 @@ impl Facts {
             self.memberships,
             -self.id,
         )
+    }
+
+    /// ¿Lanzamiento sencillo? Su título es el de la pista y trae a lo sumo
+    /// tres pistas (la cifra declarada o, sin ella, las que hay aquí).
+    fn on_single(&self) -> bool {
+        match (&self.album_title, self.album_size) {
+            (Some(album), Some(size)) => {
+                (1..=3).contains(&size) && same_release_title(album, &self.title)
+            }
+            _ => false,
+        }
+    }
+
+    fn on_live_release(&self) -> Option<bool> {
+        self.album_title.as_deref().map(release_title_is_live)
+    }
+
+    /// Reglas del usuario (#44) que separan dos filas aunque la puerta de
+    /// identidad las dé por iguales: explícita frente a limpia, directo frente
+    /// a estudio, y sencillo frente a álbum cuando las dos están guardadas.
+    fn release_rules_keep_apart(&self, other: &Facts) -> bool {
+        let explicit_differs =
+            matches!((self.explicit, other.explicit), (Some(x), Some(y)) if (x != 0) != (y != 0));
+        let live_differs = matches!((self.on_live_release(), other.on_live_release()), (Some(a), Some(b)) if a != b);
+        let single_and_album = self.album_id.is_some()
+            && other.album_id.is_some()
+            && self.album_id != other.album_id
+            && self.on_single() != other.on_single()
+            && self.memberships > 0
+            && other.memberships > 0;
+        explicit_differs || live_differs || single_and_album
     }
 
     fn other_position_of_same_album(&self, other: &Facts) -> bool {
@@ -136,13 +174,16 @@ async fn facts(
                 t.duration_ms, \
                 COALESCE(TRIM(t.isrc), '') <> '' AS has_isrc, \
                 t.explicit, \
-                t.album_id, t.track_number, t.disc_number, \
+                t.album_id, al.title AS album_title, \
+                COALESCE(NULLIF(al.total_tracks, 0), \
+                         (SELECT COUNT(*) FROM tracks o WHERE o.album_id = al.id)) AS album_size, \
+                t.track_number, t.disc_number, \
                 EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id) AS downloaded, \
                 EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
                          WHERE ts.track_id = t.id AND ts.available = 1 \
                            AND COALESCE(s.supports_download, 0) = 1) AS downloadable, \
                 (SELECT COUNT(*) FROM library_memberships lm WHERE lm.track_id = t.id) AS memberships \
-         FROM tracks t \
+         FROM tracks t LEFT JOIN albums al ON al.id = t.album_id \
          WHERE t.id IN (SELECT value FROM json_each(?))",
     )
     .bind(ids)
@@ -172,6 +213,7 @@ fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
             continue;
         };
         if first.other_position_of_same_album(second)
+            || first.release_rules_keep_apart(second)
             || !same_recording_by_metadata(&first.candidate(), &second.candidate())
         {
             continue;
@@ -287,9 +329,7 @@ fn group_same_song(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<Mer
         let (Some(first), Some(second)) = (facts.get(a), facts.get(b)) else {
             continue;
         };
-        let explicit_differs =
-            matches!((first.explicit, second.explicit), (Some(x), Some(y)) if (x != 0) != (y != 0));
-        if explicit_differs
+        if first.release_rules_keep_apart(second)
             || first.other_position_of_same_album(second)
             || !same_recording_within(
                 &first.candidate(),
@@ -357,6 +397,8 @@ mod tests {
                 has_isrc: false,
                 explicit: None,
                 album_id: None,
+                album_title: None,
+                album_size: None,
                 track_number: None,
                 disc_number: Some(1),
                 downloaded: false,
@@ -443,6 +485,69 @@ mod tests {
             ]),
             vec![(3, vec![1])]
         );
+    }
+
+    fn on(mut row: Row, album: i64, title: &str, size: i64) -> Row {
+        row.0.album_id = Some(album);
+        row.0.album_title = Some(title.to_string());
+        row.0.album_size = Some(size);
+        row
+    }
+
+    #[test]
+    fn user_rules_keep_single_live_and_clean_apart() {
+        // Sencillo y álbum guardados los dos: se quedan las dos filas.
+        assert_eq!(
+            groups(vec![
+                on(Row::new(1, "Paper Boats", 200_000), 7, "Paper Boats", 1),
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                ),
+            ]),
+            Vec::new()
+        );
+        // Sin guardar el sencillo, sí se pliega.
+        let mut unsaved = on(Row::new(1, "Paper Boats", 200_000), 7, "Paper Boats", 1);
+        unsaved.0.memberships = 0;
+        assert_eq!(
+            groups(vec![
+                unsaved,
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                )
+            ]),
+            vec![(2, vec![1])]
+        );
+        // Directo frente a estudio.
+        assert_eq!(
+            groups(vec![
+                on(
+                    Row::new(1, "Paper Boats", 200_000),
+                    7,
+                    "Live at the Harbour",
+                    14
+                ),
+                on(
+                    Row::new(2, "Paper Boats", 200_000).isrc(),
+                    8,
+                    "Harbour Lights",
+                    11
+                ),
+            ]),
+            Vec::new()
+        );
+        // Explícita frente a limpia.
+        let mut clean = Row::new(1, "Paper Boats", 200_000);
+        clean.0.explicit = Some(0);
+        let mut explicit = Row::new(2, "Paper Boats", 200_000).isrc();
+        explicit.0.explicit = Some(1);
+        assert_eq!(groups(vec![clean, explicit]), Vec::new());
     }
 
     #[test]

@@ -26,10 +26,12 @@
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Notifications</h3>
       <p class="text-sm text-ink-2">Choose which events create in-app and tray notifications; downloads continue to update the task list and logs.</p>
       <BaseToggle title="Enable notifications" :checked="trayNotifications.notificationsEnabled" @click="setNotificationPreference('notificationsEnabled')" />
-      <BaseToggle title="Download completion" :checked="trayNotifications.notifyDownloadComplete" @click="setNotificationPreference('notifyDownloadComplete')" />
-      <BaseToggle title="Sync completion" :checked="trayNotifications.notifySyncComplete" @click="setNotificationPreference('notifySyncComplete')" />
-      <BaseToggle title="Errors" :checked="trayNotifications.notifyErrors" @click="setNotificationPreference('notifyErrors')" />
-      <BaseToggle title="Updates" :checked="trayNotifications.notifyUpdates" @click="setNotificationPreference('notifyUpdates')" />
+      <!-- S-03: con el general apagado, las categorías no cuentan; se ven en gris. -->
+      <BaseToggle title="Download completion" :disabled="!trayNotifications.notificationsEnabled" :checked="trayNotifications.notifyDownloadComplete" @click="setNotificationPreference('notifyDownloadComplete')" />
+      <BaseToggle title="Sync completion" :disabled="!trayNotifications.notificationsEnabled" :checked="trayNotifications.notifySyncComplete" @click="setNotificationPreference('notifySyncComplete')" />
+      <BaseToggle title="Errors" :disabled="!trayNotifications.notificationsEnabled" :checked="trayNotifications.notifyErrors" @click="setNotificationPreference('notifyErrors')" />
+      <BaseToggle title="Backups and updates" subtitle="Backup export and restore results" :disabled="!trayNotifications.notificationsEnabled" :checked="trayNotifications.notifyUpdates" @click="setNotificationPreference('notifyUpdates')" />
+      <p v-if="!trayNotifications.notificationsEnabled" class="text-xs text-ink-2">Sign-in and reconnect notices still show, because the app can't work without them.</p>
     </section>
 
     <section class="space-y-4">
@@ -110,9 +112,21 @@ async function setNotificationPreference(
   try {
     await trayApi.updateTraySettings(next)
     trayNotifications.value = next
+    // S-03: las ventanas emergentes siguen lo guardado sin reiniciar.
+    applyPopupPreferences(next)
   } catch (error) {
     toast.error('Could not save notification preferences', String(error))
   }
+}
+
+function applyPopupPreferences(settings: TraySettings) {
+  toast.applyTrayPreferences({
+    notify_download_complete: settings.notifyDownloadComplete,
+    notify_sync_complete: settings.notifySyncComplete,
+    notify_updates: settings.notifyUpdates,
+    notifications_enabled: settings.notificationsEnabled,
+    notify_errors: settings.notifyErrors,
+  })
 }
 
 const derivedStagingPath = computed(() => {
