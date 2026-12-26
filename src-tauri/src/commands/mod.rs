@@ -81,6 +81,10 @@ pub use library_signals::*;
 pub mod listening;
 pub use listening::*;
 
+/// Pistas parecidas (autoplay y radio de canción).
+pub mod similar;
+pub use similar::*;
+
 pub mod logging;
 pub use logging::*;
 

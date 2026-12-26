@@ -46,6 +46,7 @@ export interface TrackMenuHandlers {
     playFromHere?: () => unknown
     playNext?: () => unknown
     addToPlayQueue?: () => unknown
+    startRadio?: () => unknown
     download?: () => unknown
     downloadFrom?: (service: 'qobuz' | 'tidal' | 'deezer', quality?: 'HI_RES_LOSSLESS' | 'LOSSLESS' | 'HIGH') => unknown
     playlists?: ReadonlyArray<{ id: number; name: string }>
@@ -115,6 +116,7 @@ export function trackMenu(track: TrackMenuSubject, h: TrackMenuHandlers): MenuIt
         item('play-from-here', 'Play From Here', h.playFromHere, { icon: 'playlist_play' }),
         item('play-next', 'Play Next', h.playNext, { icon: 'queue_play_next', shortcut: 'N' }),
         item('add-to-queue', 'Add to Play Queue', h.addToPlayQueue, { icon: 'playlist_add' }),
+        item('start-radio', 'Start Radio', h.startRadio, { icon: 'radio' }),
         downloadChildren.length > 0 && {
             id: 'download',
             label: 'Download',

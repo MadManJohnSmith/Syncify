@@ -34,7 +34,7 @@
  * - Engine events carry the load `seq`: everything from an already replaced
  *   track is discarded.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../api/library'
 import {
     onPlayerAdvanceFailed,
@@ -78,6 +78,7 @@ import {
 import { setPlayerCrossfadeState } from './playerCrossfadeState'
 import { derivePlaybackStatus } from './playerPlaybackStatus'
 import { useToast } from './useToast'
+import { getSimilarTracks } from '../api/dashboard'
 
 /**
  * Outcome of queueing a track: 'started' means playback began right away
@@ -318,6 +319,7 @@ let activeTransition: Transition | null = null;
 
 /** Abre una transición y deja sin efecto la anterior (si la hay). */
 function beginTransition(): Transition {
+    playbackRequestSeq += 1;
     const transition: Transition = { aborted: false };
     if (activeTransition) activeTransition.aborted = true;
     activeTransition = transition;
@@ -416,6 +418,7 @@ async function topUpFromFeeder(): Promise<void> {
         if (feeder !== queueFeeder) return; // la cola se reemplazó mientras tanto
         if (more.length === 0) {
             queueFeeder = null;
+            void maybeAutoplay();
             return;
         }
         let ids: string[] = [];
@@ -438,6 +441,176 @@ async function topUpFromFeeder(): Promise<void> {
         feederBusy = false;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Autoplay y radio de canción: la cola sigue con pistas parecidas
+// ---------------------------------------------------------------------------
+
+const AUTOPLAY_STORAGE_KEY = 'syncify:autoplay';
+const AUTOPLAY_BATCH = 5;
+const RADIO_BATCH = 20;
+
+function storedAutoplay(): boolean {
+    try {
+        return localStorage.getItem(AUTOPLAY_STORAGE_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+const autoplay = ref(storedAutoplay());
+const AUTOPLAY_ENTRIES_STORAGE_KEY = 'syncify:autoplay-entry-ids';
+/**
+ * Entradas que puso el autoplay: ceden el sitio a lo que encole el usuario y,
+ * si fallan, se saltan. Las pendientes se guardan para sobrevivir al reinicio.
+ */
+const autoplayEntryIds = new Set<string>();
+
+function storedAutoplayEntryIds(): string[] {
+    try {
+        const ids: unknown = JSON.parse(localStorage.getItem(AUTOPLAY_ENTRIES_STORAGE_KEY) ?? '[]');
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function persistAutoplayEntryIds(): void {
+    const ids = queue.value.map(e => e.entryId).filter(id => autoplayEntryIds.has(id));
+    try {
+        localStorage.setItem(AUTOPLAY_ENTRIES_STORAGE_KEY, JSON.stringify(ids));
+    } catch {
+        /* sin almacenamiento: dura lo que la sesión */
+    }
+}
+let autoplayBusy = false;
+/** Generación en la que el backend dio la cola por terminada. */
+let queueEndedSeq: number | null = null;
+/** Cambia con cada acción de reproducir o parar. */
+let playbackRequestSeq = 0;
+/** Reemplazos de cola en curso: mientras dure uno, el autoplay no escribe. */
+const queueReplacements = ref(0);
+/** Pista en la que el usuario vació la cola: ahí no se vuelve a rellenar. */
+let autoplayHeldFor: string | null = null;
+
+async function similarTracks(seedId: number, excludeIds: number[], limit: number): Promise<PlayerTrack[]> {
+    const found = await getSimilarTracks(seedId, excludeIds, limit);
+    return found.map(t => ({
+        id: t.track_id,
+        title: t.title,
+        artist: t.artist_name ?? 'Unknown Artist',
+        album: t.album_title,
+        coverUrl: t.cover_art_url,
+    }));
+}
+
+/** El autoplay solo actúa sobre una pista de biblioteca sin nada detrás. */
+function autoplaySeed(): PlaybackQueueEntry | null {
+    const seed = currentEntry.value;
+    // Una pista que acabó sola sigue valiendo de semilla; una pausa o un stop, no.
+    if (!autoplay.value || repeat.value !== 'off' || !(isPlaying.value || trackEnded.value)) return null;
+    if (queueReplacements.value > 0) return null;
+    if (queueFeeder || queue.value.length > 0) return null;
+    if (!seed || seed.trackId <= 0 || seed.entryId === autoplayHeldFor) return null;
+    return seed;
+}
+
+async function maybeAutoplay(): Promise<void> {
+    const seed = autoplaySeed();
+    if (!seed || autoplayBusy) return;
+    autoplayBusy = true;
+    let stale = false;
+    try {
+        const heard = history.value.map(e => e.trackId).filter(id => id > 0);
+        let more = await similarTracks(seed.trackId, heard, AUTOPLAY_BATCH);
+        // Biblioteca pequeña ya recorrida entera: se permite repetir.
+        if (more.length === 0) more = await similarTracks(seed.trackId, [], AUTOPLAY_BATCH);
+        stale = autoplaySeed()?.entryId !== seed.entryId;
+        if (stale || more.length === 0) return;
+        let ids: string[] = [];
+        try {
+            ids = await playbackQueueEnqueue(more.map(t => t.id), false);
+        } catch (err) {
+            console.warn(`[player] autoplay tracks not persisted: ${messageOf(err)}`);
+        }
+        // Mientras se persistía, la cola pudo cambiar: lo escrito se retira.
+        stale = autoplaySeed()?.entryId !== seed.entryId;
+        if (stale) {
+            for (const id of ids) persistQueueWrite('remove', () => playbackQueueRemove(id));
+            return;
+        }
+        const entries: PlaybackQueueEntry[] = more.map((track, i) => ({
+            entryId: ids[i] ? ids[i] : uuidV4(),
+            trackId: track.id,
+            track,
+        }));
+        for (const entry of entries) autoplayEntryIds.add(entry.entryId);
+        queue.value = [...queue.value, ...entries];
+        baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+        // La pista acabó y el backend ya cerró la cola antes de que llegaran:
+        // nadie más va a avanzar.
+        if (queueEndedSeq === engineSeq) {
+            queueEndedSeq = null;
+            void advanceTrack();
+        }
+    } catch (err) {
+        console.warn(`[player] autoplay could not pick the next tracks: ${messageOf(err)}`);
+    } finally {
+        autoplayBusy = false;
+        if (stale) void maybeAutoplay();
+    }
+}
+
+function dropAutoplayEntries(): void {
+    for (const entry of queue.value.filter(e => autoplayEntryIds.has(e.entryId))) {
+        removePending(entry.entryId);
+        persistQueueWrite('remove', () => playbackQueueRemove(entry.entryId));
+    }
+    autoplayEntryIds.clear();
+}
+
+// Altas, bajas y vaciados pasan todos por reasignar la cola.
+watch(queue, persistAutoplayEntryIds);
+
+function setAutoplay(on: boolean): void {
+    autoplay.value = on;
+    autoplayHeldFor = null;
+    try {
+        localStorage.setItem(AUTOPLAY_STORAGE_KEY, on ? '1' : '0');
+    } catch {
+        /* sin almacenamiento: dura lo que la sesión */
+    }
+    if (on) void maybeAutoplay();
+    else dropAutoplayEntries();
+}
+
+/**
+ * Radio de canción: suena la semilla y detrás pistas parecidas de la
+ * biblioteca, por tandas. Devuelve `false` si no hay ninguna parecida.
+ */
+async function startRadio(seed: PlayerTrack): Promise<boolean> {
+    const request = ++playbackRequestSeq;
+    const first = await similarTracks(seed.id, [], RADIO_BATCH);
+    // Otra reproducción o un stop llegaron mientras se buscaba: mandan ellos.
+    if (request !== playbackRequestSeq) return true;
+    if (first.length === 0) return false;
+    const seen = [seed.id, ...first.map(t => t.id)];
+    await replaceQueueAndPlay([seed, ...first], {
+        skipFailures: true,
+        loadMore: async () => {
+            const more = await similarTracks(seed.id, seen, RADIO_BATCH);
+            seen.push(...more.map(t => t.id));
+            return more;
+        },
+    });
+    return true;
+}
+
+watch(
+    () => [currentEntry.value?.entryId, isPlaying.value, queue.value.length === 0, repeat.value,
+        queueReplacements.value],
+    () => { void maybeAutoplay(); },
+);
 
 const upNext = computed<PlayerTrack[]>(() =>
     queue.value.map(entry => isProviderEntry(entry)
@@ -702,6 +875,7 @@ function bindEngineEvents(): void {
         // ella). Una anterior es de una carga ya sustituida.
         if (seq < engineSeq) return;
         engineSeq = seq;
+        queueEndedSeq = seq;
         engineState = 'stopped';
         isPlaying.value = false;
         trackEnded.value = true;
@@ -724,9 +898,11 @@ function bindEngineEvents(): void {
         if (failure.seq < engineSeq) return;
         isLoadingSource.value = false;
         awaitingNext.value = false;
-        if (skipFailedTracks && queue.value.length > 0) {
-            // #798: en una cola de «Reproducir desde aquí» la pista que no abrió
-            // se salta y la reproducción sigue con la siguiente.
+        const head = queue.value[0];
+        if (head && (skipFailedTracks || autoplayEntryIds.has(head.entryId))) {
+            // #798: en una cola de «Reproducir desde aquí», o ante una
+            // sugerencia del autoplay, la pista que no abrió se salta y la
+            // reproducción sigue con la siguiente.
             void skipPastBackendFailure(failure.error);
             return;
         }
@@ -1025,7 +1201,7 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
         error.value = null;
         const outcome = await resolveAndPlay(entry, transition);
         if (transition.aborted) return 'stopped';
-        if (outcome === 'failed' && skipFailedTracks) {
+        if (outcome === 'failed' && (skipFailedTracks || autoplayEntryIds.has(entry.entryId))) {
             // #798: la pista no se pudo abrir; se descarta de la cola y se
             // prueba la siguiente, con tope de fallos seguidos.
             const capReached = noteSkippedTrack(proj.title);
@@ -1110,6 +1286,9 @@ async function recoverLostBackendQueue(): Promise<void> {
                 const ids = await playbackQueueEnqueue(pending.map(e => e.trackId), false);
                 const renamed = new Map<string, string>();
                 pending.forEach((entry, i) => { if (ids[i]) renamed.set(entry.entryId, ids[i]); });
+                for (const [oldId, newId] of renamed) {
+                    if (autoplayEntryIds.delete(oldId)) autoplayEntryIds.add(newId);
+                }
                 queue.value = queue.value.map(entry => {
                     const id = renamed.get(entry.entryId);
                     return id ? { ...entry, entryId: id } : entry;
@@ -1251,6 +1430,7 @@ async function enqueue(track: PlayerTrack): Promise<QueueOutcome> {
         return 'started';
     }
     const entry = await enqueueEntry(track, false);
+    dropAutoplayEntries();
     queue.value = [...queue.value, entry];
     baseOrder = [...baseOrder, entry.entryId];
     return 'queued';
@@ -1337,6 +1517,7 @@ async function enqueueProvider(item: ProviderPlayableItem): Promise<QueueOutcome
         return 'started';
     }
     const entry = await enqueueProviderEntry(item, false);
+    dropAutoplayEntries();
     queue.value = [...queue.value, entry];
     baseOrder = [...baseOrder, entry.entryId];
     return 'queued';
@@ -1354,7 +1535,7 @@ async function enqueueProvider(item: ProviderPlayableItem): Promise<QueueOutcome
  * `MAX_CONSECUTIVE_PLAY_FAILURES` seguidas; `loadMore` pide las ventanas
  * siguientes de la consulta para no cargar toda la biblioteca de una vez.
  */
-async function replaceQueueAndPlay(
+async function loadReplacementQueue(
     allTracks: PlayerTrack[],
     options: { skipFailures?: boolean; loadMore?: QueueFeeder } = {},
 ): Promise<void> {
@@ -1439,6 +1620,18 @@ async function replaceQueueAndPlay(
     void topUpFromFeeder();
 }
 
+async function replaceQueueAndPlay(
+    allTracks: PlayerTrack[],
+    options: { skipFailures?: boolean; loadMore?: QueueFeeder } = {},
+): Promise<void> {
+    queueReplacements.value += 1;
+    try {
+        await loadReplacementQueue(allTracks, options);
+    } finally {
+        queueReplacements.value -= 1;
+    }
+}
+
 /**
  * «Reproducir desde aquí» (#798): reproduce `tracks[0]` y encola el resto en
  * su orden. Si una pista falla se salta a la siguiente (tope de fallos
@@ -1450,6 +1643,8 @@ function playFrom(tracks: PlayerTrack[], options: PlayFromOptions = {}): Promise
 
 function clearQueue(): void {
     // Pending entries only: the current track is never touched.
+    autoplayHeldFor = currentEntry.value?.entryId ?? null;
+    autoplayEntryIds.clear();
     queue.value = [];
     baseOrder = [];
     queueFeeder = null;
@@ -1457,6 +1652,8 @@ function clearQueue(): void {
 }
 
 function removeEntry(entryId: string): void {
+    // Quitar a mano la última pendiente es pedir que la cola termine ahí.
+    if (queue.value.length === 1) autoplayHeldFor = currentEntry.value?.entryId ?? null;
     removePending(entryId);
     persistQueueWrite('remove', () => playbackQueueRemove(entryId));
 }
@@ -1558,6 +1755,7 @@ function stop(): void {
     // estado); la siguiente acción abre una transición nueva.
     if (activeTransition) activeTransition.aborted = true;
     activeTransition = null;
+    playbackRequestSeq += 1;
     void playerStop().catch(() => {
         // Without a loaded track it is a no-op; IPC failure is unrecoverable anyway.
     });
@@ -1699,8 +1897,13 @@ async function restoreFromPersistence(): Promise<void> {
         volume.value = 1;
         persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
     }
+    const storedSuggestions = new Set(storedAutoplayEntryIds());
     queue.value = pending.map(mapQueueEntry);
     baseOrder = pending.map(e => e.entry_id);
+    for (const { entryId } of queue.value) {
+        if (storedSuggestions.has(entryId)) autoplayEntryIds.add(entryId);
+    }
+    persistAutoplayEntryIds();
     history.value = historyRows.map(mapQueueEntry);
 
     if (!snap.current) return;
@@ -1782,6 +1985,7 @@ export function usePlayer() {
         // New actions (phase 1)
         enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry,
         next, previous, setVolume, setMuted, toggleShuffle, cycleRepeat,
+        autoplay, setAutoplay, startRadio,
         restoreFromPersistence,
         // PL-09 / PL-10: Fullscreen / expanded player
         isFullscreenOpen, openFullscreen, closeFullscreen, toggleFullscreen,
