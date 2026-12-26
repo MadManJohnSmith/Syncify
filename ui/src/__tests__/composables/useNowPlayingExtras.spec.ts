@@ -49,6 +49,19 @@ beforeEach(() => {
 })
 
 describe('ensureLyrics', () => {
+  it('PL-42: releer la misma letra conserva el objeto que ya se pinta', async () => {
+    const playing = track('Resume')
+    stored[playing.id] = LRC
+    const { lyrics } = useTrackLyricsLookup(ref(playing))
+
+    await ensureLyrics(playing)
+    const painted = lyrics.value
+    await ensureLyrics(playing)
+
+    expect(callsTo('get_lyrics')).toHaveLength(2)
+    expect(lyrics.value).toBe(painted)
+  })
+
   it('PL-43: con force busca en las fuentes aunque haya una letra guardada', async () => {
     const playing = track('Refresh')
     stored[playing.id] = LRC

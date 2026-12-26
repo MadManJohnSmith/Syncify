@@ -12,7 +12,7 @@
  * una fila de biblioteca y la versión cargada por `get_lyrics` opinen igual.
  */
 
-export type ActiveLyricsType = 'synced' | 'timed' | 'plain' | 'unknown';
+export type ActiveLyricsType = 'synced' | 'timed' | 'plain' | 'instrumental' | 'unknown';
 
 export interface LyricsTypeSignals {
     /** `sync_level` de la Versión activa (`syllable`, `word`, `line`, `none`). */
@@ -23,12 +23,23 @@ export interface LyricsTypeSignals {
     hasContent?: boolean | null;
 }
 
+/** PL-62: un solo juego de nombres en todas las vistas: Syllable, Word, Line, Plain. */
 const LABELS: Record<ActiveLyricsType, string> = {
-    synced: 'Synced',
-    timed: 'Timed',
+    synced: 'Word',
+    timed: 'Line',
     plain: 'Plain',
+    instrumental: 'Instrumental',
     unknown: 'Unknown',
 };
+
+/** Nombre de un Nivel de sincronía almacenado (`syllable`, `word`, `line`, `none`). */
+export function syncLevelLabel(level: string | null | undefined): string {
+    const key = (level ?? '').trim().toLowerCase();
+    if (key === 'syllable') return 'Syllable';
+    if (key === 'word') return 'Word';
+    if (key === 'line') return 'Line';
+    return 'Plain';
+}
 
 /** Etiqueta sin ambigüedad para el tipo activo. */
 export function lyricsTypeLabel(type: ActiveLyricsType): string {
@@ -42,12 +53,13 @@ export function lyricsTypeLabel(type: ActiveLyricsType): string {
  * ausente o irreconocible cae en `unknown`.
  */
 export function deriveActiveLyricsType(signals: LyricsTypeSignals): ActiveLyricsType {
+    const derived = (signals.lyricsType ?? '').trim().toLowerCase();
     const level = (signals.syncLevel ?? '').trim().toLowerCase();
+    if (derived === 'instrumental' && (level === '' || level === 'none')) return 'instrumental';
     if (level === 'syllable' || level === 'word') return 'synced';
     if (level === 'line') return 'timed';
     if (level === 'none') return signals.hasContent ? 'plain' : 'unknown';
 
-    const derived = (signals.lyricsType ?? '').trim().toLowerCase();
     if (derived === 'synced') return 'synced';
     if (derived === 'timed') return 'timed';
     if (derived === 'plain' || derived === 'unsynced') return 'plain';

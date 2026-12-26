@@ -18,6 +18,7 @@ import { computed } from 'vue';
 import {
   deriveActiveLyricsType,
   lyricsTypeLabel,
+  syncLevelLabel,
   type ActiveLyricsType,
   type LyricsTypeSignals,
 } from '@/utils/lyricsType';
@@ -40,6 +41,7 @@ const ICONS: Record<ActiveLyricsType, string> = {
   synced: 'lyrics',
   timed: 'timer',
   plain: 'notes',
+  instrumental: 'music_note',
   unknown: 'help',
 };
 
@@ -47,11 +49,16 @@ const TONES: Record<ActiveLyricsType, string> = {
   synced: 'bg-info/10 text-info',
   timed: 'bg-accent-soft text-accent',
   plain: 'bg-elevated text-ink-2',
+  instrumental: 'bg-elevated text-ink-2',
   unknown: 'bg-elevated text-ink-3',
 };
 
 const type = computed<ActiveLyricsType>(() => deriveActiveLyricsType(props as LyricsTypeSignals));
-const label = computed(() => lyricsTypeLabel(type.value));
+const label = computed(() => (
+  type.value === 'synced' && props.syncLevel?.trim().toLowerCase() === 'syllable'
+    ? syncLevelLabel('syllable')
+    : lyricsTypeLabel(type.value)
+));
 const title = computed(() => `Lyrics type: ${label.value}${type.value === 'unknown' ? ' (no active version)' : ''}`);
 const sizeClass = computed(() => (props.size === 'sm' ? 'px-2 py-1 text-xs' : 'px-2 py-0.5 text-[10px]'));
 const iconSizeClass = computed(() => (props.size === 'sm' ? 'text-[14px]' : 'text-[12px]'));

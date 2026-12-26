@@ -343,8 +343,10 @@ formato nativo y borrar la letra sin tocar el audio.
 
 Las consultas de biblioteca derivan `lyrics_type` del Nivel de sincronía de la
 **Versión activa** leída de la unión: `synced` para `syllable`/`word`, `timed`
-para `line`, `plain` con contenido y `none` sin fila. El formato ya no participa
-y el Pin se respeta. No es un placeholder en esas rutas. La vista de letras y la
+para `line`, `plain` con contenido, `instrumental` (formato `instrumental` o el
+texto `[Instrumental]`) y `none` sin fila. El Pin se respeta y, sin Pin, la
+edición manual gana. En pantalla los nombres son Syllable, Word, Line, Plain e
+Instrumental. No es un placeholder en esas rutas. La vista de letras y la
 columna de biblioteca traducen ese valor con `ui/src/utils/lyricsType.ts`: si no
 hay Versión activa muestran `Unknown`, nunca `None` ni un tipo inventado. La
 ruta de `src-tauri/src/commands/metadata.rs` todavía devuelve `CAST(NULL as TEXT)`
@@ -423,7 +425,12 @@ Detalles que importan:
 - La sílaba se trata como el nivel más fino en el motor; la UI pinta el mismo
   karaoke por palabra.
 - La última palabra se llena hasta su marca de fin; sin ella, hasta la línea
-  siguiente. Una línea que es solo «…» se pinta como los puntos de pausa.
+  siguiente. Una línea que es solo «…» o vacía se pinta como los puntos de
+  pausa. En letra por línea, si la Fuente da el fin y quedan 5 s o más hasta la
+  siguiente, se guarda como línea vacía con su marca.
+- `[offset:±ms]` se aplica al leer (positivo: la letra sale antes). Las líneas
+  del mismo instante están activas juntas, y las de derecha a izquierda se
+  alinean y rellenan en su sentido.
 - La cobertura de karaoke es **solo pantalla completa**. Mini reproductor,
   dashboard y editor quedan fuera de alcance.
 - Una **Letra instrumental** es un resultado válido: se muestra como tal, no
