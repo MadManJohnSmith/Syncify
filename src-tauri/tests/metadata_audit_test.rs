@@ -270,3 +270,20 @@ async fn missing_metadata_trae_la_fila_completa() {
         (Some(4096), Some(24), Some(96000))
     );
 }
+
+/// Un download cuyo fichero ya no está no sale como descargado.
+#[tokio::test]
+async fn missing_metadata_marca_como_no_descargado_el_fichero_borrado() {
+    let pool = seed().await;
+    let dir = tempfile::tempdir().unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+        .bind(dir.path().join("gone.flac").to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app_con(pool).await;
+
+    let rows = get_tracks_needing_metadata(app.state(), 100).await.unwrap();
+    let row = rows.iter().find(|t| t.id == 1).unwrap();
+    assert_eq!(row.download_status.as_deref(), Some("not_downloaded"));
+}

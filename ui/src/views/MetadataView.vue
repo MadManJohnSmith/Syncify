@@ -1762,6 +1762,10 @@ function missingFieldsForMetadataTrack(track: MetadataTrack): string[] {
 // Helper: map LibraryTrack to MetadataTrack
 function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
   const score = item.metadata_score ?? 0
+  // The server marks a download whose file is gone as not downloaded but keeps
+  // its path: none of what describes that file applies any more.
+  const fileMissing = item.download_status === 'not_downloaded' && !!item.file_path
+  const file = fileMissing ? null : item
   return {
     id: item.id,
     title: item.display_title || item.title,
@@ -1785,7 +1789,7 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
     musicbrainzId: item.musicbrainz_id === 'NOT_FOUND' || item.musicbrainz_id === 'MISMATCH' ? null : item.musicbrainz_id,
     coverUrl: item.cover_art_url,
     importedFrom: item.imported_from || null,
-    downloadedFrom: item.downloaded_from || null,
+    downloadedFrom: file?.downloaded_from || null,
     availableServices: item.available_services ? item.available_services.split(',').map(s => s.trim()).filter(Boolean) : [],
     availabilitySummary: item.availability_summary || null,
     quality: item.quality || '—',
@@ -1793,7 +1797,7 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
     issues: calculateIssues(item),
     downloadStatus: item.download_status || 'not_downloaded',
     durationMs: item.duration_ms,
-    filePath: item.file_path,
+    filePath: file?.file_path ?? null,
     explicit: item.explicit ?? false,
     bpm: item.bpm,
     musicalKey: item.musical_key,
@@ -1803,11 +1807,11 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
     upc: item.album_upc ?? null,
     copyright: null,
     // Audio file info (only downloaded tracks have it)
-    bitrate: item.file_size_bytes && item.duration_ms ? Math.round((item.file_size_bytes * 8) / item.duration_ms) : null,
-    sampleRate: item.file_sample_rate ?? null,
-    bitDepth: item.file_bit_depth ?? null,
-    fileFormat: item.file_format ?? null,
-    fileSize: item.file_size_bytes ?? null,
+    bitrate: file?.file_size_bytes && item.duration_ms ? Math.round((file.file_size_bytes * 8) / item.duration_ms) : null,
+    sampleRate: file?.file_sample_rate ?? null,
+    bitDepth: file?.file_bit_depth ?? null,
+    fileFormat: file?.file_format ?? null,
+    fileSize: file?.file_size_bytes ?? null,
   }
 }
 
@@ -2369,6 +2373,8 @@ async function readTrackFileTags() {
     fileTagsSnapshot.value = snap
     // Prefill editable fields from the raw facets (first value wins).
     const first = (k: string) => (snap.all_tags[k] && snap.all_tags[k][0]) ?? ''
+    // Multi-value facets are shown whole, so writing them back drops nothing.
+    const multiValue = new Set(['COMPOSER', 'GENRE', 'STYLE', 'MOOD'])
     for (const f of editableTagFields) {
       const keyMap: Record<string, string> = {
         album_artist: 'ALBUMARTIST', composer: 'COMPOSER', genre: 'GENRE',
@@ -2377,7 +2383,7 @@ async function readTrackFileTags() {
         release_year: 'YEAR', initial_key: 'INITIALKEY', comment: 'COMMENT',
       }
       const rawKey = (keyMap as Record<string, string>)[f.key] ?? f.key.toUpperCase()
-      editableFileTags[f.key] = first(rawKey)
+      editableFileTags[f.key] = multiValue.has(rawKey) ? (snap.all_tags[rawKey] ?? []).join('; ') : first(rawKey)
     }
     editableFileTags['track_number'] = first('TRACKNUMBER')
     editableFileTags['bpm'] = first('BPM')
@@ -2403,7 +2409,11 @@ async function writeTrackFileTags() {
       const n = parseInt(v ?? '', 10)
       return Number.isFinite(n) && n > 0 ? n : undefined
     }
+    // The box shows the first ARTIST only: untouched, all of them go back.
+    const fileArtists = fileTagsSnapshot.value.all_tags['ARTIST']
+    const artistUntouched = (editableFileTags['artist'] ?? '').trim() === (fileArtists?.[0] ?? '').trim()
     const verification = await metadataApi.writeTrackTags(currentTrack.value.id, {
+      artists: artistUntouched ? fileArtists : undefined,
       title: opt(editableFileTags['title']) ?? currentTrack.value.title,
       artist: opt(editableFileTags['artist']) ?? currentTrack.value.artist,
       album: opt(editableFileTags['album']) ?? currentTrack.value.album ?? '',
@@ -3118,9 +3128,11 @@ async function saveTrackMetadata() {
 async function syncLibraryEditToFile(trackId: number, editForm: typeof editFormState) {
   const snap = await metadataApi.readTrackTags(trackId)
   const first = (key: string) => snap.all_tags[key]?.[0] ?? undefined
-  const text = (edited: string | null | undefined, key: string) => {
+  // A facet with several values keeps them all: the writer splits on «;».
+  const all = (key: string) => snap.all_tags[key]?.join('; ') || undefined
+  const text = (edited: string | null | undefined, key: string, fromFile: (key: string) => string | undefined = first) => {
     const t = (edited ?? '').trim()
-    return t.length > 0 ? t : first(key)
+    return t.length > 0 ? t : fromFile(key)
   }
   const int = (edited: string | number | null | undefined, key: string) => {
     const n = parseInt(String(edited ?? ''), 10)
@@ -3131,12 +3143,14 @@ async function syncLibraryEditToFile(trackId: number, editForm: typeof editFormS
   const verification = await metadataApi.writeTrackTags(trackId, {
     title: text(editForm.title, 'TITLE') ?? '',
     artist: text(editForm.artist, 'ARTIST') ?? '',
+    // Unedited artist: every ARTIST value goes back, featured artists included.
+    artists: (editForm.artist ?? '').trim() ? undefined : snap.all_tags['ARTIST'],
     album: text(editForm.album, 'ALBUM') ?? '',
     album_artist: text(editForm.albumArtist, 'ALBUMARTIST'),
-    composer: first('COMPOSER'),
-    genre: text(editForm.genre, 'GENRE'),
-    style: first('STYLE'),
-    mood: first('MOOD'),
+    composer: all('COMPOSER'),
+    genre: text(editForm.genre, 'GENRE', all),
+    style: all('STYLE'),
+    mood: all('MOOD'),
     grouping: first('GROUPING'),
     language: first('LANGUAGE'),
     copyright: text(editForm.copyright, 'COPYRIGHT'),

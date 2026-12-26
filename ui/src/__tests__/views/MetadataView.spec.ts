@@ -756,7 +756,7 @@ describe('WP-14 metadata fixes', () => {
                 if (cmd === 'read_track_tags') {
                     return {
                         file_path: '/music/va.flac',
-                        all_tags: { ARTIST: ['Track Artist, Guest'], ALBUMARTIST: ['Various Artists'], ALBUM: ['Test Album'], TITLE: ['Song'] },
+                        all_tags: { ARTIST: ['Lead', 'Guest'], ALBUMARTIST: ['Various Artists'], ALBUM: ['Test Album'], TITLE: ['Song'], STYLE: ['Soul', 'Funk'] },
                     };
                 }
                 if (cmd === 'write_track_tags') return { tags_match: true };
@@ -772,7 +772,7 @@ describe('WP-14 metadata fixes', () => {
 
             const write = calls.find(c => c.cmd === 'write_track_tags')!;
             const tags = (write.args.tags ?? write.args.metadata) as Record<string, unknown>;
-            expect([tags.album_artist, tags.artist]).toEqual(['Various Artists', 'Track Artist, Guest']);
+            expect([tags.album_artist, tags.artists, tags.style]).toEqual(['Various Artists', ['Lead', 'Guest'], 'Soul; Funk']);
         },
     );
 
@@ -840,5 +840,43 @@ describe('WP-14 metadata fixes', () => {
         await flushPromises();
 
         expect(calls.filter(c => c.cmd === 'update_track_metadata').map(c => c.args.trackId)).toEqual([2]);
+    });
+
+    it('«Write to file» keeps every ARTIST value when the artist box is untouched', async () => {
+        const calls = mockLibrary(
+            () => [createTestTrack({ id: 1 })],
+            (cmd) => {
+                if (cmd === 'read_track_tags') return { file_path: '/music/test.flac', all_tags: { ARTIST: ['Lead', 'Guest'] } };
+                if (cmd === 'write_track_tags') return { tags_match: true };
+                return undefined;
+            },
+        );
+        const wrapper = await mountView();
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="read-file-tags"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="write-file-tags"]').trigger('click');
+        await flushPromises();
+
+        const write = calls.find(c => c.cmd === 'write_track_tags')!;
+        expect((write.args.tags as Record<string, unknown>).artists).toEqual(['Lead', 'Guest']);
+    });
+
+    it('a «missing metadata» row whose file is gone is shown as not downloaded and no file is written', async () => {
+        const gone = () => missingRow({ download_status: 'not_downloaded', downloaded_from: 'tidal' });
+        const calls = mockLibrary(() => [], (cmd) => {
+            if (cmd === 'get_tracks_needing_metadata') return [gone()];
+            if (cmd === 'get_library_track_detail') return { track: gone() };
+            return undefined;
+        });
+        const wrapper = await mountView();
+        await openMissing(wrapper);
+
+        expect(wrapper.find('[data-testid="read-file-tags"]').attributes('disabled')).toBeDefined();
+        expect(wrapper.find('button[title="Open Folder"]').exists()).toBe(false);
+        await buttonByText(wrapper, 'Save Changes').trigger('click');
+        await flushPromises();
+        expect(calls.filter(c => c.cmd === 'read_track_tags' || c.cmd === 'write_track_tags')).toEqual([]);
     });
 });

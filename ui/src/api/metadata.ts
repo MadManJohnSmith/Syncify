@@ -93,6 +93,8 @@ export interface TrackTags {
     disc_total?: number | null;
     bpm?: number | null;
     initial_key?: string | null;
+    /** One `ARTIST` value each; without it the writer derives them from `artist`. */
+    artists?: string[] | null;
 }
 
 export interface TrackTagsSnapshot {
