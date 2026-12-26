@@ -22,6 +22,8 @@ pub struct MusicBrainzRecording {
     pub releases: Option<Vec<Release>>,
     pub genres: Option<Vec<MusicBrainzGenre>>,
     pub tags: Option<Vec<MusicBrainzGenre>>,
+    #[serde(default)]
+    pub isrcs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -229,10 +231,17 @@ use std::sync::RwLock;
 static MB_QUERY_CACHE: RwLock<Option<HashMap<String, Option<MusicBrainzRecording>>>> =
     RwLock::new(None);
 
+/// In-memory L1 cache for MusicBrainz recording detail lookups (`get_recording_details`)
+static MB_RECORDING_DETAIL_CACHE: RwLock<Option<HashMap<String, MusicBrainzRecordingDetail>>> =
+    RwLock::new(None);
+
 /// Clear MusicBrainz in-memory cache
 #[allow(dead_code)] // Cubierta por `tests/batch_cache_optimization_and_parity_test.rs`.
 pub fn clear_musicbrainz_cache() {
     if let Ok(mut guard) = MB_QUERY_CACHE.write() {
+        *guard = Some(HashMap::new());
+    }
+    if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
         *guard = Some(HashMap::new());
     }
 }
@@ -329,11 +338,20 @@ fn observe_mb_response(response: reqwest::Response) -> reqwest::Response {
     response
 }
 
+/// Outcome of a batch ISRC lookup, including whether MusicBrainz hit the
+/// 100-recording response limit and may have omitted valid matches.
+#[derive(Debug, Clone)]
+pub struct BatchIsrcLookupOutcome {
+    pub recordings: HashMap<String, MusicBrainzRecording>,
+    pub truncated: bool,
+}
+
 /// MusicBrainz API client with rate limiting and in-memory response caching
 pub struct MusicBrainzClient {
     client: Client,
     last_request: std::sync::Mutex<std::time::Instant>,
     db: Option<crate::db::DbPool>,
+    api_base: String,
 }
 
 impl MusicBrainzClient {
@@ -342,6 +360,7 @@ impl MusicBrainzClient {
             client: crate::download::http_client::create_http_client(),
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: None,
+            api_base: MUSICBRAINZ_API_BASE.to_string(),
         }
     }
 
@@ -351,7 +370,23 @@ impl MusicBrainzClient {
             client: crate::download::http_client::create_http_client(),
             last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
             db: Some(db),
+            api_base: MUSICBRAINZ_API_BASE.to_string(),
         }
+    }
+
+    /// Create a client with persistent cache access and a custom API base URL (used in offline tests).
+    pub fn with_db_and_base_url(db: crate::db::DbPool, api_base: impl Into<String>) -> Self {
+        Self {
+            client: crate::download::http_client::create_http_client(),
+            last_request: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(2)),
+            db: Some(db),
+            api_base: api_base.into().trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// Cache key for a recording detail lookup (`get_recording_details`).
+    pub fn recording_detail_cache_key(mbid: &str) -> String {
+        format!("recording_detail:{}", mbid.trim())
     }
 
     /// Cache key for a recording lookup by ISRC (ISRC already trimmed by the caller).
@@ -468,6 +503,62 @@ impl MusicBrainzClient {
         }
     }
 
+    /// Read L2 recording detail cache after an L1 miss.
+    async fn read_persistent_detail_cache(&self, key: &str) -> Option<MusicBrainzRecordingDetail> {
+        let db = self.db.as_ref()?;
+        let row: Option<(Option<String>,)> = match sqlx::query_as(
+            "SELECT payload FROM mb_query_cache WHERE cache_key = ? AND kind = 'recording_detail'",
+        )
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Could not read persistent detail cache");
+                return None;
+            }
+        };
+        let payload = row?.0?;
+        match serde_json::from_str::<MusicBrainzRecordingDetail>(&payload) {
+            Ok(detail) => {
+                if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
+                    let cache = guard.get_or_insert_with(HashMap::new);
+                    cache.insert(key.to_string(), detail.clone());
+                }
+                Some(detail)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Invalid persistent detail cache payload");
+                None
+            }
+        }
+    }
+
+    /// Persist a successful recording detail lookup into L2 (`kind = "recording_detail"`).
+    async fn write_persistent_detail_cache(&self, key: &str, detail: &MusicBrainzRecordingDetail) {
+        let Some(db) = self.db.as_ref() else { return };
+        let payload = match serde_json::to_string(detail) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::warn!(%error, "[MusicBrainz] Could not serialize detail cache payload");
+                return;
+            }
+        };
+        if let Err(error) = sqlx::query(
+            "INSERT INTO mb_query_cache (cache_key, kind, payload) VALUES (?, 'recording_detail', ?) \
+             ON CONFLICT(cache_key) DO UPDATE SET kind = excluded.kind, \
+             payload = excluded.payload, fetched_at = datetime('now')",
+        )
+        .bind(key)
+        .bind(payload)
+        .execute(db)
+        .await
+        {
+            tracing::warn!(%error, "[MusicBrainz] Could not write persistent detail cache");
+        }
+    }
+
     /// SQLite date modifier for the freshness window of the library-scoped
     /// MusicBrainz index (`mb_library_index`, migration 0094). Rows older than
     /// this — or rows whose ISRC is no longer present, after normalization, in
@@ -488,7 +579,7 @@ impl MusicBrainzClient {
               AND i.updated_at <= datetime('now')
               AND EXISTS (
                   SELECT 1 FROM tracks t
-                  WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = i.isrc
+                  WHERE t.isrc IS NOT NULL AND t.isrc = i.isrc COLLATE NOCASE
               )
             "#,
         )
@@ -539,7 +630,7 @@ impl MusicBrainzClient {
             SELECT ?, ?, ?
             WHERE EXISTS (
                 SELECT 1 FROM tracks t
-                WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = ?
+                WHERE t.isrc IS NOT NULL AND t.isrc = ? COLLATE NOCASE
             )
             ON CONFLICT(isrc) DO UPDATE SET
                 mbid = excluded.mbid,
@@ -610,7 +701,7 @@ impl MusicBrainzClient {
         // Use recording query with ISRC instead of /isrc/ endpoint
         let url = format!(
             "{}/recording?query=isrc:{}&fmt=json",
-            MUSICBRAINZ_API_BASE, trimmed_isrc
+            self.api_base, trimmed_isrc
         );
 
         tracing::debug!("MusicBrainz lookup: {}", url);
@@ -666,38 +757,126 @@ impl MusicBrainzClient {
         Ok(result)
     }
 
-    /// Batch lookup recordings by multiple ISRCs in one request
-    /// Returns a map of ISRC -> MusicBrainzRecording
+    /// Batch lookup recordings by multiple ISRCs in one request.
+    /// Returns a map of normalized ISRC -> MusicBrainzRecording.
     pub async fn batch_lookup_by_isrc(
         &self,
         isrcs: &[String],
     ) -> Result<std::collections::HashMap<String, MusicBrainzRecording>, String> {
-        use std::collections::HashMap;
+        self.batch_lookup_by_isrc_with_status(isrcs)
+            .await
+            .map(|outcome| outcome.recordings)
+    }
+
+    /// Batch lookup recordings by multiple ISRCs with L1, L2, and L3 caching.
+    /// Keys the returned map by normalized ISRC and reports whether the HTTP
+    /// response hit the 100-recording limit (`truncated = true`).
+    pub async fn batch_lookup_by_isrc_with_status(
+        &self,
+        isrcs: &[String],
+    ) -> Result<BatchIsrcLookupOutcome, String> {
+        use std::collections::HashSet;
 
         if isrcs.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(BatchIsrcLookupOutcome {
+                recordings: HashMap::new(),
+                truncated: false,
+            });
+        }
+
+        let mut result: HashMap<String, MusicBrainzRecording> = HashMap::new();
+        let mut uncached: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for raw_isrc in isrcs {
+            let trimmed = raw_isrc.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = Self::normalize_isrc(trimmed);
+            if normalized.is_empty() || !seen.insert(normalized.clone()) {
+                continue;
+            }
+
+            let norm_key = Self::isrc_cache_key(&normalized);
+            let raw_key = if trimmed != normalized {
+                Some(Self::isrc_cache_key(trimmed))
+            } else {
+                None
+            };
+
+            // L1 check
+            let l1_hit: Option<Option<MusicBrainzRecording>> =
+                if let Ok(guard) = MB_QUERY_CACHE.read() {
+                    guard.as_ref().and_then(|c| {
+                        c.get(&norm_key)
+                            .cloned()
+                            .or_else(|| raw_key.as_ref().and_then(|rk| c.get(rk).cloned()))
+                    })
+                } else {
+                    None
+                };
+
+            if let Some(cached) = l1_hit {
+                if let Some(rec) = cached {
+                    result.insert(normalized, rec);
+                }
+                continue;
+            }
+
+            // L2 check
+            let l2_hit = match self.read_persistent_cache(&norm_key, "isrc").await {
+                Some(hit) => Some(hit),
+                None => match raw_key.as_deref() {
+                    Some(rk) => self.read_persistent_cache(rk, "isrc").await,
+                    None => None,
+                },
+            };
+
+            if let Some(cached) = l2_hit {
+                if let Some(rec) = cached {
+                    result.insert(normalized, rec);
+                }
+                continue;
+            }
+
+            // L3 check (library-scoped index; deliberately not promoted to L1/L2)
+            if let Some(indexed) = self.read_library_index(&normalized).await {
+                result.insert(normalized, indexed);
+                continue;
+            }
+
+            uncached.push(normalized);
+        }
+
+        if uncached.is_empty() {
+            return Ok(BatchIsrcLookupOutcome {
+                recordings: result,
+                truncated: false,
+            });
         }
 
         self.rate_limit().await?;
 
         // Build OR query: isrc:(ISRC1 OR ISRC2 OR ISRC3 ...)
-        let isrc_query = isrcs
-            .iter()
-            .map(|i| i.as_str())
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let isrc_query = uncached.join(" OR ");
 
         let url = format!(
             "{}/recording?query=isrc:({})&fmt=json&limit=100",
-            MUSICBRAINZ_API_BASE,
+            self.api_base,
             urlencoding::encode(&isrc_query)
         );
 
-        tracing::debug!("MusicBrainz batch lookup: {} ISRCs", isrcs.len());
+        tracing::debug!(
+            "MusicBrainz batch lookup: {} uncached ISRCs ({} requested)",
+            uncached.len(),
+            isrcs.len()
+        );
 
         let response = self
             .client
             .get(&url)
+            .header("User-Agent", USER_AGENT)
             .send()
             .await
             .map(observe_mb_response)
@@ -715,18 +894,46 @@ impl MusicBrainzClient {
             .await
             .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e))?;
 
-        // Build map of ISRC -> Recording
-        // Note: MusicBrainz doesn't return ISRC in the response, so we need to match by querying
-        // For now, we'll return all recordings and let caller match them
-        let mut result = HashMap::new();
-        if let Some(recordings) = data.recordings {
-            for recording in recordings {
-                // Store by recording ID for now - caller will need to match ISRCs
-                result.insert(recording.id.clone(), recording);
+        let recordings = data.recordings.unwrap_or_default();
+        let truncated = recordings.len() >= 100;
+        let uncached_set: HashSet<&str> = uncached.iter().map(|s| s.as_str()).collect();
+        let mut matched_in_batch: HashMap<String, MusicBrainzRecording> = HashMap::new();
+
+        for recording in recordings {
+            if let Some(rec_isrcs) = &recording.isrcs {
+                for rec_isrc in rec_isrcs {
+                    let norm = Self::normalize_isrc(rec_isrc);
+                    if uncached_set.contains(norm.as_str()) && !matched_in_batch.contains_key(&norm)
+                    {
+                        matched_in_batch.insert(norm, recording.clone());
+                    }
+                }
             }
         }
 
-        Ok(result)
+        for (norm, recording) in matched_in_batch {
+            let cache_key = Self::isrc_cache_key(&norm);
+            set_cached_musicbrainz_recording(&cache_key, Some(recording.clone()));
+            self.write_persistent_cache(&cache_key, "isrc", &Some(recording.clone()))
+                .await;
+            self.index_library_recording(&norm, &recording).await;
+            result.insert(norm, recording);
+        }
+
+        if !truncated {
+            for norm in &uncached {
+                if !result.contains_key(norm) {
+                    let cache_key = Self::isrc_cache_key(norm);
+                    set_cached_musicbrainz_recording(&cache_key, None);
+                    self.write_persistent_cache(&cache_key, "isrc", &None).await;
+                }
+            }
+        }
+
+        Ok(BatchIsrcLookupOutcome {
+            recordings: result,
+            truncated,
+        })
     }
 
     /// Search for recordings by title and artist with L1 and optional L2 caching
@@ -824,18 +1031,44 @@ impl MusicBrainzClient {
         Ok(list)
     }
 
-    /// Get detailed recording info including genres, length and ISRCs
+    /// Get detailed recording info including genres, length and ISRCs (with L1 and L2 caching)
     pub async fn get_recording_details(
         &self,
         mbid: &str,
     ) -> Result<MusicBrainzRecordingDetail, String> {
-        if mbid.is_empty() {
+        let trimmed_mbid = mbid.trim();
+        if trimmed_mbid.is_empty() {
             return Err("Empty MBID".to_string());
+        }
+
+        let cache_key = Self::recording_detail_cache_key(trimmed_mbid);
+
+        // L1 check
+        let cached_l1 = if let Ok(guard) = MB_RECORDING_DETAIL_CACHE.read() {
+            guard.as_ref().and_then(|c| c.get(&cache_key).cloned())
+        } else {
+            None
+        };
+        if let Some(detail) = cached_l1 {
+            tracing::debug!(
+                "[MusicBrainz] Reusing cached recording detail for MBID {}",
+                trimmed_mbid
+            );
+            return Ok(detail);
+        }
+
+        // L2 check
+        if let Some(detail) = self.read_persistent_detail_cache(&cache_key).await {
+            tracing::debug!(
+                "[MusicBrainz] Reusing persistent recording detail for MBID {}",
+                trimmed_mbid
+            );
+            return Ok(detail);
         }
 
         let url = format!(
             "{}/recording/{}?inc=genres+isrcs&fmt=json",
-            MUSICBRAINZ_API_BASE, mbid
+            self.api_base, trimmed_mbid
         );
 
         let mut last_err = String::new();
@@ -843,12 +1076,27 @@ impl MusicBrainzClient {
             self.rate_limit().await?;
             tracing::debug!("MusicBrainz detail lookup (attempt {}): {}", attempt, url);
 
-            match self.client.get(&url).send().await.map(observe_mb_response) {
+            match self
+                .client
+                .get(&url)
+                .header("User-Agent", USER_AGENT)
+                .send()
+                .await
+                .map(observe_mb_response)
+            {
                 Ok(response) if response.status().is_success() => {
-                    return response
+                    let detail = response
                         .json::<MusicBrainzRecordingDetail>()
                         .await
-                        .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e));
+                        .map_err(|e| format!("Failed to parse MusicBrainz response: {}", e))?;
+
+                    if let Ok(mut guard) = MB_RECORDING_DETAIL_CACHE.write() {
+                        let cache = guard.get_or_insert_with(HashMap::new);
+                        cache.insert(cache_key.clone(), detail.clone());
+                    }
+                    self.write_persistent_detail_cache(&cache_key, &detail)
+                        .await;
+                    return Ok(detail);
                 }
                 Ok(response) => {
                     let status = response.status();

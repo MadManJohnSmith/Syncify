@@ -304,6 +304,7 @@ async fn seed_library(db: &SqlitePool, music: &Path, favorites: i64, parallel: i
                 releases: None,
                 genres: None,
                 tags: None,
+                isrcs: None,
             }),
         );
     }
