@@ -2036,11 +2036,19 @@ fn append_album_tracks(tracks: &mut Vec<CatalogAlbumTrack>, page: Vec<CatalogAlb
 /// El título con su versión («Live», «2015 Remaster») si no la dice ya.
 fn title_with_version(title: String, version: Option<&str>) -> String {
     match version.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(version) if !title.to_lowercase().contains(&version.to_lowercase()) => {
-            format!("{title} ({version})")
-        }
+        Some(version) if !names_version(&title, version) => format!("{title} ({version})"),
         _ => title,
     }
+}
+
+/// La versión está dicha como «(v)», «[v]» o « - v» al final; que la palabra
+/// salga en el nombre («Alive», «Live and Let Die») no cuenta.
+fn names_version(title: &str, version: &str) -> bool {
+    let title = title.trim().to_lowercase();
+    let version = version.to_lowercase();
+    title.contains(&format!("({version})"))
+        || title.contains(&format!("[{version}]"))
+        || title.ends_with(&format!("- {version}"))
 }
 
 type AlbumTrackPage = (Vec<CatalogAlbumTrack>, Option<usize>);
@@ -4998,6 +5006,17 @@ mod tests {
             "Song (Live)"
         );
         assert_eq!(title_with_version("Song".into(), Some(" ")), "Song");
+        for title in ["Song [LIVE]", "Song - Live"] {
+            assert_eq!(title_with_version(title.into(), Some("Live")), title);
+        }
+        assert_eq!(
+            title_with_version("Alive".into(), Some("Live")),
+            "Alive (Live)"
+        );
+        assert_eq!(
+            title_with_version("Live and Let Die".into(), Some("Live")),
+            "Live and Let Die (Live)"
+        );
     }
 
     #[tokio::test]

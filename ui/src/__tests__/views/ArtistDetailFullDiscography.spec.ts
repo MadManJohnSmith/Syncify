@@ -67,6 +67,17 @@ describe('ArtistDetailView — full discography on demand', () => {
         expect(rows[0].find('.opacity-55').exists()).toBe(true);
     });
 
+    it.each([true, false])('shows the truncation note only when truncated is %s', async (truncated) => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_artist') return artist(5, [{ id: 1, title: 'Owned' }]);
+            if (cmd === 'get_full_artist_discography') return { artistId: 5, releases: [], error: null, truncated };
+            return null;
+        });
+        const wrapper = mount(ArtistDetailView);
+        await flushPromises();
+        expect(wrapper.find('[data-testid="artist-discography-truncated"]').exists()).toBe(truncated);
+    });
+
     it('offline keeps the owned albums with a notice, and Retry forces a new lookup', async () => {
         const asked: boolean[] = [];
         mockInvoke((cmd, args: any) => {

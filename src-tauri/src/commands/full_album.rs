@@ -899,9 +899,9 @@ pub fn merge_tracklist(
             matches[row] = Some((i, "isrc"));
         }
     }
-    // Título idéntico y, si no, sin calificadores de edición («2015
-    // Remaster»); «Live» o «Remix» siguen siendo otra pista.
-    for same in [normalize as fn(&str) -> String, base_title] {
+    // Título idéntico y, si no, sin la marca de remasterización o reedición.
+    // Una pista explícita y una limpia nunca se toman la una por la otra.
+    for same in [normalize as fn(&str) -> String, track_match_key] {
         for (row, track) in remote.iter().enumerate() {
             if matches[row].is_some() {
                 continue;
@@ -910,6 +910,7 @@ pub fn merge_tracklist(
             let found = order.iter().copied().find(|&i| {
                 !used[i]
                     && same(&local[i].title) == wanted
+                    && !explicit_conflict(&local[i], track)
                     && local[i]
                         .duration_ms
                         .is_none_or(|d| (d - track.duration_ms).abs() <= DURATION_TOLERANCE_MS)
@@ -954,6 +955,16 @@ pub fn merge_tracklist(
         if used[i] || (remote.is_empty() && own.album_id != album_id) {
             continue;
         }
+        // La versión limpia (o explícita) de otra edición no ocupa el sitio de
+        // la que se lista aquí, tampoco en «Play Album».
+        if own.album_id != album_id
+            && remote.iter().any(|track| {
+                explicit_conflict(own, track)
+                    && unmarked_key(&own.title) == unmarked_key(&track.title)
+            })
+        {
+            continue;
+        }
         out.push(FullAlbumTrack {
             title: own.title.clone(),
             artist: own.artist.clone(),
@@ -980,6 +991,69 @@ pub fn merge_tracklist(
         });
     }
     out
+}
+
+/// `true` si una es explícita y la otra no. Lo propio sin marca cuenta como
+/// limpio; una pista del servicio sin marca no contradice a nadie.
+fn explicit_conflict(own: &LocalAlbumTrack, remote: &CatalogAlbumTrack) -> bool {
+    remote
+        .explicit
+        .is_some_and(|explicit| explicit != own.explicit)
+}
+
+/// Quita del final del título los «(…)», «[…]» y « - …» cuyas palabras
+/// acepte `drop`, y lo normaliza.
+fn strip_suffixes(title: &str, drop: fn(&[&str]) -> bool) -> String {
+    let mut rest = title.trim();
+    loop {
+        let cut = if let Some(inner) = rest.strip_suffix(')') {
+            inner.rsplit_once('(')
+        } else if let Some(inner) = rest.strip_suffix(']') {
+            inner.rsplit_once('[')
+        } else {
+            rest.rsplit_once(" - ")
+        };
+        let Some((head, tail)) = cut else { break };
+        let tail = tail.to_lowercase();
+        let words: Vec<&str> = tail
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if head.trim().is_empty() || !drop(&words) {
+            break;
+        }
+        rest = head.trim_end();
+    }
+    normalize(rest)
+}
+
+fn is_reissue_suffix(words: &[&str]) -> bool {
+    const MARKS: [&str; 4] = ["remaster", "remastered", "deluxe", "bonus"];
+    const FILLERS: [&str; 5] = ["track", "edition", "version", "digital", "digitally"];
+    words.iter().any(|w| MARKS.contains(w))
+        && words.iter().all(|w| {
+            MARKS.contains(w)
+                || FILLERS.contains(w)
+                || (w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// Título de pista sin la marca de remasterización o reedición. «Clean»,
+/// «Explicit», «Extended», «Live», «Remix»… siguen siendo otra pista.
+fn track_match_key(title: &str) -> String {
+    strip_suffixes(title, is_reissue_suffix)
+}
+
+/// Además sin «Clean»/«Explicit»: para saber si dos pistas son la misma
+/// canción en sus dos versiones.
+fn unmarked_key(title: &str) -> String {
+    strip_suffixes(title, |words| {
+        is_reissue_suffix(words)
+            || matches!(
+                words,
+                ["clean" | "explicit"] | ["clean" | "explicit", "version"]
+            )
+    })
 }
 
 fn normalize_isrc_text(isrc: &str) -> String {
@@ -1044,6 +1118,62 @@ mod tests {
             disc_number: Some(1),
             explicit: None,
         }
+    }
+
+    fn catalog(title: &str, explicit: bool) -> CatalogAlbumTrack {
+        CatalogAlbumTrack {
+            id: "r1".into(),
+            title: title.into(),
+            artist: "Band".into(),
+            isrc: None,
+            duration_ms: 200_000,
+            track_number: Some(1),
+            disc_number: Some(1),
+            explicit: Some(explicit),
+        }
+    }
+
+    fn matched(own: &str, own_explicit: bool, remote: &str, explicit: bool) -> bool {
+        let mut track = local(1, own, None, 200_000, 1, 2, "Album (Other)");
+        track.explicit = own_explicit;
+        let rows = merge_tracklist(
+            1,
+            &[track],
+            &[catalog(remote, explicit)],
+            Some(("qobuz", 2)),
+        );
+        rows[0].library_track_id.is_some()
+    }
+
+    #[test]
+    fn only_reissue_marks_are_ignored_when_matching_tracks() {
+        assert!(matched("Song", false, "Song (2015 Remaster)", false));
+        assert!(matched("Song - Remastered 2011", false, "Song", false));
+        assert!(matched("Song", false, "Song [Bonus Track]", false));
+        for other in [
+            "Song (Extended)",
+            "Song (Live)",
+            "Song (Remix)",
+            "Song - Radio Edit",
+            "Song (Demo)",
+            "Song (Instrumental)",
+        ] {
+            assert!(!matched("Song", false, other, false), "{other}");
+        }
+    }
+
+    #[test]
+    fn clean_and_explicit_tracks_never_stand_in_for_each_other() {
+        assert!(!matched("Song (Clean)", false, "Song (Explicit)", true));
+        assert!(!matched("Song (Clean)", false, "Song", true));
+        assert!(!matched("Song", false, "Song", true));
+        assert!(!matched("Song", true, "Song", false));
+        assert!(matched("Song", true, "Song", true));
+        // La limpia de otra edición tampoco se lista junto a la explícita.
+        let other = local(1, "Song (Clean)", None, 200_000, 1, 2, "Album (Clean)");
+        let rows = merge_tracklist(1, &[other], &[catalog("Song", true)], Some(("qobuz", 2)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].library_track_id, None);
     }
 
     #[test]

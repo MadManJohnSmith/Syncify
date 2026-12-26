@@ -547,6 +547,17 @@ async fn a_partial_answer_is_not_cached() {
 }
 
 #[tokio::test]
+async fn a_service_without_an_account_does_not_block_the_cache() {
+    let mut f = fixture().await;
+    f.gateway
+        .register_provider(Arc::new(FakeQobuz::named("tidal")));
+
+    tracklist(&f, false).await;
+    tracklist(&f, false).await;
+    assert_eq!(f.provider.0.lock().unwrap().searches, 1);
+}
+
+#[tokio::test]
 async fn the_discography_says_when_the_result_cap_was_hit() {
     let f = fixture().await;
     let load = || build_artist_discography(&f.db, &f.gateway, &f.artists, f.artist, true);

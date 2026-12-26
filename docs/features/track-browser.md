@@ -303,7 +303,8 @@ y `ArtistDetailView.vue`):
   ignora solo calificadores de edición conocidos (Deluxe, Remaster, Explicit, EP…), no cualquier
   paréntesis.
 - Pistas propias al instante; las que faltan llegan después, atenuadas y con su servicio.
-- Pistas propias reconocidas por ISRC y luego por título y duración (±3 s), también desde
+- Pistas propias reconocidas por ISRC y luego por título y duración (±3 s; una explícita y una
+  limpia no se toman la una por la otra, y del título solo se ignoran remaster, deluxe o bonus), también desde
   otra edición del álbum, con una etiqueta que dice de cuál.
 - Sin conexión: solo las propias y un aviso pequeño con Retry.
 - En cada pista que falta: Play (desde el servicio, sin importarla), Add (la enlaza a este
