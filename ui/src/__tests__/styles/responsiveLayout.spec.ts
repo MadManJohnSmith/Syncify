@@ -1,0 +1,312 @@
+/**
+ * WP-23 responsive layout and CSS container-query contracts.
+ *
+ * Covers the structural CSS contracts (jsdom does not compute @container layout
+ * geometry) and mounted DOM behaviors for compact density, narrow master/detail
+ * navigation, StatusBar hit targets, and FullscreenPlayer header controls.
+ */
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { DENSITY_ROW_HEIGHTS } from '@/design/system'
+import { resetDensityForTests, useDensity } from '@/composables/useDensity'
+import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
+import { usePlayer } from '@/composables/usePlayer'
+import LibraryView from '@/views/LibraryView.vue'
+import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
+import PlaylistView from '@/views/PlaylistView.vue'
+import LyricsView from '@/views/LyricsView.vue'
+import MetadataView from '@/views/MetadataView.vue'
+import StatusBar from '@/components/StatusBar.vue'
+import FullscreenPlayer from '@/components/player/FullscreenPlayer.vue'
+import { defaultInvokeHandler, mockInvoke, resetMocks } from '../setup'
+
+const SRC = resolve(__dirname, '../..')
+const read = (rel: string) => readFileSync(join(SRC, rel), 'utf8')
+
+const mounted: VueWrapper[] = []
+
+function makeRouter(path = '/library') {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      { path: '/album/:id', name: 'AlbumDetail', component: { template: '<div />' } },
+      { path: '/artist/:id', name: 'ArtistDetail', component: { template: '<div />' } },
+    ],
+  })
+}
+
+async function mountWithRouter(component: Parameters<typeof mount>[0], path = '/') {
+  const router = makeRouter(path)
+  await router.push(path)
+  await router.isReady()
+  const wrapper = mount(component, {
+    attachTo: document.body,
+    global: { plugins: [router], stubs: { Teleport: true } },
+  })
+  mounted.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
+describe('WP-23 responsive CSS and token contracts', () => {
+  it('defines #page-content as an inline-size container without layout/paint containment', () => {
+    const pageCss = read('styles/page.css')
+    const match = pageCss.match(/#page-content\s*\{([^}]*)\}/)
+    expect(match).not.toBeNull()
+    const body = match![1]
+    expect(body).toMatch(/container-type:\s*inline-size/)
+    expect(body).toMatch(/container-name:\s*page-content/)
+    expect(body).not.toMatch(/contain:\s*(?:layout|paint|strict)/)
+  })
+
+  it('offsets toasts from the measured --status-bar-h variable with fallback', () => {
+    const tokensCss = read('styles/tokens.css')
+    expect(tokensCss).toMatch(/--toast-offset-bottom:\s*calc\(var\(--status-bar-h,\s*var\(--shell-status-h\)\)\s*\+\s*var\(--space-3\)\)/)
+  })
+
+  it('keeps filter groups and trays bounded inside narrow containers', () => {
+    const filtersCss = read('styles/filters.css')
+    expect(filtersCss).toMatch(/\.filter-card__group\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
+    expect(filtersCss).toMatch(/\.filter-tray\s*\{[^}]*max-width:\s*100%;/s)
+  })
+
+  it('aligns compact track row heights with the 38px design token', () => {
+    expect(DENSITY_ROW_HEIGHTS.track.compact).toBe(38)
+    expect(DENSITY_ROW_HEIGHTS.trackGroup.compact).toBe(38)
+  })
+
+  it.each([
+    'components/ui/WorkspaceSplit.vue',
+    'views/DashboardView.vue',
+    'views/LibraryView.vue',
+    'views/DownloadsView.vue',
+    'views/PlaylistView.vue',
+    'views/SettingsView.vue',
+    'views/LyricsView.vue',
+    'views/MetadataView.vue',
+    'views/AlbumDetailView.vue',
+    'views/ArtistDetailView.vue',
+    'views/LibraryAlbumsView.vue',
+    'views/LibraryArtistsView.vue',
+    'views/AccountsView.vue',
+    'views/IdentityReviewsView.vue',
+    'views/MigrationView.vue',
+  ])('%s uses @container rules for content-width responsiveness', (rel) => {
+    expect(read(rel)).toMatch(/@container\s+page-content/)
+  })
+
+  it('removes rigid viewport breakpoints and fixed min-widths targeted by WP-23', () => {
+    const workspaceSplit = read('components/ui/WorkspaceSplit.vue')
+    expect(workspaceSplit).not.toMatch(/@media\s*\(max-width:\s*1024px\)/)
+
+    const library = read('views/LibraryView.vue')
+    expect(library).not.toMatch(/min-w-\[200px\]/)
+    expect(library).not.toMatch(/hideBreakpoint:\s*'hidden (?:lg|xl):flex'/)
+
+    const downloads = read('views/DownloadsView.vue')
+    expect(downloads).toMatch(/@container\s+page-content\s*\(max-width:\s*959px\)\s*\{(?:[^{}]|\{[^}]*\})*\.queue-speed-pill\s*\{\s*min-width:\s*0;/)
+    expect(downloads).not.toMatch(/@media\s*\(max-width:\s*1439px\)/)
+
+    const statusBar = read('components/StatusBar.vue')
+    expect(statusBar).toMatch(/class="lg:hidden basis-full grid grid-cols-5/)
+  })
+})
+
+describe('WP-23 mounted responsive DOM contracts', () => {
+  const player = usePlayer()
+
+  beforeEach(() => {
+    resetMocks()
+    resetDensityForTests()
+    resetLibraryTabCachesForTests()
+    player.stop()
+    player.closeFullscreen()
+    document.body.innerHTML = ''
+    mockInvoke((cmd, args) => {
+      if (cmd === 'query_library') {
+        return {
+          tracks: [
+            {
+              id: 101,
+              title: 'Long Responsive Track Title',
+              artist_name: 'Artist Name',
+              album_name: 'Album Name',
+              duration_ms: 210000,
+              cover_art_url: null,
+              download_status: 'downloaded',
+              download_quality: 'FLAC 16/44.1',
+              metadata_score: 90,
+              lyrics_type: 'synced',
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limit: 100,
+          has_more: false,
+        }
+      }
+      if (cmd === 'query_library_albums') {
+        return {
+          albums: [
+            {
+              albumId: 201,
+              title: 'Compact Album Title',
+              artistName: 'Album Artist',
+              releaseYear: 2024,
+              trackCount: 10,
+              downloadedCount: 2,
+              queuedCount: 1,
+              downloadingCount: 1,
+              failedCount: 1,
+              notDownloadedCount: 5,
+              coverage: 0.2,
+              accounts: [{ accountId: 1, displayName: 'Main', serviceName: 'qobuz' }],
+              services: [{ serviceId: 1, serviceName: 'qobuz' }],
+              dateAdded: '2026-01-01T00:00:00Z',
+              coverArtUrl: null,
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limit: 100,
+          hasMore: false,
+        }
+      }
+      if (cmd === 'get_playlists') {
+        return [{ id: 11, name: 'Roadtrip', track_count: 1, is_favorite: false, account_id: 1 }]
+      }
+      if (cmd === 'get_local_playlist_tracks') {
+        return { tracks: [{ id: 1, position: 0, title: 'Track 1', duration_ms: 180000 }], total: 1, offset: 0, limit: 100, has_more: false }
+      }
+      if (cmd === 'get_library') {
+        return {
+          tracks: [
+            {
+              id: 301,
+              title: 'Metadata & Lyrics Track',
+              artist_name: 'Artist',
+              album_name: 'Album',
+              duration_ms: 180000,
+              services: 'qobuz',
+              quality: 'lossless',
+              download_status: 'downloaded',
+              metadata_score: 80,
+              lyrics_type: 'plain',
+              cover_art_url: null,
+              file_path: '/music/test.flac',
+            },
+          ],
+          total: 1,
+          offset: 0,
+          limit: 500,
+          has_more: false,
+        }
+      }
+      if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
+      if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+      if (cmd === 'get_storage_stats') return { used_bytes: 0, total_bytes: 0, free_bytes: 0, breakdown: [] }
+      if (cmd === 'get_service_statuses') return []
+      return defaultInvokeHandler(cmd, args)
+    })
+  })
+
+  afterEach(() => {
+    mounted.splice(0).forEach((w) => w.unmount())
+    player.stop()
+    player.closeFullscreen()
+    resetDensityForTests()
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('LibraryView renders 38px single-line compact rows with tooltips', async () => {
+    useDensity().setDensity('compact')
+    const wrapper = await mountWithRouter(LibraryView, '/library')
+    const row = wrapper.get<HTMLElement>('.track-row')
+    expect(row.element.style.height).toBe('38px')
+    expect(row.find('.flex-row').exists()).toBe(true)
+    const titledSpans = row.findAll('span[title]')
+    expect(titledSpans.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('LibraryAlbumsView prevents vertical clipping and preserves state badges in compact mode', async () => {
+    useDensity().setDensity('compact')
+    const wrapper = await mountWithRouter(LibraryAlbumsView, '/library/albums')
+    const row = wrapper.get('[data-testid="album-row"]')
+    expect(row.classes()).toContain('overflow-hidden')
+    const states = row.get('[data-testid="album-download-states"]')
+    expect(states.classes()).toContain('flex-nowrap')
+    expect(states.find('[data-testid="album-state-queued"]').exists()).toBe(true)
+    expect(states.find('[data-testid="album-state-downloading"]').exists()).toBe(true)
+    expect(states.find('[data-testid="album-state-failed"]').exists()).toBe(true)
+    expect(states.find('[data-testid="album-state-not-downloaded"]').exists()).toBe(true)
+  })
+
+  it('PlaylistView toggles narrow master/detail state via data-has-selection and back button', async () => {
+    const wrapper = await mountWithRouter(PlaylistView, '/playlists')
+    const view = wrapper.get('.playlist-view')
+    expect(view.attributes('data-has-selection')).toBe('false')
+    const playlistItem = wrapper.findAll('.playlist-sidebar .playlist-item')[1]
+    await playlistItem.trigger('click')
+    await flushPromises()
+    expect(view.attributes('data-has-selection')).toBe('true')
+    await wrapper.get('[data-testid="playlist-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(view.attributes('data-has-selection')).toBe('false')
+  })
+
+  it('LyricsView toggles narrow master/detail state via data-has-selection and back button', async () => {
+    const wrapper = await mountWithRouter(LyricsView, '/lyrics')
+    const split = wrapper.get('.lyrics-split')
+    expect(split.attributes('data-has-selection')).toBe('false')
+    await wrapper.get('.lyrics-track-list .cursor-pointer').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('true')
+    await wrapper.get('[data-testid="lyrics-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('false')
+  })
+
+  it('MetadataView toggles narrow master/detail state via data-has-selection and back button', async () => {
+    const wrapper = await mountWithRouter(MetadataView, '/metadata')
+    const split = wrapper.get('.metadata-split')
+    expect(split.attributes('data-has-selection')).toBe('false')
+    await wrapper.get('.track-row').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('true')
+    await wrapper.get('[data-testid="metadata-back-to-list"]').trigger('click')
+    await flushPromises()
+    expect(split.attributes('data-has-selection')).toBe('false')
+  })
+
+  it('StatusBar uses lg:hidden for the mobile tab bar and keeps target-min on narrow player controls', async () => {
+    const wrapper = await mountWithRouter(StatusBar, '/dashboard')
+    player.current.value = { id: 1, title: 'Song', artist: 'Artist', album: 'Album', coverUrl: null }
+    await flushPromises()
+    await nextTick()
+    const tabBar = wrapper.get('[data-testid="mobile-tab-bar"]')
+    expect(tabBar.classes()).toContain('lg:hidden')
+    expect(tabBar.classes()).not.toContain('md:hidden')
+    for (const id of ['status-bar-prev', 'status-bar-toggle', 'status-bar-next', 'status-bar-volume', 'status-bar-expand-btn']) {
+      expect(wrapper.get(`[data-testid="${id}"]`).classes()).toContain('target-min')
+    }
+  })
+
+  it('FullscreenPlayer marks header tabs with aria-label and responsive label wrappers', async () => {
+    player.current.value = { id: 1, title: 'Song', artist: 'Artist', album: 'Album', coverUrl: null }
+    player.openFullscreen()
+    const wrapper = await mountWithRouter(FullscreenPlayer, '/library')
+    await nextTick()
+    for (const id of ['tab-lyrics', 'tab-metadata', 'tab-queue']) {
+      const tab = wrapper.get(`[data-testid="${id}"]`)
+      expect((tab.attributes('aria-label') ?? '').length).toBeGreaterThan(0)
+      expect(tab.find('.now-playing-header__tab-label').exists()).toBe(true)
+    }
+    expect(wrapper.find('.now-playing-upnext-wrap').exists()).toBe(true)
+  })
+})

@@ -42,18 +42,18 @@
       <button
         @click="scanDiskForLyrics"
         :disabled="isHarvestingLyrics"
-        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
         title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
       >
         <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
         {{ isHarvestingLyrics ? `Scanning ${sweepLabel('lyrics')}` : 'Scan disk' }}
       </button>
-      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
+      <button v-if="isHarvestingLyrics" type="button" data-testid="sweep-cancel-lyrics" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('lyrics')">Cancel</button>
       <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
       <button
         @click="openKaraokeDialog"
         :disabled="isKaraokeRunning"
-        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
         title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
       >
         <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -63,7 +63,7 @@
       <button
         @click="materializeLrcSidecars"
         :disabled="isMaterializingSidecars"
-        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
@@ -73,16 +73,16 @@
       <button
         @click="materializeCoverSidecars"
         :disabled="isMaterializingCovers"
-        class="flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
+        class="target-min text-xs flex items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md bg-surface border border-line hover:border-line-hover transition-colors disabled:opacity-50"
         title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
       >
         <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
         {{ isMaterializingCovers ? `Covers ${sweepLabel('covers')}` : 'Cover sidecars' }}
       </button>
-      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
+      <button v-if="isMaterializingCovers" type="button" data-testid="sweep-cancel-covers" class="target-min text-xs whitespace-nowrap px-2 py-1 rounded-md border border-line text-ink-2 hover:text-error" @click="cancelSweep('covers')">Cancel</button>
     </div>
     </div>
-    <div class="flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line">
+    <div class="lyrics-split flex-1 min-h-0 flex mt-(--density-gutter) border-t border-line" :data-has-selection="selectedTrackId ? 'true' : 'false'">
     
     <!-- Left Panel: Track List (35%) -->
     <div class="lyrics-track-list w-[35%] flex flex-col border-r border-line relative">
@@ -259,7 +259,17 @@
         <!-- Header -->
         <div class="viewer-header shrink-0 border-b border-line">
           <!-- Track Info Bar -->
-          <div class="px-6 py-4 flex items-center gap-4">
+          <div class="viewer-header__row px-6 py-4 flex items-center gap-4">
+            <button
+              type="button"
+              class="mobile-pane-back btn btn--ghost btn--compact target-min shrink-0"
+              data-testid="lyrics-back-to-list"
+              aria-label="Back to tracks"
+              @click="selectedTrackId = null"
+            >
+              <AppIcon :name="ICONS.nav.wizardBack" size="sm" />
+              <span>Tracks</span>
+            </button>
             <div class="w-16 h-16 rounded-lg bg-lowest border border-line/60 overflow-hidden shrink-0">
               <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" :alt="currentTrack.album" class="w-full h-full object-cover">
               <div v-else class="w-full h-full bg-lowest flex items-center justify-center">
@@ -274,7 +284,7 @@
           </div>
           
           <!-- Lyrics Info Bar -->
-          <div class="px-6 py-3 bg-lowest/60 border-t border-line flex items-center justify-between gap-2">
+          <div class="viewer-header__row px-6 py-3 bg-lowest/60 border-t border-line flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <LyricsTypeBadge
                 size="sm"
@@ -381,7 +391,7 @@
         <!-- Editor Mode -->
         <div v-if="isEditing" class="lyrics-editor flex-1 flex flex-col overflow-hidden">
           <!-- Editor Toolbar -->
-          <div class="px-6 py-3 border-b border-line flex items-center gap-3">
+          <div class="px-6 py-3 border-b border-line flex flex-wrap items-center gap-3">
             <button @click="openSyncEditor" class="flex items-center gap-2 px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors">
               <span class="material-symbols-outlined text-[16px]">timer</span>
               Sync Timestamps
@@ -3747,5 +3757,66 @@ onUnmounted(() => {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* X-46: stack on tablet widths and switch to two-step list/viewer on narrow panes. */
+.mobile-pane-back {
+  display: none;
+}
+
+@container page-content (min-width: 641px) and (max-width: 840px) {
+  .lyrics-split {
+    flex-direction: column;
+  }
+
+  .lyrics-track-list {
+    width: 100%;
+    flex: 0 0 42%;
+    min-height: 180px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .lyrics-viewer {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+}
+
+@container page-content (max-width: 640px) {
+  .lyrics-split {
+    flex-direction: column;
+  }
+
+  .lyrics-split[data-has-selection="false"] .lyrics-track-list {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+    border-right: 0;
+  }
+
+  .lyrics-split[data-has-selection="false"] .lyrics-viewer {
+    display: none;
+  }
+
+  .lyrics-split[data-has-selection="true"] .lyrics-track-list {
+    display: none;
+  }
+
+  .lyrics-split[data-has-selection="true"] .lyrics-viewer {
+    width: 100%;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .mobile-pane-back {
+    display: inline-flex;
+  }
+
+  .viewer-header__row {
+    padding-inline: var(--space-3);
+    gap: var(--space-2);
+  }
 }
 </style>

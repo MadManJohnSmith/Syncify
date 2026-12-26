@@ -592,9 +592,9 @@ onMounted(load)
       </div>
 
       <template v-else>
-      <div v-if="showIdentity" class="min-h-0 grid grid-cols-1 lg:grid-cols-12 fluid-gap items-start">
+      <div v-if="showIdentity" class="reviews-split min-h-0 fluid-gap items-start">
         <aside
-          class="lg:col-span-5 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
+          class="reviews-split__list max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
           aria-label="Pending identity reviews"
         >
           <button
@@ -633,7 +633,7 @@ onMounted(load)
         <section
           v-if="selectedReview"
           data-testid="identity-review-detail"
-          class="lg:col-span-7 max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface fluid-panel-pad space-y-4"
+          class="reviews-split__detail max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface fluid-panel-pad space-y-4"
           :aria-label="`Identity review ${selectedReview.id}`"
         >
           <div class="flex items-start justify-between gap-4 border-b border-line pb-4">
@@ -656,7 +656,7 @@ onMounted(load)
           <div class="space-y-4">
             <article class="rounded-xl border border-line fluid-card-pad bg-lowest">
               <h3 class="text-label-sm font-semibold uppercase tracking-wider text-accent-ink mb-3">Provider item</h3>
-              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+              <dl class="reviews-meta-grid gap-x-6 gap-y-2 text-sm">
                 <div class="flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">Title</dt>
                   <dd class="text-ink text-right font-medium truncate">{{ evidence(selectedReview.incoming_title) }}</dd>
@@ -673,7 +673,7 @@ onMounted(load)
                   <dt class="text-ink-2 shrink-0">Duration</dt>
                   <dd class="text-ink text-right font-mono text-xs tabular-nums">{{ formatDuration(selectedReview.incoming_duration_ms) }}</dd>
                 </div>
-                <div class="flex justify-between gap-3 sm:col-span-2">
+                <div class="reviews-meta-span flex justify-between gap-3">
                   <dt class="text-ink-2 shrink-0">ISRC</dt>
                   <dd class="text-ink text-right font-mono text-xs">{{ evidence(selectedReview.incoming_isrc) }}</dd>
                 </div>
@@ -974,3 +974,49 @@ onMounted(load)
     </div>
   </div>
 </template>
+
+<style scoped>
+/* X-42: split columns follow #page-content width, not window width. */
+.reviews-split {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+.reviews-split__list {
+  grid-column: span 5 / span 5;
+}
+
+.reviews-split__detail {
+  grid-column: span 7 / span 7;
+}
+
+.reviews-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.reviews-meta-span {
+  grid-column: span 2 / span 2;
+}
+
+@container page-content (max-width: 899px) {
+  .reviews-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reviews-split__list,
+  .reviews-split__detail {
+    grid-column: auto;
+  }
+}
+
+@container page-content (max-width: 559px) {
+  .reviews-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reviews-meta-span {
+    grid-column: auto;
+  }
+}
+</style>

@@ -32,7 +32,7 @@
     >
       <template v-if="syncState === 'syncing'">
         <span class="material-symbols-outlined text-info text-sm animate-spin">sync</span>
-        <span class="text-info">
+        <span class="sync-status__label text-info">
           <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
           <template v-else>{{ syncService }}...</template>
         </span>
@@ -41,17 +41,17 @@
 
       <template v-else-if="syncState === 'idle'">
         <span class="material-symbols-outlined text-ok text-sm">check_circle</span>
-        <span class="text-ink-2">Background Processes</span>
+        <span class="sync-status__label text-ink-2">Background Processes</span>
       </template>
 
       <template v-else-if="syncState === 'error'">
         <span class="material-symbols-outlined text-error text-sm">warning</span>
-        <span class="text-error">Background process failed</span>
+        <span class="sync-status__label text-error">Background process failed</span>
       </template>
 
       <template v-else-if="syncState === 'paused'">
         <span class="material-symbols-outlined text-warn text-sm">pause_circle</span>
-        <span class="text-warn">Background process paused</span>
+        <span class="sync-status__label text-warn">Background process paused</span>
       </template>
     </button>
 
@@ -150,6 +150,7 @@ Open Accounts to Sync
           @click="toggleNetworkPopover"
           data-testid="status-bar-network"
           title="Network status"
+          :aria-label="`Network status: ${networkLabel}`"
           role="button"
           tabindex="0"
           aria-haspopup="dialog"
@@ -158,7 +159,7 @@ Open Accounts to Sync
           @keydown.space.prevent.stop="toggleNetworkPopover"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']"></span>
-          <span :class="isOnline ? 'text-ink-2' : 'text-error'" data-testid="status-bar-network-label">{{ networkLabel }}</span>
+          <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
         </div>
 
         <!-- Network Popover: anchored to the Online button (see comment above). -->
@@ -257,24 +258,24 @@ Open Accounts to Sync
         data-testid="status-bar-track-info"
       >
         <span class="font-medium text-ink truncate">{{ current.title }}</span>
-        <span class="text-ink-3 shrink-0">·</span>
-        <span class="text-ink-2 truncate text-[11px]">{{ current.artist }}</span>
+        <span class="status-bar-track-artist text-ink-3 shrink-0">·</span>
+        <span class="status-bar-track-artist text-ink-2 truncate text-[11px]">{{ current.artist }}</span>
       </button>
 
       <!-- Mini transport: prev, play/pause, next -->
       <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <button
           @click="previous"
-          class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           title="Previous track"
           aria-label="Previous track"
           data-testid="status-bar-prev"
         >
-          <span class="material-symbols-outlined text-sm">skip_previous</span>
+          <span class="material-symbols-outlined text-[18px]">skip_previous</span>
         </button>
         <button
           @click="toggle"
-          class="p-0.5 rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
+          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
           :title="statusView.label"
           :aria-label="statusView.label"
           :data-status="playbackStatus"
@@ -288,19 +289,19 @@ Open Accounts to Sync
           ></span>
           <span
             v-else
-            class="material-symbols-outlined text-sm"
+            class="material-symbols-outlined text-[20px]"
             :class="{ 'text-warn': playbackStatus === 'error' || playbackStatus === 'unavailable' }"
             data-testid="status-bar-status-icon"
           >{{ statusView.icon }}</span>
         </button>
         <button
           @click="next"
-          class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="status-bar-btn target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           title="Next track"
           aria-label="Next track"
           data-testid="status-bar-next"
         >
-          <span class="material-symbols-outlined text-sm">skip_next</span>
+          <span class="material-symbols-outlined text-[18px]">skip_next</span>
         </button>
       </div>
 
@@ -318,25 +319,25 @@ Open Accounts to Sync
       <button
         type="button"
         @click="toggleSilence"
-        class="flex items-center gap-1 p-0.5 rounded hover:bg-elevated transition-colors shrink-0"
+        class="status-bar-btn target-min inline-flex items-center justify-center gap-1 rounded hover:bg-elevated transition-colors shrink-0"
         :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
         :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
         :aria-label="isSilent ? 'Restore sound' : 'Mute'"
         data-testid="status-bar-volume"
       >
-        <span class="material-symbols-outlined text-sm">{{ isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up' }}</span>
-        <span class="font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
+        <span class="material-symbols-outlined text-[18px]">{{ isSilent ? 'volume_off' : volumePercent < 50 ? 'volume_down' : 'volume_up' }}</span>
+        <span class="status-bar-volume__label font-mono text-[10px] tabular-nums">{{ isSilent ? 'Muted' : `${volumePercent}%` }}</span>
       </button>
 
       <!-- Explicit button to expand to fullscreen -->
       <button
         @click="openFullscreen"
-        class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
+        class="status-bar-btn status-bar-expand target-min inline-flex items-center justify-center rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
         title="Fullscreen"
         aria-label="Fullscreen"
         data-testid="status-bar-expand-btn"
       >
-        <span class="material-symbols-outlined text-sm">open_in_full</span>
+        <span class="material-symbols-outlined text-[18px]">open_in_full</span>
       </button>
     </div>
     <!-- Keep the center free when nothing is playing -->
@@ -445,11 +446,11 @@ Open Accounts to Sync
       </div>
     </Transition>
 
-    <!-- Ventana estrecha (< md): barra inferior con Dashboard, Library,
+    <!-- Ventana estrecha (< lg): barra inferior con Dashboard, Library,
          Playlists, Downloads y More (decisión de diseño). Va dentro de la barra
          de estado para que `--status-bar-h` mida las dos juntas. -->
     <nav
-      class="md:hidden basis-full grid grid-cols-5 gap-1 pt-1 border-t border-line"
+      class="lg:hidden basis-full grid grid-cols-5 gap-1 pt-1 border-t border-line"
       aria-label="Sections"
       data-testid="mobile-tab-bar"
     >
@@ -459,7 +460,7 @@ Open Accounts to Sync
         :href="tab.to"
         :aria-current="isTabActive(tab) ? 'page' : undefined"
         :class="[
-          'flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-medium transition-colors',
+          'target-min flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg text-xs font-medium transition-colors',
           isTabActive(tab) ? 'text-ink bg-accent-soft' : 'text-ink-2 hover:text-ink',
         ]"
         @click.prevent="goTo(tab.to)"
@@ -469,7 +470,7 @@ Open Accounts to Sync
       </a>
       <button
         type="button"
-        class="flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-medium text-ink-2 hover:text-ink transition-colors"
+        class="target-min flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg text-xs font-medium text-ink-2 hover:text-ink transition-colors"
         aria-controls="app-nav-drawer"
         data-testid="mobile-tab-more"
         @click="emit('open-nav')"
@@ -1196,6 +1197,57 @@ defineExpose({ syncState })
    clipped by the bar; the sections share the grown height without
    overlapping. `flex-wrap` prevents the mini player and the edge sections
    from stepping on each other horizontally in narrow windows. */
+
+/* X-51: compact mobile bottom bar with usable hit targets. */
+@media (max-width: 639px) {
+  .status-bar {
+    padding: 6px 10px;
+    gap: 4px 6px;
+  }
+
+  .sync-status {
+    padding-inline: var(--space-2);
+  }
+
+  .sync-status__label {
+    display: none;
+  }
+
+  .network-status {
+    padding-inline: var(--space-2);
+  }
+
+  .status-center-player {
+    order: -1;
+    flex: 1 0 100%;
+    margin-inline: 0;
+    justify-content: space-between;
+    gap: var(--space-1);
+    flex-wrap: nowrap;
+  }
+
+  .status-center-player [data-testid="status-bar-track-info"] {
+    flex: 1 1 0%;
+    max-width: none;
+  }
+
+  .status-bar-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  [data-testid="status-bar-utilities"] {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 479px) {
+  .status-bar-track-artist,
+  .status-bar-volume__label,
+  .status-bar-expand {
+    display: none;
+  }
+}
 </style>
 
 <script lang="ts">

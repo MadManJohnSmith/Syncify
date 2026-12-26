@@ -45,10 +45,10 @@
 
     </div>
 
-  <div class="page-body flex-1 min-h-0 flex fluid-gap">
+  <div class="settings-layout page-body flex-1 min-h-0 flex fluid-gap">
     <!-- Settings Sidebar: una categoría a la vez (decisión vigente). -->
     <aside class="settings-nav w-64 flex-shrink-0 rounded-xl border border-line bg-surface overflow-y-auto p-2 custom-scrollbar">
-      <nav class="space-y-1" aria-label="Settings categories">
+      <nav class="settings-nav-list space-y-1" aria-label="Settings categories">
       <button
         v-for="item in visibleCategories"
         :key="item.id"
@@ -56,7 +56,7 @@
         :aria-current="activeCategory === item.id ? 'page' : undefined"
         @click="activeCategory = item.id"
         :class="[
-          'w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer',
+          'settings-nav-item w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer',
           activeCategory === item.id
             ? 'bg-accent-soft text-accent-ink'
             : 'text-ink-2 hover:bg-elevated hover:text-ink'
@@ -69,7 +69,7 @@
     </aside>
 
     <!-- Settings Content Panel -->
-    <main class="flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
+    <main class="settings-main flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
       <div class="mx-auto space-y-8 max-w-4xl">
         
         <!-- Headers for Active Category -->
@@ -280,3 +280,49 @@ onMounted(async () => {
   }
 })
 </script>
+
+<style scoped>
+/* X-45: collapse sidebar categories into a scrollable horizontal strip on narrow panes. */
+@container page-content (min-width: 721px) and (max-width: 900px) {
+  .settings-nav {
+    width: 13rem;
+  }
+}
+
+@container page-content (max-width: 720px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+
+  .settings-nav {
+    width: 100%;
+    flex-shrink: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: var(--space-2);
+  }
+
+  .settings-nav-list {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: var(--space-1);
+  }
+
+  .settings-nav-list > * {
+    margin-top: 0;
+  }
+
+  .settings-nav-item {
+    width: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: var(--target-min);
+  }
+
+  .settings-main {
+    width: 100%;
+    min-height: 0;
+  }
+}
+</style>

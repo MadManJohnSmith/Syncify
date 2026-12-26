@@ -103,12 +103,12 @@
     <MissingDownloadsNotice class="page-body shrink-0" @changed="fetchData" />
 
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
-    <section class="page-body shrink-0 grid grid-cols-2 xl:grid-cols-4 fluid-gap" aria-label="Queue metrics">
+    <section class="downloads-kpi-grid page-body shrink-0 fluid-gap" aria-label="Queue metrics">
       <div class="rounded-xl border border-line bg-surface fluid-card-pad flex flex-col justify-center gap-1 min-w-0">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
         <div
           v-if="activeDownloads.length > 0"
-          class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] whitespace-nowrap px-3 py-1 rounded-lg border text-xs font-semibold bg-lowest border-line text-ink-2 tabular-nums"
+          class="queue-speed-pill flex items-center justify-center gap-2 min-w-[14rem] max-w-full truncate whitespace-nowrap px-3 py-1 rounded-lg border text-xs font-semibold bg-lowest border-line text-ink-2 tabular-nums"
           data-testid="queue-speed"
           title="Current speed and estimated time for the whole queue"
         >
@@ -206,7 +206,7 @@
     <div class="queue-split relative flex min-h-0 flex-1 border-t border-line">
       <div class="queue-list-column flex min-w-0 flex-1 flex-col">
         <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-2" aria-hidden="true">
-          <span>Status</span><span>Track</span><span class="col-album">Album</span><span>Service</span><span class="col-requested">Requested</span><span>Delivered</span><span>Progress / what to do</span>
+          <span class="col-status"><span class="col-status__label">Status</span></span><span class="col-track">Track</span><span class="col-album">Album</span><span class="col-service">Service</span><span class="col-requested">Requested</span><span class="col-delivered">Delivered</span><span class="col-progress">Progress / what to do</span>
         </div>
 
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
@@ -255,13 +255,13 @@
                 @dragover.prevent
                 @drop="onDrop(row)"
               >
-                <span :class="['flex items-center gap-2 font-semibold', row.missing ? 'text-warn' : STATUS_CLASS[row.status]]">
+                <span :class="['col-status flex items-center gap-2 font-semibold', row.missing ? 'text-warn' : STATUS_CLASS[row.status]]" :title="row.statusLabel">
                   <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ row.missing ? 'warning' : STATUS_ICON[row.status] }}</span>
-                  {{ row.statusLabel }}
+                  <span class="col-status__label">{{ row.statusLabel }}</span>
                 </span>
-                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-ink-2">· {{ row.artist }}</span></span>
+                <span class="col-track truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-ink-2">· {{ row.artist }}</span></span>
                 <span class="col-album truncate text-ink-2" :title="row.album">{{ row.album }}</span>
-                <span class="flex min-w-0 items-center gap-2" :title="row.serviceLabel">
+                <span class="col-service flex min-w-0 items-center gap-2" :title="row.serviceLabel">
                   <span
                     v-if="row.serviceLabel !== 'Auto' && hasServiceLogo(row.serviceLabel)"
                     class="w-5 h-5 shrink-0 rounded-full flex items-center justify-center bg-elevated border border-line"
@@ -275,7 +275,7 @@
                   <span class="truncate">{{ row.serviceLabel }}</span>
                 </span>
                 <span class="col-requested truncate">{{ row.requestedLabel }}</span>
-                <span class="flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
+                <span class="col-delivered flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
                   <span
                     v-if="row.deliveredLabel"
                     :class="['truncate text-label-sm tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-warn/10 text-warn border-warn/30 font-medium' : getQualityStyle(row.deliveredLabel)]"
@@ -283,7 +283,7 @@
                   >{{ row.deliveredLabel }}</span>
                   <span v-else class="text-ink-3 font-mono">—</span>
                 </span>
-                <span class="flex min-w-0 items-center gap-2">
+                <span class="col-progress flex min-w-0 items-center gap-2">
                   <template v-if="row.status === 'downloading'">
                     <span
                       class="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-highest"
@@ -2348,6 +2348,38 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
+/* X-47: KPI strip and queue columns respond to #page-content / list width. */
+.downloads-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .downloads-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .queue-speed-pill {
+    min-width: 0;
+  }
+}
+
+@container page-content (max-width: 639px) {
+  .downloads-kpi-grid {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-block: var(--space-2);
+    gap: var(--space-2);
+  }
+
+  .downloads-kpi-grid > * {
+    flex: 0 0 auto;
+    min-width: 148px;
+    padding: var(--space-2) var(--space-3);
+  }
+}
+
 /* D-18: a 1280 px las columnas fijas y el panel dejaban ~100 px para pista y álbum. */
 .queue-list-column {
   container-type: inline-size;
@@ -2364,12 +2396,49 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 1439px) {
+@container (max-width: 720px) {
+  .queue-grid {
+    grid-template-columns: 96px minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+
+  .col-service,
+  .col-delivered {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .queue-grid {
+    grid-template-columns: 28px minmax(0, 1.4fr) minmax(0, 1fr);
+    column-gap: 8px;
+    padding-inline: var(--space-3);
+  }
+
+  .col-status__label,
+  .row-hover {
+    display: none;
+  }
+}
+
+@media (hover: none) {
+  .row-hover {
+    visibility: visible;
+  }
+}
+
+@container page-content (max-width: 1180px) {
   .queue-split :deep(.download-detail) {
     position: absolute;
     inset: 0 0 0 auto;
     z-index: 20;
     box-shadow: var(--shadow-pop);
+  }
+}
+
+@container page-content (max-width: 560px) {
+  .queue-split :deep(.download-detail) {
+    width: 100%;
+    border-left: 0;
   }
 }
 </style>
