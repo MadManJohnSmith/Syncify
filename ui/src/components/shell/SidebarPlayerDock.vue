@@ -143,6 +143,7 @@ import ContextMenu from '../ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
+import { formatClock as formatTime } from '../../utils/clock'
 import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
 
 const props = defineProps<{
@@ -208,11 +209,4 @@ function closePeek() {
 watch(() => props.collapsed || !props.track, (hidden) => {
   if (hidden) closePeek()
 })
-
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
-  return `${m}:${s.toString().padStart(2, '0')}`
-}
 </script>

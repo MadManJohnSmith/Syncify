@@ -14,6 +14,7 @@
       <div class="lyrics-peek__clip">
         <div class="lyrics-peek__body">
           <LyricsPane
+            v-if="hasLyrics"
             compact
             :lyrics-document="lyricsDocument"
             :position-sec="positionSec"
@@ -21,6 +22,12 @@
             :playback-rate="playbackRate"
             @seek="onSeek"
           />
+          <p
+            v-else
+            class="m-auto text-xs text-ink-3 text-center"
+            role="status"
+            :data-testid="searching ? 'peek-lyrics-searching' : 'peek-lyrics-empty'"
+          >{{ searching ? 'Searching for lyrics…' : 'No lyrics for this track' }}</p>
         </div>
       </div>
     </div>
@@ -46,10 +53,11 @@ const positionSec = computed(() => player.positionSec?.value ?? 0)
 const playing = computed(() => player.isPlaying?.value ?? false)
 const playbackRate = computed(() => player.playbackRate?.value ?? 1)
 
-const { lyricsDocument } = useTrackLyrics(toRef(props, 'track'), computed(() => props.open || props.prefetch === true))
+const { lyricsDocument, searching } = useTrackLyrics(toRef(props, 'track'), computed(() => props.open || props.prefetch === true))
 
 const hasLyrics = computed(() => lyricsDocument.value.quality !== 'none')
-const visible = computed(() => props.open && hasLyrics.value)
+// PL-34: la tarjeta abierta siempre dice algo, también sin letra o buscándola.
+const visible = computed(() => props.open)
 
 const lastSeek = ref<number | null>(null)
 function onSeek(sec: number) {
