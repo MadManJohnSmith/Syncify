@@ -392,14 +392,6 @@ fn expected_duration_sec(duration_ms: Option<i64>) -> i32 {
     duration_ms.map(|ms| (ms.max(0) / 1000) as i32).unwrap_or(0)
 }
 
-/// Normaliza y valida un ISRC. Devuelve `None` si no es un ISRC de 12 caracteres
-/// o si la pista lo trae vacío: un ISRC inventado haría que la cascada buscara
-/// otra grabación, que es peor que no buscar.
-fn normalize_isrc(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim().to_uppercase();
-    syncify_core_domain::metadata::is_valid_isrc(&trimmed).then_some(trimmed)
-}
-
 async fn load_lookup_context(db: &SqlitePool, track_id: i64) -> Option<TrackLookupContext> {
     let row: Option<(String, Option<String>, Option<i64>, Option<String>)> =
         sqlx::query_as::<_, (String, Option<String>, Option<i64>, Option<String>)>(
@@ -428,7 +420,7 @@ async fn load_lookup_context(db: &SqlitePool, track_id: i64) -> Option<TrackLook
         title,
         artist: artist.unwrap_or_default(),
         duration_ms,
-        isrc: normalize_isrc(isrc.as_deref()),
+        isrc: crate::services::track_identity::normalize_valid_isrc(isrc.as_deref(), false),
     })
 }
 
@@ -526,10 +518,11 @@ async fn spotify_isrc_for_track(
         .json()
         .await
         .map_err(|e| format!("respuesta de Spotify ilegible ({})", e))?;
-    let isrc = normalize_isrc(
+    let isrc = crate::services::track_identity::normalize_valid_isrc(
         payload
             .pointer("/external_ids/isrc")
             .and_then(|v| v.as_str()),
+        false,
     )
     .ok_or_else(|| "Spotify no publica un ISRC válido para esta pista".to_string())?;
 
@@ -2096,15 +2089,31 @@ mod tests {
     #[test]
     fn isrc_normalization_accepts_only_real_isrcs() {
         assert_eq!(
-            normalize_isrc(Some("  usum71607007 ")).as_deref(),
+            crate::services::track_identity::normalize_valid_isrc(Some("  usum71607007 "), false)
+                .as_deref(),
             Some("USUM71607007")
         );
         // 12 chars but wrong shape (registrant/year/designation).
-        assert_eq!(normalize_isrc(Some("US-UM7-16-07007")), None);
-        assert_eq!(normalize_isrc(Some("USUM7160700")), None); // 11
-        assert_eq!(normalize_isrc(Some("USUM716070077")), None); // 13
-        assert_eq!(normalize_isrc(Some("")), None);
-        assert_eq!(normalize_isrc(None), None);
+        assert_eq!(
+            crate::services::track_identity::normalize_valid_isrc(Some("US-UM7-16-07007"), false),
+            None
+        );
+        assert_eq!(
+            crate::services::track_identity::normalize_valid_isrc(Some("USUM7160700"), false),
+            None
+        ); // 11
+        assert_eq!(
+            crate::services::track_identity::normalize_valid_isrc(Some("USUM716070077"), false),
+            None
+        ); // 13
+        assert_eq!(
+            crate::services::track_identity::normalize_valid_isrc(Some(""), false),
+            None
+        );
+        assert_eq!(
+            crate::services::track_identity::normalize_valid_isrc(None, false),
+            None
+        );
     }
 
     #[tokio::test]

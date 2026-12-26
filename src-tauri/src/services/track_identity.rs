@@ -136,6 +136,21 @@ pub fn normalize_isrc(raw: &str) -> String {
         .collect()
 }
 
+/// Normaliza y valida un ISRC contra `syncify_core_domain::metadata::is_valid_isrc`.
+///
+/// Con `strip_separators = true` elimina guiones y espacios antes de validar
+/// (vía [`normalize_isrc`]); con `false` solo recorta extremos y pasa a
+/// mayúsculas para conservar la validación estricta sin separadores internos.
+pub fn normalize_valid_isrc(raw: Option<&str>, strip_separators: bool) -> Option<String> {
+    let raw = raw?;
+    let normalized = if strip_separators {
+        normalize_isrc(raw)
+    } else {
+        raw.trim().to_uppercase()
+    };
+    syncify_core_domain::metadata::is_valid_isrc(&normalized).then_some(normalized)
+}
+
 fn isrc_evidence(item_isrc: Option<&str>) -> Option<String> {
     item_isrc
         .map(normalize_isrc)
@@ -803,5 +818,33 @@ mod tests {
             IdentityOutcome::New,
             "una versión explícita y una limpia no son la misma pista"
         );
+    }
+
+    #[test]
+    fn normalize_valid_isrc_respects_strip_separators() {
+        // Lenient separator stripping (strip_separators = true)
+        assert_eq!(
+            normalize_valid_isrc(Some("  us-um7 16-07007\t"), true).as_deref(),
+            Some("USUM71607007")
+        );
+        assert_eq!(
+            normalize_valid_isrc(Some("usum71607007"), true).as_deref(),
+            Some("USUM71607007")
+        );
+        assert_eq!(normalize_valid_isrc(Some("123456789012"), true), None);
+        assert_eq!(normalize_valid_isrc(Some("USUM7160700"), true), None);
+        assert_eq!(normalize_valid_isrc(Some(" - "), true), None);
+        assert_eq!(normalize_valid_isrc(None, true), None);
+
+        // Strict validation without separator stripping (strip_separators = false)
+        assert_eq!(
+            normalize_valid_isrc(Some("  usum71607007 "), false).as_deref(),
+            Some("USUM71607007")
+        );
+        assert_eq!(normalize_valid_isrc(Some("US-UM7-16-07007"), false), None);
+        assert_eq!(normalize_valid_isrc(Some("US UM7 16 07007"), false), None);
+        assert_eq!(normalize_valid_isrc(Some("USUM7160700"), false), None);
+        assert_eq!(normalize_valid_isrc(Some(""), false), None);
+        assert_eq!(normalize_valid_isrc(None, false), None);
     }
 }

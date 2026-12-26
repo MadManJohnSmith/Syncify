@@ -1426,7 +1426,7 @@ fn parse_spotify_track_page(
             isrc: track
                 .external_ids
                 .and_then(|external| external.isrc)
-                .map(normalize_isrc)
+                .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                 .filter(|isrc| !isrc.is_empty()),
             duration_ms: track.duration_ms,
             // Spotify no publica profundidad de bits ni frecuencia: no se
@@ -1525,10 +1525,6 @@ fn parse_spotify_artist_page(
         offset: page.offset,
         limit: page.limit,
     })
-}
-
-fn normalize_isrc(isrc: String) -> String {
-    isrc.trim().replace('-', "").to_uppercase()
 }
 
 /// `release_date` de Spotify llega como `YYYY`, `YYYY-MM` o `YYYY-MM-DD`.
@@ -2070,7 +2066,7 @@ fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchE
             artist: track.artist.map(|artist| artist.name).unwrap_or_default(),
             isrc: track
                 .isrc
-                .map(normalize_isrc)
+                .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                 .filter(|isrc| !isrc.is_empty()),
             duration_ms: track.duration.saturating_mul(1000),
             track_number: track.track_number,
@@ -2115,7 +2111,7 @@ fn parse_tidal_track_page(
                 album,
                 isrc: track
                     .isrc
-                    .map(normalize_isrc)
+                    .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                     .filter(|isrc| !isrc.is_empty()),
                 duration_ms: track.duration.saturating_mul(1000),
                 bit_depth,
@@ -2637,7 +2633,7 @@ fn parse_deezer_track_page(
             album: track.album.and_then(|album| album.title),
             isrc: track
                 .isrc
-                .map(normalize_isrc)
+                .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                 .filter(|isrc| !isrc.is_empty()),
             duration_ms: track.duration.saturating_mul(1000),
             // La API pública de Deezer no publica parámetros físicos por
@@ -3138,7 +3134,7 @@ fn parse_soundcloud_track_page(
             let album = track.album_title().map(str::to_string);
             let isrc = track
                 .isrc()
-                .map(|isrc| normalize_isrc(isrc.to_string()))
+                .map(crate::services::track_identity::normalize_isrc)
                 .filter(|isrc| !isrc.is_empty());
             CatalogTrack {
                 id,
@@ -3768,7 +3764,7 @@ fn parse_apple_music_track_page(
                 album: attrs.album_name,
                 isrc: attrs
                     .isrc
-                    .map(normalize_isrc)
+                    .map(|isrc| crate::services::track_identity::normalize_isrc(&isrc))
                     .filter(|isrc| !isrc.is_empty()),
                 // MusicKit no publica la profundidad ni la frecuencia reales en
                 // la búsqueda: se dejan vacías en vez de inventarlas.
