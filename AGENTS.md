@@ -42,7 +42,7 @@ cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 286 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
-ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
+ruff check scripts tools                                                  # ruff==0.17.7, ruff.toml: E9 + F
 .venv/bin/python -m unittest discover -s scripts/tests                    # 343 tests (2 skipped)
 
 ```
@@ -86,13 +86,21 @@ que avanza no invalide los recuentos de un carril (#368). El consolidado a
 ### Puerta previa al push
 
 `tools/prepush-check.sh` adelanta a la máquina local el veredicto de CI:
-fmt + clippy con las mismas banderas de arriba (~2 min en caliente);
-`--with-tests` añade la suite completa. Si el diff contra el upstream solo
-toca docs, salta cargo y corre las tres puertas de docs; `--force` anula el
-salto. Las exportaciones específicas de la máquina (p. ej. `PKG_CONFIG_PATH`
-para OpenSSL) van en el entorno o en el hook, no en el script. La receta del
-hook local opcional está en la cabecera del script: no versiones el hook, que
-no es reproducible entre clones.
+clasifica el diff contra el upstream (o `origin/dev`) por superficie (Rust,
+frontend, Python y docs) y corre las puertas correspondientes (`cargo fmt` +
+`cargo clippy -D warnings`, `npm --prefix ui run lint` + `vue-tsc --noEmit`,
+`ruff check scripts tools` y las tres puertas de docs). `--with-tests` añade
+las suites de tests de las superficies tocadas y `--force` anula el salto por
+superficie. Si el diff solo toca docs, salta Rust, frontend y Python y corre
+las tres puertas de docs.
+
+Los hooks versionados viven en `.githooks/` (`.githooks/pre-commit` corre
+comprobaciones rápidas sobre lo que está en stage: `cargo fmt --all -- --check`,
+`npm --prefix ui run lint` o `ruff check` según la superficie;
+`.githooks/pre-push` delega en `tools/prepush-check.sh`). Actívalos una vez
+por clon con `git config core.hooksPath .githooks`. Las exportaciones
+específicas de la máquina (p. ej. `PKG_CONFIG_PATH` para OpenSSL) van en el
+entorno de la shell, nunca fijadas en los scripts ni en los hooks versionados.
 `tools/doctor.sh` comprueba antes los prerrequisitos locales (webkit, OpenSSL,
 cargo, `.venv`, `node_modules`), avisa si el target cae en tmpfs o lo comparte
 otro worktree, y dice qué puertas quedarán solo para CI.
