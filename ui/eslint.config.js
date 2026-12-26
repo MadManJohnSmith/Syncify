@@ -1,8 +1,11 @@
 // ESLint flat config de la UI (#259). Sin prettier: el formato no se vigila aqui.
-// Base: eslint-plugin-vue `flat/recommended` + dos reglas propias de specs
-// (eslint-local/index.js). El analisis de tipos sigue siendo de `vue-tsc`; el
-// parser de TypeScript solo existe para que ESLint lea `<script lang="ts">`
-// y los `.ts`.
+// Base: `@eslint/js` recommended + `typescript-eslint` recommended +
+// `eslint-plugin-vue` `flat/recommended` + reglas propias de `eslint-local/`.
+// El analisis de tipos completo sigue siendo de `vue-tsc --noEmit` (sin
+// `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
+// en `error` y las 10 con deuda historica en `warn` bajo el ratchet
+// `--max-warnings 755` de `ui/package.json` (748 avisos JS/TS + 7 sleeps).
+import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
 import syncifyLocal from './eslint-local/index.js'
@@ -10,6 +13,12 @@ import { CURRENT_SCREENS } from './eslint-local/screen-registry.js'
 
 export default [
   { ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'bench/**'] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  // `tseslint.configs.eslintRecommended` solo apunta a `**/*.ts*`; aplicarlo
+  // tambien a `**/*.vue` evita falsos positivos de `no-undef`/`no-redeclare`
+  // sobre bloques `<script lang="ts">` ya verificados por `vue-tsc`.
+  { ...tseslint.configs.eslintRecommended, files: ['**/*.vue'] },
   ...pluginVue.configs['flat/recommended'],
   {
     // Reglas de estilo puro de `flat/recommended` (formato, orden de atributos,
@@ -36,10 +45,38 @@ export default [
     languageOptions: {
       parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'] },
     },
+    rules: {
+      // `ui/tsconfig.json` no fija `allowUnreachableCode: false`, asi que
+      // mantenemos `no-unreachable` en `error` (0 violaciones previas).
+      'no-unreachable': 'error',
+    },
   },
   {
     files: ['src/**/*.ts'],
     languageOptions: { parser: tseslint.parser },
+  },
+  {
+    // Ratchet de avisos JS/TS (`--max-warnings 755` en `ui/package.json`):
+    // reglas de `@eslint/js` y `tseslint.configs.recommended` con deuda previa
+    // al habilitarlas. El resto permanece en `error`. Al limpiar deuda, bajar
+    // `--max-warnings` y promover a `error` cuando llegue a 0.
+    // Baseline (748 JS/TS + 7 `syncify/no-sleep-in-tests` = 755):
+    //   @typescript-eslint/no-explicit-any (419), @typescript-eslint/no-unused-vars (308),
+    //   no-empty (6), prefer-const (5), no-useless-escape (4),
+    //   @typescript-eslint/no-empty-object-type (2), no-self-assign (1),
+    //   no-control-regex (1), no-useless-catch (1), no-unexpected-multiline (1).
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-unused-vars': 'warn',
+      '@typescript-eslint/no-empty-object-type': 'warn',
+      'no-empty': 'warn',
+      'prefer-const': 'warn',
+      'no-useless-escape': 'warn',
+      'no-self-assign': 'warn',
+      'no-control-regex': 'warn',
+      'no-useless-catch': 'warn',
+      'no-unexpected-multiline': 'warn',
+    },
   },
   {
     // Hallazgo real que no es un arreglo mecanico: la rama «No Filter Results»
