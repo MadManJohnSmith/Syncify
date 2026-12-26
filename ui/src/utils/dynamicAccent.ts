@@ -3,7 +3,7 @@
 //
 // Rules the result obeys (WCAG 2.x AA, with a margin so that rounding to 8 bits
 // and tint variations do not drop it below the threshold):
-//   · accent vs. background and both surfaces of the theme: ≥ 3:1 (controls).
+//   · accent vs. every surface of the theme: ≥ 3:1 (controls).
 //   · text on the accent (--on-accent): ≥ 4.5:1 (normal text).
 // The cover's hue and chroma are preserved; only the lightness moves, the minimum
 // needed. A cover without color (white, black, gray) returns null: the theme keeps
@@ -29,37 +29,44 @@ export interface DynamicAccent {
 }
 
 interface ThemePalette {
-  /** [background, surface 1, surface 2] as CSS colors; the hue is the cover's (Chameleon). */
-  surfaces: (hue: number) => [string, string, string];
+  /** [background, surface 1, surface 2, shell, highest] as CSS colors; the hue is the cover's (Chameleon). */
+  surfaces: (hue: number) => string[];
   /** The theme's own text color on the accent: preferred if it has contrast. */
   onAccent: string;
   /** Whether the theme paints `--prog` with the accent (and not with another ink). */
   progIsAccent: boolean;
 }
 
-const solid = (bg: string, s1: string, s2: string): ThemePalette["surfaces"] => () => [bg, s1, s2];
+const solid = (bg: string, s1: string, s2: string, shell: string, highest = s2): ThemePalette["surfaces"] =>
+  () => [bg, s1, s2, shell, highest];
 
 /** Mirror of the tokens in styles/main.css; `dynamicAccent.spec.ts` checks they match. */
 export const THEME_PALETTES: Record<string, ThemePalette> = {
-  syncify: { surfaces: solid("#0f172a", "#1e293b", "#2a3649"), onAccent: "#000000", progIsAccent: true },
-  tinta: { surfaces: solid("#111113", "#1d1d21", "#26262b"), onAccent: "#111318", progIsAccent: true },
+  syncify: { surfaces: solid("#0f172a", "#1e293b", "#2a3649", "#141318", "#334155"), onAccent: "#000000", progIsAccent: true },
+  tinta: { surfaces: solid("#111113", "#1d1d21", "#26262b", "#17171a", "#303036"), onAccent: "#111318", progIsAccent: true },
   camaleon: {
-    surfaces: (h) => [`oklch(0.16 0.022 ${h})`, `oklch(0.205 0.032 ${h})`, `oklch(0.265 0.05 ${h})`],
+    surfaces: (h) => [
+      `oklch(0.16 0.022 ${h})`,
+      `oklch(0.205 0.032 ${h})`,
+      `oklch(0.265 0.05 ${h})`,
+      `oklch(0.145 0.02 ${h})`,
+      `oklch(0.265 0.05 ${h})`,
+    ],
     onAccent: "#0a0a0b",
     progIsAccent: false,
   },
   consola: {
-    surfaces: solid("#0c0c0f", "rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.09)"),
+    surfaces: solid("#0c0c0f", "rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.09)", "#0c0c0f"),
     onAccent: "#221503",
     progIsAccent: true,
   },
-  riso: { surfaces: solid("#f5efe3", "#fffaf0", "#f1e7d7"), onAccent: "#fffaf0", progIsAccent: false },
-  spotify: { surfaces: solid("#101713", "#19241c", "#263b2b"), onAccent: "#06120a", progIsAccent: true },
-  apple_music: { surfaces: solid("#171014", "#261a22", "#382632"), onAccent: "#23070d", progIsAccent: true },
-  tidal: { surfaces: solid("#071619", "#10272b", "#1a3b40"), onAccent: "#042124", progIsAccent: true },
-  qobuz: { surfaces: solid("#0c1427", "#172542", "#22365d"), onAccent: "#081736", progIsAccent: true },
-  deezer: { surfaces: solid("#181022", "#271a38", "#392650"), onAccent: "#220d32", progIsAccent: true },
-  soundcloud: { surfaces: solid("#20140e", "#302017", "#493022"), onAccent: "#2c1105", progIsAccent: true },
+  riso: { surfaces: solid("#f5efe3", "#fffaf0", "#f1e7d7", "#efe6d6"), onAccent: "#fffaf0", progIsAccent: false },
+  spotify: { surfaces: solid("#101713", "#19241c", "#263b2b", "#0b110e"), onAccent: "#06120a", progIsAccent: true },
+  apple_music: { surfaces: solid("#171014", "#261a22", "#382632", "#110d11"), onAccent: "#23070d", progIsAccent: true },
+  tidal: { surfaces: solid("#071619", "#10272b", "#1a3b40", "#061012"), onAccent: "#042124", progIsAccent: true },
+  qobuz: { surfaces: solid("#0c1427", "#172542", "#22365d", "#090f20"), onAccent: "#081736", progIsAccent: true },
+  deezer: { surfaces: solid("#181022", "#271a38", "#392650", "#120c1b"), onAccent: "#220d32", progIsAccent: true },
+  soundcloud: { surfaces: solid("#20140e", "#302017", "#493022", "#180f0b"), onAccent: "#2c1105", progIsAccent: true },
 };
 
 /** WCAG thresholds plus a margin for the 8-bit rounding and the tint variation. */
