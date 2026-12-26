@@ -2985,11 +2985,12 @@ pub async fn perform_get_queue_stats(db: &crate::DbPool) -> Result<serde_json::V
     let total_bytes_completed = stats.5;
     let total = queued + downloading + complete + failed + cancelled;
 
-    // Physical files / downloads table count
-    let physical_files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(db)
-        .await
-        .unwrap_or(0);
+    // Ficheros en disco: un descargado marcado como perdido ya no cuenta.
+    let physical_files: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE missing_since IS NULL")
+            .fetch_one(db)
+            .await
+            .unwrap_or(0);
 
     // Stale, Ambiguous, and Missing sources (from failed items)
     let (stale_count, ambiguous_count, missing_count): (i64, i64, i64) = sqlx::query_as(
@@ -3021,11 +3022,23 @@ pub async fn perform_get_queue_stats(db: &crate::DbPool) -> Result<serde_json::V
     .await
     .map_err(|e| e.to_string())?;
 
-    // D-07: lo que el encolado de cada job descartó por estar ya en cola.
+    // D-07: lo que el encolado de cada job descartó por estar ya en cola o descargado.
     let deduplicated: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(COALESCE(json_extract(skip_breakdown_json, '$.already_queued'), 0) \
+             + COALESCE(json_extract(skip_breakdown_json, '$.already_downloaded'), 0) \
              + COALESCE(json_extract(skip_breakdown_json, '$.duplicate_input'), 0)), 0) \
          FROM download_jobs WHERE json_valid(skip_breakdown_json)",
+    )
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Pedidas y aptas salen del mismo sitio (los jobs), así que la resta de
+    // ambas nunca es negativa. Las filas de cola no sirven: se limpian aparte.
+    let (job_selected, job_eligible): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(requested_count), 0), \
+                COALESCE(SUM(MAX(requested_count - skipped_count, 0)), 0) \
+         FROM download_jobs",
     )
     .fetch_one(db)
     .await
@@ -3050,6 +3063,8 @@ pub async fn perform_get_queue_stats(db: &crate::DbPool) -> Result<serde_json::V
         "cancelled": cancelled,
         "skipped": skipped,
         "deduplicated": deduplicated,
+        "job_selected": job_selected,
+        "job_eligible": job_eligible,
         "retry_scheduled": retry_scheduled,
         "missing_sources": missing_sources,
         "physical_files": physical_files,
@@ -3411,42 +3426,41 @@ pub async fn perform_clear_download_queue(
     Ok(result.map_err(|e| e.to_string())?.rows_affected() as i64)
 }
 
-/// Lo que la vista llama «en cola»: filas `queued` y fallidas con reintento
-/// programado. Quedan `cancelled`, como al cancelar un job, y los jobs
-/// afectados recalculan su estado.
+/// Cancela lo que aún no ha empezado. Las filas `queued` quedan `cancelled`.
+/// Las fallidas con reintento programado siguen `failed` (ADR-0022 no tiene
+/// `failed` → `cancelled`): solo pierden el reintento.
 async fn cancel_queued_rows(db: &crate::DbPool) -> Result<i64, String> {
-    let scheduled = sqlx::query(
-        "UPDATE download_queue SET status = 'cancelled', failure_class = NULL, next_attempt_at = NULL \
-         WHERE status = 'failed' AND next_attempt_at > datetime('now')",
+    let jobs: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT job_id FROM download_queue WHERE job_id IS NOT NULL \
+         AND (status = 'queued' OR (status = 'failed' AND next_attempt_at IS NOT NULL))",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let unscheduled = sqlx::query(
+        "UPDATE download_queue SET next_attempt_at = NULL \
+         WHERE status = 'failed' AND next_attempt_at IS NOT NULL",
     )
     .execute(db)
     .await
     .map_err(|e| e.to_string())?
     .rows_affected() as i64;
 
-    let jobs: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT job_id FROM download_queue WHERE status = 'queued' AND job_id IS NOT NULL",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    let mut cancelled = scheduled;
-    for job_id in jobs {
-        if let Some(outcome) = crate::download::jobs::cancel_job(db, job_id)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            cancelled += outcome.cancelled_rows;
-        }
-    }
-    let loose =
+    let cancelled =
         sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE status = 'queued'")
             .execute(db)
             .await
             .map_err(|e| e.to_string())?
             .rows_affected() as i64;
 
-    Ok(cancelled + loose)
+    for job_id in jobs {
+        crate::download::jobs::refresh_job_status(db, job_id, Some(true))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(cancelled + unscheduled)
 }
 
 /// Remove a specific item from queue
@@ -3710,13 +3724,15 @@ pub async fn perform_force_redownload_tracks(
     }
 
     let requested = track_ids.len() as i64;
+    let breakdown = serde_json::json!({ "already_queued": requested - re_queued });
     sqlx::query(
         "UPDATE download_jobs SET requested_count = ?, estimated_count = ?, skipped_count = ?, \
-         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+         skip_breakdown_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(requested)
     .bind(0_i64)
     .bind(requested - re_queued)
+    .bind(breakdown.to_string())
     .bind(job_id)
     .execute(&state.db)
     .await

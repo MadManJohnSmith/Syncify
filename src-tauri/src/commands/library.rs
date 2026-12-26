@@ -5971,6 +5971,8 @@ pub async fn perform_enqueue_tracks(
     let mut deduplicated_count = 0i64;
     let mut skipped_count = 0i64;
     let mut excluded_preflight = Vec::new();
+    // Motivo -> pistas que no entraron; lo lee el informe de la cola.
+    let mut breakdown = std::collections::BTreeMap::<&str, i64>::new();
     let mut tracks_result = Vec::with_capacity(track_ids.len());
     let mut summary = QueueReconciliationSummary {
         selected: total_selected,
@@ -6071,6 +6073,7 @@ pub async fn perform_enqueue_tracks(
                         e
                     );
                     skipped_count += 1;
+                    *breakdown.entry("queue_error").or_default() += 1;
                     excluded_preflight.push(PreflightExclusion {
                         track_id: pf.track_id,
                         title: pf.title.clone(),
@@ -6105,6 +6108,17 @@ pub async fn perform_enqueue_tracks(
                 skipped_count += 1;
             }
 
+            let key = match pf.status {
+                DownloadPreflightStatus::AlreadyDownloaded => "already_downloaded",
+                DownloadPreflightStatus::AlreadyQueued => "already_queued",
+                DownloadPreflightStatus::NoDownloadProvider => "no_download_provider",
+                DownloadPreflightStatus::RejectedQuality => "rejected_quality",
+                DownloadPreflightStatus::RequiresAuth => "requires_auth",
+                DownloadPreflightStatus::StaleSource => "stale_source",
+                _ => "not_eligible",
+            };
+            *breakdown.entry(key).or_default() += 1;
+
             excluded_preflight.push(PreflightExclusion {
                 track_id: pf.track_id,
                 title: pf.title.clone(),
@@ -6119,11 +6133,12 @@ pub async fn perform_enqueue_tracks(
 
     sqlx::query(
         "UPDATE download_jobs SET requested_count = ?, estimated_count = ?, skipped_count = ?, \
-         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+         skip_breakdown_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(total_selected)
     .bind(0_i64)
     .bind(skipped_count + deduplicated_count)
+    .bind(serde_json::json!(breakdown).to_string())
     .bind(job_id)
     .execute(db)
     .await

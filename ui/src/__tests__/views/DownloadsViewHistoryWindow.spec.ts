@@ -424,4 +424,26 @@ describe('DownloadsView — historial paginado (#609)', () => {
         expect(calls.filter((c) => c.beforeId !== undefined)).toHaveLength(0)
         wrapper.unmount()
     })
+
+    it('D-02: tras borrar la búsqueda el historial sigue de lo más nuevo a lo más viejo', async () => {
+        installBackend({
+            completePage: (call) => (call.beforeId === undefined ? newestRows(600, 250) : []),
+            searchRows: [historyRow(99)],
+            stats: { ...stats, completed: 600, total: 600 },
+        })
+        const wrapper = mount(DownloadsView)
+        await flushPromises()
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const searchInput = wrapper.find('input[placeholder*="Filter queue"]')
+        await searchInput.setValue('History 99')
+        await vi.runAllTimersAsync()
+        await flushPromises()
+        await searchInput.setValue('')
+        await scrollToRow(wrapper, 249)
+
+        const ids = wrapper.findAll('.queue-row').map((row) => Number(row.attributes('data-row-id')))
+        expect(ids[ids.length - 1]).toBe(351)
+        wrapper.unmount()
+    })
 })

@@ -152,6 +152,8 @@ function normalizeQueueStats(raw: unknown): QueueStats {
         active: optionalNumber(pick(raw, ['active'])),
         skipped: optionalNumber(pick(raw, ['skipped'])),
         deduplicated: optionalNumber(pick(raw, ['deduplicated'])),
+        job_selected: optionalNumber(pick(raw, ['job_selected', 'jobSelected'])),
+        job_eligible: optionalNumber(pick(raw, ['job_eligible', 'jobEligible'])),
         retry_scheduled: optionalNumber(pick(raw, ['retry_scheduled', 'retryScheduled'])),
         missing_sources: optionalNumber(pick(raw, ['missing_sources', 'missingSources'])),
         physical_files: optionalNumber(pick(raw, ['physical_files', 'physicalFiles'])),

@@ -154,7 +154,21 @@ describe('DownloadsView — WP-12', () => {
     await wrapper.find('[data-testid="row-requeue"]').trigger('click')
     await flushPromises()
     const call = sent.find(([command]) => command === 'enqueue_downloads')
-    expect(call?.[1]).toMatchObject({ request: { target: 'tracks', trackIds: [104], qualityPreference: 'lossless' } })
+    // El backend copia la edición y las opciones de la fila; la vista solo la señala.
+    expect(call?.[1]).toEqual({ request: { target: 'requeue', queueId: 4 } })
+  })
+
+  it('D-09: un doble clic encola una vez y una pista ya en cola no lo ofrece', async () => {
+    install([row(4, 'cancelled'), row(5, 'cancelled', { track_id: 500 }), row(6, 'queued', { track_id: 500 })], {}, {
+      enqueue_downloads: () => ({ jobId: 1 }),
+    })
+    await mountView()
+    const buttons = wrapper.findAll('[data-testid="row-requeue"]')
+    expect(buttons).toHaveLength(1)
+    buttons[0].trigger('click')
+    buttons[0].trigger('click')
+    await flushPromises()
+    expect(sent.filter(([command]) => command === 'enqueue_downloads')).toHaveLength(1)
   })
 
   it('D-07: el informe cuenta los ficheros auditados y no inventa nada al completar', async () => {

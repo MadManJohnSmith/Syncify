@@ -172,7 +172,8 @@
     />
 
     <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
-      <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
+      <span>Selected <b>{{ queueStats?.job_selected ?? '—' }}</b></span>
+      <span>Eligible <b>{{ queueStats?.job_eligible ?? '—' }}</b></span>
       <span>Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
       <span>Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
       <span>Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
@@ -304,7 +305,7 @@
                   <button v-if="row.blocked === 'auth'" type="button" :class="rowActionClass" data-testid="row-reconnect" @click.stop="runAction('accounts', row)">
                     {{ actionLabel('accounts', row) }}
                   </button>
-                  <button v-if="row.status === 'cancelled'" type="button" :class="rowActionClass" data-testid="row-requeue" @click.stop="requeueCancelled(row.id)">
+                  <button v-if="row.status === 'cancelled' && canRequeue(row.id)" type="button" :class="rowActionClass" data-testid="row-requeue" @click.stop="requeueCancelled(row.id)">
                     Queue again
                   </button>
                   <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
@@ -488,7 +489,6 @@ const HISTORY_PAGE = 250
 /** D-31: cuántas coincidencias trae una búsqueda en el backend. */
 const SEARCH_LIMIT = 2000
 const SEARCH_DEBOUNCE_MS = 300
-/** Tope de `get_queue` sin límite: por encima, la cola no está entera. */
 type HistoryStatus = 'complete' | 'failed' | 'cancelled'
 
 const ROW_CLASS: Record<RowStatus, string> = {
@@ -1242,24 +1242,36 @@ function runGroupAction(action: FailureAction, cause: FailureCause) {
   }
 }
 
+const requeueInFlight = new Set<number>()
+
+/** Pistas con una fila viva: su cancelada anterior ya no se ofrece encolar. */
+const liveTrackIds = computed(() => new Set(
+  rawQueueItems.value
+    .filter(item => item.status === 'queued' || item.status === 'downloading')
+    .map(item => item.track_id),
+))
+
+function canRequeue(id: number): boolean {
+  const item = rawQueueItems.value.find(candidate => candidate.id === id)
+  return !!item && !liveTrackIds.value.has(item.track_id)
+}
+
 /** D-09: una cancelada se vuelve a encolar como fila nueva; la vieja queda de historial. */
 async function requeueCancelled(id: number) {
-  const item = rawQueueItems.value.find(candidate => candidate.id === id)
-  if (!item) return
+  if (requeueInFlight.has(id)) return
+  requeueInFlight.add(id)
   try {
-    const result = await enqueueDownloads({
-      target: 'tracks',
-      trackIds: [item.track_id],
-      qualityPreference: item.requested_quality || item.quality_preference || undefined,
-      serviceName: item.service_name || undefined,
-      jobKind: 'single',
-    })
-    const refusal = enqueueRefusal(result)
-    if (refusal) toast.info('Not queued', refusal)
-    else toast.success('Queued again')
+    await enqueueDownloads({ target: 'requeue', queueId: id })
+    toast.success('Queued again')
     await fetchData()
   } catch (e) {
-    toast.error('Could not queue this track again', String(e))
+    if (/Already(Queued|Downloaded):/.test(String(e))) {
+      toast.info('Not queued', String(e).replace(/^.*Already(Queued|Downloaded): /, ''))
+    } else {
+      toast.error('Could not queue this track again', String(e))
+    }
+  } finally {
+    requeueInFlight.delete(id)
   }
 }
 
@@ -1566,6 +1578,7 @@ async function fetchData() {
     ])
 
     rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, scheduled, failed, completed, cancelled))
+    searchOnlyIds = new Set()
     const pages = { complete: completed, failed, cancelled }
     for (const status of ['complete', 'failed', 'cancelled'] as const) {
       exhaustedByStatus[status].value = pages[status].length < HISTORY_PAGE
@@ -1620,13 +1633,42 @@ function fetchNextHistoryPage(status: HistoryStatus): Promise<boolean> {
   return job
 }
 
+/** Filas que solo están cargadas porque las trajo la búsqueda. */
+let searchOnlyIds = new Set<number>()
+
 /** Añade las filas que la vista aún no tiene. */
-function appendUnknownRows(rows: EnrichedQueueItem[]) {
+function appendUnknownRows(rows: EnrichedQueueItem[]): number[] {
   const known = new Set(currentQueueItems().map(item => item.id))
   const add = rows.filter(item => !known.has(item.id))
-  if (add.length === 0) return
+  if (add.length === 0) return []
   rawQueueItems.value = [...rawQueueItems.value, ...add]
   progressTick.value += 1
+  return add.map(item => item.id)
+}
+
+/** Quita lo que trajo la búsqueda: esas filas van debajo de las páginas aún sin
+ * cargar y, si se quedaran, el historial dejaría de ir de nuevo a viejo. */
+function dropSearchRows() {
+  if (searchOnlyIds.size === 0) return
+  rawQueueItems.value = currentQueueItems().filter(item => !searchOnlyIds.has(item.id))
+  searchOnlyIds = new Set()
+  progressTick.value += 1
+}
+
+/** Una página de historial entra por delante de los resultados de búsqueda. */
+function appendHistoryPage(rows: EnrichedQueueItem[]) {
+  if (searchOnlyIds.size > 0) {
+    const inPage = new Set(rows.map(item => item.id))
+    const current = currentQueueItems()
+    const loaded = current.filter(item => !searchOnlyIds.has(item.id))
+    const hits = current.filter(item => searchOnlyIds.has(item.id) && !inPage.has(item.id))
+    searchOnlyIds = new Set(hits.map(item => item.id))
+    const known = new Set(loaded.map(item => item.id))
+    rawQueueItems.value = [...loaded, ...rows.filter(item => !known.has(item.id)), ...hits]
+    progressTick.value += 1
+    return
+  }
+  appendUnknownRows(rows)
 }
 
 /**
@@ -1644,7 +1686,7 @@ async function doFetchHistoryPage(status: HistoryStatus): Promise<boolean> {
     if (fresh.length < HISTORY_PAGE) exhaustedByStatus[status].value = true
     if (fresh.length > 0) {
       historyCursor[status] = oldestId(fresh)
-      appendUnknownRows(fresh)
+      appendHistoryPage(fresh)
     }
     return fresh.length > 0
   } catch (e) {
@@ -1697,7 +1739,7 @@ async function searchHistory(query: string) {
     )
     if (request !== searchRequest) return
     searchCapped.value = rows.length >= SEARCH_LIMIT
-    appendUnknownRows(rows)
+    for (const id of appendUnknownRows(rows)) searchOnlyIds.add(id)
   } catch (e) {
     if (request === searchRequest) toast.error('Could not search the queue', String(e))
   } finally {
@@ -1709,6 +1751,7 @@ watch(searchQuery, (query) => {
   cancelScheduledSearch()
   searchRequest += 1
   searchCapped.value = false
+  dropSearchRows()
   const needle = query.trim()
   // Con todo el historial ya cargado, el filtro local basta.
   searching.value = needle !== '' && !Object.values(exhaustedByStatus).every(flag => flag.value)
@@ -1968,7 +2011,10 @@ async function clearCompleted() {
 async function clearPendingQueue() {
   const count = queuedCount.value
   if (count === 0) return
-  const confirmed = await confirm(`Cancel ${count.toLocaleString()} queued download${count === 1 ? '' : 's'}? They move to Cancelled, where you can queue them again.`, {
+  const retryNote = (queueStats.value.retry_scheduled ?? 0) > 0
+    ? ' Downloads waiting for an automatic retry stay in Failed and are not retried.'
+    : ''
+  const confirmed = await confirm(`Cancel ${count.toLocaleString()} queued download${count === 1 ? '' : 's'}? Queued tracks move to Cancelled, where you can queue them again.${retryNote}`, {
     title: 'Cancel Queued Downloads',
     variant: 'warning',
     confirmLabel: 'Cancel downloads',

@@ -744,12 +744,12 @@ impl DownloadWorkerState {
         state
     }
 
-    /// Registro compartido con el comando de cancelación.
     /// Proveedores que el claim está saltando ahora mismo.
     pub fn open_providers(&self) -> Vec<String> {
         self.breaker.open_services(std::time::Instant::now())
     }
 
+    /// Registro compartido con el comando de cancelación.
     pub fn cancellations(&self) -> &crate::download::CancellationRegistry {
         &self.cancellations
     }

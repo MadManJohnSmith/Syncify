@@ -240,7 +240,9 @@ pub async fn perform_create_catalog_download_job(
          skipped_count = ?, skip_breakdown_json = ?, updated_at = CURRENT_TIMESTAMP \
          WHERE id = ?",
     )
-    .bind(resolved.len() as i64)
+    // `requested_count` incluye los repetidos de la petición, que también
+    // suman en `skipped_count`.
+    .bind(resolved.len() as i64 + duplicate_input)
     .bind(resolved.len() as i64)
     .bind(skipped)
     .bind(breakdown.to_string())

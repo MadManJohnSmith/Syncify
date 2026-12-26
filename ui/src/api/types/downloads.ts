@@ -79,6 +79,9 @@ export interface QueueStats {
     active?: number;
     skipped?: number;
     deduplicated?: number;
+    /** Tracks asked for, and accepted into the queue, across the download jobs. */
+    job_selected?: number;
+    job_eligible?: number;
     /** D-03: fallidas con reintento automático pendiente. */
     retry_scheduled?: number;
     missing_sources?: number;
