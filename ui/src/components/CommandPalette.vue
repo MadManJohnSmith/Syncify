@@ -96,6 +96,16 @@
           <div class="flex items-center gap-2 shrink-0">
             <AppBadge v-if="track.service" tone="neutral">{{ track.service }}</AppBadge>
             <AppBadge v-if="track.quality" tone="accent">{{ track.quality }}</AppBadge>
+            <button
+              type="button"
+              class="btn btn--ghost btn--icon target-min"
+              title="Show in Library (Shift+Enter)"
+              aria-label="Show in Library"
+              data-testid="palette-show-in-library"
+              @click.stop="showInLibrary(track)"
+            >
+              <AppIcon :name="ICONS.nav.library" size="md" />
+            </button>
           </div>
         </div>
         <button
@@ -243,6 +253,9 @@ import { fetchMissingLyrics } from '@/api/lyrics'
 import { useToast } from '@/composables/useToast'
 import type { LibraryTrack } from '@/api/types'
 import { escapeRegex } from '@/utils/sanitize'
+import { foldText } from '@/utils/searchText'
+import { playFailureToast } from '@/utils/playFailure'
+import { usePlayer } from '@/composables/usePlayer'
 import { AppBadge, AppIcon, BaseModal, EmptyState } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 
@@ -263,6 +276,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const toast = useToast()
+const player = usePlayer()
 
 // State
 const internalOpen = ref(false)
@@ -309,37 +323,20 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
     return
   }
 
-  // Remove prefix if searching by artist
-  let cleanQuery = searchQuery
-  if (cleanQuery.startsWith('@')) {
-    cleanQuery = cleanQuery.slice(1)
-  }
+  // X-07: «@» searches artists, «#» genres.
+  const scope = searchQuery.startsWith('@') ? 'artist' : searchQuery.startsWith('#') ? 'genre' : undefined
+  // The backend tokenizes and prefix-matches the raw text, so «AC/DC» and
+  // accented or non-Latin names reach the index as typed.
+  const text = (scope ? searchQuery.slice(1) : searchQuery).trim()
 
-  if (!cleanQuery.trim()) {
+  if (!text) {
     if (searchId === latestSearchId) tracks.value = []
     return
   }
 
   if (searchId === latestSearchId) isSearching.value = true
   try {
-    // FTS5 query - append * to each word for prefix matching
-    // Note: FTS5 prefix only works on unquoted tokens
-    const ftsQuery = cleanQuery
-      .trim()
-      .split(/\s+/)
-      // X-07: \w solo cubre ASCII y borraba letras con tilde («Sigur Rós»,
-      // «Björk»); se conservan letras y números de cualquier idioma.
-      .map(w => w.replace(/[^\p{L}\p{N}]/gu, ''))
-      .filter(w => w.length > 0)
-      .map(w => w + '*')
-      .join(' ')
-    
-    if (!ftsQuery) {
-      if (searchId === latestSearchId) tracks.value = []
-      return
-    }
-
-    const results = await searchTracks(ftsQuery)
+    const results = scope ? await searchTracks(text, undefined, undefined, scope) : await searchTracks(text)
     if (searchId === latestSearchId) tracks.value = results.tracks
   } catch (error) {
     if (searchId === latestSearchId) {
@@ -383,11 +380,6 @@ const navigation = ref([
 ])
 
 // Fuzzy search helper
-// X-07: las comparaciones locales ignoran tildes y mayúsculas.
-function foldText(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-}
-
 function fuzzyMatch(text: string, query: string): boolean {
   const lowerText = foldText(text)
   const lowerQuery = foldText(query)
@@ -413,7 +405,9 @@ const filteredTracks = computed(() => {
     artist: t.artist_name || 'Unknown Artist',
     album: t.album_name || 'Unknown Album',
     service: t.services || '',
-    quality: t.quality || ''
+    quality: t.quality || '',
+    coverUrl: t.cover_art_url || null,
+    downloadStatus: t.download_status
   }))
 })
 
@@ -527,13 +521,13 @@ function handleKeydown(event: KeyboardEvent) {
       break
     case 'Enter':
       event.preventDefault()
-      executeSelected()
+      executeSelected(event.shiftKey)
       break
   }
 }
 
 // Execute selected result
-function executeSelected() {
+function executeSelected(showTrackInLibrary = false) {
   if (!query.value && recentSearches.value.length > 0) {
     selectRecent(recentSearches.value[selectedIndex.value])
     return
@@ -544,7 +538,8 @@ function executeSelected() {
   // Tracks
   const trackCount = visibleTrackTotal.value
   if (idx < trackCount) {
-    selectTrack(filteredTracks.value[idx])
+    if (showTrackInLibrary) showInLibrary(filteredTracks.value[idx])
+    else void selectTrack(filteredTracks.value[idx])
     return
   }
   idx -= trackCount
@@ -571,9 +566,30 @@ function executeSelected() {
 }
 
 // Result handlers
-function selectTrack(track: any) {
+// C-45b: the same primary action as the search modal (play), with
+// «Show in Library» as the secondary one.
+async function selectTrack(track: any) {
   addToRecent(track.title)
   close()
+  try {
+    await player.play({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      coverUrl: track.coverUrl,
+    })
+  } catch (error) {
+    const downloaded = track.downloadStatus ? track.downloadStatus === 'downloaded' : undefined
+    const { title, detail } = playFailureToast(track.title, error, downloaded)
+    toast.error(title, detail)
+  }
+}
+
+function showInLibrary(track: any) {
+  addToRecent(track.title)
+  close()
+  player.closeFullscreen()
   router.push({ path: '/library', query: { track: track.id } })
 }
 

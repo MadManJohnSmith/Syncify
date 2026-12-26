@@ -2112,8 +2112,31 @@ pub async fn search_tracks(
     query: String,
     offset: Option<i64>,
     limit: Option<i64>,
+    scope: Option<String>,
 ) -> Result<SearchResult, String> {
-    search_tracks_inner(&state.db, &query, offset, limit).await
+    search_tracks_inner(&state.db, &query, scope.as_deref(), offset, limit).await
+}
+
+/// `%text%` for `LIKE ? ESCAPE '\'`: `%` and `_` typed by the user are literal.
+pub(crate) fn like_contains(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// X-06: search shows what Library shows: a live membership (quarantine
+/// hidden) and not folded into another track by a merge.
+pub(crate) fn search_visible_sql() -> String {
+    format!(
+        "{} AND NOT EXISTS (SELECT 1 FROM track_merges tm \
+                            WHERE tm.source_track_id = t.id AND tm.status = 'applied')",
+        crate::commands::library_query::library_membership_sql(
+            "t",
+            crate::services::sync_quarantine::QuarantineFilter::Live,
+        )
+    )
 }
 
 /// Shared body of `search_tracks` so the FTS rows can be exercised without a
@@ -2121,6 +2144,7 @@ pub async fn search_tracks(
 async fn search_tracks_inner(
     db: &DbPool,
     query: &str,
+    scope: Option<&str>,
     offset: Option<i64>,
     limit: Option<i64>,
 ) -> Result<SearchResult, String> {
@@ -2133,21 +2157,31 @@ async fn search_tracks_inner(
         limit
     );
 
-    // Get total count of matching tracks
-    let pattern = format!("%{}%", query);
     // Misma semántica que el filtro de biblioteca (#745). `""` no casa nada:
     // un texto sin letras ni cifras solo queda en el LIKE del título.
     let fts_query = crate::commands::library_query::build_fts_match_query(query)
         .unwrap_or_else(|| "\"\"".to_owned());
-    let total: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM tracks WHERE id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR display_title LIKE ? OR title LIKE ?"
-    )
+    // X-07: «@» y «#» en la paleta acotan a las columnas FTS de artista y
+    // género; acotada, no hay respaldo por título (`LIKE NULL` no casa).
+    let (fts_query, pattern) = match scope {
+        Some(column @ ("artist" | "genre")) => (format!("{column} : ({fts_query})"), None),
+        _ => (fts_query, Some(like_contains(query))),
+    };
+    let matches_sql = format!(
+        "(t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) \
+          OR t.display_title LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\') AND {}",
+        search_visible_sql()
+    );
+    // Get total count of matching tracks
+    let total: (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(*) FROM tracks t WHERE {matches_sql}"
+    ))
     .bind(&fts_query)
     .bind(&pattern)
     .bind(&pattern)
     .fetch_one(db)
     .await
-    .unwrap_or((0,));
+    .map_err(|e| format!("Search count error: {}", e))?;
 
     let sql = with_computed_columns(
         db,
@@ -2228,13 +2262,14 @@ async fn search_tracks_inner(
         -- X-03: orden por relevancia (bm25, como Library), no alfabético.
         LEFT JOIN (SELECT rowid AS fts_id, bm25(library_fts) AS fts_rank
                    FROM library_fts WHERE library_fts MATCH ?) fr ON fr.fts_id = t.id
-        WHERE (t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR t.display_title LIKE ? OR t.title LIKE ?)
+        WHERE {matches}
         GROUP BY t.id
         ORDER BY CASE WHEN fr.fts_rank IS NULL THEN 1 ELSE 0 END, fr.fts_rank, t.title ASC
         LIMIT ? OFFSET ?
         "#,
     )
-    .await;
+    .await
+    .replace("{matches}", &matches_sql);
     let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(&fts_query)
         .bind(&fts_query)
@@ -3185,6 +3220,126 @@ mod library_tests {
         assert_eq!(bucket("Stream Only").as_deref(), None);
     }
 
+    /// Puts every seeded track in the library of a fixture account.
+    async fn seed_library_entries(pool: &SqlitePool) {
+        let account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) \
+             VALUES ((SELECT id FROM services WHERE name = 'tidal'), 'search-fixture', 1) \
+             RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO library_entries (account_id, track_id) SELECT ?, id FROM tracks")
+            .bind(account)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn search_titles(pool: &SqlitePool, query: &str, scope: Option<&str>) -> Vec<String> {
+        let found = search_tracks_inner(pool, query, scope, None, None)
+            .await
+            .unwrap();
+        assert_eq!(found.total, found.tracks.len() as i64, "{query:?}");
+        let mut titles: Vec<String> = found.tracks.into_iter().map(|t| t.title).collect();
+        titles.sort();
+        titles
+    }
+
+    /// X-06: what Library hides (quarantined, merged away, no membership)
+    /// does not come back through search.
+    #[tokio::test]
+    async fn search_tracks_hides_what_library_hides() {
+        let pool = setup_test_db().await;
+        sqlx::query(
+            "INSERT INTO tracks (id, title) VALUES \
+             (1, 'Echo Live'), (2, 'Echo Gone'), (3, 'Echo Merged')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        seed_library_entries(&pool).await;
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (4, 'Echo Orphan')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO library_memberships (account_id, track_id, collection_type) \
+             SELECT account_id, track_id, 'favorite' FROM library_entries WHERE track_id = 2",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sync_quarantine (membership_id) \
+             SELECT id FROM library_memberships WHERE track_id = 2",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json) \
+             VALUES (3, 1, 'isrc', '{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(search_titles(&pool, "Echo", None).await, ["Echo Live"]);
+    }
+
+    #[tokio::test]
+    async fn search_tracks_treats_like_wildcards_literally() {
+        let pool = setup_test_db().await;
+        sqlx::query("INSERT INTO tracks (title) VALUES ('100% Pure'), ('1000 Miles'), ('Plain')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        seed_library_entries(&pool).await;
+
+        assert_eq!(search_titles(&pool, "0%", None).await, ["100% Pure"]);
+        assert!(search_titles(&pool, "_", None).await.is_empty());
+    }
+
+    /// X-07: the palette prefixes scope the match; punctuation is tokenized
+    /// by the index, so «AC/DC» finds AC/DC.
+    #[tokio::test]
+    async fn search_tracks_scopes_by_artist_and_genre() {
+        let pool = setup_test_db().await;
+        sqlx::query(
+            "INSERT INTO tracks (id, title, genre) VALUES \
+             (1, 'Thunder', 'Rock'), (2, 'Rock the Casbah', 'Punk')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'AC/DC')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'primary')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        seed_library_entries(&pool).await;
+
+        assert_eq!(search_titles(&pool, "AC/DC", None).await, ["Thunder"]);
+        assert_eq!(
+            search_titles(&pool, "AC/DC", Some("artist")).await,
+            ["Thunder"]
+        );
+        assert!(search_titles(&pool, "thunder", Some("artist"))
+            .await
+            .is_empty());
+        assert_eq!(
+            search_titles(&pool, "rock", Some("genre")).await,
+            ["Thunder"]
+        );
+    }
+
     /// #745: la paleta y la búsqueda global siguen la misma semántica que el
     /// filtro de biblioteca: un prefijo halla lo que halla la palabra.
     #[tokio::test]
@@ -3205,9 +3360,11 @@ mod library_tests {
         .await
         .unwrap();
 
+        seed_library_entries(&pool).await;
+
         // La paleta manda «palabra*»; la búsqueda global, el texto tal cual.
         for text in ["nothing", "nothin", "nothin*", "noth thie", "nothin (", "("] {
-            let found = search_tracks_inner(&pool, text, None, None)
+            let found = search_tracks_inner(&pool, text, None, None, None)
                 .await
                 .unwrap_or_else(|e| panic!("{text:?}: {e}"));
             let expected = i64::from(text != "(");
@@ -3247,7 +3404,9 @@ mod library_tests {
             "INSERT INTO downloads (track_id, file_path, file_format) VALUES (3, '/tmp/lossy.mp3', 'MP3')",
         ).execute(&pool).await.unwrap();
 
-        let search = search_tracks_inner(&pool, "Song", Some(0), Some(50))
+        seed_library_entries(&pool).await;
+
+        let search = search_tracks_inner(&pool, "Song", None, Some(0), Some(50))
             .await
             .unwrap();
         let favorites = query_favorite_tracks(&pool, Some(0), Some(50))

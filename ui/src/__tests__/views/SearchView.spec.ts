@@ -9,17 +9,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SearchView from '@/views/SearchView.vue';
 import { mockInvoke, resetMocks } from '../setup';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
+const mockPush = vi.fn();
 vi.mock('vue-router', () => ({
     useRouter: () => ({
-        push: vi.fn(),
+        push: mockPush,
     }),
 }));
 
 const mockPlayerPlay = vi.fn().mockResolvedValue(undefined);
+const mockCloseFullscreen = vi.fn();
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         play: mockPlayerPlay,
+        closeFullscreen: mockCloseFullscreen,
     }),
 }));
 
@@ -93,5 +97,67 @@ describe('SearchView', () => {
             album: 'Search Hit Album',
             coverUrl: null,
         });
+    });
+
+    const twoResults = {
+        ...mockSearchResults,
+        tracks: [mockSearchResults.tracks[0], { ...mockSearchResults.tracks[0], id: 502, title: 'Second Hit' }],
+        total: 2,
+    };
+
+    function press(key: string, extra: KeyboardEventInit = {}) {
+        modal().querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }));
+    }
+
+    function currentRow() {
+        return [...modal().querySelectorAll('[data-testid="search-result-row"]')]
+            .findIndex(row => row.getAttribute('aria-current') === 'true');
+    }
+
+    it('moves the selection with the arrows and plays it with Enter (X-05)', async () => {
+        mockInvoke((cmd) => (cmd === 'search_tracks' ? twoResults : null));
+        const wrapper = await openWithQuery('Hit');
+        expect(currentRow()).toBe(0);
+
+        press('ArrowDown');
+        press('ArrowDown');
+        await flushPromises();
+        expect(currentRow()).toBe(1);
+
+        press('Enter');
+        await flushPromises();
+        expect(mockPlayerPlay).toHaveBeenCalledWith(expect.objectContaining({ id: 502 }));
+
+        press('ArrowUp');
+        await flushPromises();
+        expect(currentRow()).toBe(0);
+        wrapper.unmount();
+    });
+
+    it('shows the selection in Library with Shift+Enter, leaving the full player (C-45b, X-59)', async () => {
+        mockInvoke((cmd) => (cmd === 'search_tracks' ? twoResults : null));
+        const wrapper = await openWithQuery('Hit');
+
+        press('Enter', { shiftKey: true });
+        await flushPromises();
+
+        expect(mockPlayerPlay).not.toHaveBeenCalled();
+        expect(mockCloseFullscreen).toHaveBeenCalled();
+        expect(mockPush).toHaveBeenCalledWith({ path: '/library', query: { track: '501' } });
+        expect(wrapper.emitted('close')).toHaveLength(1);
+        wrapper.unmount();
+    });
+
+    it('re-reads the shown results when the library changes (X-62)', async () => {
+        let page = twoResults;
+        mockInvoke((cmd) => (cmd === 'search_tracks' ? page : null));
+        const wrapper = await openWithQuery('Hit');
+
+        page = mockSearchResults;
+        invalidateLibraryPages();
+        await flushPromises();
+
+        expect(modal().querySelectorAll('[data-testid="search-result-row"]')).toHaveLength(1);
+        wrapper.unmount();
     });
 });
