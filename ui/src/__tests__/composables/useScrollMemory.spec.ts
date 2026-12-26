@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { computed, defineComponent, ref } from 'vue'
+import { computed, defineComponent, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import {
   resetScrollMemoryForTests,
@@ -88,5 +88,31 @@ describe('#610 — memoria de scroll por consulta y repuesto al crecer la lista'
     secondScroll.setContentHeight(TWO_PAGES)
     ;(second.vm as unknown as { reapply: () => void }).reapply()
     expect(secondScroll.getTop()).toBe(1500)
+  })
+})
+
+describe('X-37 — una lista en KeepAlive conserva su posición', () => {
+  it('la repone al volver aunque el nodo separado mida 0', async () => {
+    const shown = ref(true)
+    const Host = defineComponent({
+      components: { Harness },
+      setup: () => ({ shown }),
+      template: '<KeepAlive><Harness v-if="shown" /></KeepAlive>',
+    })
+    const wrapper = mount(Host)
+    const element = wrapper.element as HTMLElement
+    const scroll = clampedScroll(element, TWO_PAGES)
+    scroll.setTop(9000)
+    element.dispatchEvent(new Event('scroll'))
+
+    scroll.setTop(0) // el navegador mide 0 fuera del documento
+    shown.value = false
+    await nextTick()
+    shown.value = true
+    await nextTick()
+    ;(wrapper.findComponent(Harness).vm as unknown as { restore: () => void }).restore()
+
+    expect(scroll.getTop()).toBe(9000)
+    wrapper.unmount()
   })
 })
