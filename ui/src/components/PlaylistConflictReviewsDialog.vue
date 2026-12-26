@@ -34,7 +34,27 @@
           <AppBadge tone="warn" class="shrink-0">Needs review</AppBadge>
         </div>
 
-        <div class="grid grid-cols-2 gap-3 text-xs">
+        <!-- P-16: qué pistas cambia «Use provider», por nombre. -->
+        <div
+          v-if="review.conflict_kind === 'membership'"
+          class="p-3 rounded-lg bg-elevated text-xs space-y-2"
+          :data-testid="`conflict-diff-${review.id}`"
+        >
+          <p class="text-ink-2">
+            Yours: {{ valueLabel(review, 'local') }} · Provider: {{ valueLabel(review, 'provider') }}
+          </p>
+          <div v-for="group in diffGroups(review)" :key="group.label">
+            <p class="font-semibold text-ink">{{ group.label }} ({{ group.tracks.length }})</p>
+            <ul class="max-h-32 overflow-y-auto custom-scrollbar select-text" :data-testid="`conflict-${group.kind}-${review.id}`">
+              <li v-for="(track, index) in group.tracks" :key="`${track.track_id}:${index}`" :class="group.tone">
+                {{ group.sign }} {{ track.title ?? `Unknown track (no longer in the library)` }}<template v-if="track.artist_name"> — {{ track.artist_name }}</template>
+              </li>
+            </ul>
+          </div>
+          <p v-if="!diffGroups(review).length" class="text-ink-2">Same tracks, in a different order.</p>
+        </div>
+
+        <div v-else class="grid grid-cols-2 gap-3 text-xs">
           <div class="p-3 rounded-lg bg-elevated">
             <p class="font-semibold text-ink mb-1">Your local value</p>
             <p class="text-ink-2 break-words select-text">{{ valueLabel(review, 'local') }}</p>
@@ -46,6 +66,16 @@
         </div>
 
         <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            :data-testid="`conflict-dismiss-${review.id}`"
+            :disabled="busy"
+            class="btn btn--ghost btn--compact mr-auto"
+            title="Keep the playlist as it is and remove this item from the review list"
+            @click="emit('resolve', review.id, 'dismiss')"
+          >
+            Dismiss
+          </button>
           <button
             type="button"
             :data-testid="`conflict-keep-local-${review.id}`"
@@ -105,6 +135,13 @@ function valueLabel(review: PlaylistConflictReview, side: 'local' | 'provider'):
   const decoded = trackIds ?? parseTrackIds(side === 'local' ? review.local_value : review.provider_value)
   if (!decoded) return '—'
   return `${decoded.length} track${decoded.length === 1 ? '' : 's'}`
+}
+
+function diffGroups(review: PlaylistConflictReview) {
+  return [
+    { kind: 'added', label: 'Using the provider adds', sign: '+', tone: 'text-ok', tracks: review.provider_added ?? [] },
+    { kind: 'removed', label: 'Using the provider removes', sign: '−', tone: 'text-error', tracks: review.provider_removed ?? [] },
+  ].filter(group => group.tracks.length)
 }
 
 function parseTrackIds(raw: string | null): number[] | null {

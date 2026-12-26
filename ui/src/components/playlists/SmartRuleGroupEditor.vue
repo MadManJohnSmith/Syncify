@@ -8,8 +8,8 @@
         data-testid="smart-group-match"
         @change="onMatchChange"
       >
-        <option value="all">all</option>
-        <option value="any">any</option>
+        <option value="all">All</option>
+        <option value="any">Any</option>
       </select>
       <span class="text-xs text-ink-2">of these {{ nodes.length === 1 ? 'condition' : 'conditions' }}</span>
       <button
@@ -74,8 +74,21 @@
             data-testid="smart-rule-value"
             @change="onValueChange(node.index, $event)"
           >
-            <option value="true">true</option>
-            <option value="false">false</option>
+            <option value="true">Yes</option>
+            <option value="false">No</option>
+          </select>
+
+          <select
+            v-else-if="smartFieldOption(node.rule.field).choices"
+            :value="choicesFor(node.rule).find(c => c.value.toLowerCase() === node.rule.value.trim().toLowerCase())?.value ?? ''"
+            class="filter-field flex-1 min-w-32 target-min"
+            data-testid="smart-rule-value"
+            @change="onValueChange(node.index, $event)"
+          >
+            <option value="" disabled>Choose…</option>
+            <option v-for="choice in choicesFor(node.rule)" :key="choice.value" :value="choice.value">
+              {{ choice.label }}
+            </option>
           </select>
 
           <input
@@ -97,6 +110,9 @@
           >
             <AppIcon :name="ICONS.nav.close" size="md" />
           </button>
+          <span v-if="!isCompleteSmartRule(node.rule)" class="text-xs text-warn" data-testid="smart-rule-incomplete">
+            No value yet, so this condition is ignored.
+          </span>
         </div>
       </template>
     </div>
@@ -112,6 +128,7 @@
         Add condition
       </button>
       <button
+        v-if="depth < SMART_PLAYLIST_MAX_GROUP_DEPTH"
         type="button"
         class="btn btn--ghost btn--compact target-min text-sm text-ink-2 hover:text-accent-ink flex items-center gap-1"
         data-testid="smart-add-group"
@@ -136,6 +153,8 @@ import type {
 import {
   SMART_FIELD_OPTIONS,
   SMART_OPERATOR_LABELS,
+  SMART_PLAYLIST_MAX_GROUP_DEPTH,
+  isCompleteSmartRule,
   createSmartGroup,
   createSmartRule,
   defaultSmartOperator,
@@ -168,6 +187,13 @@ const nodes = computed<EditableNode[]>(() =>
     return { kind: 'rule', index, key: `r${index}`, rule: node }
   }),
 )
+
+/** Un valor guardado fuera de la lista se sigue viendo: no se cambia solo. */
+function choicesFor(rule: SmartPlaylistRule) {
+  const choices = smartFieldOption(rule.field).choices ?? []
+  const known = choices.some(choice => choice.value === rule.value.trim().toLowerCase())
+  return !rule.value || known ? choices : [...choices, { value: rule.value, label: rule.value }]
+}
 
 function replaceNode(index: number, node: SmartPlaylistRuleNode) {
   const rules = [...props.modelValue.rules]

@@ -36,6 +36,8 @@ mod playlist_track_count_reconcile_test;
 mod playlist_track_count_recount_test;
 #[path = "../playlist_tracks_ipc_test.rs"]
 mod playlist_tracks_ipc_test;
+#[path = "../playlist_wp11_qa_test.rs"]
+mod playlist_wp11_qa_test;
 #[path = "../qobuz_playlist_arm_characterization_test.rs"]
 mod qobuz_playlist_arm_characterization_test;
 #[path = "../s189_sync_playlists_aggregate_test.rs"]

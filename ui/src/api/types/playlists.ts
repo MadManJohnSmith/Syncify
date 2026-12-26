@@ -82,6 +82,16 @@ export interface PlaylistConflictReview {
     resolved_at: string | null;
     local_track_ids: number[] | null;
     provider_track_ids: number[] | null;
+    /** P-16: lo que «Use provider» añadiría y quitaría. */
+    provider_added?: PlaylistConflictTrack[];
+    provider_removed?: PlaylistConflictTrack[];
+}
+
+/** `title` es `null` si la pista ya no está en la biblioteca. */
+export interface PlaylistConflictTrack {
+    track_id: number;
+    title: string | null;
+    artist_name: string | null;
 }
 
 /**

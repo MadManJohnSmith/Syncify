@@ -605,8 +605,9 @@ pub struct ImportPreferences {
     /// playlists con esos ids del proveedor y no barre el resto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_playlist_ids: Option<Vec<String>>,
-    /// Pegar la URL de un mix borrado lo pide de vuelta. Un refresco no: si el
-    /// usuario lo borró mientras esperaba su turno, gana el borrado.
+    /// Pegar la URL de una playlist o mix borrado lo pide de vuelta, y solo
+    /// cuando el proveedor ya lo ha listado. Un refresco no: si el usuario lo
+    /// borró mientras esperaba su turno, gana el borrado.
     #[serde(skip)]
     pub reopen_deleted_mixes: bool,
 }

@@ -1308,6 +1308,7 @@ fn main() {
             commands::sync_account_scope,
             commands::refresh_playlist,
             commands::import_tidal_mix,
+            commands::import_playlist_url,
             commands::get_sync_profile,
             commands::update_sync_profile,
             commands::sync_all_participating_accounts,
