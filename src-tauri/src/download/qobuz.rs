@@ -3150,12 +3150,24 @@ impl QobuzDownloader {
                             || g.file_format_id == Some(1);
                         if is_pdf {
                             if let Some(g_url) = g.url.as_deref().or(g.original_url.as_deref()) {
+                                if let Err(err) =
+                                    crate::download::http_client::validate_outbound_url(
+                                        g_url,
+                                        syncify_core_domain::url_guard::OutboundUrlPolicy::strict(),
+                                    )
+                                    .await
+                                {
+                                    warn!(
+                                        url = %crate::download::cover_art::redact_url_queries(g_url),
+                                        error = %err,
+                                        "[Qobuz] Rejected unsafe digital booklet URL"
+                                    );
+                                    continue;
+                                }
                                 if let Ok(resp) = self.client.get(g_url).send().await {
                                     if resp.status().is_success() {
                                         if let Ok(bytes) = resp.bytes().await {
-                                            if !bytes.is_empty()
-                                                && (bytes.starts_with(b"%PDF") || bytes.len() > 100)
-                                            {
+                                            if bytes.starts_with(b"%PDF") {
                                                 let booklet_staging = staging_dir.join(format!(
                                                     "{}.booklet.pdf",
                                                     sanitize_filename(item_id)

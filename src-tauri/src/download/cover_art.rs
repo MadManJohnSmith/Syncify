@@ -8,9 +8,12 @@ use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use syncify_core_domain::url_guard::{validate_url_syntax, OutboundUrlPolicy};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+use crate::download::http_client::validate_outbound_url;
 
 const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHE_ENTRIES: usize = 64;
@@ -58,20 +61,19 @@ struct CoverKey {
 }
 
 impl CoverKey {
-    fn new(url: &str, identity: CoverIdentity) -> Result<Self, CoverError> {
-        let mut url = reqwest::Url::parse(url.trim()).map_err(|_| CoverError::AmbiguousIdentity)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(CoverError::AmbiguousIdentity);
-        }
+    fn new(
+        url: &str,
+        identity: CoverIdentity,
+        policy: OutboundUrlPolicy,
+    ) -> Result<Self, CoverError> {
+        let validated = validate_url_syntax(url, policy)
+            .map_err(|err| CoverError::InvalidUrl(err.to_string()))?;
+        let mut parsed = validated.url().clone();
         // Fragments are client-side and never reach the server. Query strings
         // stay intact because they may select a size or carry access scope.
-        url.set_fragment(None);
+        parsed.set_fragment(None);
         Ok(Self {
-            url: url.to_string(),
+            url: parsed.to_string(),
             identity,
         })
     }
@@ -80,12 +82,12 @@ impl CoverKey {
 /// Best-effort cover retrieval failure. Audio delivery does not depend on it.
 #[derive(Debug, Clone)]
 pub enum CoverError {
+    InvalidUrl(String),
     Request(String),
     Http(reqwest::StatusCode),
     Empty,
     Body(String),
     Cancelled,
-    AmbiguousIdentity,
     TooLarge { limit: usize },
     FlightClosed,
 }
@@ -93,12 +95,12 @@ pub enum CoverError {
 impl std::fmt::Display for CoverError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidUrl(error) => write!(f, "cover URL rejected: {error}"),
             Self::Request(error) => write!(f, "cover request failed: {error}"),
             Self::Http(status) => write!(f, "cover HTTP status {status}"),
             Self::Empty => f.write_str("cover payload was empty"),
             Self::Body(error) => write!(f, "cover body failed: {error}"),
             Self::Cancelled => f.write_str("cover request cancelled"),
-            Self::AmbiguousIdentity => f.write_str("cover identity is ambiguous"),
             Self::TooLarge { limit } => write!(f, "cover payload exceeds {limit} bytes"),
             Self::FlightClosed => f.write_str("cover retrieval ended without a result"),
         }
@@ -119,7 +121,17 @@ async fn download_cover(
     url: &str,
     max_bytes: usize,
     cancel_token: Option<&CancellationToken>,
+    policy: OutboundUrlPolicy,
 ) -> Result<Arc<[u8]>, CoverError> {
+    if let Err(err) = validate_outbound_url(url, policy).await {
+        tracing::warn!(
+            url = %redact_url_queries(url),
+            error = %err,
+            "[cover] Rejected unsafe cover URL"
+        );
+        return Err(CoverError::InvalidUrl(err.to_string()));
+    }
+
     let response = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel_token) => return Err(CoverError::Cancelled),
@@ -173,7 +185,14 @@ pub async fn fetch_cover_uncached(
     url: &str,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<Arc<[u8]>, CoverError> {
-    download_cover(client, url, MAX_COVER_BYTES, cancel_token).await
+    download_cover(
+        client,
+        url,
+        MAX_COVER_BYTES,
+        cancel_token,
+        OutboundUrlPolicy::strict(),
+    )
+    .await
 }
 
 struct CacheConfig {
@@ -181,6 +200,7 @@ struct CacheConfig {
     max_entries: usize,
     max_bytes: usize,
     max_cover_bytes: usize,
+    url_policy: OutboundUrlPolicy,
 }
 
 impl Default for CacheConfig {
@@ -190,6 +210,7 @@ impl Default for CacheConfig {
             max_entries: MAX_CACHE_ENTRIES,
             max_bytes: MAX_CACHE_BYTES,
             max_cover_bytes: MAX_COVER_BYTES,
+            url_policy: OutboundUrlPolicy::strict(),
         }
     }
 }
@@ -284,9 +305,19 @@ pub struct CoverCache {
 
 impl CoverCache {
     pub fn new() -> Self {
+        Self::with_policy(OutboundUrlPolicy::strict())
+    }
+
+    /// Construct a `CoverCache` with an explicit SSRF URL policy. Production
+    /// callers must use [`CoverCache::new`] (strict); tests running against
+    /// local mock servers may pass [`OutboundUrlPolicy::allow_loopback_for_test`].
+    pub fn with_policy(url_policy: OutboundUrlPolicy) -> Self {
         Self {
             inner: Arc::new(CacheInner {
-                config: CacheConfig::default(),
+                config: CacheConfig {
+                    url_policy,
+                    ..CacheConfig::default()
+                },
                 state: Mutex::new(CacheState::new()),
                 request_slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             }),
@@ -294,9 +325,9 @@ impl CoverCache {
     }
 
     /// Fetch a cover, sharing one in-flight request and then reusing its bytes
-    /// until TTL/eviction. A missing or invalid identity bypasses the cache but
-    /// still shares the global request budget. Cancellation stops this caller's
-    /// wait, never another caller's retrieval.
+    /// until TTL/eviction. A missing identity bypasses the cache but still
+    /// enforces URL validation and shares the global request budget. Invalid
+    /// URLs are rejected immediately without falling back to an uncached fetch.
     pub async fn fetch(
         &self,
         client: &Client,
@@ -310,9 +341,7 @@ impl CoverCache {
         let Some(identity) = identity else {
             return self.fetch_uncached_limited(client, url, cancel_token).await;
         };
-        let Ok(key) = CoverKey::new(url, identity.clone()) else {
-            return self.fetch_uncached_limited(client, url, cancel_token).await;
-        };
+        let key = CoverKey::new(url, identity.clone(), self.inner.config.url_policy)?;
 
         match self.start(key, client.clone(), cancel_token).await? {
             Start::Hit(value) => Ok(value),
@@ -336,12 +365,18 @@ impl CoverCache {
         cancel_token: Option<&CancellationToken>,
     ) -> Result<CoverFetch, CoverError> {
         let _permit = self.acquire_request_slot(cancel_token).await?;
-        fetch_cover_uncached(client, url, cancel_token)
-            .await
-            .map(|bytes| CoverFetch {
-                bytes,
-                cache_hit: false,
-            })
+        download_cover(
+            client,
+            url,
+            self.inner.config.max_cover_bytes,
+            cancel_token,
+            self.inner.config.url_policy,
+        )
+        .await
+        .map(|bytes| CoverFetch {
+            bytes,
+            cache_hit: false,
+        })
     }
 
     async fn acquire_request_slot(
@@ -424,6 +459,7 @@ impl CoverCache {
             &key.url,
             self.inner.config.max_cover_bytes,
             None,
+            self.inner.config.url_policy,
         ))
         .catch_unwind()
         .await
@@ -466,6 +502,7 @@ impl CoverCache {
                     max_entries,
                     max_bytes,
                     max_cover_bytes,
+                    url_policy: OutboundUrlPolicy::allow_loopback_for_test(),
                 },
                 state: Mutex::new(CacheState::new()),
                 request_slots: Arc::new(Semaphore::new(max_in_flight)),
@@ -554,12 +591,7 @@ pub fn qobuz_cover_url_candidates(url: &str) -> Vec<String> {
 /// (mensajes de reqwest, URLs sueltas). Las URLs firmadas del CDN llevan el
 /// token en la query; no deben llegar a logs ni a `error_message`.
 pub fn redact_url_queries(text: &str) -> String {
-    static URL_WITH_QUERY: OnceLock<regex::Regex> = OnceLock::new();
-    let re = URL_WITH_QUERY.get_or_init(|| {
-        regex::Regex::new(r#"(https?://[^\s?#)"'>]+)[?#][^\s)"'>]*"#)
-            .expect("static regex is valid")
-    });
-    re.replace_all(text, "$1").into_owned()
+    syncify_core_domain::url_guard::redact_url_queries(text)
 }
 
 /// Resultado de un intento de portada que no produjo bytes válidos.
@@ -590,9 +622,19 @@ pub async fn fetch_first_cover(
     identity: Option<&CoverIdentity>,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<CoverSearch, CoverError> {
+    fetch_first_cover_with_cache(shared_cache(), client, candidates, identity, cancel_token).await
+}
+
+async fn fetch_first_cover_with_cache(
+    cache: &CoverCache,
+    client: &Client,
+    candidates: &[String],
+    identity: Option<&CoverIdentity>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<CoverSearch, CoverError> {
     let mut attempts = Vec::new();
     for candidate in candidates {
-        match fetch_cover(client, candidate, identity, cancel_token).await {
+        match cache.fetch(client, candidate, identity, cancel_token).await {
             Ok(cover) => {
                 return Ok(CoverSearch {
                     cover: Some(cover),
@@ -818,7 +860,8 @@ mod tests {
             format!("{}/a_org.jpg", server.base),
             format!("{}/a_600.jpg", server.base),
         ];
-        let search = fetch_first_cover(&Client::new(), &candidates, None, None)
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
+        let search = fetch_first_cover_with_cache(&cache, &Client::new(), &candidates, None, None)
             .await
             .expect("sin cancelación no hay error");
         let cover = search.cover.expect("la tercera candidata sirve");
@@ -841,7 +884,8 @@ mod tests {
             format!("{}/a_max.jpg", server.base),
             format!("{}/a_600.jpg", server.base),
         ];
-        let search = fetch_first_cover(&Client::new(), &candidates, None, None)
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
+        let search = fetch_first_cover_with_cache(&cache, &Client::new(), &candidates, None, None)
             .await
             .unwrap();
         assert!(search.cover.is_none());
@@ -852,7 +896,7 @@ mod tests {
     #[tokio::test]
     async fn different_access_contexts_editions_and_urls_never_share() {
         let server = start_server(5).await;
-        let cache = CoverCache::new();
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
         let client = Client::new();
         let account_seven = CoverIdentity::new("test", 7, "album-1").unwrap();
         let account_eight = CoverIdentity::new("test", 8, "album-1").unwrap();
@@ -882,28 +926,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ambiguous_url_bypasses_cache_but_still_fetches() {
+    async fn invalid_userinfo_url_is_rejected_without_uncached_fallback() {
         let server = start_server(2).await;
         let url = server.base.replacen("http://", "http://user:password@", 1);
-        let cache = CoverCache::new();
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
         let client = Client::new();
         let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
         for _ in 0..2 {
-            let cover = cache
+            let err = cache
                 .fetch(&client, &url, Some(&identity), None)
                 .await
-                .unwrap();
-            assert_eq!(cover.bytes.as_ref(), COVER);
-            assert!(!cover.cache_hit);
+                .expect_err("userinfo URL must be rejected without uncached fallback");
+            assert!(matches!(err, CoverError::InvalidUrl(_)), "got: {err}");
         }
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn canonical_url_ignores_fragment_and_reuses_immutable_bytes() {
         let server = start_server(1).await;
         let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::new();
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
         let client = Client::new();
         let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
         let first = cache
@@ -965,7 +1008,7 @@ mod tests {
                 Some(max) => {
                     CoverCache::with_limits(Duration::from_secs(60), 4, 1024, max, MAX_IN_FLIGHT)
                 }
-                None => CoverCache::new(),
+                None => CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test()),
             };
             let client = Client::new();
             let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
@@ -1007,7 +1050,7 @@ mod tests {
     async fn cancelling_one_waiter_does_not_cancel_shared_flight() {
         let server = start_server(1).await;
         let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::new();
+        let cache = CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test());
         let client = Client::new();
         let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
         let token = CancellationToken::new();
