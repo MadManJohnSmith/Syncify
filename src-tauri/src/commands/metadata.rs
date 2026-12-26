@@ -543,15 +543,22 @@ pub async fn get_tracks_needing_metadata(
             t.album_id,
             t.duration_ms,
             t.isrc,
-            CAST(NULL as TEXT) as services,
-            -- S201 audit: these four are REQUIRED (no #[sqlx(default)]) on LibraryTrack;
-            -- omitting them made live routes fail with
-            -- "no column found for name: imported_from".
-            CAST(NULL as TEXT) as imported_from,
-            CAST(NULL as TEXT) as downloaded_from,
-            CAST(NULL as TEXT) as available_services,
-            CAST(NULL as TEXT) as availability_summary,
-            ts.format as quality,
+            -- Same row shape as `get_library`: the editor reads all of it and
+            -- «Save Changes» writes it back to the file.
+            (SELECT GROUP_CONCAT(DISTINCT s.name) FROM track_sources ts_s
+             JOIN services s ON s.id = ts_s.service_id WHERE ts_s.track_id = t.id) as services,
+            (SELECT GROUP_CONCAT(DISTINCT s_imp.name) FROM library_entries le
+             JOIN accounts acc ON acc.id = le.account_id
+             JOIN services s_imp ON s_imp.id = acc.service_id
+             WHERE le.track_id = t.id) as imported_from,
+            COALESCE(d.effective_service, (SELECT s_dl.name FROM services s_dl WHERE s_dl.id = d.source_service_id)) as downloaded_from,
+            (SELECT GROUP_CONCAT(DISTINCT s_av.name) FROM track_sources ts_av
+             JOIN services s_av ON s_av.id = ts_av.service_id
+             WHERE ts_av.track_id = t.id AND ts_av.availability_status = 'available') as available_services,
+            (SELECT GROUP_CONCAT(s_all.name || ':' || COALESCE(ts_all.availability_status, 'unknown_unchecked'), ', ')
+             FROM track_sources ts_all JOIN services s_all ON s_all.id = ts_all.service_id
+             WHERE ts_all.track_id = t.id) as availability_summary,
+            COALESCE(d.file_format, ts.format) as quality,
             CASE WHEN d.file_path IS NOT NULL THEN 'downloaded' ELSE 'not_downloaded' END as download_status,
             {metadata_score} as metadata_score,
             CAST(NULL as TEXT) as lyrics_type,
@@ -566,7 +573,29 @@ pub async fn get_tracks_needing_metadata(
             t.explicit,
             t.is_favorite,
             t.favorite_at,
-            d.file_path
+            t.musicbrainz_id,
+            (SELECT a_al.name FROM album_artists aa_al
+             JOIN artists a_al ON a_al.id = aa_al.artist_id
+             WHERE aa_al.album_id = t.album_id
+             ORDER BY aa_al.is_primary DESC, aa_al.rowid LIMIT 1) as album_artist_name,
+            t.subgenre,
+            t.record_label,
+            (SELECT GROUP_CONCAT(a_cr.name, ', ') FROM track_credits tc_cr
+             JOIN artists a_cr ON a_cr.id = tc_cr.artist_id
+             WHERE tc_cr.track_id = t.id AND tc_cr.role = 'composer') as composer,
+            al.upc as album_upc,
+            COALESCE(al.musicbrainz_id, d.musicbrainz_release_id) as album_musicbrainz_id,
+            t.energy,
+            t.danceability,
+            t.valence,
+            d.file_path,
+            d.file_format as file_format,
+            d.file_size_bytes as file_size_bytes,
+            d.bit_depth as file_bit_depth,
+            d.sample_rate as file_sample_rate,
+            t.display_title,
+            COALESCE(t.source_title, t.title) as source_title,
+            COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
         -- PL-01: el artista principal es 'primary' (import) o 'main' (antiguo).
@@ -586,12 +615,13 @@ pub async fn get_tracks_needing_metadata(
         "{metadata_score}",
         &crate::services::metadata_score::joined_score_sql(&state.db).await,
     );
-    let tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+    let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
         .bind(limit)
         .fetch_all(&state.db)
         .await
         .map_err(|e| format!("Failed to fetch tracks: {}", e))?;
 
+    crate::commands::library::verify_page_files(&mut tracks).await?;
     Ok(tracks)
 }
 

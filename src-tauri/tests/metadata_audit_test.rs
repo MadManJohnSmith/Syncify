@@ -219,3 +219,54 @@ async fn pl14_missing_metadata_no_repite_la_pista_por_cada_fuente() {
     ids.sort();
     assert_eq!(ids, vec![1, 2, 3]);
 }
+
+/// La lista «Missing metadata» trae la misma fila que la biblioteca: «Guardar»
+/// la escribe en el archivo, así que no puede faltar el artista del álbum.
+#[tokio::test]
+async fn missing_metadata_trae_la_fila_completa() {
+    let pool = seed().await;
+    let audio = tempfile::NamedTempFile::new().unwrap();
+    let path = audio.path().to_string_lossy().into_owned();
+    for sql in [
+        "INSERT INTO artists (id, name) VALUES (3, 'Various Artists')",
+        "INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (1, 3, 1)",
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'primary'), (1, 2, 'composer')",
+        "INSERT INTO track_credits (track_id, artist_id, role) VALUES (1, 2, 'composer')",
+        "UPDATE albums SET upc = 'UPC1', musicbrainz_id = 'mb-release' WHERE id = 1",
+        "UPDATE tracks SET record_label = 'Sello', subgenre = 'Sub', display_title = 'Has all (Live)' WHERE id = 1",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, file_format, file_size_bytes, bit_depth, sample_rate) \
+         VALUES (1, ?, 'FLAC', 4096, 24, 96000)",
+    )
+    .bind(&path)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app_con(pool).await;
+
+    let rows = get_tracks_needing_metadata(app.state(), 100).await.unwrap();
+    let row = rows.iter().find(|t| t.id == 1).unwrap();
+    assert_eq!(row.artist_name.as_deref(), Some("Ana"));
+    assert_eq!(row.album_artist_name.as_deref(), Some("Various Artists"));
+    assert_eq!(row.record_label.as_deref(), Some("Sello"));
+    assert_eq!(row.subgenre.as_deref(), Some("Sub"));
+    assert_eq!(row.composer.as_deref(), Some("Bea"));
+    assert_eq!(row.album_upc.as_deref(), Some("UPC1"));
+    assert_eq!(row.album_musicbrainz_id.as_deref(), Some("mb-release"));
+    assert_eq!(row.title, "Has all");
+    assert_eq!(row.display_title.as_deref(), Some("Has all (Live)"));
+    assert_eq!(row.file_path.as_deref(), Some(path.as_str()));
+    assert_eq!(row.download_status.as_deref(), Some("downloaded"));
+    assert_eq!(row.file_format.as_deref(), Some("FLAC"));
+    assert_eq!(
+        (
+            row.file_size_bytes,
+            row.file_bit_depth,
+            row.file_sample_rate
+        ),
+        (Some(4096), Some(24), Some(96000))
+    );
+}

@@ -36,7 +36,10 @@ export function stripJunkFromTitle(title: string): string {
   return title.replace(JUNK_TITLE_RE, '').trim() || title
 }
 
-/** «ft», «ft.», «feat» and «Feat.» followed by a name become «feat.», once. */
+/**
+ * «ft», «ft.», «feat» and «Feat.» followed by a name become «feat.», once.
+ * «ft» after a number is feet («6 Ft Deep»).
+ */
 export function standardizeFeaturing(title: string): string {
-  return title.replace(/(?<=^|[\s([])(?:feat|ft)(?:\.|(?![\p{L}\p{N}.]))(?=\s*[\p{L}\p{N}])/giu, 'feat.')
+  return title.replace(/(?<=^|[\s([])(?:feat|(?<!\d[\s,.-]*)ft)(?:\.|(?![\p{L}\p{N}.]))(?=\s*[\p{L}\p{N}])/giu, 'feat.')
 }

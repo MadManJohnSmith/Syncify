@@ -137,12 +137,12 @@
       </div>
 
       <!-- Loading State (initial only) -->
-      <div v-if="isLoading && tracks.length === 0" class="flex-1 min-h-0">
+      <div v-if="(isLoading || isSearchPending) && tracks.length === 0" class="flex-1 min-h-0">
         <SkeletonRows :count="10" label="Loading tracks…" />
       </div>
 
       <!-- Empty State -->
-      <div v-else-if="!isLoading && tracks.length === 0 && !isNarrowed" class="flex-1 flex items-center justify-center">
+      <div v-else-if="!isLoading && tracks.length === 0 && !isNarrowed" data-testid="metadata-empty-library" class="flex-1 flex items-center justify-center">
         <EmptyState
           :icon="ICONS.nav.library"
           title="No tracks in library"
@@ -1258,20 +1258,25 @@
       :open="!!fixPreview"
       data-testid="fix-preview-modal"
       title="Review fixes"
-      :subtitle="`${fixPreview?.length ?? 0} track(s) will change, out of ${fixPreviewScope}.`"
+      :subtitle="`${fixesToApply.length} track(s) will change, out of ${fixPreviewScope}.`"
       size="lg"
       close-label="Close fix preview"
       @close="fixPreview = null"
     >
       <ul class="space-y-2">
         <li v-for="fix in fixPreview ?? []" :key="fix.id" class="rounded-lg bg-elevated border border-line px-3 py-2">
-          <p v-for="change in fix.changes" :key="change" class="text-sm text-ink break-words">{{ change }}</p>
+          <label class="flex items-start gap-3 cursor-pointer">
+            <input type="checkbox" v-model="fix.apply" class="mt-1 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0">
+            <span class="min-w-0">
+              <span v-for="change in fix.changes" :key="change" class="block text-sm text-ink break-words">{{ change }}</span>
+            </span>
+          </label>
         </li>
       </ul>
       <template #footer>
         <button type="button" class="btn btn--secondary" @click="fixPreview = null">Cancel</button>
-        <button type="button" class="btn btn--primary" data-testid="fix-preview-confirm" @click="confirmCommonFixes">
-          Apply to {{ fixPreview?.length ?? 0 }} track(s)
+        <button type="button" class="btn btn--primary" data-testid="fix-preview-confirm" :disabled="fixesToApply.length === 0" @click="confirmCommonFixes">
+          Apply to {{ fixesToApply.length }} track(s)
         </button>
       </template>
     </BaseModal>
@@ -2278,10 +2283,14 @@ watch([searchQuery, filterType, sortBy], () => {
 // La búsqueda y el filtro «missing» cambian la fuente: se recarga desde la
 // primera página (con la misma espera de 250 ms que Library al teclear).
 let searchReloadTimer: ReturnType<typeof setTimeout> | null = null
+/** True while a typed query waits for its reload: the rows are still the old ones. */
+const isSearchPending = ref(false)
 watch(searchQuery, () => {
   if (searchReloadTimer) clearTimeout(searchReloadTimer)
+  isSearchPending.value = true
   searchReloadTimer = setTimeout(() => {
     searchReloadTimer = null
+    isSearchPending.value = false
     if (isMounted) void loadTracks()
   }, 250)
 })
@@ -2479,12 +2488,17 @@ function statPct(part: number, total: number): number {
 }
 
 // Counts for auto-fix tools
-/** Actions that run on the selection count over the selection. */
-const selectionScope = computed(() => {
-  if (selectedTracks.value.length === 0) return tracks.value
+/** The selected rows, including one being edited that left the loaded page. */
+const selectedRows = computed(() => {
   const selected = new Set(selectedTracks.value)
-  return tracks.value.filter(t => selected.has(t.id))
+  const rows = tracks.value.filter(t => selected.has(t.id))
+  const held = heldTrack.value
+  if (held && selected.has(held.id) && !rows.some(t => t.id === held.id)) rows.push(held)
+  return rows
 })
+
+/** Actions that run on the selection count over the selection. */
+const selectionScope = computed(() => selectedTracks.value.length === 0 ? tracks.value : selectedRows.value)
 
 const tracksWithIsrcNoMb = computed(() => {
   return selectionScope.value.filter(t => t.isrc && !t.musicbrainzId).length
@@ -2645,10 +2659,7 @@ const fixOptions = reactive({
 const isFixingCommon = ref(false)
 
 const fixTargets = computed(() => {
-  if (selectedTracks.value.length > 0) {
-    return tracks.value.filter(t => selectedTracks.value.includes(t.id))
-  }
-  return filteredTracks.value
+  return selectedTracks.value.length > 0 ? selectedRows.value : filteredTracks.value
 })
 
 /** Computes DB field updates for one track according to the enabled fixes. */
@@ -2678,11 +2689,13 @@ interface PlannedFix {
   id: number
   updates: NonNullable<ReturnType<typeof computeFixUpdates>>
   changes: string[]
+  apply: boolean
 }
 
 /** PL-15: what «Apply Fixes» would write; nothing is written until confirmed. */
 const fixPreview = ref<PlannedFix[] | null>(null)
 const fixPreviewScope = ref('')
+const fixesToApply = computed(() => fixPreview.value?.filter(fix => fix.apply) ?? [])
 
 function applyCommonFixes() {
   if (isFixingCommon.value || fixTargets.value.length === 0) return
@@ -2694,7 +2707,7 @@ function applyCommonFixes() {
     if (updates.artistName !== undefined) changes.push(`Artist: ${track.artist} → ${updates.artistName}`)
     if (updates.title !== undefined) changes.push(`Title: ${track.canonicalTitle} → ${updates.title}`)
     if (updates.trackNumber !== undefined) changes.push(`Track #: ${track.trackNumber} → ${updates.trackNumber}`)
-    planned.push({ id: track.id, updates, changes })
+    planned.push({ id: track.id, updates, changes, apply: true })
   }
   if (planned.length === 0) {
     showToast('Nothing to fix in these tracks', 'info')
@@ -2707,8 +2720,8 @@ function applyCommonFixes() {
 }
 
 async function confirmCommonFixes() {
-  const planned = fixPreview.value
-  if (!planned || isFixingCommon.value) return
+  const planned = fixesToApply.value
+  if (planned.length === 0 || isFixingCommon.value) return
   fixPreview.value = null
   isFixingCommon.value = true
   let changed = 0
@@ -2740,7 +2753,8 @@ async function exportSelectedMetadata() {
   }
   isExportingMetadata.value = true
   try {
-    const items = tracks.value.filter(t => ids.includes(t.id)).map(t => ({
+    const rows = selectedTracks.value.length > 0 ? selectedRows.value : filteredTracks.value
+    const items = rows.map(t => ({
       id: t.id,
       title: t.title,
       artist: t.artist,
@@ -3044,6 +3058,10 @@ async function saveTrackMetadata() {
     const changed = (next: string | null | undefined, prev: string | null | undefined) =>
       (next ?? '').trim() !== (prev ?? '').trim()
     const formSnapshot = { ...editForm }
+    // A tag the user did not edit keeps the file's own value: the library only
+    // knows the primary artist, and may not know the album artist at all.
+    const edited = (key: 'artist' | 'album' | 'albumArtist') => changed(editForm[key], before[key]) ? editForm[key] : ''
+    const identityTags = { artist: edited('artist'), album: edited('album'), albumArtist: edited('albumArtist') }
     const trackId = before.id
     const wasDownloaded = !!before.filePath
     // PL-49: the field edits `tracks.title`; it only travels when it changed.
@@ -3080,7 +3098,7 @@ async function saveTrackMetadata() {
     } else if (wasDownloaded) {
       try {
         // An unchanged title keeps the file's own (maybe disambiguated) TITLE.
-        await syncLibraryEditToFile(trackId, { ...formSnapshot, title: titleChanged ? formSnapshot.title : '' })
+        await syncLibraryEditToFile(trackId, { ...formSnapshot, ...identityTags, title: titleChanged ? formSnapshot.title : '' })
         showToast('Saved to the library and the audio file', 'success')
       } catch (fileError) {
         showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
