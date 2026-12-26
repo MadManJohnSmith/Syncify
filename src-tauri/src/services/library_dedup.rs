@@ -100,10 +100,30 @@ fn title_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_neutral_segment(words: &[String]) -> bool {
+/// Calificadores que, además, no separan ediciones de un mismo disco en el
+/// álbum completo bajo pedido. La fusión de duplicados no los usa.
+const RELEASE_EDITION_WORDS: &[&str] = &[
+    "super",
+    "anniversary",
+    "collector",
+    "collectors",
+    "complete",
+    "extended",
+    "clean",
+];
+
+fn is_ordinal(word: &str) -> bool {
+    ["st", "nd", "rd", "th"].iter().any(|suffix| {
+        word.strip_suffix(suffix)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn is_neutral_segment(words: &[String], release: bool) -> bool {
     !words.is_empty()
         && words.iter().all(|word| {
             NEUTRAL_EDITION_WORDS.contains(&word.as_str())
+                || (release && (RELEASE_EDITION_WORDS.contains(&word.as_str()) || is_ordinal(word)))
                 || (word.len() == 4
                     && word
                         .parse::<u16>()
@@ -115,6 +135,17 @@ fn is_neutral_segment(words: &[String]) -> bool {
 /// neutros (`(Deluxe Edition)`, `[Explicit]`, `- EP`, `(Remastered 2011)`), sin
 /// puntuación ni mayúsculas. «Live» y compañía se conservan.
 pub fn album_title_key(title: &str) -> String {
+    title_key(title, false)
+}
+
+/// Como [`album_title_key`], y además agrupa «Super Deluxe», «20th
+/// Anniversary», «Collector's», «Complete», «Extended» y «Clean». Cualquier
+/// otro paréntesis («Blue Album», «Live») sigue nombrando otro disco.
+pub fn release_title_key(title: &str) -> String {
+    title_key(&title.replace(['\'', '’'], ""), true)
+}
+
+fn title_key(title: &str, release: bool) -> String {
     // Los calificadores llegan como «(…)», «[…]» o « - …».
     let spaced = title.replace(" - ", " ( ");
     let mut segments: Vec<String> = Vec::new();
@@ -137,7 +168,7 @@ pub fn album_title_key(title: &str) -> String {
                 // Un título de solo símbolos («÷») se compara tal cual.
                 return Some(segment.trim().to_lowercase());
             }
-            if words.is_empty() || (index > 0 && is_neutral_segment(&words)) {
+            if words.is_empty() || (index > 0 && is_neutral_segment(&words, release)) {
                 None
             } else {
                 Some(words.join(" "))

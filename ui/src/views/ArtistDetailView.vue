@@ -158,11 +158,11 @@
 
         <!-- Albums tab -->
         <section v-if="activeTab === 'albums'" class="page-body flex-1 min-h-0 overflow-y-auto" data-testid="artist-albums">
-          <div v-if="!artist.albums || artist.albums.length === 0" class="py-8">
+          <div v-if="(!artist.albums || artist.albums.length === 0) && missingReleases.length === 0 && !discographyLoading" class="py-8">
             <EmptyState :icon="ICONS.media.album" title="No albums found for this artist" />
           </div>
 
-          <div v-else class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
+          <div v-else-if="artist.albums?.length" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
             <div
               v-for="album in artist.albums"
               :key="album.id"
@@ -183,6 +183,61 @@
               </p>
             </div>
           </div>
+
+          <!-- Discografía completa bajo pedido (2026-12-25): lo que falta, atenuado. -->
+          <p v-if="discographyLoading" class="flex items-center gap-2 mt-4 text-xs text-ink-2" data-testid="artist-discography-loading">
+            <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
+            Loading the full discography…
+          </p>
+          <div v-if="discographyError && !discographyLoading" class="notice-banner mt-4" role="status" data-testid="artist-discography-notice">
+            <AppIcon :name="ICONS.status.info" size="md" />
+            <p class="flex-1">Showing only your albums. The rest of the discography could not be loaded from Qobuz or Tidal right now.</p>
+            <button type="button" class="btn btn--ghost btn--compact target-min" data-testid="artist-discography-retry" @click="loadDiscography(true)">Retry</button>
+          </div>
+          <p v-if="discographyTruncated && !discographyLoading" class="mt-4 text-sm text-ink-muted" data-testid="artist-discography-truncated">
+            Only the first 300 results from each service were checked, so some releases may not be listed.
+          </p>
+          <template v-if="missingReleases.length > 0">
+            <h3 class="mt-6 mb-3 text-lg font-semibold text-ink">Not in your library ({{ missingReleases.length }})</h3>
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
+              <div
+                v-for="release in missingReleases"
+                :key="`${release.service}:${release.serviceAlbumId}`"
+                data-testid="artist-missing-release"
+                class="select-text"
+              >
+                <div class="opacity-55">
+                  <div class="aspect-square w-full rounded-lg mb-2 overflow-hidden bg-elevated">
+                    <img v-if="release.coverUrl" :src="release.coverUrl" :alt="release.title" loading="lazy" class="w-full h-full object-cover" />
+                  </div>
+                  <h4 class="font-medium text-ink text-sm truncate" data-testid="artist-missing-title">{{ release.title }}</h4>
+                  <p class="text-xs text-ink-2">
+                    {{ release.releaseYear || 'Year unknown' }}<template v-if="release.trackCount"> • {{ release.trackCount }} tracks</template>
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mt-1">
+                  <AppBadge tone="neutral" data-testid="artist-missing-service">{{ formatServiceName(release.service) }}</AppBadge>
+                  <AppBadge v-if="release.explicit" tone="neutral">Explicit</AppBadge>
+                  <button
+                    type="button"
+                    class="btn btn--ghost btn--compact target-min"
+                    data-testid="artist-missing-add"
+                    :aria-label="`Add ${release.title} to library`"
+                    :disabled="addingReleases.has(`${release.service}:${release.serviceAlbumId}`)"
+                    @click="addRelease(release, false)"
+                  >Add</button>
+                  <button
+                    type="button"
+                    class="btn btn--ghost btn--compact target-min"
+                    data-testid="artist-missing-open"
+                    :aria-label="`Add ${release.title} and open it`"
+                    :disabled="addingReleases.has(`${release.service}:${release.serviceAlbumId}`)"
+                    @click="addRelease(release, true)"
+                  >Add &amp; open</button>
+                </div>
+              </div>
+            </div>
+          </template>
         </section>
 
         <!-- C-50: Appears on, pistas del artista en discos de otros artistas. -->
@@ -336,7 +391,15 @@ import type { JobQuality } from '@/utils/downloadQuality'
 import { computed, ref, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getArtist, queryLibraryArtistTracks, setFavorite } from '@/api/library'
+import {
+  addMissingArtistAlbum,
+  getArtist,
+  getFullArtistDiscography,
+  queryLibraryArtistTracks,
+  setFavorite,
+  type MissingRelease,
+} from '@/api/library'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
@@ -696,9 +759,75 @@ function navigateToAlbum(albumId: number, event?: Event) {
   })
 }
 
+/** Lanzamientos que el servicio tiene y la biblioteca no. */
+const missingReleases = ref<MissingRelease[]>([])
+const discographyLoading = ref(false)
+const discographyError = ref<string | null>(null)
+const discographyTruncated = ref(false)
+const addingReleases = ref(new Set<string>())
+/** Solo la última petición pinta: cambiar de artista descarta las anteriores. */
+let artistRequest = 0
+let discographyRequest = 0
+
+function resetDiscography() {
+  discographyRequest++
+  missingReleases.value = []
+  discographyLoading.value = false
+  discographyError.value = null
+  discographyTruncated.value = false
+  addingReleases.value = new Set()
+}
+
+async function loadDiscography(forceRefresh = false) {
+  const id = artistId.value
+  const request = ++discographyRequest
+  discographyLoading.value = true
+  discographyError.value = null
+  try {
+    const result = await getFullArtistDiscography(id, forceRefresh)
+    if (request !== discographyRequest || id !== artistId.value || !result) return
+    missingReleases.value = result.releases ?? []
+    discographyError.value = result.error ?? null
+    discographyTruncated.value = result.truncated === true
+  } catch (e) {
+    if (request !== discographyRequest || id !== artistId.value) return
+    discographyError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (request === discographyRequest) discographyLoading.value = false
+  }
+}
+
+async function addRelease(release: MissingRelease, open: boolean) {
+  const id = artistId.value
+  const key = `${release.service}:${release.serviceAlbumId}`
+  if (addingReleases.value.has(key)) return
+  addingReleases.value = new Set([...addingReleases.value, key])
+  try {
+    const report = await addMissingArtistAlbum(id, release.service, release.serviceAlbumId)
+    if (id !== artistId.value) return
+    toast.success(report.created ? 'Added to your library' : 'Already in your library', release.title)
+    if (open) {
+      navigateToAlbum(report.albumId)
+      return
+    }
+    const result = await getArtist(id)
+    if (id !== artistId.value) return
+    if (result) artist.value = result
+    await loadDiscography()
+  } catch (e) {
+    toast.error('Could not add the album', e instanceof Error ? e.message : String(e))
+  } finally {
+    const next = new Set(addingReleases.value)
+    next.delete(key)
+    addingReleases.value = next
+  }
+}
+
 async function loadArtist() {
+  const request = ++artistRequest
   isLoading.value = true
   error.value = null
+  resetDiscography()
   
   if (isNaN(artistId.value) || artistId.value === 0) {
     error.value = "Invalid artist ID"
@@ -708,6 +837,7 @@ async function loadArtist() {
 
   try {
     const result = await getArtist(artistId.value)
+    if (request !== artistRequest) return
     if (result) {
       artist.value = result
       isFavorite.value = result.is_favorite === true
@@ -723,14 +853,17 @@ async function loadArtist() {
       // Si el reintento ocurre con la pestaña de pistas ya activa, el watch
       // no dispara: se pide aquí la página extra.
       ensureExtraTracksPage()
+      // Lo propio ya está en pantalla; lo que falta llega sin bloquear.
+      void loadDiscography()
     } else {
       error.value = 'Failed to load artist'
     }
   } catch (e) {
+    if (request !== artistRequest) return
     error.value = e instanceof Error ? e.message : 'Failed to load artist'
     console.error('Failed to load artist:', e)
   } finally {
-    isLoading.value = false
+    if (request === artistRequest) isLoading.value = false
   }
 }
 
