@@ -39,7 +39,7 @@
             <div v-if="!collapsedSections.includes(section.name)" class="space-y-1 mt-2">
               <div 
                 v-for="shortcut in section.shortcuts" 
-                :key="shortcut.action"
+                :key="`${shortcut.action}:${shortcut.keys.join('+')}`"
                 class="shortcut-row flex items-center justify-between py-2.5 px-3 rounded-lg hover:bg-elevated transition-colors"
               >
                 <span class="text-sm text-ink-2">
@@ -108,7 +108,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
 import { escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
-import { useKeyboardShortcuts, registerShortcut } from '@/composables/useKeyboardShortcuts'
+import { useKeyboardShortcuts, registerShortcut, formatKeys, PLAYBACK_SHORTCUTS } from '@/composables/useKeyboardShortcuts'
 
 const router = useRouter()
 
@@ -137,18 +137,23 @@ const hasSeenHint = ref(false)
 // real key binding AND listed in the sheet, so the help can no longer advertise
 // a combination that nobody handles (audit 8).
 //
-// `external: true` marks a documented shortcut handled by someone else: it is
-// listed but not registered here, because this component's document listener
-// runs before App's and its preventDefault() would make the owner bail out on
-// `event.defaultPrevented`.
+// `external: true` marks a documented shortcut handled by someone else (App,
+// the playback registry, Library, Lyrics): it is listed but not registered
+// here, because this component's document listener runs before App's and its
+// preventDefault() would make the owner bail out on `event.defaultPrevented`.
 interface ShortcutDef {
   section: string
   action: string
   keys: string[]
   combo: string
   external?: boolean
+  ignoreWhenTyping?: boolean
   when?: () => boolean
   run: () => void
+}
+
+function externalShortcut(section: string, action: string, combo: string): ShortcutDef {
+  return { section, action, combo, keys: formatKeys(combo), external: true, run: () => {} }
 }
 
 const tabRoutes: Array<{ keys: string[]; combo: string; route: string; action: string }> = [
@@ -209,9 +214,10 @@ const shortcutDefs: ShortcutDef[] = [
   },
   {
     section: 'Global',
-    action: 'Reload the current view',
+    action: 'Reload the app window',
     keys: ['Ctrl', 'R'],
     combo: 'Ctrl+R',
+    ignoreWhenTyping: true,
     run: () => router.go(0)
   },
   ...tabRoutes.map((entry): ShortcutDef => ({
@@ -220,7 +226,15 @@ const shortcutDefs: ShortcutDef[] = [
     keys: entry.keys,
     combo: entry.combo,
     run: () => router.push(entry.route)
-  }))
+  })),
+  externalShortcut('Global', 'Search your library', 'Ctrl+F'),
+  ...PLAYBACK_SHORTCUTS.map(entry => externalShortcut('Playback', entry.description, entry.keys)),
+  externalShortcut('Library tracks', 'Download the selected tracks', 'D'),
+  externalShortcut('Library tracks', 'Add the selected tracks to Downloads', 'Q'),
+  externalShortcut('Library tracks', 'Play next', 'N'),
+  externalShortcut('Library tracks', 'Add to or remove from favorites', 'F'),
+  externalShortcut('Library tracks', 'Switch between list and grid', 'V'),
+  externalShortcut('Lyrics editor', 'Save the lyrics', 'Ctrl+S')
 ]
 
 const shortcutSections = computed(() => {
@@ -287,14 +301,14 @@ function dismissHint() {
 }
 
 // Register shortcuts using the composable
-shortcutDefs
+const unregisterShortcuts = shortcutDefs
   .filter(def => !def.external)
-  .forEach(def => {
-    registerShortcut(def.combo, def.run, {
-      description: def.action,
-      when: def.when
-    })
-  })
+  .map(def => registerShortcut(def.combo, def.run, {
+    description: def.action,
+    when: def.when,
+    ignoreWhenTyping: def.ignoreWhenTyping
+  }))
+onUnmounted(() => unregisterShortcuts.forEach(unregister => unregister()))
 
 onMounted(() => {
   hasSeenHint.value = typeof localStorage !== 'undefined' && localStorage && typeof localStorage.getItem === 'function'
