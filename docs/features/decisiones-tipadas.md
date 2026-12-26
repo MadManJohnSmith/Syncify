@@ -83,9 +83,9 @@ mínima (una línea en Settings → Advanced, con «Delete») y todo en el equip
 ## Auditoría del plan de integración de un modelo (2026-12-25)
 
 Revisión pedida por el dueño antes de integrar un *decision model*. Cuatro
-bloqueos y cambios mínimos **propuestos**: ninguno está decidido ni
-implementado. Cada punto dice si es un hecho (comprobado en `main`, `d6a8091`) o
-una inferencia.
+bloqueos y sus cambios mínimos, aprobados por el dueño el 2026-12-25 y todavía
+sin implementar. Cada punto dice si es un hecho (comprobado en `main`,
+`d6a8091`) o una inferencia.
 
 **Veredicto.** La arquitectura es buena (puerto con «ninguno» por defecto, la
 señal no ejecuta nada, abstención sin sustituto, calibración por versión). El
@@ -93,6 +93,21 @@ plan todavía no sirve para lo que se quiere: un modelo que **complemente** a la
 reglas en los casos dudosos y en cualquier idioma.
 
 ### Bloqueos antes de integrar
+
+**Decisión del dueño (2026-12-25): aprobados los cuatro cambios mínimos.**
+
+1. Zona de duda por familia y muestra aleatoria en sombra de casos «seguros».
+2. Corpus pre-registrado de casos dudosos, sin tocar los pre-registros
+   congelados.
+3. Registro de los candidatos descartados en DT-04, etiquetado de una muestra de
+   pistas sin señal y cierre de `DT-B` (#516) y `DT-C` (#517).
+4. Escritura e idioma guardados con cada señal, umbral por grupo y abstención
+   sin muestra suficiente.
+
+Las piezas deterministas de la beta, `DT-B` («no es duplicado») y `DT-C`
+(conservación verificada y exportación JSONL de solo lectura), quedan aprobadas
+para implementarse antes de cerrar la beta. El puerto del modelo y el modo
+sombra (`DT-P1` / Jev) siguen siendo post-beta.
 
 1. **No existe el complemento.** *Hecho:* el protocolo de adopción compara el
    modelo contra la regla, caso por caso entero; ninguna familia define qué es

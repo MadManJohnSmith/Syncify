@@ -270,3 +270,24 @@ sistema elige y el backend luego rechaza.
 playlists a las cuentas de Spotify, Tidal o Qobuz «siempre con vista previa y tu
 confirmación antes de cada envío». Entra antes de cerrar la beta. Las reglas del
 envío están en la enmienda de `docs/adr/0012-playlists-entidad-y-escritura.md`.
+
+## Enmienda 2026-12-25 — Cierre de beta: Plexamp, álbum completo y decisiones deterministas
+
+- **Decisiones tipadas (A1).** Aprobados los cuatro cambios mínimos de la
+  auditoría de `docs/features/decisiones-tipadas.md`. `DT-B` y `DT-C` entran
+  antes de cerrar la beta; `DT-P1` y el puerto del modelo siguen siendo
+  post-beta.
+- **Álbum completo (A2).** Aprobados: escuchar o agregar cada pista que falta
+  desde su fila, «Add all missing» en la cabecera del álbum, carga automática de
+  la lista completa al abrir («Refresh Album» se queda como recarga manual) y la
+  misma vista para la discografía de un artista. La edición más completa sigue
+  siendo la de por defecto. El detalle está en
+  `docs/features/track-browser.md`.
+- **Ganancia de reproducción (A3).** `PlaybackGainSettings` (ReplayGain y AGC)
+  se conecta al motor de audio nativo dentro de #1008, junto con autoplay, radio
+  de pista y ecualizador de 10 bandas.
+- **Orden y merges (A4).** Cada PR se fusiona a `main` cuando su CI está en
+  verde y su revisión independiente está publicada, en este orden: PR de estas
+  decisiones → #1008 → #1009/ediciones → corazones y UPC → auditoría QA
+  (WP-9..25) → instalador Linux → limpieza de ramas remotas al final, solo con
+  aprobación explícita del dueño.
