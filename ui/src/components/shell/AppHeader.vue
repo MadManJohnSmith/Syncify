@@ -17,7 +17,7 @@
         :aria-label="navOpen ? 'Close menu' : 'Open menu'"
         :aria-expanded="navOpen"
         aria-controls="app-nav-drawer"
-        class="w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
+        class="target-min w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle-nav')"
       >
         <span class="material-symbols-outlined">menu</span>
@@ -33,7 +33,7 @@
         <button
           type="button"
           data-testid="header-nav-back"
-          class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
+          class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoBack"
           aria-label="Back"
           title="Back"
@@ -44,7 +44,7 @@
         <button
           type="button"
           data-testid="header-nav-forward"
-          class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
+          class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:pointer-events-none transition-colors"
           :disabled="!canGoForward"
           aria-label="Forward"
           title="Forward"
@@ -105,7 +105,7 @@
         <button
           type="button"
           data-testid="density-cozy"
-          class="min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          class="target-min min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
           :class="density === 'cozy' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
           :aria-pressed="density === 'cozy'"
           @click="setDensity('cozy')"
@@ -113,7 +113,7 @@
         <button
           type="button"
           data-testid="density-compact"
-          class="min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
+          class="target-min min-h-8 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors"
           :class="density === 'compact' ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:text-ink'"
           :aria-pressed="density === 'compact'"
           @click="setDensity('compact')"
@@ -123,7 +123,7 @@
       <div class="relative">
         <button
           type="button"
-          class="notification-button notification-bell-btn relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
+          class="target-min notification-button notification-bell-btn relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
           title="Notifications"
           aria-label="Notifications"
           :aria-expanded="showNotifications"
@@ -284,6 +284,19 @@ function handleOutsideClick(e: MouseEvent) {
   }
 }
 
-onMounted(() => document.addEventListener('click', handleOutsideClick))
-onUnmounted(() => document.removeEventListener('click', handleOutsideClick))
+// X-68: Escape closes the notifications panel (and only that).
+function handleEscape(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !showNotifications.value) return
+  e.stopPropagation()
+  showNotifications.value = false
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleOutsideClick)
+  document.addEventListener('keydown', handleEscape)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', handleOutsideClick)
+  document.removeEventListener('keydown', handleEscape)
+})
 </script>

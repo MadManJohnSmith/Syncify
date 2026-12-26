@@ -19,6 +19,9 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
+import FilterBar from '@/components/ui/FilterBar.vue'
+import ViewModeToggle from '@/components/ui/ViewModeToggle.vue'
+import { chunkRows, useGridColumns, useViewMode } from '@/composables/useViewMode'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -51,6 +54,9 @@ const OVERSCAN = 8
 const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 const TEXT_DEBOUNCE_MS = 250
+/** C-52: card grid geometry per density. */
+const GRID_ROW_HEIGHTS = { cozy: 308, compact: 276 }
+const GRID_MIN_CARD_PX = 190
 
 const ARTIST_SORT_VALUES: readonly LibraryArtistSortKey[] = [
   'name',
@@ -111,7 +117,11 @@ function buildQuery(offset: number): LibraryArtistQuery {
 }
 
 const { density } = useDensity()
-const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.artist[density.value])
+const viewMode = useViewMode('library:artists')
+const columns = ref(1)
+const rowHeight = computed(() =>
+  viewMode.value === 'grid' ? GRID_ROW_HEIGHTS[density.value] : DENSITY_ROW_HEIGHTS.artist[density.value],
+)
 
 const artistPages = sharedArtistPages
 useLibraryCacheInvalidation()
@@ -218,14 +228,16 @@ watch([appliedText, accountId, serviceId, sort, direction], () => {
   reload()
 })
 
+const rows = computed(() => chunkRows(artists.value, columns.value))
+
 const {
   containerRef,
   totalHeight: totalVirtualHeight,
   offsetY: virtualOffsetY,
-  visibleItems: visibleArtists,
+  visibleItems: visibleRows,
   handleScroll,
   reset: resetVirtualScroll,
-} = useVirtualWindow(artists, {
+} = useVirtualWindow(rows, {
   rowHeight,
   overscan: OVERSCAN,
   footerHeight: () => (hasMore.value ? 0 : END_OF_LIST_FOOTER_PX),
@@ -235,8 +247,12 @@ const {
   },
 })
 
+useGridColumns(containerRef, viewMode, columns, GRID_MIN_CARD_PX)
+watch(viewMode, () => resetVirtualScroll())
+const visibleArtists = computed(() => visibleRows.value.flat())
+
 const scrollMemoryKey = computed(
-  () => `/library/artists?${pageQueryKey(buildQuery(0))}`
+  () => `/library/artists?${pageQueryKey(buildQuery(0))}${viewMode.value === 'grid' ? '&view=grid' : ''}`
 )
 const {
   restore: restoreScrollPosition,
@@ -263,6 +279,15 @@ function accountLabel(account: Account): string {
 
 function serviceLabel(service: Service): string {
   return service.display_name || service.name
+}
+
+const activeFilterCount = computed(
+  () => (accountId.value === null ? 0 : 1) + (serviceId.value === null ? 0 : 1),
+)
+
+function clearFilters(): void {
+  accountId.value = null
+  serviceId.value = null
 }
 
 function reconcileQueryFromRoute(): boolean {
@@ -348,59 +373,74 @@ onDeactivated(() => {
           <LibraryTabs current="artists" />
         </template>
       </PageHeader>
-      <div class="library-artist-filters filter-card justify-start" data-testid="artists-filters">
-        <div class="filter-search" style="width: 16rem">
-          <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
-          <input
-            v-model="text"
-            type="search"
-            data-testid="artists-filter-text"
-            placeholder="Filter by name, track, album..."
+      <FilterBar
+        v-model:query="text"
+        class="library-artist-filters justify-start"
+        data-testid="artists-filters"
+        label="Artists filters"
+        searchable
+        search-placeholder="Filter by name, track, album..."
+        search-width="16rem"
+        search-testid="artists-filter-text"
+        more-align="left"
+        :more-count="activeFilterCount"
+        @clear-more="clearFilters"
+      >
+        <template #more>
+            <label>
+              <span>Account</span>
+              <select
+                v-model="accountId"
+                data-testid="artists-filter-account"
+                aria-label="Filter by account"
+                class="filter-field"
+              >
+                <option :value="null">All accounts</option>
+                <option v-for="account in accounts" :key="account.id" :value="account.id">
+                  {{ accountLabel(account) }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>Service</span>
+              <select
+                v-model="serviceId"
+                data-testid="artists-filter-service"
+                aria-label="Filter by service"
+                class="filter-field"
+              >
+                <option :value="null">All services</option>
+                <option v-for="service in services" :key="service.id" :value="service.id">
+                  {{ serviceLabel(service) }}
+                </option>
+              </select>
+            </label>
+        </template>
+        <template #controls>
+          <select
+            v-model="sort"
+            data-testid="artists-sort"
+            aria-label="Sort artists"
             class="filter-field"
-          />
-        </div>
-        <select
-          v-model="accountId"
-          data-testid="artists-filter-account"
-          aria-label="Filter by account"
-          class="filter-field"
-        >
-          <option :value="null">All accounts</option>
-          <option v-for="account in accounts" :key="account.id" :value="account.id">
-            {{ accountLabel(account) }}
-          </option>
-        </select>
-        <select
-          v-model="serviceId"
-          data-testid="artists-filter-service"
-          aria-label="Filter by service"
-          class="filter-field"
-        >
-          <option :value="null">All services</option>
-          <option v-for="service in services" :key="service.id" :value="service.id">
-            {{ serviceLabel(service) }}
-          </option>
-        </select>
-        <select
-          v-model="sort"
-          data-testid="artists-sort"
-          aria-label="Sort artists"
-          class="filter-field"
-        >
-          <option v-for="option in sortOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <button
-          type="button"
-          data-testid="artists-direction"
-          class="filter-chip target-min"
-          :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
-          @click="direction = direction === 'asc' ? 'desc' : 'asc'"
-        >
-          <AppIcon :name="direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending" size="sm" />
-        </button>
-      </div>
+          >
+            <option v-for="option in sortOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <button
+            type="button"
+            data-testid="artists-direction"
+            class="filter-chip target-min"
+            :title="direction === 'asc' ? 'Ascending (click for descending)' : 'Descending (click for ascending)'"
+            @click="direction = direction === 'desc' ? 'asc' : 'desc'"
+          >
+            <AppIcon :name="direction === 'asc' ? ICONS.nav.sortAscending : ICONS.nav.sortDescending" size="sm" />
+          </button>
+        </template>
+        <template #trailing>
+          <ViewModeToggle v-model="viewMode" />
+        </template>
+      </FilterBar>
     </div>
 
     <div v-if="error" class="page-body" data-testid="artists-error">
@@ -430,6 +470,54 @@ onDeactivated(() => {
     >
       <div :style="{ height: totalVirtualHeight + 'px', position: 'relative', width: '100%' }">
         <div :style="{ transform: `translateY(${virtualOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
+          <div
+            v-if="viewMode === 'grid'"
+            class="grid gap-x-3 px-4"
+            data-testid="artists-grid"
+            :style="{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }"
+          >
+            <div
+              v-for="artist in visibleArtists"
+              :key="artist.artistId"
+              data-testid="artist-card"
+              :data-artist-id="artist.artistId"
+              tabindex="0"
+              :style="{ height: rowHeight - 12 + 'px', marginTop: '12px' }"
+              class="flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong focus-visible:outline-2 focus-visible:outline-accent"
+              @click="openArtist(artist.artistId, $event)"
+              @keydown.enter.self="openArtist(artist.artistId, $event)"
+              @contextmenu.prevent="artistMenu = { x: $event.clientX, y: $event.clientY, row: artist }"
+            >
+              <TrackCover
+                :src="artist.imageUrl"
+                :item-id="artist.artistId"
+                :alt="artist.name"
+                :size-class="density === 'compact' ? 'w-24 h-24' : 'w-32 h-32'"
+                rounded="rounded-full"
+                icon="person"
+              />
+              <p class="w-full text-sm font-semibold text-ink truncate" :title="artist.name">{{ artist.name }}</p>
+              <p class="w-full text-xs text-ink-2 line-clamp-2">
+                {{ artist.trackCount }} track{{ artist.trackCount === 1 ? '' : 's' }}
+                · {{ artist.albumCount }} album{{ artist.albumCount === 1 ? '' : 's' }}
+                · {{ artist.collaborationCount }} collaboration{{ artist.collaborationCount === 1 ? '' : 's' }}
+              </p>
+              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="artist-accounts">
+                <AppBadge
+                  v-for="account in artist.accounts"
+                  :key="account.accountId"
+                  tone="accent"
+                  class="truncate max-w-[8rem]"
+                  :title="account.serviceName"
+                >{{ account.displayName || 'Unknown account' }}</AppBadge>
+              </div>
+              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="artist-services">
+                <AppBadge v-for="service in artist.services" :key="service.serviceId" tone="neutral">{{ service.serviceName }}</AppBadge>
+              </div>
+              <span class="w-full truncate text-xs text-ink-2" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
+            </div>
+          </div>
+          <template v-else>
           <div
             v-for="artist in visibleArtists"
             :key="artist.artistId"
@@ -475,6 +563,7 @@ onDeactivated(() => {
             <span class="text-xs text-ink-2 ml-auto" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
             <AppIcon :name="ICONS.nav.forward" size="md" class="text-ink-3 shrink-0" />
           </div>
+          </template>
         </div>
       </div>
       <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more artists…</div>

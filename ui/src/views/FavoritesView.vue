@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
  * FavoritesView.vue — P16 (#147, spec #130): vista de Favoritos.
@@ -621,7 +622,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
           <AppBadge tone="accent" data-testid="favorites-total">{{ tracksCountLabel }} tracks · {{ albumsCountLabel }} albums · {{ artistsCountLabel }} artists</AppBadge>
         </template>
         <template #actions>
-          <div role="tablist" aria-label="Favorites sections" class="view-tabs">
+          <div role="tablist" aria-label="Favorites sections" class="view-tabs" @keydown="onViewTabsKeydown">
             <button
               v-for="tab in tabs"
               :id="`favorites-tab-${tab.id}`"
@@ -630,6 +631,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               role="tab"
               :aria-selected="activeTab === tab.id"
               :aria-controls="`favorites-panel-${tab.id}`"
+              :tabindex="activeTab === tab.id ? 0 : -1"
               :data-testid="`favorites-tab-${tab.id}`"
               class="view-tab target-min"
               @click="selectTab(tab.id)"

@@ -31,18 +31,20 @@
             · Pending: <strong class="text-ink">{{ enrichmentStatus.pending_count }}</strong>
             · Done: <strong class="text-ink">{{ enrichmentStatus.completed_count }}</strong>
           </span>
-          <!-- Dev file path copy button if in dev mode -->
+        </template>
+        <template #actions>
+          <!-- C-62: outside the one-line subtitle, which clipped it. -->
           <button
             v-if="loggingStatus?.is_development && loggingStatus.active_log_file_path"
-            @click="copyLogPath"
-            class="ml-2 inline-flex min-h-8 items-center gap-1 rounded border border-line px-2 py-1 font-mono text-xs text-ink-2 hover:text-ink"
+            type="button"
+            class="btn btn--compact btn--secondary font-mono"
+            data-testid="copy-log-path"
             title="Click to copy active log file path to clipboard"
+            @click="copyLogPath"
           >
             <AppIcon :name="ICONS.system.logFile" size="xs" />
             {{ activeLogFileName }}
           </button>
-        </template>
-        <template #actions>
           <!-- Informe de diagnóstico (antes en la cabecera del Dashboard). -->
           <button
             type="button"
@@ -142,11 +144,14 @@
         search-placeholder="Search logs & events..."
         search-label="Search logs: message, module, provider or level"
         search-width="16rem"
+        :more-count="activeMoreFilters"
+        @clear-more="clearMoreFilters"
       >
-        <template #controls>
-            <!-- Filter Provider / Module -->
-            <select 
-              v-model="filterProvider" 
+        <template #more>
+          <label>
+            <span>Module</span>
+            <select
+              v-model="filterProvider"
               aria-label="Filter by module"
               data-testid="log-module-filter"
               class="filter-field"
@@ -170,12 +175,16 @@
               <option value="library">Library</option>
               <option value="system">System</option>
             </select>
+          </label>
           <!-- R15: history date range (read back from the rotating files on disk) -->
-          <div class="flex items-center gap-2" title="History date range">
+          <label>
+            <span>History from</span>
             <input v-model="historyFrom" type="date" aria-label="History from date" class="filter-field">
-            <span class="text-ink-2 text-xs select-none" aria-hidden="true">→</span>
+          </label>
+          <label>
+            <span>History to</span>
             <input v-model="historyTo" type="date" aria-label="History to date" class="filter-field">
-          </div>
+          </label>
         </template>
       </FilterBar>
     </div>
@@ -360,6 +369,17 @@ const {
 // ── R15: on-disk history state ──────────────────────────────────────────────
 const historyFrom = ref('')
 const historyTo = ref('')
+
+/** C-54: how many of the filters behind "Filters (n)" are in use. */
+const activeMoreFilters = computed(
+  () => [filterProvider.value !== 'all', !!historyFrom.value, !!historyTo.value].filter(Boolean).length,
+)
+
+function clearMoreFilters(): void {
+  filterProvider.value = 'all'
+  historyFrom.value = ''
+  historyTo.value = ''
+}
 const historyLoading = ref(false)
 const historyOffset = ref(0)
 const historyTotal = ref(0)
@@ -552,18 +572,5 @@ async function exportReport(): Promise<void> {
 .logs-autoscroll-active {
   border-color: var(--accent);
   color: var(--accent-ink);
-}
-.custom-scrollbar::-webkit-scrollbar {
-  width: 8px;
-}
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: var(--bg-shell);
-}
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: var(--surface-1);
-  border-radius: 4px;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: var(--surface-2);
 }
 </style>

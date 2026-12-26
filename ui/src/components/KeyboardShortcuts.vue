@@ -354,24 +354,6 @@ defineExpose({
   max-height: 500px;
 }
 
-/* Custom Scrollbar */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 3px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: var(--border-strong);
-}
-
 /* Focus visible for accessibility */
 :deep(.focus-visible) {
   outline: 2px solid var(--accent);

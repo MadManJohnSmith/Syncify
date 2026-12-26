@@ -87,12 +87,7 @@
                 <template v-else>{{ row.detail }}</template>
               </span>
             </div>
-            <div v-if="row.determinate" class="h-1.5 bg-elevated rounded-full overflow-hidden">
-              <div class="h-full bg-info rounded-full transition-all" :style="{ width: row.progress + '%' }"></div>
-            </div>
-            <div v-else class="h-1.5 bg-elevated rounded-full overflow-hidden">
-              <div class="h-full w-1/3 bg-info/60 rounded-full animate-pulse"></div>
-            </div>
+            <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
           <div v-if="syncETA" class="text-xs text-ink-3">ETA: ~{{ syncETA }}</div>
           <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
@@ -159,6 +154,8 @@ Open Accounts to Sync
           tabindex="0"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
+          @keydown.enter.prevent="toggleNetworkPopover"
+          @keydown.space.prevent.stop="toggleNetworkPopover"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']"></span>
           <span :class="isOnline ? 'text-ink-2' : 'text-error'" data-testid="status-bar-network-label">{{ networkLabel }}</span>
@@ -383,6 +380,13 @@ Open Accounts to Sync
       class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0"
       @click="toggleStoragePopover"
       title="Storage usage"
+      role="button"
+      tabindex="0"
+      aria-haspopup="dialog"
+      :aria-expanded="showStoragePopover"
+      data-testid="status-bar-storage"
+      @keydown.enter.prevent="toggleStoragePopover"
+      @keydown.space.prevent.stop="toggleStoragePopover"
     >
       <span class="material-symbols-outlined text-ink-2 text-sm">hard_drive_2</span>
       <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
@@ -482,6 +486,7 @@ Open Accounts to Sync
 
 
 <script setup lang="ts">
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
@@ -1018,6 +1023,15 @@ function handleOutsideClick(e: MouseEvent) {
   }
 }
 
+// X-68: Escape closes the open panel (and only that).
+function handleEscape(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !(showSyncPopover.value || showNetworkPopover.value || showStoragePopover.value)) return
+  e.stopPropagation()
+  showSyncPopover.value = false
+  showNetworkPopover.value = false
+  showStoragePopover.value = false
+}
+
 // Check online status
 function checkOnline() {
   networkOffline.value = !navigator.onLine
@@ -1037,6 +1051,7 @@ onMounted(async () => {
   }
 
   document.addEventListener('click', handleOutsideClick)
+  document.addEventListener('keydown', handleEscape)
   window.addEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.addEventListener('online', checkOnline)
   window.addEventListener('offline', checkOnline)
@@ -1094,6 +1109,7 @@ onUnmounted(() => {
   statusBarHeightObserver?.disconnect()
   statusBarHeightObserver = null
   document.removeEventListener('click', handleOutsideClick)
+  document.removeEventListener('keydown', handleEscape)
   window.removeEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.removeEventListener('online', checkOnline)
   window.removeEventListener('offline', checkOnline)

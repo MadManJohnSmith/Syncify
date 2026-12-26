@@ -7,9 +7,13 @@
  *
  * Single choice by default (a tablist moved with ← →). With `multiple`, the
  * pills are independent toggles (aria-pressed) and the model is an array.
+ *
+ * C-54: secondary selects go in the `more` slot, behind a "Filters (n)"
+ * popover; `moreCount` is how many of them are in use.
  */
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import PopoverPanel from './PopoverPanel.vue'
 import { ICONS, type IconName } from '@/design/icons'
 
 export interface FilterOption {
@@ -37,9 +41,49 @@ const props = withDefaults(
     searchLabel?: string
     /** Width of the field; the standard is 12rem (Stitch w-48). */
     searchWidth?: string
+    searchTestid?: string
+    /** Filters of the `more` slot that differ from their default. */
+    moreCount?: number
+    /** Side of the trigger the popover lines up with. */
+    moreAlign?: 'left' | 'right'
   }>(),
-  { options: () => [], multiple: false, searchable: false, searchPlaceholder: 'Filter…', searchWidth: '12rem' },
+  {
+    options: () => [],
+    multiple: false,
+    searchable: false,
+    searchPlaceholder: 'Filter…',
+    searchWidth: '12rem',
+    searchTestid: undefined,
+    moreCount: 0,
+    moreAlign: 'right',
+  },
 )
+
+const emit = defineEmits<{ 'clear-more': [] }>()
+
+const moreOpen = ref(false)
+const moreRoot = ref<HTMLElement | null>(null)
+const moreTrigger = ref<HTMLButtonElement | null>(null)
+
+function onOutsidePointer(event: Event) {
+  if (!moreRoot.value?.contains(event.target as Node)) moreOpen.value = false
+}
+
+watch(moreOpen, async (open) => {
+  if (open) {
+    document.addEventListener('pointerdown', onOutsidePointer)
+    await nextTick()
+    moreRoot.value?.querySelector<HTMLElement>('.popover-body select, .popover-body input')?.focus()
+  } else {
+    document.removeEventListener('pointerdown', onOutsidePointer)
+    // Closing with the keyboard leaves focus on the body; give it back.
+    if (document.activeElement === document.body || moreRoot.value?.contains(document.activeElement)) {
+      moreTrigger.value?.focus()
+    }
+  }
+})
+
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutsidePointer))
 
 const selected = defineModel<string | string[]>({ default: '' })
 const query = defineModel<string>('query', { default: '' })
@@ -119,7 +163,7 @@ function tabIndexFor(value: string, index: number): number | undefined {
       </div>
       <slot name="pills" />
     </div>
-    <div v-if="searchable || $slots.controls || $slots.trailing" class="filter-card__group">
+    <div v-if="searchable || $slots.more || $slots.controls || $slots.trailing" class="filter-card__group">
       <div v-if="searchable" class="filter-search" :style="{ width: searchWidth }">
         <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
         <input
@@ -128,13 +172,50 @@ function tabIndexFor(value: string, index: number): number | undefined {
           class="filter-field"
           :aria-label="searchLabel ?? searchPlaceholder"
           :placeholder="searchPlaceholder"
+          :data-testid="searchTestid"
         />
         <button v-if="query" type="button" class="filter-search__clear" aria-label="Clear the filter text" @click="query = ''">
           <AppIcon :name="ICONS.nav.close" size="xs" />
         </button>
+      </div>
+      <div v-if="$slots.more" ref="moreRoot" class="filter-more">
+        <button
+          ref="moreTrigger"
+          type="button"
+          class="filter-chip target-min"
+          data-testid="filter-more"
+          aria-haspopup="dialog"
+          :aria-expanded="moreOpen"
+          :data-active="moreCount"
+          @click="moreOpen = !moreOpen"
+        >
+          <AppIcon :name="ICONS.library.filter" size="xs" />
+          <span>{{ moreCount ? `Filters (${moreCount})` : 'Filters' }}</span>
+        </button>
+        <PopoverPanel v-model:open="moreOpen" title="Filters" side="bottom" :align="moreAlign" close-label="Close filters">
+          <div class="filter-more__fields">
+            <slot name="more" />
+          </div>
+          <template #footer>
+            <button
+              type="button"
+              class="btn btn--compact btn--secondary"
+              data-testid="filter-more-clear"
+              :disabled="!moreCount"
+              @click="emit('clear-more')"
+            >Clear filters</button>
+          </template>
+        </PopoverPanel>
       </div>
       <slot name="controls" />
       <slot name="trailing" />
     </div>
   </section>
 </template>
+
+<style scoped>
+.filter-more { position: relative; }
+.filter-more__fields { display: flex; flex-direction: column; gap: var(--space-3); }
+.filter-more__fields :deep(label) { display: flex; flex-direction: column; gap: var(--space-1); }
+.filter-more__fields :deep(.filter-field) { max-width: none; width: 100%; }
+</style>

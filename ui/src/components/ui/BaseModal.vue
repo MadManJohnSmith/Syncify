@@ -32,6 +32,8 @@ const props = withDefaults(
     placement?: ModalPlacement
     /** Esc and the backdrop don't close it; only an explicit button does. */
     persistent?: boolean
+    /** C-59: the backdrop doesn't close it; Esc and the buttons still do. */
+    staticBackdrop?: boolean
     hideClose?: boolean
     /** Omit the default header when the slot renders its own (e.g. search bar). */
     hideHeader?: boolean
@@ -91,7 +93,7 @@ function close() {
 }
 
 function onBackdrop() {
-  if (!props.persistent) close()
+  if (!props.persistent && !props.staticBackdrop) close()
 }
 
 function onKeydown(event: KeyboardEvent) {
