@@ -16,6 +16,8 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
 import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { resetLibraryTabCachesForTests } from '@/composables/libraryTabCaches'
 import type { LibraryAlbumRow, LibraryArtistRow } from '@/api/types'
@@ -86,6 +88,7 @@ async function mountAlbums(query: Record<string, string> = {}) {
         routes: [
             { path: '/library/albums', name: 'LibraryAlbums', component: LibraryAlbumsView },
             { path: '/album/:id', name: 'AlbumDetail', component: { template: '<div data-testid="album-detail-stub" />' } },
+            { path: '/accounts', name: 'Accounts', component: { template: '<div data-testid="accounts-stub" />' } },
         ],
     })
     await router.push({ path: '/library/albums', query })
@@ -293,5 +296,97 @@ describe('#656: el texto diferido no sobrevive al desmontaje', () => {
 
         expect(texts).not.toContain('nightfall');
         expect(replace).not.toHaveBeenCalled();
+    });
+});
+
+describe('LibraryAlbumsView error and empty states', () => {
+    beforeEach(() => {
+        resetMocks()
+        resetLibraryTabCachesForTests()
+        document.body.innerHTML = ''
+    })
+
+    it('renders ErrorMessage on load failure and recovers on retry', async () => {
+        let shouldFail = true;
+        let calls = 0;
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_albums') {
+                calls++;
+                if (shouldFail) throw new Error('albums query failed');
+                return albumsPage([albumRow(1)], 1);
+            }
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper } = await mountAlbums();
+        const errorBox = wrapper.find('[data-testid="albums-error"]');
+        expect(errorBox.exists()).toBe(true);
+        expect(errorBox.findComponent(ErrorMessage).exists()).toBe(true);
+
+        shouldFail = false;
+        await errorBox.find('button.is-primary').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        expect(calls).toBe(2);
+        expect(wrapper.find('[data-testid="albums-error"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-testid="album-row"]')).toHaveLength(1);
+    });
+
+    it('shows unfiltered empty state routing to /accounts when library has no albums', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_albums') return albumsPage([]);
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper, router } = await mountAlbums();
+        const emptyBox = wrapper.find('[data-testid="albums-empty"]');
+        expect(emptyBox.exists()).toBe(true);
+        const emptyState = emptyBox.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('empty');
+        expect(emptyState.props('actionLabel')).toBe('Connect Services');
+        expect(emptyState.props('hint')).not.toMatch(/filter/i);
+
+        await emptyBox.find('button').trigger('click');
+        await flushPromises();
+        expect(router.currentRoute.value.path).toBe('/accounts');
+    });
+
+    it('shows filtered empty state for dropdown or text filters and clears all filters in one click', async () => {
+        const queries: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library_albums') {
+                const q = args?.query as { text: string | null; coverage: string[] };
+                queries.push(q);
+                if (q.text || q.coverage.length > 0) return albumsPage([]);
+                return albumsPage([albumRow(1)], 1);
+            }
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper } = await mountAlbums({ q: 'nonexistent' });
+        await wrapper.find('[data-testid="filter-more"]').trigger('click');
+        await wrapper.find('[data-testid="albums-filter-coverage"]').setValue('complete');
+        await flushPromises();
+        await flushPromises();
+
+        const emptyBox = wrapper.find('[data-testid="albums-empty"]');
+        expect(emptyBox.exists()).toBe(true);
+        const emptyState = emptyBox.findComponent(EmptyState);
+        expect(emptyState.props('kind')).toBe('filtered');
+        expect(emptyState.props('actionLabel')).toBe('Clear filters');
+
+        await emptyBox.find('button').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        const lastQuery = queries[queries.length - 1];
+        expect(lastQuery.text).toBeNull();
+        expect(lastQuery.coverage).toEqual([]);
+        expect(wrapper.find('[data-testid="albums-empty"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-testid="album-row"]')).toHaveLength(1);
     });
 });
