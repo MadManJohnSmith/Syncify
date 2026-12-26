@@ -80,6 +80,13 @@ export function useEntityActions() {
             playNow: () => player.play?.(pt),
             playNext: () => player.playNext?.(pt),
             addToPlayQueue: () => player.enqueue?.(pt),
+            startRadio: async () => {
+                try {
+                    if (!(await player.startRadio?.(pt))) toast.info('No radio yet', 'No other playable tracks to follow this one.')
+                } catch (err) {
+                    toast.error('Could not start the radio', String(err))
+                }
+            },
             download: () => download(track.id),
             downloadFrom: (service, quality) => download(track.id, {
                 serviceName: service,

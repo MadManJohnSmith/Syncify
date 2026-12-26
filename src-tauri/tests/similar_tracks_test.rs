@@ -1,0 +1,115 @@
+//! Pistas parecidas (`perform_similar_tracks`): orden por afinidad, exclusiones,
+//! reparto por artista y solo pistas que se pueden reproducir.
+
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::SqlitePool;
+use std::str::FromStr;
+
+use syncify_tauri_lib::commands::similar::perform_similar_tracks;
+
+async fn migrated_pool() -> SqlitePool {
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .expect("cadena de conexión en memoria")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .expect("pool en memoria");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("migraciones frescas");
+    pool
+}
+
+async fn artist(pool: &SqlitePool, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("artista")
+}
+
+async fn track(pool: &SqlitePool, title: &str, artist_id: i64, family: &str) -> i64 {
+    let id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title, genre_family) VALUES (?, ?) RETURNING id")
+            .bind(title)
+            .bind(family)
+            .fetch_one(pool)
+            .await
+            .expect("pista");
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(id)
+        .bind(artist_id)
+        .execute(pool)
+        .await
+        .expect("artista de la pista");
+    id
+}
+
+async fn playable(pool: &SqlitePool, track_id: i64) {
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) \
+         VALUES (?, (SELECT id FROM services ORDER BY id LIMIT 1), ?)",
+    )
+    .bind(track_id)
+    .bind(format!("s{track_id}"))
+    .execute(pool)
+    .await
+    .expect("fuente");
+}
+
+#[tokio::test]
+async fn ordena_por_afinidad_y_respeta_las_exclusiones() {
+    let pool = migrated_pool().await;
+    let seed_artist = artist(&pool, "Semilla").await;
+    let other = artist(&pool, "Otro").await;
+    let far = artist(&pool, "Lejano").await;
+
+    let seed = track(&pool, "Base", seed_artist, "rock").await;
+    let same_artist = track(&pool, "Hermana", seed_artist, "rock").await;
+    let same_family = track(&pool, "Vecina", other, "rock").await;
+    let unrelated = track(&pool, "Ajena", far, "jazz").await;
+    let excluded = track(&pool, "Ya sonó", other, "rock").await;
+    let no_source = track(&pool, "Sin fuente", other, "rock").await;
+    for id in [seed, same_artist, same_family, unrelated, excluded] {
+        playable(&pool, id).await;
+    }
+
+    let ids: Vec<i64> = perform_similar_tracks(&pool, seed, &[excluded], Some(10))
+        .await
+        .expect("parecidas")
+        .iter()
+        .map(|t| t.track_id)
+        .collect();
+
+    assert_eq!(ids.first(), Some(&same_artist));
+    assert_eq!(ids, vec![same_artist, same_family, unrelated]);
+    assert!(!ids.contains(&no_source));
+}
+
+#[tokio::test]
+async fn reparte_por_artista_y_rellena_si_no_hay_otros() {
+    let pool = migrated_pool().await;
+    let one = artist(&pool, "Prolífico").await;
+    let two = artist(&pool, "Segundo").await;
+    let seed = track(&pool, "Base", one, "rock").await;
+    playable(&pool, seed).await;
+    for i in 0..6 {
+        let id = track(&pool, &format!("P{i}"), one, "rock").await;
+        playable(&pool, id).await;
+    }
+    let lone = track(&pool, "Única", two, "rock").await;
+    playable(&pool, lone).await;
+
+    let four = perform_similar_tracks(&pool, seed, &[], Some(4))
+        .await
+        .expect("parecidas");
+    assert!(four.iter().any(|t| t.track_id == lone));
+
+    let all = perform_similar_tracks(&pool, seed, &[], Some(7))
+        .await
+        .expect("parecidas");
+    assert_eq!(all.len(), 7);
+}

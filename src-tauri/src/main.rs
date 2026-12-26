@@ -1731,6 +1731,7 @@ fn main() {
             commands::get_top_artists,
             commands::get_top_genres,
             commands::get_listening_overview,
+            commands::get_similar_tracks,
             commands::get_local_playlist_tracks,
             // S201: playlist download mode A (verify + M3U export)
             commands::export_playlist_m3u,

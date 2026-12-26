@@ -1,0 +1,139 @@
+//! Pistas parecidas a una semilla: la base del autoplay y de la radio de
+//! canción.
+//!
+//! Solo lectura y solo metadatos locales (artista principal, género, año, BPM
+//! y favorito): no analiza audio ni llama a ningún servicio. Una pista sin
+//! metadatos en común puede entrar como relleno, para que la reproducción no
+//! se detenga en una biblioteca poco enriquecida.
+
+use std::collections::{HashMap, HashSet};
+
+use sqlx::SqlitePool;
+use tauri::State;
+
+use crate::commands::listening::ListeningTrack;
+use crate::services::track_duplicates::not_merged_sql;
+use crate::AppState;
+
+const SIMILAR_LIMIT_DEFAULT: i64 = 10;
+const SIMILAR_LIMIT_MAX: i64 = 50;
+/// Máximo de pistas de un mismo artista en una tanda.
+const MAX_PER_ARTIST: usize = 3;
+/// Candidatas que se traen de la base antes de repartir por artista.
+const CANDIDATE_POOL: i64 = 400;
+
+/// Devuelve hasta `limit` pistas parecidas a `seed_id`, sin la semilla, sin
+/// `exclude` y sin repetir título y artista. Primero las que comparten más;
+/// dentro de cada nivel el orden varía entre llamadas.
+pub async fn perform_similar_tracks(
+    pool: &SqlitePool,
+    seed_id: i64,
+    exclude: &[i64],
+    limit: Option<i64>,
+) -> Result<Vec<ListeningTrack>, String> {
+    let limit = limit
+        .unwrap_or(SIMILAR_LIMIT_DEFAULT)
+        .clamp(1, SIMILAR_LIMIT_MAX) as usize;
+    let mut excluded: Vec<i64> = exclude.to_vec();
+    excluded.push(seed_id);
+    let excluded = serde_json::to_string(&excluded).map_err(|e| e.to_string())?;
+    let primary = |alias: &str| {
+        format!(
+            "(SELECT ta.artist_id FROM track_artists ta WHERE ta.track_id = {alias}.id \
+             AND ta.role = 'primary' ORDER BY ta.artist_id LIMIT 1)"
+        )
+    };
+
+    // Las pistas ya excluidas tampoco vuelven con otra ficha (mismo título y
+    // artista en otro álbum).
+    let heard: Vec<(String, Option<i64>)> = sqlx::query_as(&format!(
+        "SELECT lower(t.title), {} FROM tracks t \
+         WHERE t.id IN (SELECT value FROM json_each(?))",
+        primary("t")
+    ))
+    .bind(&excluded)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut seen: HashSet<(String, Option<i64>)> = heard.into_iter().collect();
+
+    let sql = format!(
+        "WITH seed AS (SELECT t.id, t.genre, t.genre_family, t.release_year, t.bpm, \
+                              {seed_artist} AS artist_id \
+                       FROM tracks t WHERE t.id = ?1) \
+         SELECT t.id AS track_id, t.title AS title, a.name AS artist_name, \
+                t.album_id AS album_id, al.title AS album_title, \
+                al.cover_art_url AS cover_art_url, t.play_count AS play_count, \
+                t.last_played AS last_played, a.id AS artist_id \
+         FROM seed \
+         JOIN tracks t ON t.id != seed.id \
+         LEFT JOIN albums al ON al.id = t.album_id \
+         LEFT JOIN artists a ON a.id = {cand_artist} \
+         WHERE t.id NOT IN (SELECT value FROM json_each(?2)) \
+           AND t.is_preview = 0 AND {not_merged} \
+           AND (EXISTS (SELECT 1 FROM track_sources s WHERE s.track_id = t.id) \
+                OR EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id)) \
+         ORDER BY \
+           COALESCE(a.id = seed.artist_id, 0) * 4 \
+           + COALESCE(t.genre_family = seed.genre_family, 0) * 3 \
+           + COALESCE(lower(t.genre) = lower(seed.genre), 0) * 2 \
+           + COALESCE(abs(t.release_year - seed.release_year) <= 5, 0) \
+           + COALESCE(t.bpm > 0 AND abs(t.bpm - seed.bpm) <= seed.bpm * 0.08, 0) \
+           + t.is_favorite \
+           + (abs(random()) % 200) / 100.0 DESC \
+         LIMIT ?3",
+        seed_artist = primary("t"),
+        cand_artist = primary("t"),
+        not_merged = not_merged_sql("t"),
+    );
+    let rows = sqlx::query(&sql)
+        .bind(seed_id)
+        .bind(&excluded)
+        .bind(CANDIDATE_POOL)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut per_artist: HashMap<i64, usize> = HashMap::new();
+    let mut picked = Vec::new();
+    let mut overflow = Vec::new();
+    for row in rows {
+        use sqlx::{FromRow, Row};
+        let track = ListeningTrack::from_row(&row).map_err(|e| e.to_string())?;
+        let artist_id: Option<i64> = row.try_get("artist_id").map_err(|e| e.to_string())?;
+        if !seen.insert((track.title.to_lowercase(), artist_id)) {
+            continue;
+        }
+        let count = per_artist.entry(artist_id.unwrap_or_default()).or_default();
+        if artist_id.is_some() && *count >= MAX_PER_ARTIST {
+            overflow.push(track);
+            continue;
+        }
+        *count += 1;
+        picked.push(track);
+        if picked.len() == limit {
+            break;
+        }
+    }
+    // Biblioteca con pocos artistas: mejor repetir artista que quedarse corto.
+    let missing = limit - picked.len();
+    picked.extend(overflow.into_iter().take(missing));
+    Ok(picked)
+}
+
+/// Pistas parecidas para el autoplay y la radio de canción (solo lectura).
+#[tauri::command]
+pub async fn get_similar_tracks(
+    state: State<'_, AppState>,
+    track_id: i64,
+    exclude_ids: Option<Vec<i64>>,
+    limit: Option<i64>,
+) -> Result<Vec<ListeningTrack>, String> {
+    perform_similar_tracks(
+        &state.db,
+        track_id,
+        exclude_ids.as_deref().unwrap_or_default(),
+        limit,
+    )
+    .await
+}
