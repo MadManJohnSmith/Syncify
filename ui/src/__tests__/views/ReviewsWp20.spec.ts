@@ -52,11 +52,22 @@ describe('Reviews inbox (WP-20)', () => {
             await row.find('button').trigger('click')
         }
         expect(push.mock.calls.map(([to]) => to)).toEqual([
-            { name: 'Playlists', query: { playlist: '8', conflicts: '1' } },
+            { name: 'Playlists', query: { playlist: '8', conflicts: '1', conflict: '2' } },
             { name: 'LibraryDuplicates', query: { cluster: '9' } },
             { name: 'LibraryDuplicates', query: { proposal: 'same_song-4' } },
             { name: 'Playlists', query: { playlist: '3', duplicates: '1' } },
         ])
+    })
+
+    it('lists a clustered pair once, not again as a merge proposal', async () => {
+        mockInvoke((command) => {
+            if (command === 'get_track_duplicate_clusters') return [{ clusterId: 9, tracks: [track(9), track(10)] }]
+            if (command === 'get_track_merge_proposals') return [{ rule: 'same_song', keep: track(9), merge: [track(10)] }]
+            return null
+        })
+        const wrapper = await mountView()
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(1)
+        wrapper.unmount()
     })
 
     it('writes the tab to the URL and moves between tabs with the arrow keys', async () => {

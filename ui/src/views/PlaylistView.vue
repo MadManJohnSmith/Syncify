@@ -1118,8 +1118,9 @@
       :open="showConflictReviewsDialog"
       :reviews="pendingConflictReviews"
       :busy="isResolvingConflict"
+      :focus-id="focusedConflictId"
       @resolve="onResolveConflict"
-      @close="showConflictReviewsDialog = false"
+      @close="showConflictReviewsDialog = false; focusedConflictId = null"
     />
   </div>
     <!-- #49: menú contextual central en las pistas de la playlist -->
@@ -1241,6 +1242,7 @@ const showImportModal = ref(false)
 const conflictState = ref<PlaylistConflictState | null>(null)
 const pendingConflictReviews = ref<PlaylistConflictReview[]>([])
 const showConflictReviewsDialog = ref(false)
+const focusedConflictId = ref<number | null>(null)
 const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
@@ -1900,10 +1902,12 @@ async function consumeReviewQuery() {
   const id = Number(route?.query?.playlist)
   const conflicts = route?.query?.conflicts === '1'
   const duplicates = route?.query?.duplicates === '1'
+  const conflict = Number(route?.query?.conflict) || null
   if (!Number.isFinite(id) || id <= 0) return
   const rest: LocationQueryRaw = { ...route.query }
   delete rest.playlist
   delete rest.conflicts
+  delete rest.conflict
   delete rest.duplicates
   await router.replace({ query: rest })
   if (playlists.value.length === 0) await loadPlaylists()
@@ -1911,6 +1915,7 @@ async function consumeReviewQuery() {
   if (target) await selectPlaylist(target)
   if (conflicts) {
     await loadPendingConflictReviews()
+    focusedConflictId.value = conflict
     showConflictReviewsDialog.value = pendingConflictReviews.value.length > 0
   }
   if (duplicates && target) {

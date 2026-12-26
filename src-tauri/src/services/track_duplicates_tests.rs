@@ -1457,3 +1457,218 @@ async fn la_fusion_manual_mueve_escuchas_y_cola_de_descarga() {
     assert_eq!(count(&pool, queued, source).await, 1);
     assert_eq!(count(&pool, plays, source).await, 3);
 }
+
+/// Par con el mismo ISRC para las pruebas de actividad entre fusión y deshacer.
+async fn seed_isrc_pair(pool: &Pool<Sqlite>) -> (i64, i64) {
+    let source = seed_track(pool, "Marea", "Los Inventados", Some("XXAAA0000009"), None).await;
+    let target = seed_track(
+        pool,
+        "Marea",
+        "Los Inventados",
+        Some("XX-AAA-00-00009"),
+        None,
+    )
+    .await;
+    (source, target)
+}
+
+async fn text(pool: &Pool<Sqlite>, sql: String) -> String {
+    sqlx::query_scalar(&sql)
+        .fetch_one(pool)
+        .await
+        .expect("texto")
+}
+
+#[tokio::test]
+async fn avanzar_la_cola_del_reproductor_no_impide_deshacer() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO player_queue_entries (entry_id, track_id, kind, position)
+             VALUES ('e-1', {source}, 'current', 0), ('e-2', {source}, 'pending', 0)"
+        ),
+    )
+    .await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    exec(
+        &pool,
+        "UPDATE player_queue_entries SET kind = 'history', position = 3 WHERE entry_id = 'e-1'"
+            .into(),
+    )
+    .await;
+    exec(
+        &pool,
+        "DELETE FROM player_queue_entries WHERE entry_id = 'e-2'".into(),
+    )
+    .await;
+    undo_merge(&pool, merge.id).await.unwrap();
+
+    let row = text(
+        &pool,
+        "SELECT group_concat(entry_id || ':' || track_id || ':' || kind || ':' || position)
+         FROM player_queue_entries"
+            .into(),
+    )
+    .await;
+    assert_eq!(row, format!("e-1:{source}:history:3"));
+}
+
+#[tokio::test]
+async fn terminar_la_descarga_encolada_no_impide_deshacer() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    exec(
+        &pool,
+        format!("INSERT INTO download_queue (track_id, status) VALUES ({source}, 'queued')"),
+    )
+    .await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    exec(
+        &pool,
+        "UPDATE download_queue SET status = 'complete', progress_percent = 100".into(),
+    )
+    .await;
+    undo_merge(&pool, merge.id).await.unwrap();
+
+    let row = text(
+        &pool,
+        "SELECT track_id || ':' || status FROM download_queue".into(),
+    )
+    .await;
+    assert_eq!(row, format!("{source}:complete"));
+}
+
+#[tokio::test]
+async fn deshacer_conserva_las_escuchas_posteriores_a_la_fusion() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    exec(
+        &pool,
+        format!(
+            "UPDATE tracks SET play_count = 3, last_played = '2024-01-01 00:00:00'
+             WHERE id = {source}"
+        ),
+    )
+    .await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    exec(
+        &pool,
+        format!(
+            "UPDATE tracks SET play_count = play_count + 2, last_played = '2025-01-01 00:00:00'
+             WHERE id = {target}"
+        ),
+    )
+    .await;
+    undo_merge(&pool, merge.id).await.unwrap();
+
+    let plays = |id: i64| {
+        format!("SELECT play_count || '|' || ifnull(last_played, '') FROM tracks WHERE id = {id}")
+    };
+    assert_eq!(text(&pool, plays(source)).await, "3|2024-01-01 00:00:00");
+    assert_eq!(text(&pool, plays(target)).await, "2|2025-01-01 00:00:00");
+}
+
+/// `favorito:decisiones` de una pista.
+async fn favorite_state(pool: &Pool<Sqlite>, track_id: i64) -> String {
+    text(
+        pool,
+        format!(
+            "SELECT is_favorite || ':' || ifnull((
+                 SELECT is_favorite || '/' || local_only || '@' || updated_at
+                 FROM favorite_local_overrides
+                 WHERE entity_type = 'track' AND entity_id = tracks.id), '-')
+             FROM tracks WHERE id = {track_id}"
+        ),
+    )
+    .await
+}
+
+async fn seed_choice(pool: &Pool<Sqlite>, track_id: i64, favorite: i64, at: &str) {
+    exec(
+        pool,
+        format!(
+            "INSERT INTO favorite_local_overrides
+                 (entity_type, entity_id, is_favorite, local_only, updated_at)
+             VALUES ('track', {track_id}, {favorite}, {favorite}, '{at}')"
+        ),
+    )
+    .await;
+    exec(
+        pool,
+        format!("UPDATE tracks SET is_favorite = {favorite} WHERE id = {track_id}"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn el_favorito_local_viaja_con_la_fusion_y_vuelve_al_deshacer() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    seed_choice(&pool, source, 1, "2025-01-01 00:00:00").await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    assert_eq!(
+        favorite_state(&pool, target).await,
+        "1:1/1@2025-01-01 00:00:00"
+    );
+    assert_eq!(favorite_state(&pool, source).await, "0:-");
+
+    undo_merge(&pool, merge.id).await.unwrap();
+    assert_eq!(
+        favorite_state(&pool, source).await,
+        "1:1/1@2025-01-01 00:00:00"
+    );
+    assert_eq!(favorite_state(&pool, target).await, "0:-");
+}
+
+#[tokio::test]
+async fn entre_dos_decisiones_de_corazon_gana_la_mas_reciente() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    seed_choice(&pool, source, 0, "2025-06-01 00:00:00").await;
+    seed_choice(&pool, target, 1, "2025-01-01 00:00:00").await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    assert_eq!(
+        favorite_state(&pool, target).await,
+        "0:0/0@2025-06-01 00:00:00"
+    );
+
+    undo_merge(&pool, merge.id).await.unwrap();
+    assert_eq!(
+        favorite_state(&pool, source).await,
+        "0:0/0@2025-06-01 00:00:00"
+    );
+    assert_eq!(
+        favorite_state(&pool, target).await,
+        "1:1/1@2025-01-01 00:00:00"
+    );
+}
+
+#[tokio::test]
+async fn la_revision_de_descarga_sigue_a_la_pista_y_vuelve_al_deshacer() {
+    let pool = migrated_pool().await;
+    let (source, target) = seed_isrc_pair(&pool).await;
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO download_reviews (queue_id, track_id, kind, title, artist, evidence,
+                 quarantined_path, destination_path, download_result)
+             VALUES (1, {source}, 'edition_variant', 'Marea', 'Los Inventados', 'e',
+                 '/q', '/d', '{{}}')"
+        ),
+    )
+    .await;
+    let reviews = "SELECT COUNT(*) FROM download_reviews WHERE track_id = ?";
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    assert_eq!(count(&pool, reviews, target).await, 1);
+
+    undo_merge(&pool, merge.id).await.unwrap();
+    assert_eq!(count(&pool, reviews, source).await, 1);
+}

@@ -20,8 +20,12 @@
       <div
         v-for="review in reviews"
         :key="review.id"
-        class="py-4 space-y-3"
+        class="py-4 space-y-3 outline-none"
+        :class="review.id === focusId ? 'bg-accent-soft rounded-lg px-2' : ''"
         :data-testid="`playlist-conflict-review-${review.id}`"
+        :tabindex="review.id === focusId ? -1 : undefined"
+        :data-autofocus="review.id === focusId ? '' : undefined"
+        :aria-current="review.id === focusId ? 'true' : undefined"
       >
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
@@ -115,6 +119,8 @@ defineProps<{
   open: boolean
   reviews: PlaylistConflictReview[]
   busy?: boolean
+  /** The review a deep link points at: highlighted and focused on open. */
+  focusId?: number | null
 }>()
 
 const emit = defineEmits<{

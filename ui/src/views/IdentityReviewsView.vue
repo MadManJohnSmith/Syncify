@@ -326,7 +326,7 @@ async function loadQueue(): Promise<void> {
         kind: 'conflict',
         title: c.playlist_name,
         detail: `${label}${c.service_name ? ` · ${c.service_name}` : ''}`,
-        to: { name: 'Playlists', query: { playlist: String(c.playlist_id), conflicts: '1' } },
+        to: { name: 'Playlists', query: { playlist: String(c.playlist_id), conflicts: '1', conflict: String(c.id) } },
         actionLabel: 'Resolve in Playlists',
         badge: 'Playlist conflict',
       })
@@ -347,7 +347,12 @@ async function loadQueue(): Promise<void> {
     }
   }
   if (proposals.status === 'fulfilled') {
+    // A pair already listed as a cluster is one decision, not two.
+    const clustered = duplicates.status === 'fulfilled'
+      ? duplicates.value.map(d => new Set(d.tracks.map(t => t.id)))
+      : []
     for (const p of proposals.value) {
+      if (clustered.some(ids => [p.keep, ...p.merge].every(t => ids.has(t.id)))) continue
       items.push({
         key: `proposal-${p.rule}-${p.keep.id}`,
         kind: 'duplicate',

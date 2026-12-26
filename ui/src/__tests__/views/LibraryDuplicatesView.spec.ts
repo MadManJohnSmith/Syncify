@@ -497,6 +497,23 @@ describe('LibraryDuplicatesView — enlace desde Reviews y fichas legibles (WP-2
         document.body.innerHTML = ''
     })
 
+    it('enfoca la propuesta pedida (?proposal)', async () => {
+        const proposal = (keep: number, merge: number) => ({
+            rule: 'same_song',
+            keep: rawTrack(keep),
+            merge: [rawTrack(merge)],
+        })
+        mockInvoke((cmd) => {
+            if (cmd === 'get_track_merge_proposals') return [proposal(21, 22), proposal(31, 32)]
+            return []
+        })
+        const { wrapper } = await mountView('/library/duplicates?proposal=same_song-31')
+        await flushPromises()
+
+        const rows = wrapper.findAll('[data-testid="merge-proposal"]')
+        expect(rows.map(row => row.attributes('aria-current'))).toEqual([undefined, 'true'])
+    })
+
     it('despliega el grupo pedido y distingue las opciones de fusión', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_track_duplicate_clusters') {
