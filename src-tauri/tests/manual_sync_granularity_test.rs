@@ -10,9 +10,10 @@
 
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    perform_auto_import_after_login, perform_refresh_playlist, perform_sync_account_scope,
-    perform_update_advanced_settings, perform_update_service_preference,
-    upsert_playlist_and_source, ManualSyncScope, SyncProgressEmitter, SyncProgressEvent,
+    delete_playlist_core, perform_auto_import_after_login, perform_import_playlist_url,
+    perform_refresh_playlist, perform_sync_account_scope, perform_update_advanced_settings,
+    perform_update_service_preference, upsert_playlist_and_source, ManualSyncScope,
+    SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::models::AdvancedSettings;
@@ -502,4 +503,62 @@ async fn reintentos_y_pausa_guardados_gobiernan_la_sincronizacion() {
     );
 
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
+}
+
+/// P-05: importar por URL trae solo esa playlist, de la cuenta que la lista, y
+/// pedir otra vez la URL de una borrada la recupera.
+#[tokio::test]
+async fn importar_por_url_trae_solo_esa_playlist() {
+    let _env = lock_env();
+    let (pool, account_id) = setup().await;
+    let mock = spawn_mock().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &mock.base,
+    );
+    let url = "https://play.qobuz.com/playlist/702";
+
+    let first = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect("import by URL");
+    assert_eq!(
+        (first.name.as_str(), first.account_id, first.track_count),
+        ("Dos", account_id, 1)
+    );
+    assert_eq!(first.account_name, "Simulated Qobuz");
+    assert!(!first.already_imported);
+    let paths = mock.paths();
+    assert!(
+        paths.iter().all(|p| p == "user/get"
+            || p == "playlist/getUserPlaylists"
+            || p == "playlist/get?playlist_id=702"),
+        "only the pasted playlist is expanded: {:?}",
+        paths
+    );
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM playlists")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(names, vec!["Dos".to_string()]);
+
+    delete_playlist_core(&pool, first.playlist_id)
+        .await
+        .expect("delete");
+    let again = perform_import_playlist_url::<Collector>(&pool, url, Some(account_id), None)
+        .await
+        .expect("re-import restores it");
+    assert_eq!(
+        (again.playlist_id, again.track_count),
+        (first.playlist_id, 1)
+    );
+
+    let missing = perform_import_playlist_url::<Collector>(
+        &pool,
+        "https://play.qobuz.com/playlist/999",
+        None,
+        None,
+    )
+    .await
+    .expect_err("not listed by the account");
+    assert!(missing.starts_with("No connected qobuz account lists this playlist."));
 }

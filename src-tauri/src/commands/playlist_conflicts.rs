@@ -48,6 +48,65 @@ pub struct PlaylistConflictReviewEntry {
     /// Valores decodificados solo para `membership`; `None` en `name`.
     pub local_track_ids: Option<Vec<i64>>,
     pub provider_track_ids: Option<Vec<i64>>,
+    /// P-16: lo que «Use provider» añadiría y quitaría, con título. Vacíos en
+    /// `name` y cuando solo cambia el orden.
+    #[serde(default)]
+    pub provider_added: Vec<ConflictTrack>,
+    #[serde(default)]
+    pub provider_removed: Vec<ConflictTrack>,
+}
+
+/// Una pista del diff de un conflicto de pertenencia. `title` es `None` si la
+/// pista ya no está en la biblioteca.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictTrack {
+    pub track_id: i64,
+    pub title: Option<String>,
+    pub artist_name: Option<String>,
+}
+
+/// Ocurrencias de `from` que no están en `other`, contando repeticiones.
+fn occurrences_missing(from: &[i64], other: &[i64]) -> Vec<i64> {
+    let mut available = std::collections::HashMap::<i64, usize>::new();
+    for id in other {
+        *available.entry(*id).or_default() += 1;
+    }
+    from.iter()
+        .filter(|id| match available.get_mut(*id) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .copied()
+        .collect()
+}
+
+async fn describe_tracks(db: &SqlitePool, ids: &[i64]) -> Result<Vec<ConflictTrack>, String> {
+    let mut tracks = Vec::with_capacity(ids.len());
+    for &track_id in ids {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT COALESCE(NULLIF(t.display_title, ''), t.title),
+                    (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                     WHERE ta.track_id = t.id AND ta.role = 'primary' LIMIT 1)
+             FROM tracks t WHERE t.id = ?",
+        )
+        .bind(track_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Failed to describe conflict track {track_id}: {e}"))?;
+        let (title, artist_name) = match row {
+            Some((title, artist_name)) => (Some(title), artist_name),
+            None => (None, None),
+        };
+        tracks.push(ConflictTrack {
+            track_id,
+            title,
+            artist_name,
+        });
+    }
+    Ok(tracks)
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -92,6 +151,8 @@ impl ReviewRow {
             resolved_at: self.resolved_at,
             local_track_ids,
             provider_track_ids,
+            provider_added: Vec::new(),
+            provider_removed: Vec::new(),
         }
     }
 }
@@ -252,7 +313,17 @@ pub async fn list_playlist_conflict_reviews_core(
         .fetch_all(db)
         .await
         .map_err(|e| format!("Failed to list playlist conflict reviews: {e}"))?;
-    Ok(rows.into_iter().map(ReviewRow::into_entry).collect())
+    let mut entries: Vec<PlaylistConflictReviewEntry> =
+        rows.into_iter().map(ReviewRow::into_entry).collect();
+    for entry in &mut entries {
+        if let (Some(local), Some(provider)) = (&entry.local_track_ids, &entry.provider_track_ids) {
+            let added = occurrences_missing(provider, local);
+            let removed = occurrences_missing(local, provider);
+            entry.provider_added = describe_tracks(db, &added).await?;
+            entry.provider_removed = describe_tracks(db, &removed).await?;
+        }
+    }
+    Ok(entries)
 }
 
 /// Resuelve una revisión pendiente. Solo `provider` escribe el valor remoto;

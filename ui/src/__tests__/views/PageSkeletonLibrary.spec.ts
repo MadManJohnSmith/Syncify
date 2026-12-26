@@ -81,16 +81,16 @@ describe('esqueleto de página — biblioteca y colección', () => {
         expect(wrapper.find('.page-top > .page-tabs').exists()).toBe(false)
     })
 
-    it('Playlist: la fila mide 56 en Cozy y 44 en Compact', async () => {
+    it('Playlist: la fila mide 52 en Cozy y 38 en Compact', async () => {
         const wrapper = await mountView(PlaylistView)
         const item = wrapper.findAll('.playlist-item').find((el) => el.text().includes('Mix'))
         await item!.trigger('click')
         await flushPromises()
         const rowHeight = () => wrapper.get<HTMLElement>('.track-row').element.style.height
-        expect(rowHeight()).toBe('56px')
+        expect(rowHeight()).toBe('52px')
         useDensity().setDensity('compact')
         await flushPromises()
-        expect(rowHeight()).toBe('44px')
+        expect(rowHeight()).toBe('38px')
     })
 
     it('ArtistDetail: la fila mide 64 en Cozy y 48 en Compact', async () => {

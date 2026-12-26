@@ -8,7 +8,7 @@
         subtitle="Local, smart, and synced service playlists"
       >
         <template #badges>
-          <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlists</AppBadge>
+          <AppBadge tone="accent" data-testid="playlists-total">{{ totalPlaylists }} playlist{{ totalPlaylists === 1 ? '' : 's' }}</AppBadge>
         </template>
         <template #actions>
           <button
@@ -80,7 +80,7 @@
       <div class="flex-1 overflow-y-auto custom-scrollbar">
         <!-- Favorites (System) -->
         <div
-          v-if="playlistKind === 'all' || playlistKind === 'local'"
+          v-if="(playlistKind === 'all' || playlistKind === 'local') && matchesSearch('Favorites')"
           class="playlist-item p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border"
           :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
           @click="selectPlaylist(favoritesPlaylist)"
@@ -107,6 +107,10 @@
           <SkeletonRows :count="6" label="Loading playlists…" />
         </div>
 
+        <p v-if="hasNoSearchMatches" class="px-4 mt-4 text-xs text-ink-2" data-testid="playlists-no-match">
+          No playlists match “{{ searchQuery }}”.
+        </p>
+
         <!-- My Playlists -->
         <div v-if="!playlistsLoadError && (playlistKind === 'all' || playlistKind === 'local')" class="mt-4">
           <button
@@ -114,11 +118,11 @@
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
             @click="expandedCategories.myPlaylists = !expandedCategories.myPlaylists"
           >
-            My Playlists ({{ myPlaylists.length }})
-            <AppIcon :name="expandedCategories.myPlaylists ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
+            My Playlists ({{ filteredMyPlaylists.length }})
+            <AppIcon :name="isExpanded('myPlaylists') ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
-            <div v-if="expandedCategories.myPlaylists" class="px-2 space-y-1">
+            <div v-if="isExpanded('myPlaylists')" class="px-2 space-y-1">
               <div 
                 v-for="playlist in filteredMyPlaylists" 
                 :key="playlist.id"
@@ -129,6 +133,8 @@
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
                 draggable="true"
                 @dragstart="onDragStart($event, playlist)"
+                @dragover="onSidebarDragOver"
+                @drop="onSidebarDrop($event, playlist)"
               >
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
@@ -140,7 +146,7 @@
                   icon="queue_music"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks</p>
                 </div>
                 <div class="flex items-center gap-1">
@@ -167,10 +173,10 @@
               <span :class="['w-3 h-3 rounded-full', getServiceColor(service.id)]"></span>
               Imported from {{ service.name }} ({{ service.playlists.length }})
             </span>
-            <AppIcon :name="expandedCategories[service.id] ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
+            <AppIcon :name="isExpanded(service.id) ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
-            <div v-if="expandedCategories[service.id]" class="px-2 space-y-1">
+            <div v-if="isExpanded(service.id)" class="px-2 space-y-1">
               <div
                 v-for="playlist in service.playlists"
                 :key="playlist.id"
@@ -179,6 +185,8 @@
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
+                @dragover="onSidebarDragOver"
+                @drop="onSidebarDrop($event, playlist)"
               >
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
@@ -190,7 +198,7 @@
                   icon="queue_music"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <div class="flex items-center gap-2 text-xs text-ink-2">
                     <span>{{ playlist.track_count }} tracks</span>
                     <AppBadge
@@ -228,12 +236,12 @@
           >
             <span class="flex items-center gap-2">
               <AppIcon :name="ICONS.library.smart" size="sm" class="text-warn" />
-              Smart Playlists ({{ smartPlaylists.length }})
+              Smart Playlists ({{ filteredSmartPlaylists.length }})
             </span>
-            <AppIcon :name="expandedCategories.smart ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
+            <AppIcon :name="isExpanded('smart') ? ICONS.nav.less : ICONS.nav.expand" size="sm" />
           </button>
           <Transition name="accordion">
-            <div v-if="expandedCategories.smart" class="px-2 space-y-1">
+            <div v-if="isExpanded('smart')" class="px-2 space-y-1">
               <div
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
@@ -252,7 +260,7 @@
                   icon="auto_awesome"
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium text-ink truncate">{{ playlist.name }}</p>
+                  <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks · Auto-updates</p>
                 </div>
                 <div class="flex items-center gap-1">
@@ -404,6 +412,16 @@
 
           <!-- Actions -->
           <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              v-if="canMutateSelectedPlaylist"
+              type="button"
+              class="btn btn--secondary btn--compact target-min flex items-center gap-2"
+              data-testid="playlist-add-tracks"
+              @click="openAddTracks"
+            >
+              <AppIcon :name="ICONS.action.add" size="sm" />
+              Add Tracks
+            </button>
             <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--primary btn--compact target-min flex items-center gap-2" @click="playAll">
               <AppIcon :name="isPlaylistPlaybackBusy ? ICONS.status.loading : ICONS.media.play" size="sm" :class="{ 'animate-spin': isPlaylistPlaybackBusy }" />
               {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
@@ -674,6 +692,7 @@
           <div class="flex-1">Title</div>
           <div class="w-40">Album</div>
           <div class="w-32">Added</div>
+          <div class="w-10"></div>
           <div class="w-20 text-right">Duration</div>
           <div class="w-10"></div>
         </div>
@@ -700,9 +719,9 @@
             <EmptyState
               :icon="ICONS.media.track"
               title="This playlist is empty"
-              hint="Drag tracks here or click Add Tracks"
+              :hint="emptyTracksHint"
               :action-label="canMutateSelectedPlaylist ? 'Add Tracks' : undefined"
-              @action="addTracksById"
+              @action="openAddTracks"
             />
           </div>
 
@@ -742,8 +761,17 @@
                   </div>
 
                   <!-- Title & Artist -->
-                  <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium text-ink truncate">{{ track.title }}</p>
+                  <div class="flex-1 min-w-0 leading-tight">
+                    <p class="text-sm font-medium text-ink flex items-center gap-1 min-w-0">
+                      <span class="truncate" data-testid="playlist-track-title">{{ track.title }}</span>
+                      <span
+                        v-if="track.explicit"
+                        class="shrink-0 rounded px-1 text-[10px] font-semibold bg-elevated text-ink-2"
+                        title="Explicit"
+                        aria-label="Explicit"
+                        data-testid="playlist-track-explicit"
+                      >E</span>
+                    </p>
                     <p class="text-xs text-ink-2 truncate">{{ track.artist }}</p>
                   </div>
 
@@ -752,6 +780,27 @@
 
                   <!-- Added Date -->
                   <div class="w-32 text-xs text-ink-2 tabular-nums">{{ track.addedDate }}</div>
+
+                  <!-- Download status -->
+                  <div
+                    class="w-10 flex justify-center"
+                    :data-download-status="track.download_status"
+                    data-testid="playlist-track-download-status"
+                  >
+                    <span
+                      v-if="downloadStatusIndicator(track.download_status)"
+                      role="img"
+                      :title="downloadStatusIndicator(track.download_status)!.label"
+                      :aria-label="downloadStatusIndicator(track.download_status)!.label"
+                    >
+                      <AppIcon
+                        :name="downloadStatusIndicator(track.download_status)!.icon"
+                        size="sm"
+                        :class="downloadStatusIndicator(track.download_status)!.tone"
+                      />
+                    </span>
+                    <span v-else class="text-xs text-ink-3" title="Not downloaded">—</span>
+                  </div>
 
                   <!-- Duration -->
                   <div class="w-20 text-right font-mono text-xs text-ink-2 tabular-nums">{{ track.duration }}</div>
@@ -877,8 +926,22 @@
           class="form-field"
           data-autofocus
         >
-        <p class="form-hint">Imports playlists from the Spotify, Qobuz, Tidal, or Deezer account identified by the URL.</p>
+        <p class="form-hint">Imports only this Spotify, Qobuz, Tidal or Deezer playlist. It has to be in the library of one of your connected accounts.</p>
         <p class="form-hint">A Tidal mix link imports only that mix. Import it again to update it.</p>
+        <template v-if="importAccounts.length > 1">
+          <label class="form-label mt-3" for="import-playlist-account">Account</label>
+          <select
+            id="import-playlist-account"
+            v-model="importAccountId"
+            class="form-field"
+            data-testid="import-playlist-account"
+          >
+            <option :value="null">Whichever account has it</option>
+            <option v-for="account in importAccounts" :key="account.id" :value="account.id">
+              {{ account.display_name || account.email || `Account ${account.id}` }}
+            </option>
+          </select>
+        </template>
       </div>
       <template #footer="{ close }">
         <button type="button" class="btn btn--secondary" :disabled="isImporting" @click="close">Cancel</button>
@@ -933,6 +996,14 @@
       </template>
     </BaseModal>
 
+    <AddTracksDialog
+      :open="showAddTracks"
+      :playlist-name="selectedPlaylist?.name ?? ''"
+      :busy="isAddingTracks"
+      @add="addTracks"
+      @close="showAddTracks = false"
+    />
+
     <!-- Playlist options menu (replaces direct deletion) -->
     <Teleport to="body">
       <div
@@ -948,7 +1019,7 @@
           <span>Play</span>
         </button>
         <button type="button" class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min" @click="menuSelectPlaylist">
-          <AppIcon :name="ICONS.nav.external" size="sm" />
+          <AppIcon :name="ICONS.nav.playlists" size="sm" />
           <span>Open</span>
         </button>
         <button
@@ -964,7 +1035,8 @@
         <button
           type="button"
           class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left text-ink hover:bg-surface target-min disabled:opacity-40 disabled:pointer-events-none"
-          :disabled="!canMutateMenuPlaylist"
+          :disabled="!canRenameMenuPlaylist"
+          data-testid="playlist-menu-rename"
           @click="menuStartEditName"
         >
           <AppIcon :name="ICONS.action.edit" size="sm" />
@@ -1065,12 +1137,13 @@ import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composab
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
-import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylists, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { defaultDownloadQuality } from '@/api/settings'
 import type {
+  Account,
   Playlist,
   LibraryTrack,
   LibraryPage,
@@ -1087,9 +1160,9 @@ import type {
   PlaylistSendResult,
   SmartPlaylistRulesDocument,
 } from '@/api/types'
-// R13: unified `confirm`/`prompt` (in-app dialog) instead of
-// `window.confirm`/`window.prompt`, which open outside the window.
-import { useToast, confirm, prompt } from '@/composables/useToast'
+// R13: unified in-app `confirm` dialog instead of
+// `window.confirm`, which opens outside the window.
+import { useToast, confirm } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
@@ -1101,6 +1174,7 @@ import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
 import PlaylistDuplicatesDialog from '@/components/PlaylistDuplicatesDialog.vue'
+import AddTracksDialog from '@/components/playlists/AddTracksDialog.vue'
 import SendPlaylistDialog from '@/components/playlists/SendPlaylistDialog.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
@@ -1117,6 +1191,7 @@ import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import {
     emptySmartPlaylistRules,
+    hasSmartCondition,
     parseSmartPlaylistRules,
     serializeSmartPlaylistRules,
 } from '@/utils/smartPlaylistRules'
@@ -1292,10 +1367,15 @@ const selectedPlaylistServiceName = computed(() => {
   return serviceKey ? formatPlaylistServiceName(serviceKey) : null
 })
 
-const canMutateSelectedPlaylist = computed(() => {
+/** Nombre y descripción: cualquier playlist real, también las smart. */
+const canEditSelectedDetails = computed(() => {
   const playlist = selectedPlaylist.value
-  return Boolean(playlist && typeof playlist.id === 'number' && playlist.id > 0 && !playlist.smart)
+  return Boolean(playlist && typeof playlist.id === 'number' && playlist.id > 0)
 })
+
+/** Pistas: en una smart mandan las reglas, que pisarían cualquier cambio a mano. */
+const canMutateSelectedPlaylist = computed(() =>
+  canEditSelectedDetails.value && !isSelectedSmartPlaylist.value)
 
 const canDeleteSelectedPlaylist = computed(() => {
   const playlist = selectedPlaylist.value
@@ -1304,8 +1384,7 @@ const canDeleteSelectedPlaylist = computed(() => {
 
 const isSelectedSmartPlaylist = computed(() =>
   selectedPlaylist.value?.is_smart === true ||
-  selectedPlaylist.value?.category === 'smart' ||
-  selectedPlaylist.value?.smart === true
+  selectedPlaylist.value?.category === 'smart'
 )
 
 const selectedConflictState = computed(() => {
@@ -1353,7 +1432,11 @@ function mapToTrack(item: LibraryTrack, index: number) {
     id: item.id,
     position,
     rowKey: position === null ? `${item.id}:i${index}` : `${item.id}:p${position}`,
-    title: item.title,
+    title: item.display_title || item.title,
+    explicit: item.explicit === true,
+    download_status: item.download_status ?? 'not_downloaded',
+    available_services: item.available_services ?? '',
+    services: (item.services ?? '').split(',').map(s => s.trim()).filter(Boolean),
     artist: item.artist_name || 'Unknown Artist',
     album: item.album_name || 'Unknown Album',
     duration: `${mins}:${secs.toString().padStart(2, '0')}`,
@@ -1386,18 +1469,20 @@ const {
 })
 
 // Computed
-const totalPlaylists = computed(() => {
-  return 1 + myPlaylists.value.length +
-    importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0) +
-    smartPlaylists.value.length
-})
+// Favorites es una vista del sistema, no una playlist: no cuenta.
+const totalPlaylists = computed(() => myPlaylists.value.length +
+  importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0) +
+  smartPlaylists.value.length)
 
 const playlistKindTabs = computed<FilterOption[]>(() => {
-  const imported = importedServices.value.reduce((acc, s) => acc + s.playlists.length, 0)
+  // X-56: los contadores siguen a la búsqueda.
+  const local = filteredMyPlaylists.value.length
+  const smart = filteredSmartPlaylists.value.length
+  const imported = filteredImportedServices.value.reduce((acc, s) => acc + s.playlists.length, 0)
   return [
-    { value: 'all', label: 'All', icon: ICONS.system.batches, count: myPlaylists.value.length + smartPlaylists.value.length + imported, testid: 'playlist-kind-all' },
-    { value: 'local', label: 'Local', icon: ICONS.nav.playlists, count: myPlaylists.value.length, testid: 'playlist-kind-local' },
-    { value: 'smart', label: 'Smart', icon: ICONS.action.fast, count: smartPlaylists.value.length, testid: 'playlist-kind-smart' },
+    { value: 'all', label: 'All', icon: ICONS.system.batches, count: local + smart + imported, testid: 'playlist-kind-all' },
+    { value: 'local', label: 'Local', icon: ICONS.nav.playlists, count: local, testid: 'playlist-kind-local' },
+    { value: 'smart', label: 'Smart', icon: ICONS.library.smart, count: smart, testid: 'playlist-kind-smart' },
     { value: 'imported', label: 'Imported', icon: ICONS.sync.linked, count: imported, testid: 'playlist-kind-imported' },
   ]
 })
@@ -1432,6 +1517,39 @@ const filteredImportedServices = computed(() =>
     }))
     .filter(service => !searchQuery.value || service.playlists.length > 0),
 )
+
+/** Al buscar, un grupo plegado no esconde sus coincidencias. */
+function isExpanded(category: string): boolean {
+  return Boolean(searchQuery.value) || Boolean(expandedCategories.value[category])
+}
+
+const hasNoSearchMatches = computed(() => {
+  if (!searchQuery.value || playlistsLoadError.value) return false
+  const kind = playlistKind.value
+  const shows = (section: typeof kind) => kind === 'all' || kind === section
+  if (shows('local') && (filteredMyPlaylists.value.length || matchesSearch('Favorites'))) return false
+  if (shows('smart') && filteredSmartPlaylists.value.length) return false
+  return !(shows('imported') && filteredImportedServices.value.length)
+})
+
+const emptyTracksHint = computed(() => {
+  if (canMutateSelectedPlaylist.value) {
+    return 'Click Add Tracks, or drag a track from another playlist onto this playlist in the sidebar.'
+  }
+  return isSelectedSmartPlaylist.value
+    ? 'No tracks match this smart playlist\'s rules.'
+    : 'Favorite a track to see it here.'
+})
+
+function downloadStatusIndicator(status: string) {
+  switch (status) {
+    case 'downloaded': return { icon: ICONS.sync.downloaded, tone: 'text-ok', label: 'Downloaded' }
+    case 'downloading': return { icon: ICONS.sync.downloading, tone: 'text-info', label: 'Downloading' }
+    case 'queued': return { icon: ICONS.status.scheduled, tone: 'text-warn', label: 'Queued' }
+    case 'failed': return { icon: ICONS.status.error, tone: 'text-error', label: 'Download failed' }
+    default: return null
+  }
+}
 
 onUnmounted(() => {
   playlistLoadSeq += 1
@@ -2056,9 +2174,8 @@ async function onResolveConflict(reviewId: number, resolution: PlaylistConflictR
         await selectPlaylist(selectedPlaylist.value)
       }
     }
-    toast.success(
-      resolution === 'provider' ? 'Provider value applied' : 'Local value kept'
-    )
+    if (resolution === 'dismiss') toast.success('Conflict dismissed', 'The playlist was not changed.')
+    else toast.success(resolution === 'provider' ? 'Provider value applied' : 'Local value kept')
     if (!pendingConflictReviews.value.length) showConflictReviewsDialog.value = false
   } catch (error) {
     toast.error('Failed to resolve playlist conflict', String(error))
@@ -2068,14 +2185,14 @@ async function onResolveConflict(reviewId: number, resolution: PlaylistConflictR
 }
 
 function startEditName() {
-  if (selectedPlaylist.value?.id === FAVORITES_PLAYLIST_ID || selectedPlaylist.value?.smart) return
+  if (!canEditSelectedDetails.value) return
   editingName.value = selectedPlaylist.value.name
   isEditingName.value = true
   nextTick(() => nameInput.value?.focus())
 }
 
 async function saveName() {
-  if (!canMutateSelectedPlaylist.value) {
+  if (!canEditSelectedDetails.value) {
     isEditingName.value = false
     return
   }
@@ -2104,14 +2221,14 @@ function cancelEditName() {
 }
 
 function startEditDescription() {
-  if (!canMutateSelectedPlaylist.value) return
+  if (!canEditSelectedDetails.value) return
   editingDescription.value = selectedPlaylist.value.description || ''
   isEditingDescription.value = true
   nextTick(() => descriptionInput.value?.focus())
 }
 
 async function saveDescription() {
-  if (!canMutateSelectedPlaylist.value) {
+  if (!canEditSelectedDetails.value) {
     isEditingDescription.value = false
     return
   }
@@ -2147,9 +2264,21 @@ function applyUpdatedPlaylist(updated: Playlist) {
 
 async function deleteSelectedPlaylist() {
   if (!canDeleteSelectedPlaylist.value) return
-  const playlist = selectedPlaylist.value
+  await deletePlaylistWithConfirm(selectedPlaylist.value)
+}
+
+async function deletePlaylistWithConfirm(playlist: any) {
+  // P-18: en una importada solo se borra la copia de Syncify; se dice cómo volver.
+  const service = playlist.is_smart ? null : getPlaylistServiceKey(playlist)
+  // Import URL recupera lo que sabe importar; SoundCloud y Apple Music no tienen enlace aún.
+  const restore = service && ['spotify', 'qobuz', 'tidal'].includes(service)
+    ? ' To restore it, use Import URL with its link.'
+    : ''
+  const message = service
+    ? `Delete playlist “${playlist.name}” from Syncify? It stays on ${formatPlaylistServiceName(service)} and syncs won't bring it back.${restore} The .m3u8 file Syncify wrote for it goes too; your music files stay.`
+    : `Delete playlist “${playlist.name}”? The .m3u8 file Syncify wrote for it goes too. Your music files and any copies in your accounts stay.`
   // R13: unified in-app confirmation (previously native window.confirm).
-  const confirmed = await confirm(`Delete playlist “${playlist.name}”? The .m3u8 file Syncify wrote for it goes too. Your music files and any copies in your accounts stay.`, {
+  const confirmed = await confirm(message, {
     title: 'Delete Playlist',
     variant: 'danger',
     confirmLabel: 'Delete'
@@ -2157,45 +2286,47 @@ async function deleteSelectedPlaylist() {
   if (!confirmed) return
   try {
     await playlistsApi.deletePlaylist(playlist.id)
-    playlistLoadSeq += 1
-    isLoading.value = false
-    isLoadingMore.value = false
-    cancelPendingPlaylistPlayback()
     playlists.value = playlists.value.filter(p => p.id !== playlist.id)
-    selectedPlaylist.value = null
-    playlistTracks.value = []
     playlistMosaicCache.delete(playlist.id)
     const remainingPresentation = { ...playlistPresentation.value }
     delete remainingPresentation[playlist.id]
     playlistPresentation.value = remainingPresentation
+    if (selectedPlaylist.value?.id === playlist.id) {
+      playlistLoadSeq += 1
+      isLoading.value = false
+      isLoadingMore.value = false
+      cancelPendingPlaylistPlayback()
+      selectedPlaylist.value = null
+      playlistTracks.value = []
+    }
     toast.success('Playlist deleted')
   } catch (error) {
     toast.error('Failed to delete playlist', String(error))
   }
 }
 
-async function addTracksById() {
-  if (!canMutateSelectedPlaylist.value) return
-  // R13: unified in-app prompt (previously native window.prompt).
-  const raw = await prompt('Track IDs to add (comma-separated)', {
-    title: 'Add Tracks by ID',
-    placeholder: 'e.g. 301, 302, 303',
-    confirmLabel: 'Add'
-  })
-  if (raw === null) return
-  const trackIds = [...new Set(raw.split(',').map(value => Number(value.trim())).filter(id => Number.isSafeInteger(id) && id > 0))]
-  if (trackIds.length === 0) {
-    toast.error('Enter at least one valid track ID')
-    return
-  }
-  if (!(await ensureConflictModeBeforeEdit())) return
+const showAddTracks = ref(false)
+const isAddingTracks = ref(false)
+
+function openAddTracks() {
+  if (canMutateSelectedPlaylist.value) showAddTracks.value = true
+}
+
+/** Añade a la playlist abierta; la usan el buscador y el arrastre al sidebar. */
+async function addTracks(trackIds: number[]) {
+  if (!canMutateSelectedPlaylist.value || !trackIds.length || isAddingTracks.value) return
+  isAddingTracks.value = true
   try {
+    if (!(await ensureConflictModeBeforeEdit())) return
     await playlistsApi.addTracksToPlaylist(selectedPlaylist.value.id, trackIds)
+    showAddTracks.value = false
     await selectPlaylist(selectedPlaylist.value)
     await loadPlaylists()
     toast.success(`Added ${trackIds.length} track${trackIds.length === 1 ? '' : 's'}`)
   } catch (error) {
     toast.error('Failed to add tracks', String(error))
+  } finally {
+    isAddingTracks.value = false
   }
 }
 
@@ -2213,18 +2344,34 @@ async function removeTrack(track: any) {
     // backend borra por `(playlist_id, position)`.
     // Recargar en vez de filtrar por id mantiene las demás repeticiones y el
     // contador tal como quedaron en la base.
-    const removed = await playlistsApi.removeTracksFromPlaylist(selectedPlaylist.value.id, [
+    const playlistId = selectedPlaylist.value.id
+    const removed = await playlistsApi.removeTracksFromPlaylist(playlistId, [
       { trackId: track.id, position },
     ])
-    await selectPlaylist(selectedPlaylist.value)
     if (!removed) {
+      await selectPlaylist(selectedPlaylist.value)
       toast.error('Track was no longer in the playlist')
       return
     }
+    dropRow(playlistId, position)
     toast.success('Track removed from playlist')
   } catch (error) {
     toast.error('Failed to remove track', String(error))
   }
+}
+
+/** El backend recompacta a 0..n-1: las filas de abajo suben una posición. */
+function dropRow(playlistId: number, position: number) {
+  if (selectedPlaylist.value?.id !== playlistId) return
+  playlistTracks.value = playlistTracks.value
+    .filter(row => row.position !== position)
+    .map(row => row.position === null || row.position < position
+      ? row
+      : { ...row, position: row.position - 1, rowKey: `${row.id}:p${row.position - 1}` })
+  playlistTotal.value = Math.max(0, playlistTotal.value - 1)
+  nextPlaylistOffset.value = playlistTracks.value.length
+  reconcilePlaylistCount(playlistId, playlistTotal.value)
+  updateLoadedPlaylistMosaic()
 }
 
 // P-14: un doble clic en Create ya no crea dos playlists.
@@ -2271,14 +2418,19 @@ function closeSmartBuilder() {
 
 async function saveSmartPlaylist() {
   const editing = smartEditingPlaylist.value
-  const name = smartPlaylistName.value.trim() || 'Smart Playlist'
+  const name = smartPlaylistName.value.trim()
+  if (!hasSmartCondition(smartRulesDocument.value.rules)) {
+    toast.error('Add a condition', 'A smart playlist needs at least one condition with a value.')
+    return
+  }
   const rulesJson = serializeSmartPlaylistRules(smartRulesDocument.value)
   isSavingSmartPlaylist.value = true
 
   try {
     const saved = editing
-      ? await playlistsApi.updateSmartPlaylist({ playlistId: editing.id, name, rulesJson })
-      : await playlistsApi.createSmartPlaylist({ name, rulesJson })
+      // P-20: sin nombre, el backend conserva el que tenía.
+      ? await playlistsApi.updateSmartPlaylist({ playlistId: editing.id, name: name || undefined, rulesJson })
+      : await playlistsApi.createSmartPlaylist({ name: name || 'Smart Playlist', rulesJson })
     toast.success(editing ? `Smart playlist "${saved.name}" updated` : `Smart playlist "${saved.name}" created`)
     showSmartModal.value = false
     smartEditingPlaylist.value = null
@@ -2338,21 +2490,41 @@ async function importPlaylist() {
 
   isImporting.value = true
   try {
-    const result = await importPlaylists(service)
-    if (result.errors.length > 0 && result.imported === 0) {
-      throw new Error(result.errors.join('; '))
-    }
-    if (result.imported === 0) toast.info('No new playlists', `Nothing new to import from ${service}.`)
-    else toast.success(`Imported ${result.imported} playlist${result.imported === 1 ? '' : 's'} from ${service}`)
+    const imported = await importPlaylistUrl(importUrl.value.trim(), importAccountId.value)
+    const count = `${imported.track_count} track${imported.track_count === 1 ? '' : 's'}`
+    const from = `${formatPlaylistServiceName(imported.service)} · ${imported.account_name}`
+    if (imported.problems.length > 0) toast.error(`Some items in “${imported.name}” were not imported`, imported.problems.join('; '))
+    else if (!imported.already_imported) toast.success(`Imported “${imported.name}” (${count})`, from)
+    else if (imported.changed) toast.success(`Updated “${imported.name}” (${count})`, from)
+    else toast.info('Playlist already up to date', `“${imported.name}” has no changes.`)
     showImportModal.value = false
     importUrl.value = ''
     await loadPlaylists()
+    const row = playlists.value.find(playlist => playlist.id === imported.playlist_id)
+    if (row) await selectPlaylist(row)
   } catch (error) {
-    toast.error('Failed to import playlists', String(error))
+    toast.error('Failed to import the playlist', String(error))
   } finally {
     isImporting.value = false
   }
 }
+
+/** Cuentas activas del servicio de la URL, para elegir cuando hay varias. */
+const importAccounts = ref<Account[]>([])
+const importAccountId = ref<number | null>(null)
+watch(() => serviceFromPlaylistUrl(importUrl.value), async service => {
+  importAccounts.value = []
+  importAccountId.value = null
+  if (!service) return
+  try {
+    const accounts = (await accountsApi.getAccounts())
+      .filter(account => account.is_active && account.service_name.toLowerCase() === service)
+    if (serviceFromPlaylistUrl(importUrl.value) === service) importAccounts.value = accounts
+  } catch (error) {
+    // Sin la lista se prueban todas las cuentas del servicio.
+    console.error('Failed to load accounts for import', error)
+  }
+})
 
 const entityActions = useEntityActions()
 const trackMenuAt = ref<{ x: number; y: number; track: any } | null>(null)
@@ -2674,8 +2846,10 @@ function openPlaylistMenu(event: MouseEvent, playlist: any) {
   const anchor = target?.getBoundingClientRect()
   const width = 200
   const height = 208
-  const anchorX = anchor ? anchor.right - width : event.clientX
-  const anchorY = anchor ? anchor.bottom + 4 : event.clientY
+  // X-64: el clic derecho abre en el cursor; el botón de tres puntos, bajo él.
+  const atCursor = event.type === 'contextmenu' || !anchor
+  const anchorX = atCursor ? event.clientX : anchor.right - width
+  const anchorY = atCursor ? event.clientY : anchor.bottom + 4
   const initial = clampContextMenuPosition({
     anchorX,
     anchorY,
@@ -2715,9 +2889,9 @@ function closePlaylistMenu() {
 }
 
 /** The menu acts on its own entry, which may not be the selected one. */
-const canMutateMenuPlaylist = computed(() => {
+const canRenameMenuPlaylist = computed(() => {
   const id = playlistMenu.value?.playlist?.id
-  return typeof id === 'number' && id > 0 && !playlistMenu.value?.playlist?.smart
+  return typeof id === 'number' && id > 0
 })
 
 const canDeleteMenuPlaylist = computed(() => {
@@ -2762,9 +2936,7 @@ function menuSendPlaylist() {
 async function menuDeletePlaylist() {
   const playlist = playlistMenu.value?.playlist
   closePlaylistMenu()
-  if (!playlist) return
-  await selectPlaylist(playlist)
-  await deleteSelectedPlaylist()
+  if (playlist) await deletePlaylistWithConfirm(playlist)
 }
 
 /** P-04: servicios enlazados de la playlist abierta (`playlist_sources`). */
@@ -2818,18 +2990,41 @@ function onTrackDragStart(event: DragEvent, track: any, index: number) {
   event.dataTransfer?.setData('track', JSON.stringify({ track, index }))
 }
 
+function onSidebarDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('track')) event.preventDefault()
+}
+
+/** Soltar una pista sobre otra playlist del sidebar la añade a esa. */
+async function onSidebarDrop(event: DragEvent, playlist: any) {
+  const data = event.dataTransfer?.getData('track')
+  if (!data || playlist.id === selectedPlaylist.value?.id) return
+  event.preventDefault()
+  const { track } = JSON.parse(data)
+  await selectPlaylist(playlist)
+  await addTracks([track.id])
+}
+
 async function onTrackDrop(event: DragEvent, newIndex: number) {
   const data = event.dataTransfer?.getData('track')
   if (!data || !canMutateSelectedPlaylist.value) return
   // #367: el backend exige el orden completo (una entrada por ocurrencia);
   // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
   // avisar que mandar un reorden que no representa la playlist entera.
+  const { track, index: oldIndex } = JSON.parse(data)
+  // P-12: con páginas pendientes se cargan antes; el reorden las necesita todas.
   if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
-    toast.error('Load the full playlist before reordering')
-    return
+    const seqBefore = playlistLoadSeq
+    while (hasMoreTracks.value && !tracksLoadMoreError.value && seqBefore === playlistLoadSeq) {
+      if (isLoadingMore.value) break
+      await loadMorePlaylistTracks()
+    }
+    if (seqBefore !== playlistLoadSeq) return
+    if (playlistTracks.value.length < playlistTotal.value) {
+      toast.error('Load the full playlist before reordering')
+      return
+    }
   }
   if (!(await ensureConflictModeBeforeEdit())) return
-  const { track, index: oldIndex } = JSON.parse(data)
   const previous = [...playlistTracks.value]
   const tracks = [...previous]
   tracks.splice(oldIndex, 1)

@@ -39,7 +39,7 @@
             <option value="desc">Descending</option>
           </select>
         </div>
-        <p v-else class="text-xs text-ink-2">Stable order by track id.</p>
+        <p v-else class="text-xs text-ink-2">Default order.</p>
       </div>
 
       <div class="rounded-xl border border-line bg-surface p-3">

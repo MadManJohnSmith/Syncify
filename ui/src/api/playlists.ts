@@ -552,6 +552,28 @@ export async function importTidalMix(url: string): Promise<TidalMixImport> {
     return result;
 }
 
+export interface PlaylistUrlImport {
+    playlist_id: number;
+    name: string;
+    service: string;
+    account_id: number;
+    account_name: string;
+    track_count: number;
+    already_imported: boolean;
+    changed: boolean;
+    problems: string[];
+}
+
+/** P-05: importa solo la playlist de la URL. Sin `accountId`, prueba las cuentas del servicio. */
+export async function importPlaylistUrl(url: string, accountId?: number | null): Promise<PlaylistUrlImport> {
+    const result = await invokeCommand<PlaylistUrlImport>('import_playlist_url', {
+        url,
+        accountId: accountId ?? null,
+    });
+    invalidateLibraryPages('playlist');
+    return result;
+}
+
 /**
  * Export playlist to a service
  */
