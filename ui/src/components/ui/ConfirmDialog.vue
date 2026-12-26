@@ -65,13 +65,14 @@ function cancel() {
       <span>{{ checkboxLabel }}</span>
     </label>
     <template #footer>
-      <button v-if="!hideCancel" type="button" class="confirm-button dialog-cancel" :disabled="busy" @click="cancel">{{ cancelLabel }}</button>
+      <!-- X-69: a destructive dialog opens on Cancel, so a stray Enter is safe. -->
+      <button v-if="!hideCancel" type="button" class="confirm-button dialog-cancel" :disabled="busy" :data-autofocus="tone === 'danger' ? '' : undefined" @click="cancel">{{ cancelLabel }}</button>
       <button
         type="button"
         class="confirm-button dialog-confirm"
         :class="tone === 'danger' ? 'is-danger' : 'is-primary'"
         :disabled="busy"
-        data-autofocus
+        :data-autofocus="tone === 'danger' && !hideCancel ? undefined : ''"
         @click="emit('confirm')"
       >{{ confirmLabel }}</button>
     </template>

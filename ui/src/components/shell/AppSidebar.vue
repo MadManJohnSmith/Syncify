@@ -34,10 +34,10 @@
         :aria-expanded="!collapsed"
         :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
         :title="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
-        class="w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
+        class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle')"
       >
-        <span class="material-symbols-outlined text-[20px]">{{ collapsed ? 'left_panel_open' : 'left_panel_close' }}</span>
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">{{ collapsed ? 'left_panel_open' : 'left_panel_close' }}</span>
       </button>
     </div>
 
@@ -70,6 +70,7 @@
               :data-tour="item.tour"
               :aria-current="isItemActive(item, routePath) ? 'page' : undefined"
               :title="collapsed ? item.label : undefined"
+              :aria-label="collapsed ? item.label : undefined"
               :class="[
                 'flex items-center gap-3 rounded-lg text-[13px] transition-colors',
                 collapsed ? 'justify-center w-10 h-10' : 'px-(--density-nav-pad-x) py-(--density-nav-pad-y)',
@@ -81,6 +82,7 @@
               <span
                 class="material-symbols-outlined text-[20px] leading-none shrink-0"
                 :class="isItemActive(item, routePath) ? 'material-symbols-filled text-accent' : ''"
+                aria-hidden="true"
               >{{ item.icon }}</span>
               <span v-if="!collapsed" class="whitespace-nowrap">{{ item.label }}</span>
             </router-link>

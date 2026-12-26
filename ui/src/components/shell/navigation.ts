@@ -92,6 +92,7 @@ export function locate(path: string): NavLocation | null {
 
 /** Sub-página dentro de una sección, para el último tramo de la miga de pan. */
 const SUBPAGES: Array<[RegExp, string]> = [
+  [/^\/library$/, 'Tracks'],
   [/^\/library\/albums/, 'Albums'],
   [/^\/library\/artists/, 'Artists'],
   [/^\/library\/duplicates/, 'Duplicates'],

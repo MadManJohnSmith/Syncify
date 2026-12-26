@@ -60,11 +60,8 @@
     <!-- Main content -->
     <main class="flex-1 min-h-0 flex flex-col">
       <!-- Loading state -->
-      <div v-if="isLoading" class="flex items-center justify-center h-64">
-        <div class="flex items-center gap-3 text-ink-2">
-          <AppIcon :name="ICONS.status.loading" size="lg" class="animate-spin" />
-          <span>Loading artist...</span>
-        </div>
+      <div v-if="isLoading" class="page-body" data-testid="artist-loading">
+        <SkeletonRows :count="8" label="Loading artist…" />
       </div>
 
       <!-- Error state -->
@@ -384,6 +381,7 @@
 </template>
 
 <script setup lang="ts">
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'

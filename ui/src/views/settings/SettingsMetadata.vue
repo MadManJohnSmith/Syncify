@@ -372,12 +372,7 @@
         </div>
         
         <!-- Progress Bar -->
-        <div class="w-full h-2 bg-elevated rounded-full overflow-hidden">
-          <div 
-            class="h-full bg-accent transition-all duration-300 rounded-full"
-            :style="{ width: `${enrichment.progressPercent.value}%` }"
-          />
-        </div>
+        <ProgressBar :value="enrichment.progressPercent.value" label="Metadata enrichment progress" />
 
         <div class="flex items-center justify-between text-[11px] text-ink-2">
           <span class="truncate max-w-[280px]">
@@ -573,12 +568,11 @@
             <span class="font-medium truncate max-w-xs">Analyzing: {{ tempo.currentProgress.value.track_title }}</span>
             <span>{{ tempo.currentProgress.value.current_index }} / {{ tempo.currentProgress.value.total }}</span>
           </div>
-          <div class="w-full bg-elevated h-2 rounded-full overflow-hidden">
-            <div 
-              class="bg-ok h-full transition-all duration-300 rounded-full"
-              :style="{ width: `${(tempo.currentProgress.value.current_index / tempo.currentProgress.value.total) * 100}%` }"
-            ></div>
-          </div>
+          <ProgressBar
+            :value="(tempo.currentProgress.value.current_index / tempo.currentProgress.value.total) * 100"
+            tone="ok"
+            label="Tempo analysis progress"
+          />
         </div>
 
         <!-- Summary Banner -->
@@ -636,6 +630,7 @@
 </template>
 
 <script setup lang="ts">
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useIncrementalEnrichment } from '@/composables/useIncrementalEnrichment'

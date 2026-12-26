@@ -505,8 +505,9 @@ function handleKeydown(event: KeyboardEvent) {
       event.preventDefault()
       close()
       break
+    // X-68: Tab is left to the modal's focus trap, so the palette's buttons
+    // are reachable; results are walked with the arrows.
     case 'ArrowDown':
-    case 'Tab':
       event.preventDefault()
       {
         const prev = selectedIndex.value
@@ -834,20 +835,6 @@ defineExpose({ open, close, isOpen })
 </script>
 
 <style scoped>
-/* Custom scrollbar */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 4px;
-}
-
 /* Result category spacing */
 .result-category:not(:last-child) {
   border-bottom: 1px solid var(--border);
