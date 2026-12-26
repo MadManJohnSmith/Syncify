@@ -1631,6 +1631,16 @@ async function runNativeFullscreenToggle() {
   }
 }
 
+/** Un menú montado pero oculto (`v-show`, `hidden`) no está encima de nada. */
+function isShown(element: Element): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (node.hasAttribute('hidden')) return false
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+  }
+  return true
+}
+
 /** X-22 / PL-31: Escape atiende primero a la capa que haya encima. */
 function handleKeydown(e: KeyboardEvent) {
   if (!isFullscreenOpen.value || e.key !== 'Escape' || e.defaultPrevented) return
@@ -1640,7 +1650,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
   // Un modal o un menú encima: es suyo, lo cierre o no.
   const layers = document.querySelectorAll('[aria-modal="true"], [role="menu"]')
-  if (Array.from(layers).some(layer => layer !== overlayRef.value)) return
+  if (Array.from(layers).some(layer => layer !== overlayRef.value && isShown(layer))) return
   const target = e.target
   if (target instanceof HTMLElement && isTypingTarget(target) && target.getAttribute('type') !== 'range') {
     target.blur()

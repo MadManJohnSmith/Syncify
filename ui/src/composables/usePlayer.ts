@@ -175,6 +175,11 @@ export function projectMetadata(meta: TrackMetadataWithSources): PlayerTrack {
     };
 }
 
+/** Rechazo del backend a una carga que otra más reciente dejó sin efecto. */
+function isReplacedLoad(message: string): boolean {
+    return message.startsWith('carga reemplazada');
+}
+
 function isProviderEntry(entry: PlaybackQueueEntry): boolean {
     return entry.trackId === 0;
 }
@@ -1270,7 +1275,9 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
         updateMediaSessionMetadata(track);
         return 'played';
     } catch (err) {
-        if (transition.aborted) return 'aborted';
+        // Un avance del backend o de MPRIS pudo tomar el relevo sin abortar la
+        // transición de la UI: no es un fallo que contar.
+        if (transition.aborted || isReplacedLoad(messageOf(err))) return 'aborted';
         reportEngineFailure(err);
         if (loadedPath !== null) {
             survivingLoad = { positionSec: positionSec.value, durationSec: durationSec.value };
@@ -1330,7 +1337,7 @@ async function advanceFromHead(transition: Transition, skips = 0): Promise<Advan
         }
         error.value = null;
         const outcome = await resolveAndPlay(entry, transition);
-        if (transition.aborted) return 'stopped';
+        if (transition.aborted || outcome === 'aborted') return 'stopped';
         if (outcome === 'failed' && (skipFailedTracks || autoplayEntryIds.has(entry.entryId))) {
             // #798: la pista no se pudo abrir; se descarta de la cola y se
             // prueba la siguiente, con tope de fallos seguidos.
@@ -1373,7 +1380,7 @@ async function playEntryNow(entryId: string): Promise<void> {
     const outcome = await resolveAndPlay(entry, transition);
     if (transition.aborted) return;
     if (outcome === 'played') commitAdvance([], entry, proj);
-    else noticeLoadFailure();
+    else if (outcome === 'failed') noticeLoadFailure();
 }
 
 /**
@@ -1646,6 +1653,8 @@ async function playProviderItem(item: ProviderPlayableItem): Promise<void> {
     }
     const outcome = await resolveAndPlay(entry, transition);
     if (transition.aborted) return;
+    // Reemplazada por un avance del backend: la efímera no queda pendiente.
+    if (outcome === 'aborted') persistQueueWrite('remove', () => playbackQueueRemove(entry.entryId));
     if (outcome === 'failed') {
         // El motor resuelve la efímera por su fila de cola: si no arrancó, la
         // entrada pendiente no debe quedarse huérfana.

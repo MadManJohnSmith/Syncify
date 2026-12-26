@@ -86,6 +86,18 @@ describe('X-22 / PL-31: Escape atiende a la capa de arriba', () => {
         expect(player.closeFullscreen).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['display: none (v-show)', '<div role="menu" style="display: none"></div>'],
+        ['un ancestro oculto', '<div style="display: none"><div role="menu"></div></div>'],
+        ['hidden', '<div role="menu" hidden></div>'],
+        ['visibility: hidden', '<div role="menu" style="visibility: hidden"></div>'],
+    ])('un menú oculto con %s no retiene el Escape', async (_name, layer) => {
+        await open();
+        document.body.insertAdjacentHTML('beforeend', layer);
+        press(el('fullscreen-player'), 'Escape');
+        expect(player.closeFullscreen).toHaveBeenCalledTimes(1);
+    });
+
     it('respeta un Escape ya atendido y sale primero de un campo de texto', async () => {
         await open();
         const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -147,6 +159,20 @@ describe('PL-54: barra de avance', () => {
         expect(bar.emitted('seek')).toBeUndefined();
         await slider.trigger('change');
         expect(bar.emitted('seek')).toEqual([[60]]);
+    });
+
+    it('soltar sin «change» libera el mando', async () => {
+        vi.useFakeTimers();
+        const bar = mount(SeekBar, { props: { value: 30, max: 120 } });
+        const slider = bar.get('input');
+        slider.element.value = '60';
+        await slider.trigger('input');
+        await slider.trigger('pointerup');
+        vi.runAllTimers();
+        await bar.setProps({ value: 41 });
+        expect(slider.element.value).toBe('41');
+        expect(bar.emitted('seek')).toBeUndefined();
+        vi.useRealTimers();
     });
 
     it('las flechas saltan 5 segundos', async () => {

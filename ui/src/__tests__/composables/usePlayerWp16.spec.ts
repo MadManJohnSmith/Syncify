@@ -16,6 +16,7 @@ import { invokeCommand } from '../../api/tauri'
 import * as playerApi from '../../api/player'
 import type { PlayerAdvanced, PlayerTick, PlayerTrackLoadResult } from '../../api/player'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'
+import { useToast } from '../../composables/useToast'
 
 const invoke = vi.mocked(invokeCommand);
 const engine = vi.mocked(playerApi);
@@ -191,6 +192,32 @@ describe('PL-29: la pista anterior sigue sonando tras una carga fallida', () => 
 
         tick({ seq: seq + 1, positionSec: 0, durationSec: 31 });
         expect(player.positionSec.value).toBe(10);
+    });
+});
+
+describe('carga reemplazada por el backend', () => {
+    it.each([
+        ['next', async () => { usePlayer().next(); }],
+        ['previous', async () => { void usePlayer().previous(); }],
+        ['play now', async () => { void usePlayer().playEntryNow(usePlayer().queue.value[0].entryId); }],
+    ])('«%s» no enseña error ni aviso', async (_name, act) => {
+        const player = usePlayer();
+        const toasts = useToast();
+        await player.play(track(1));
+        await player.enqueue(track(2));
+        player.next();
+        await flushPromises();
+        await player.enqueue(track(3));
+        toasts.toasts.value.forEach(t => toasts.dismiss(t.id));
+        toasts.clearAllHistory();
+        holding = true;
+        await act();
+        await flushPromises();
+        held[0].reject(new Error('carga reemplazada por otra pista'));
+        await flushPromises();
+
+        expect(player.error.value).toBeNull();
+        expect(toasts.history.value).toHaveLength(0);
     });
 });
 

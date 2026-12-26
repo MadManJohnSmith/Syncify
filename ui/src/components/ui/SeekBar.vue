@@ -19,6 +19,9 @@
     :style="{ '--seek-fill': `${fillPct}%` }"
     @input="onInput"
     @change="onChange"
+    @pointerup="onRelease"
+    @pointercancel="onRelease"
+    @touchend="onRelease"
     @keydown="onKeydown"
     @blur="dragValue = null"
   />
@@ -69,6 +72,14 @@ function onChange(event: Event) {
   const sec = inputSeconds(event)
   dragValue.value = null
   if (sec !== null) emit('seek', sec)
+}
+
+/**
+ * Soltar donde empezó el arrastre puede no emitir `change`: el mando se libera
+ * igual. Se aplaza para que un `change` que sí llegue lea antes el valor.
+ */
+function onRelease() {
+  setTimeout(() => { dragValue.value = null })
 }
 
 const KEY_STEPS: Record<string, number> = {
