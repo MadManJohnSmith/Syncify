@@ -37,7 +37,7 @@ jobs:
       with:
         base: ${{ github.event.pull_request.base.sha || github.event.before }}
         ref: ${{ github.sha }}
-        filters: "rust:\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'scripts/install_native_deps.sh'\n  - '.github/workflows/ci.yml'\nfrontend:\n  - 'ui/**'\n  - '.github/workflows/ci.yml'\npython:\n  - 'scripts/**'\n  - 'tools/**'\n  - 'ruff.toml'\n  - '.github/workflows/ci.yml'\ndocs:\n  - 'docs/**'\n  - '**.md'\n  - 'AGENTS.md'\n  - 'GLOSSARY.md'\n  - '.github/workflows/ci.yml'\n  - '.github/workflows/docs-check.yml'\n"
+        filters: "rust:\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'scripts/install_native_deps.sh'\n  - '.github/workflows/ci.yml'\nfrontend:\n  - 'ui/**'\n  - '.github/workflows/ci.yml'\npython:\n  - 'scripts/**'\n  - 'tools/**'\n  - 'ruff.toml'\n  - '.github/workflows/ci.yml'\ndocs:\n  - 'docs/**'\n  - '**.md'\n  - 'AGENTS.md'\n  - 'GLOSSARY.md'\n  - 'src-tauri/**'\n  - 'crates/**'\n  - 'ui/**'\n  - 'Cargo.toml'\n  - '.github/workflows/ci.yml'\n  - '.github/workflows/docs-check.yml'\n"
     - id: areas
       name: Resolver areas afectadas (fallback incluido)
       env:
@@ -422,11 +422,13 @@ jobs:
     # Las tres puertas de docs viven en scripts/tests/ y no necesitan la suite
     # Python entera. El area `docs` existe para que un PR que solo toca
     # docs/**.md, AGENTS.md o GLOSSARY.md no pague las dos patas de Rust y la
-    # de frontend; el toolchain Rust solo hace falta para `cargo metadata`
-    # con el que test_agents_claims mide los objetivos de test. Las
-    # dependencias de scripts/ sí hacen falta: la discovery cuenta imports y
-    # sin ellas pierde casos, así que la cifra del AGENTS.md fallaría por el
-    # entorno, no por el árbol.
+    # de frontend, y tambien se dispara con cambios en codigo UI/Rust
+    # (`ui/**`, `src-tauri/**`, `crates/**`, `Cargo.toml`) porque las puertas
+    # validan recuentos y rutas citadas contra esos arboles. El toolchain Rust
+    # solo hace falta para `cargo metadata` con el que test_agents_claims mide
+    # los objetivos de test. Las dependencias de scripts/ sí hacen falta: la
+    # discovery cuenta imports y sin ellas pierde casos, así que la cifra del
+    # AGENTS.md fallaría por el entorno, no por el árbol.
     #
     # Desde #368 este job mide el ÁRBOL DEL HEAD DEL PR, no el merge que
     # GitHub construye con la base. Las cifras del AGENTS.md son un punto
@@ -440,7 +442,7 @@ jobs:
     steps:
     - name: Area sin cambios
       if: "!contains(fromJSON(needs.changed.outputs.areas), 'docs')"
-      run: 'echo "Sin cambios en docs/ ni en los ficheros de claims: no hay nada que probar."
+      run: 'echo "Sin cambios en docs/, codigo UI/Rust ni en los ficheros de claims: no hay nada que probar."
 
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
