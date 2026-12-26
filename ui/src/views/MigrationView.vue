@@ -862,16 +862,16 @@
                 <!-- M-05: «no changes made yet» solo antes de empezar a escribir. -->
                 <div v-if="!transferStarted" class="mx-4 sm:mx-8 mt-5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm text-ink" data-testid="transfer-safety-review">
                   <p class="font-semibold">Destination review · no changes made yet</p>
-                  <p class="mt-2">Source: {{ getServiceName(sourceService) }} · account {{ sourceAccount ?? 'service-wide' }}</p>
+                  <p class="mt-2">Source: {{ getServiceName(sourceService) }} · {{ resolveMigrationAccountLabel(sourceAccount, 'service-wide', 'selected account') }}</p>
                   <p v-for="dest in destinationServices" :key="dest" class="mt-1">
-                    Destination: {{ getServiceName(dest) }} · account {{ destinationAccounts[dest] ?? 'default' }}
+                    Destination: {{ getServiceName(dest) }} · {{ resolveMigrationAccountLabel(destinationAccounts[dest], 'default account', 'selected account') }}
                     · {{ previewedPairMatches(dest) ? `${previewSummary.total ?? 0} items previewed` : 'not previewed' }}
                   </p>
                   <p class="mt-2">Content selected: {{ selectedContent.join(', ') }}. Tracks, albums and followed artists are read and matched independently; playlists are mirrored from the transferred tracks. The preview counts tracks only.</p>
                   <p v-if="destinationServices.length !== 1" class="mt-2 font-medium text-warn" data-testid="batch-blocked">Batch writes are disabled: each destination account needs a verified preview and explicit confirmation.</p>
                   <label v-else class="mt-3 flex items-start gap-2 cursor-pointer">
                     <input v-model="transferConfirmed" type="checkbox" data-testid="confirm-transfer" class="mt-1" :disabled="!previewedPairMatches(destinationServices[0])">
-                    <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination account {{ destinationAccounts[destinationServices[0]] ?? 'default' }} after reviewing its preview.</span>
+                    <span>I confirm writing to this specific {{ getServiceName(destinationServices[0]) }} destination ({{ resolveMigrationAccountLabel(destinationAccounts[destinationServices[0]], 'default account', 'selected account') }}) after reviewing its preview.</span>
                   </label>
                 </div>
                 <MigrationTransferPanel
@@ -1163,7 +1163,7 @@
                   <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
-                <p class="text-xs text-error mt-1">{{ track.error_message || 'Transfer failed' }}</p>
+                <p class="text-xs text-error mt-1">{{ formatMigrationErrorMessage(track.error_message, 'Transfer failed') }}</p>
               </div>
               <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
                 Search Manually
@@ -1186,7 +1186,7 @@
                   <AppBadge v-if="track.kind === 'album' || track.kind === 'artist'" tone="accent" class="ml-1 align-middle" data-testid="item-kind-badge">{{ track.kind }}</AppBadge>
                 </p>
                 <p v-if="track.kind !== 'artist'" class="form-hint">{{ track.source_track_artist }}</p>
-                <p class="text-xs text-warn mt-1">{{ track.error_message || 'No match found on the destination service' }}</p>
+                <p class="text-xs text-warn mt-1">{{ formatMigrationErrorMessage(track.error_message, 'No match found on the destination service') }}</p>
               </div>
               <button v-if="track.kind !== 'album' && track.kind !== 'artist'" @click="openManualMatch(track, selectedMigration?.dest || destinationServices[0])" :disabled="!selectedMigration?.destination_account_id" class="btn btn--secondary btn--compact ml-3 shrink-0">
                 Search Manually
@@ -1759,10 +1759,32 @@ function journalCollectionLabel(collection: MigrationJournalCollection): string 
   return JOURNAL_COLLECTION_LABELS[collection] ?? collection
 }
 
+function resolveMigrationAccountLabel(
+  accountId: number | null | undefined,
+  emptyFallback = 'default account',
+  missingFallback = 'removed account',
+): string {
+  if (accountId === null || accountId === undefined) return emptyFallback
+  const account = migrationAccounts.value.find(a => a.id === accountId)
+  return account ? formatAccountLabel(account) : missingFallback
+}
+
+function formatMigrationErrorMessage(message: string | null | undefined, fallback: string): string {
+  const trimmed = message?.trim()
+  if (!trimmed) return fallback
+  return trimmed
+    .replace(/\baccount\s+(?:Some\(\d+\)|None\b)/g, 'account')
+    .replace(/\bSome\(\d+\)/g, 'selected account')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 function journalAccountLabel(entry: MigrationJournalEntry): string {
-  if (entry.destination_account_id === null) return 'account removed — not undoable'
-  const account = migrationAccounts.value.find(a => a.id === entry.destination_account_id)
-  return account ? formatAccountLabel(account) : `account ${entry.destination_account_id}`
+  return resolveMigrationAccountLabel(
+    entry.destination_account_id,
+    'account removed — not undoable',
+    'removed account',
+  )
 }
 
 /** Honest per-item state: a refusal or an unsupported collection is never
@@ -1918,7 +1940,7 @@ async function handleDeleteMigration(jobId: string) {
 const retryingJobId = ref<string | null>(null)
 async function handleRetryMigration(mig: { id: string | number; dest: string; destination_account_id: number | null; failedCount: number; skippedCount: number }) {
   if (retryingJobId.value) return
-  const destination = `${getServiceName(mig.dest)} account ${mig.destination_account_id ?? 'default'}`
+  const destination = `${getServiceName(mig.dest)} (${resolveMigrationAccountLabel(mig.destination_account_id, 'default account', 'removed account')})`
   const confirmed = await confirm(
     `Retry the items of this migration that did not finish on ${destination}? This writes to that account again. Items skipped because no match was found are not searched again.`,
     { title: 'Retry failed items', confirmLabel: 'Retry' }
