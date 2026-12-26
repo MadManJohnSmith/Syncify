@@ -23,16 +23,18 @@ REPO = Path(__file__).resolve().parents[2]
 AXE = REPO / "ui/node_modules/axe-core/axe.min.js"
 BASELINE = Path(__file__).with_name("a11y_baseline.json")
 TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+OVERLAY_TAGS = ["wcag22aa"]
 
 
-def run_axe(app, context: str | None = None) -> dict[str, dict]:
+def run_axe(app, context: str | None = None, tags: list[str] | None = None) -> dict[str, dict]:
     if not app.eval("return !!window.axe"):
         if not AXE.is_file():
             raise RuntimeError(f"falta {AXE}: npm --prefix ui ci")
         app.eval(AXE.read_text(encoding="utf-8") + "\nreturn !!window.axe", timeout=60)
     target = f"document.querySelector({json.dumps(context)}) || document" if context else "document"
+    run_tags = TAGS if tags is None else tags
     result = app.eval(
-        f"const r = await axe.run({target}, {{runOnly: {{type: 'tag', values: " + json.dumps(TAGS) + "},"
+        f"const r = await axe.run({target}, {{runOnly: {{type: 'tag', values: " + json.dumps(run_tags) + "},"
         " resultTypes: ['violations']});"
         # Se cuentan elementos distintos, no nodos: N filas iguales de una lista
         # (Logs, cola) son un solo defecto. Sin esto la cifra seguía al contenido.

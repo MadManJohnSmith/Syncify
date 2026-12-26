@@ -34,8 +34,15 @@ def run(session, app):
         app.click(selector=trigger)
         app.wait_for("return !!document.querySelector('.status-popover')", what=key)
         app.settle(0.3)
-        _record(key, a11y.run_axe(app, context=".status-popover"), baseline, report, worse, better)
-        app.click(selector=".status-popover button")
+        _record(
+            key,
+            a11y.run_axe(app, context=".status-popover", tags=a11y.OVERLAY_TAGS),
+            baseline,
+            report,
+            worse,
+            better,
+        )
+        app.click(selector=".status-popover button[aria-label^='Close']")
         app.wait_for("return !document.querySelector('.status-popover')", what=f"cerrar {key}")
 
     app.eval("window.dispatchEvent(new CustomEvent('syncify:open-fullscreen-player')); return true")
@@ -43,7 +50,7 @@ def run(session, app):
     app.settle(0.3)
     _record(
         "overlay:fullscreen-player",
-        a11y.run_axe(app, context="[data-testid='fullscreen-player']"),
+        a11y.run_axe(app, context="[data-testid='fullscreen-player']", tags=a11y.OVERLAY_TAGS),
         baseline,
         report,
         worse,

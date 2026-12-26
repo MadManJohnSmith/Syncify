@@ -318,14 +318,15 @@ class A11yTest(unittest.TestCase):
                     return True
                 return []
 
-        a11y.run_axe(FakeApp(), context="[data-testid='fullscreen-player']")
+        a11y.run_axe(FakeApp(), context="[data-testid='fullscreen-player']", tags=a11y.OVERLAY_TAGS)
         self.assertTrue(any('"wcag22aa"' in c and "fullscreen-player" in c for c in calls))
+        self.assertTrue(any('"wcag2a"' not in c and "fullscreen-player" in c for c in calls))
 
     def test_accessibility_views_scans_routes_status_popovers_and_fullscreen_player(self):
         from unittest import mock
         from e2e.scenarios import accessibility_views
 
-        scanned_contexts = []
+        scanned_calls = []
 
         class FakeApp:
             def __init__(self, artifacts):
@@ -359,9 +360,9 @@ class A11yTest(unittest.TestCase):
                 del body, timeout
                 return True
 
-        def fake_run_axe(app, context=None):
+        def fake_run_axe(app, context=None, tags=None):
             del app
-            scanned_contexts.append(context)
+            scanned_calls.append((context, tags))
             return {}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -376,8 +377,9 @@ class A11yTest(unittest.TestCase):
         self.assertIn("overlay:status-network-popover", report)
         self.assertIn("overlay:status-storage-popover", report)
         self.assertIn("overlay:fullscreen-player", report)
-        self.assertIn(".status-popover", scanned_contexts)
-        self.assertIn("[data-testid='fullscreen-player']", scanned_contexts)
+        self.assertIn((None, None), scanned_calls)
+        self.assertIn((".status-popover", a11y.OVERLAY_TAGS), scanned_calls)
+        self.assertIn(("[data-testid='fullscreen-player']", a11y.OVERLAY_TAGS), scanned_calls)
 
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):
