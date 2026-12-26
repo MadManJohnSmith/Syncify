@@ -49,6 +49,7 @@ async function loadFromBackend() {
     try {
         const data = await settingsApi.getMetadataPreferences()
         Object.assign(settings, data)
+        stored = { ...settings }
         console.log('useMetadataSettings: loaded', JSON.parse(JSON.stringify(settings)))
     } catch (e) {
         console.error('Failed to load metadata settings:', e)
@@ -58,6 +59,10 @@ async function loadFromBackend() {
     }
 }
 
+// Último valor que la base de datos confirmó, y número del guardado en curso.
+let stored: MetadataPreferences | null = null
+let saveSeq = 0
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 // Save all settings to backend
@@ -65,11 +70,18 @@ async function saveToBackend() {
     isSaving.value = true
     error.value = null
 
+    const seq = ++saveSeq
     try {
         const updated = await settingsApi.updateMetadataPreferences({ ...settings })
-        Object.assign(settings, updated)
+        // S-13: la respuesta de un guardado antiguo no pisa lo que se cambió después.
+        if (seq === saveSeq) {
+            Object.assign(settings, updated)
+            stored = { ...settings }
+        }
         return updated
     } catch (e) {
+        // S-14: el control no se queda mostrando algo que no se guardó.
+        if (seq === saveSeq && stored) Object.assign(settings, stored)
         console.error('Failed to save metadata settings:', e)
         error.value = String(e)
         throw e

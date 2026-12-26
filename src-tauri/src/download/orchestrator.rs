@@ -619,6 +619,20 @@ impl DownloadOrchestrator {
             "Qobuz"
         };
 
+        // S-04: el fallback no cruza a un servicio apagado en Ajustes. Quien
+        // llama lo trata como «sin equivalente» y conserva su escalera dentro
+        // del servicio original.
+        if let Some(ref db) = self.db {
+            if crate::download::resolver::disabled_download_services_or_none(db)
+                .await
+                .contains(target_service)
+            {
+                return Err(format!(
+                    "Downloads are turned off for {target_service_display} in Settings › Services"
+                ));
+            }
+        }
+
         // Qobuz's search endpoint requires the account's user token: without it
         // the API answers 401 and both the exact-ISRC (step 1B) and strict
         // metadata (step 4.5) searches would silently degrade to "no match" for
@@ -1850,6 +1864,8 @@ impl DownloadOrchestrator {
             "multiple Tidal editions; no safe automatic choice"
         } else if error.contains("RequiresAuth") || error.contains("401") || error.contains("403") {
             "Tidal account could not serve the candidate"
+        } else if error.starts_with("Downloads are turned off") {
+            "Downloads are turned off for Tidal in Settings › Services"
         } else if error.contains("RejectedQuality") {
             "Tidal candidate did not meet the requested quality"
         } else {
@@ -3581,6 +3597,13 @@ impl DownloadOrchestrator {
     /// login o un logout manuales.
     pub async fn is_service_available(&self, service: &str) -> bool {
         if let Some(ref db) = self.db {
+            // S-04: un servicio apagado en Ajustes no descarga, tenga cuenta o no.
+            if crate::download::resolver::disabled_download_services_or_none(db)
+                .await
+                .contains(&service.to_ascii_lowercase())
+            {
+                return false;
+            }
             // Traemos el flag JUNTO con su edad en una sola fila por servicio.
             let rows: Result<Vec<(i64, Option<String>)>, _> = sqlx::query_as(
                 r#"
@@ -4443,6 +4466,61 @@ mod tests {
         assert!(err.starts_with("QobuzPreviewPayload:"));
         assert!(err.contains("multiple Tidal editions"));
         assert!(!err.contains("RequiresAuth"));
+    }
+
+    /// S-04: con el otro servicio apagado, ningún fallback cruza a él aunque
+    /// la biblioteca tenga allí una edición equivalente.
+    #[tokio::test]
+    async fn fallbacks_do_not_cross_into_a_switched_off_service() {
+        for (failed, other) in [("qobuz", "tidal"), ("tidal", "qobuz")] {
+            let db = crate::db::test_migrated_memory_pool().await;
+            let track_id: i64 = sqlx::query_scalar(
+                "INSERT INTO tracks (title, isrc) VALUES ('T', 'TESTISRC123') RETURNING id",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available)
+                 SELECT ?, id, '111', 'FLAC', 1 FROM services WHERE name = ?",
+            )
+            .bind(track_id)
+            .bind(other)
+            .execute(&db)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_disabled_services', ?)")
+                .bind(other)
+                .execute(&db)
+                .await
+                .unwrap();
+            let orchestrator = DownloadOrchestrator::new().with_db(db);
+            let request = DownloadRequest {
+                item_id: format!("disabled-{other}"),
+                isrc: Some("TESTISRC123".to_string()),
+                service_name: Some(failed.to_string()),
+                service_track_id: Some("999".to_string()),
+                quality: "LOSSLESS".to_string(),
+                allow_fallback: true,
+                strict_quality: true,
+                ..Default::default()
+            };
+            let err = ProviderError::classify(
+                failed,
+                "QobuzPreviewPayload: Qobuz delivered MP3 instead of FLAC format_id=6",
+            );
+            let outcome = if failed == "qobuz" {
+                orchestrator
+                    .handle_qobuz_fallback(&request, err, true, None)
+                    .await
+            } else {
+                orchestrator
+                    .handle_tidal_fallback(&request, err, true, None)
+                    .await
+            };
+            let message = outcome.unwrap_err().to_string();
+            assert!(message.contains("turned off"), "{failed}: {message}");
+        }
     }
 
     /// A-4: un rechazo RECIÉN ocurrido debe seguir bloqueando el servicio.

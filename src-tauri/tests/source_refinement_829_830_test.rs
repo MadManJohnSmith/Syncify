@@ -1429,3 +1429,38 @@ async fn the_stale_refresh_search_prefers_the_catalog_album_over_live_and_compil
         .expect("hay un ganador");
     assert_eq!(without_catalog.id, 3);
 }
+
+/// S-04: un proveedor de mayor prioridad apagado en Ajustes no se consulta ni
+/// sustituye la fuente del plan.
+#[tokio::test]
+async fn a_switched_off_higher_priority_provider_is_not_searched() {
+    let _env = ENV_LOCK.lock().await;
+    let (_qobuz, qobuz_requests) = qobuz_catalog(qobuz_page(vec![qobuz_item(
+        555,
+        "Lavish",
+        "Arc",
+        200,
+        ARC_ISRC,
+        "Original LP",
+        "album",
+        "Arc",
+    )]))
+    .await;
+
+    let db = fresh_db().await;
+    connect_both(&db).await;
+    let lib = only_tidal_library();
+    let track = library_track(&db, &lib).await;
+    add_source(&db, track, TIDAL, "777").await;
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_disabled_services', 'qobuz')")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (intent, plan) = plan_of(&db, track).await;
+
+    assert!(refine_plan_source(&db, &refine_track(&lib), &intent, &plan)
+        .await
+        .is_none());
+    assert!(qobuz_requests.lock().unwrap().is_empty());
+    assert_eq!(source_of(&db, track, "qobuz").await, None);
+}

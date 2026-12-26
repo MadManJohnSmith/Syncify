@@ -95,7 +95,7 @@
                   </p>
                 </div>
                 <span class="text-xs text-ink-2 font-mono shrink-0 tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
-                <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                   <button
                     v-if="provider.supports_playback"
                     type="button"

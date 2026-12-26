@@ -924,6 +924,7 @@ onUnmounted(() => {
       role="alertdialog"
       size="lg"
       :persistent="busy"
+      static-backdrop
       data-testid="merge-proposals-confirm"
       @close="proposalConfirmation = null"
     >
@@ -968,6 +969,7 @@ onUnmounted(() => {
       title="Confirm manual merge"
       role="alertdialog"
       :persistent="busy"
+      static-backdrop
       data-testid="duplicate-merge-confirm"
       @close="mergeConfirmation = null"
     >
@@ -1006,6 +1008,7 @@ onUnmounted(() => {
       role="alertdialog"
       :persistent="busy"
       data-testid="duplicate-undo-confirm"
+      static-backdrop
       @close="undoConfirmation = null"
     >
       <div v-if="undoConfirmation" class="space-y-3">

@@ -33,6 +33,7 @@
           <span class="material-symbols-outlined text-[18px]">check_circle</span>
           Backup Exported Successfully
         </p>
+        <p v-if="lastExportResult.savedAt" class="text-xs text-ink-2" data-testid="backup-export-date">{{ formatSavedAt(lastExportResult.savedAt) }}</p>
         <p class="text-xs text-ink-2 font-mono truncate">Path: {{ lastExportResult.file_path }}</p>
         <p class="text-xs text-ink-2">
           {{ lastExportResult.tracks_count }} tracks, {{ lastExportResult.albums_count }} albums, {{ lastExportResult.artists_count }} artists, {{ lastExportResult.playlists_count }} playlists ({{ (lastExportResult.file_size_bytes / 1024).toFixed(1) }} KB)
@@ -60,6 +61,13 @@
           class="flex-1 px-4 py-2.5 bg-shell border border-line rounded-lg text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-accent"
         />
         <button
+          type="button"
+          class="btn btn--secondary shrink-0"
+          data-testid="backup-browse"
+          :disabled="isImporting"
+          @click="browseBackup"
+        >Browse…</button>
+        <button
           v-if="!showImportConfirm"
           type="button"
           @click="showImportConfirm = true"
@@ -71,6 +79,8 @@
         </button>
       </div>
 
+      <p class="text-xs text-ink-2">The file must be in your Downloads or Documents folder, or in Syncify's data folder.</p>
+
       <!-- Confirmation prompt before restoring backup (BR-02) -->
       <div v-if="showImportConfirm" class="p-4 bg-info/10 border border-info/30 rounded-xl space-y-3">
         <div class="flex items-center gap-2 text-info font-semibold text-sm">
@@ -78,7 +88,7 @@
           <span>Restore the library from this backup?</span>
         </div>
         <p class="text-xs text-ink">
-          Tracks, albums, favorites, and playlists will be imported from <code class="font-mono text-ink">{{ importFilePath }}</code>. Existing data will not be duplicated, and the operation is atomic.
+          Tracks, albums, favorites, and playlists will be imported from <code class="font-mono text-ink">{{ importFilePath }}</code>. Existing data will not be duplicated, and the operation is atomic. <strong data-testid="backup-settings-warning">Your current settings will be replaced.</strong>
         </p>
         <div class="flex items-center gap-3">
           <button
@@ -106,6 +116,7 @@
           <span class="material-symbols-outlined text-[18px]">check_circle</span>
           {{ lastImportResult.message }}
         </p>
+        <p v-if="lastImportResult.savedAt" class="text-xs text-ink-2" data-testid="backup-import-date">{{ formatSavedAt(lastImportResult.savedAt) }}</p>
         <p v-if="lastImportResult.settings_rows_restored > 0 || lastImportResult.accounts_restored > 0" class="text-xs text-ink-2">
           Restored {{ lastImportResult.accounts_restored }} account(s) and {{ lastImportResult.settings_rows_restored }} settings row(s).
         </p>
@@ -139,7 +150,7 @@
       </div>
     </div>
 
-    <!-- S152A: Physical Library Integrity & Reconciliation Safety Gate (BR-03: friendly explanation) -->
+    <!-- Physical Library Integrity & Reconciliation Safety Gate (BR-03: friendly explanation) -->
     <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-6">
       <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
@@ -152,7 +163,7 @@
           </div>
         </div>
         <span class="shrink-0 px-3 py-1 text-xs font-semibold rounded-full bg-warn/10 text-ink border border-warn/30">
-          S152A Safety Gate
+          Safety Check
         </span>
       </div>
 
@@ -167,7 +178,7 @@
         </p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
           <div class="p-2 rounded-lg bg-surface border border-line text-ink-2">
-            <strong class="text-ink block mb-0.5">Audit mode (DryRun):</strong>
+            <strong class="text-ink block mb-0.5">Audit mode (dry run):</strong>
             Scans your disk and previews necessary changes <em>without modifying or deleting anything</em>.
           </div>
           <div class="p-2 rounded-lg bg-surface border border-line text-ink-2">
@@ -188,7 +199,7 @@
               @click="reconcileOptions.dryRun = true"
               :class="['flex-1 min-h-8 py-1 text-xs font-medium rounded-md transition-all', reconcileOptions.dryRun ? 'bg-surface text-accent-ink shadow-xs' : 'text-ink-2 hover:text-ink']"
             >
-              DryRun (Audit)
+              Dry run (Audit)
             </button>
             <button
               type="button"
@@ -243,7 +254,7 @@
       <div v-if="!reconcileOptions.dryRun && reconcileOptions.missingFilePolicy === 'delete_record'" class="p-4 bg-error/10 border border-error/30 rounded-xl space-y-3">
         <div class="flex items-center gap-2 text-error font-semibold text-sm">
           <span class="material-symbols-outlined text-[20px]">warning</span>
-          <span>Explicit Authorization Required for DeleteRecord</span>
+          <span>Explicit Authorization Required to Delete Records</span>
         </div>
         <p class="text-xs text-ink">
           Permanently deleting download database records cannot be undone without restoring from a backup. An automatic transactional backup will be recorded prior to mutation.
@@ -304,7 +315,7 @@
         <div class="flex items-center justify-between border-b border-line pb-3">
           <div class="flex items-center gap-2">
             <span :class="['px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider', lastReconcileReport.dryRun ? 'bg-info/10 text-info border border-info/20' : 'bg-ok/10 text-ok border border-ok/20']">
-              {{ lastReconcileReport.dryRun ? 'DryRun Report' : 'Applied Report' }}
+              {{ lastReconcileReport.dryRun ? 'Dry Run Report' : 'Applied Report' }}
             </span>
             <span class="text-xs text-ink-2 font-mono">{{ lastReconcileReport.timestamp }}</span>
           </div>
@@ -336,7 +347,7 @@
         <!-- Action Items Preview / Details -->
         <div v-if="lastReconcileReport.plannedActions && lastReconcileReport.plannedActions.length > 0" class="space-y-2">
           <h4 class="text-xs font-bold uppercase tracking-wider text-ink-2">
-            {{ lastReconcileReport.dryRun ? 'Proposed Actions Preview' : 'Executed Actions' }} ({{ lastReconcileReport.plannedActions.length }})
+            {{ lastReconcileReport.dryRun ? 'Proposed Actions Preview' : 'Executed Actions' }} ({{ (lastReconcileReport.dryRun ? lastReconcileReport.plannedActions : lastReconcileReport.executedActions).length }})
           </h4>
           <div class="max-h-48 overflow-y-auto space-y-2 pr-1">
             <div
@@ -351,7 +362,7 @@
                   action.actionType.includes('ambiguous') ? 'bg-accent-soft text-accent-ink' :
                   'bg-elevated text-ink-2'
                 ]">
-                  {{ action.actionType }}
+                  {{ action.actionType.replace(/_/g, ' ') }}
                 </span>
                 <span class="font-mono text-ink-2 truncate text-[11px]" :title="action.target">{{ action.target }}</span>
               </div>
@@ -375,7 +386,9 @@ import {
   type LibraryReconciliationReport,
   type ReconciliationOptions,
 } from '@/api/library'
-import { useToast } from '@/composables/useToast'
+import { open } from '@tauri-apps/plugin-dialog'
+import { confirm, useToast } from '@/composables/useToast'
+import { reloadSettingsAfterRestore } from '@/composables/reloadSettings'
 import { copyText } from '@/utils/clipboard'
 
 const toast = useToast()
@@ -407,8 +420,9 @@ function saveStoredJson(key: string, val: any) {
   }
 }
 
-const lastExportResult = ref<ExportLibraryResult | null>(loadStoredJson<ExportLibraryResult>(STORAGE_EXPORT_KEY))
-const lastImportResult = ref<ImportLibraryResult | null>(loadStoredJson<ImportLibraryResult>(STORAGE_IMPORT_KEY))
+type Stored<T> = T & { savedAt?: string }
+const lastExportResult = ref<Stored<ExportLibraryResult> | null>(loadStoredJson(STORAGE_EXPORT_KEY))
+const lastImportResult = ref<Stored<ImportLibraryResult> | null>(loadStoredJson(STORAGE_IMPORT_KEY))
 const lastReconcileReport = ref<LibraryReconciliationReport | null>(loadStoredJson<LibraryReconciliationReport>(STORAGE_RECONCILE_KEY))
 
 // Un resultado persistido por una versión anterior no trae el campo nuevo:
@@ -428,8 +442,8 @@ async function handleExport() {
   isExporting.value = true
   try {
     const res = await exportLibrary()
-    lastExportResult.value = res
-    saveStoredJson(STORAGE_EXPORT_KEY, res)
+    lastExportResult.value = { ...res, savedAt: new Date().toISOString() }
+    saveStoredJson(STORAGE_EXPORT_KEY, lastExportResult.value)
     if (res.tracks_count === 0) toast.warning('Backup file has no tracks', 'Your library is empty, so the backup holds settings only.')
     else toast.success(`Exported ${res.tracks_count} tracks to backup file`)
   } catch (e: any) {
@@ -439,15 +453,47 @@ async function handleExport() {
   }
 }
 
+const formatSavedAt = (iso: string) => new Date(iso).toLocaleString()
+
+async function browseBackup() {
+  try {
+    const selected = await open({ multiple: false, filters: [{ name: 'Syncify backup', extensions: ['json'] }] })
+    if (typeof selected === 'string') importFilePath.value = selected
+  } catch (e) {
+    toast.error(`Could not open the file picker: ${e}`)
+  }
+}
+
+async function restoreFrom(path: string, ignoreChecksumError?: boolean) {
+  const res = await importLibrary(path, ignoreChecksumError)
+  lastImportResult.value = { ...res, savedAt: new Date().toISOString() }
+  saveStoredJson(STORAGE_IMPORT_KEY, lastImportResult.value)
+  toast.success(res.message)
+  try {
+    await reloadSettingsAfterRestore()
+  } catch (e) {
+    toast.error(`Restored, but the settings on screen could not be reloaded: ${e}. Restart Syncify.`)
+  }
+}
+
 async function handleImport() {
-  if (!importFilePath.value.trim()) return
+  const path = importFilePath.value.trim()
+  if (!path) return
   showImportConfirm.value = false
   isImporting.value = true
   try {
-    const res = await importLibrary(importFilePath.value.trim())
-    lastImportResult.value = res
-    saveStoredJson(STORAGE_IMPORT_KEY, res)
-    toast.success(res.message)
+    try {
+      await restoreFrom(path)
+    } catch (e) {
+      if (!String(e).includes('checksum mismatch')) throw e
+      const anyway = await confirm(`${e}\n\nImport it anyway?`, {
+        title: 'Backup checksum mismatch',
+        variant: 'danger',
+        confirmLabel: 'Import anyway',
+      })
+      if (anyway !== true) throw e
+      await restoreFrom(path, true)
+    }
   } catch (e: any) {
     toast.error(`Import failed: ${e}`)
   } finally {
@@ -456,6 +502,17 @@ async function handleImport() {
 }
 
 async function handleReconciliation() {
+  const changes = reconcileOptions.missingFilePolicy !== 'report_only'
+    || reconcileOptions.orphanPolicy === 'relink_if_exact_identity'
+    || reconcileOptions.stagingPolicy !== 'report_only'
+  if (!reconcileOptions.dryRun && changes) {
+    const ok = await confirm('Apply these changes to the library and its files?', {
+      title: 'Apply reconciliation',
+      variant: 'warning',
+      confirmLabel: 'Apply',
+    })
+    if (ok !== true) return
+  }
   isReconciling.value = true
   try {
     const report = await reconcileLibraryPhysicalState({

@@ -21,11 +21,8 @@
     <!-- Main content -->
     <main class="flex-1 overflow-y-auto">
       <!-- Loading state -->
-      <div v-if="isLoading" class="flex items-center justify-center h-64">
-        <div class="flex items-center gap-3 text-ink-2">
-          <AppIcon :name="ICONS.status.loading" size="lg" class="animate-spin" />
-          <span>Loading album...</span>
-        </div>
+      <div v-if="isLoading" class="page-body" data-testid="album-loading">
+        <SkeletonRows :count="8" label="Loading album…" />
       </div>
 
       <!-- Error state -->
@@ -314,6 +311,7 @@
 </template>
 
 <script setup lang="ts">
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'
 import { defaultDownloadQuality } from '@/api/settings'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'

@@ -2,6 +2,7 @@
 //! Applies standard iTunes-compatible metadata atoms (`©nam`, `©ART`, `aART`, `©alb`, `©day`, `trkn`, `disk`, `covr`, `©lyr`, etc.)
 //! and performs post-write verification to ensure tags are physically present in the file.
 
+use crate::services::tag_writer::join_multi_value;
 use mp4ameta::{Data, Fourcc, FreeformIdent, Tag};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -68,6 +69,8 @@ pub struct Mp4Metadata {
     pub tags: Option<String>,
     pub artist_tags: Option<Vec<String>>,
     pub media_type: Option<String>,
+    /// S-07: ajuste «Multi-value separator»; `None` escribe `; `.
+    pub multi_value_separator: Option<String>,
 }
 
 impl Mp4Metadata {
@@ -647,7 +650,10 @@ fn write_credit_atoms(tag: &mut Tag, metadata: &Mp4Metadata) {
         .is_some_and(|c| !c.trim().is_empty())
         || tag.composers().next().is_some();
     if !has_composer && !credits.composer.is_empty() {
-        tag.set_composer(credits.composer.join("; "));
+        tag.set_composer(join_multi_value(
+            &credits.composer,
+            metadata.multi_value_separator.as_deref(),
+        ));
     }
 }
 
@@ -707,7 +713,7 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
         if !g.trim().is_empty() {
             let fused = syncify_metadata_domain::fuse_genres(&[g.as_str()]);
             let genre_str = if !fused.is_empty() {
-                fused.join("; ")
+                join_multi_value(&fused, metadata.multi_value_separator.as_deref())
             } else {
                 g.trim().to_string()
             };
@@ -822,7 +828,7 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
         if !lbl.trim().is_empty() {
             let labels = syncify_metadata_domain::fuse_labels(&[lbl.as_str()]);
             let label_str = if !labels.is_empty() {
-                labels.join("; ")
+                join_multi_value(&labels, metadata.multi_value_separator.as_deref())
             } else {
                 lbl.trim().to_string()
             };
@@ -928,7 +934,13 @@ pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), St
             .collect();
         if !valid_tags.is_empty() {
             let ident_art_tags = FreeformIdent::new_static("com.apple.iTunes", "ARTISTS_TAGS");
-            tag.set_data(ident_art_tags, Data::Utf8(valid_tags.join("; ")));
+            tag.set_data(
+                ident_art_tags,
+                Data::Utf8(join_multi_value(
+                    &valid_tags,
+                    metadata.multi_value_separator.as_deref(),
+                )),
+            );
         }
     }
     if let Some(ref media_type) = metadata.media_type {
@@ -1292,8 +1304,12 @@ pub fn verify_mp4_tags(
     // Check genre
     if let Some(ref exp_g) = expected.genre {
         if !exp_g.trim().is_empty() {
-            let fused_exp = syncify_metadata_domain::format_fused_genres(&[exp_g.as_str()])
-                .unwrap_or_else(|| exp_g.trim().to_string());
+            let fused = syncify_metadata_domain::fuse_genres(&[exp_g.as_str()]);
+            let fused_exp = if fused.is_empty() {
+                exp_g.trim().to_string()
+            } else {
+                join_multi_value(&fused, expected.multi_value_separator.as_deref())
+            };
             match tag.genre() {
                 Some(g) if g.trim() == exp_g.trim() || g.trim() == fused_exp.trim() => {}
                 Some(g) => {

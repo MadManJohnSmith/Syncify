@@ -4,15 +4,17 @@
  * menus. Renders on `--z-popover` with Escape-to-close support and consistent
  * surface/border/radius/shadow tokens from `styles/tokens.css`.
  */
-import { onBeforeUnmount, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { ICONS } from '@/design/icons'
+import { useEscapeLayer } from '@/composables/useEscapeLayer'
 
 const props = withDefaults(
   defineProps<{
     open: boolean
     title?: string
     width?: string
+    /** Horizontal nudge in px, for an owner keeping the panel in the window. */
+    shift?: number
     align?: 'left' | 'right' | 'center'
     side?: 'top' | 'bottom'
     hideClose?: boolean
@@ -21,6 +23,7 @@ const props = withDefaults(
   {
     title: undefined,
     width: 'var(--popover-w)',
+    shift: 0,
     align: 'left',
     side: 'top',
     hideClose: false,
@@ -38,25 +41,7 @@ function close() {
   emit('close')
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && props.open) {
-    event.stopPropagation()
-    close()
-  }
-}
-
-watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) document.addEventListener('keydown', onKeydown)
-    else document.removeEventListener('keydown', onKeydown)
-  },
-  { immediate: true },
-)
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown)
-})
+useEscapeLayer(() => props.open, close)
 </script>
 
 <template>
@@ -65,7 +50,7 @@ onBeforeUnmount(() => {
       v-if="open"
       class="popover-panel"
       :class="[`is-align-${align}`, `is-side-${side}`]"
-      :style="{ width }"
+      :style="{ width, '--popover-shift': `${shift}px` }"
       role="dialog"
       :aria-label="title || closeLabel"
     >
@@ -97,6 +82,8 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: var(--z-popover);
   max-width: calc(100vw - 2 * var(--space-4));
+  /* `translate` leaves `transform` to the alignment and the transition. */
+  translate: var(--popover-shift, 0px) 0;
   padding: var(--popover-pad);
   border-radius: var(--popover-radius);
   border: 1px solid var(--border);

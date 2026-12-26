@@ -14,6 +14,8 @@ export interface ShortcutBinding {
      * word navigation, not prev/next.
      */
     ignoreWhenTyping?: boolean
+    /** X-32: never dispatch while the focus is on a control that owns the key. */
+    ignoreOnControls?: boolean
 }
 
 export interface ShortcutOptions {
@@ -22,6 +24,7 @@ export interface ShortcutOptions {
     global?: boolean
     when?: () => boolean
     ignoreWhenTyping?: boolean
+    ignoreOnControls?: boolean
 }
 
 // Parse key combo string like "Ctrl+K" or "Shift+Enter"
@@ -40,9 +43,12 @@ export function parseKeys(keys: string): { ctrl: boolean; shift: boolean; alt: b
 export function matchesKeys(event: KeyboardEvent, keys: string): boolean {
     const parsed = parseKeys(keys)
 
-    if (event.ctrlKey !== parsed.ctrl) return false
+    // X-67: Cmd stands for Ctrl in a "Ctrl+…" combo. Not with arrows: Cmd+Arrow
+    // belongs to the system and to text navigation.
+    const cmdAsCtrl = parsed.ctrl && !parsed.meta && !parsed.key.startsWith('arrow')
+    if ((event.ctrlKey || (cmdAsCtrl && event.metaKey)) !== parsed.ctrl) return false
     if (event.altKey !== parsed.alt) return false
-    if (event.metaKey !== parsed.meta) return false
+    if (!cmdAsCtrl && event.metaKey !== parsed.meta) return false
 
     // Normalize key names
     const eventKey = event.key.toLowerCase()
@@ -55,6 +61,9 @@ export function matchesKeys(event: KeyboardEvent, keys: string): boolean {
     const isShiftedSymbol = parsed.key === '?' || (parsed.key.length === 1 && !/[a-z0-9]/i.test(parsed.key))
     if (!parsed.shift && event.shiftKey && !isShiftedSymbol) return false
     if (parsed.shift && !event.shiftKey) return false
+
+    // X-67: on AZERTY the number row types symbols; the physical key still counts.
+    if (/^[0-9]$/.test(targetKey) && event.code === `Digit${targetKey}`) return true
 
     // Handle special keys
     const keyMap: Record<string, string[]> = {
@@ -77,8 +86,30 @@ export function matchesKeys(event: KeyboardEvent, keys: string): boolean {
     return eventKey === targetKey
 }
 
-// Global shortcut registry
-const globalBindings = ref<Map<string, ShortcutBinding>>(new Map())
+// Global shortcut registry. X-67: a combo keeps every binding registered for
+// it; the newest one whose `when` passes wins, and removing it gives the combo
+// back to the previous owner.
+type BindingRegistry = Map<string, ShortcutBinding[]>
+
+const globalBindings = ref<BindingRegistry>(new Map())
+
+function addBinding(registry: BindingRegistry, binding: ShortcutBinding): () => void {
+    const stack = registry.get(binding.keys) ?? []
+    stack.push(binding)
+    registry.set(binding.keys, stack)
+    return () => {
+        const current = registry.get(binding.keys)
+        if (!current) return
+        // The registry is deeply reactive, so compare the handler, not the proxy.
+        const index = current.findIndex(b => b.handler === binding.handler)
+        if (index !== -1) current.splice(index, 1)
+        if (current.length === 0) registry.delete(binding.keys)
+    }
+}
+
+function activeBindings(registry: BindingRegistry): ShortcutBinding[] {
+    return Array.from(registry.values(), stack => stack[stack.length - 1])
+}
 
 // Shared reactive state for shortcuts help modal
 export const showShortcutsHelp: Ref<boolean> = ref(false)
@@ -107,17 +138,15 @@ export function registerShortcut(
         description: options?.description,
         category: options?.category,
         when: options?.when,
-        ignoreWhenTyping: options?.ignoreWhenTyping
+        ignoreWhenTyping: options?.ignoreWhenTyping,
+        ignoreOnControls: options?.ignoreOnControls
     }
-    globalBindings.value.set(keys, binding)
-    return () => {
-        globalBindings.value.delete(keys)
-    }
+    return addBinding(globalBindings.value, binding)
 }
 
 // Global getter for registered shortcuts
 export function getRegisteredShortcuts(): ShortcutBinding[] {
-    return Array.from(globalBindings.value.values())
+    return activeBindings(globalBindings.value)
 }
 
 /**
@@ -135,21 +164,41 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     return target.closest('[contenteditable]:not([contenteditable="false"])') !== null
 }
 
+const CONTROL_SELECTOR = [
+    'button', 'a[href]', 'input', 'textarea', 'select', 'summary',
+    '[role="button"]', '[role="link"]', '[role="switch"]', '[role="checkbox"]',
+    '[role="radio"]', '[role="tab"]', '[role="slider"]', '[role="combobox"]',
+    '[role="spinbutton"]', '[role="option"]', '[role="listbox"]', '[role="menu"]',
+    '[role="menuitem"]', '[role="menuitemradio"]', '[role="menuitemcheckbox"]',
+].join(',')
+
+/** X-32: true when the focused element uses Space and arrows itself. */
+export function isInteractiveTarget(target: EventTarget | null): boolean {
+    return target instanceof Element && target.closest(CONTROL_SELECTOR) !== null
+}
+
 /**
  * Searches `bindings` for the first combo that matches the event and runs it.
  * Returns whether it fired anything.
  */
 function dispatchBinding(
     event: KeyboardEvent,
-    bindings: Map<string, ShortcutBinding>
+    bindings: BindingRegistry
 ): boolean {
     if (event.defaultPrevented) return false
 
     const typing = isTypingTarget(event.target)
 
-    for (const [keys, binding] of bindings) {
+    for (const [keys, stack] of bindings) {
         if (!matchesKeys(event, keys)) continue
-        if (binding.when && !binding.when()) continue
+        const binding = [...stack].reverse().find(b => !b.when || b.when())
+        if (!binding) continue
+        if (binding.ignoreOnControls && isInteractiveTarget(event.target)) {
+            // The control keeps its key. For Space, window listeners (Library's
+            // play/pause) must not take it either.
+            if (!typing && event.key === ' ') event.stopPropagation()
+            continue
+        }
         if (typing) {
             // Legacy behaviour: Ctrl and Escape still reach bindings from a
             // field (Ctrl+K, Escape to close). `ignoreWhenTyping` opts out.
@@ -202,7 +251,7 @@ export function formatKeys(keys: string): string[] {
 }
 
 export function useKeyboardShortcuts() {
-    const localBindings = ref<Map<string, ShortcutBinding>>(new Map())
+    const localBindings = ref<BindingRegistry>(new Map())
 
     // Register a shortcut (supports local and global)
     function register(
@@ -216,16 +265,11 @@ export function useKeyboardShortcuts() {
             description: options?.description,
             category: options?.category,
             when: options?.when,
-            ignoreWhenTyping: options?.ignoreWhenTyping
+            ignoreWhenTyping: options?.ignoreWhenTyping,
+            ignoreOnControls: options?.ignoreOnControls
         }
 
-        if (options?.global) {
-            globalBindings.value.set(keys, binding)
-        } else {
-            localBindings.value.set(keys, binding)
-        }
-
-        return () => unregister(keys, options?.global)
+        return addBinding(options?.global ? globalBindings.value : localBindings.value, binding)
     }
 
     // Alias for register to fulfill registerShortcut(...)
@@ -243,11 +287,11 @@ export function useKeyboardShortcuts() {
     // Get registered shortcuts (both local and global)
     function getRegisteredShortcutsFn(): ShortcutBinding[] {
         const map = new Map<string, ShortcutBinding>()
-        for (const [k, v] of globalBindings.value) {
-            map.set(k, v)
+        for (const binding of activeBindings(globalBindings.value)) {
+            map.set(binding.keys, binding)
         }
-        for (const [k, v] of localBindings.value) {
-            map.set(k, v)
+        for (const binding of activeBindings(localBindings.value)) {
+            map.set(binding.keys, binding)
         }
         return Array.from(map.values())
     }
@@ -306,7 +350,8 @@ export function useShortcut(
         description: options?.description,
         category: options?.category,
         when: options?.when,
-        ignoreWhenTyping: options?.ignoreWhenTyping
+        ignoreWhenTyping: options?.ignoreWhenTyping,
+        ignoreOnControls: options?.ignoreOnControls
     })
 
     if (getCurrentInstance()) {
@@ -348,14 +393,16 @@ export const PLAYBACK_VOLUME_STEP = 0.05
 export const PLAYBACK_SHORTCUTS_BLOCK_SELECTOR = '[data-playback-shortcuts="off"]'
 
 export function isPlaybackShortcutsBlocked(): boolean {
+    // X-32: an open modal dialog owns the keyboard too.
     return typeof document !== 'undefined'
-        && document.querySelector(PLAYBACK_SHORTCUTS_BLOCK_SELECTOR) !== null
+        && document.querySelector(`${PLAYBACK_SHORTCUTS_BLOCK_SELECTOR}, [aria-modal="true"]`) !== null
 }
 
 interface PlaybackShortcutDef {
     keys: string
     description: string
     run: (actions: PlaybackShortcutActions) => void
+    ignoreOnControls?: boolean
 }
 
 /**
@@ -366,9 +413,9 @@ interface PlaybackShortcutDef {
  * player without notice (#735).
  */
 const playbackShortcutDefs: readonly PlaybackShortcutDef[] = [
-    { keys: 'Space', description: 'Play / pause', run: actions => actions.toggle() },
-    { keys: 'ArrowLeft', description: 'Seek back 5 seconds', run: actions => actions.seekBy(-PLAYBACK_SEEK_STEP_SEC) },
-    { keys: 'ArrowRight', description: 'Seek forward 5 seconds', run: actions => actions.seekBy(PLAYBACK_SEEK_STEP_SEC) },
+    { keys: 'Space', ignoreOnControls: true, description: 'Play / pause', run: actions => actions.toggle() },
+    { keys: 'ArrowLeft', ignoreOnControls: true, description: 'Seek back 5 seconds', run: actions => actions.seekBy(-PLAYBACK_SEEK_STEP_SEC) },
+    { keys: 'ArrowRight', ignoreOnControls: true, description: 'Seek forward 5 seconds', run: actions => actions.seekBy(PLAYBACK_SEEK_STEP_SEC) },
     { keys: 'Ctrl+ArrowLeft', description: 'Previous track', run: actions => actions.previous() },
     { keys: 'Ctrl+ArrowRight', description: 'Next track', run: actions => actions.next() },
     { keys: 'Ctrl+ArrowUp', description: 'Volume up', run: actions => actions.changeVolume(PLAYBACK_VOLUME_STEP) },
@@ -377,6 +424,9 @@ const playbackShortcutDefs: readonly PlaybackShortcutDef[] = [
     { keys: 'S', description: 'Toggle shuffle', run: actions => actions.toggleShuffle() },
     { keys: 'R', description: 'Cycle repeat mode', run: actions => actions.cycleRepeat() },
 ]
+
+/** Combination and description of every playback shortcut, for the help sheet. */
+export const PLAYBACK_SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = playbackShortcutDefs
 
 /** Combinations published by the playback shortcuts (tests and help sheet). */
 export const PLAYBACK_SHORTCUT_KEYS: readonly string[] = playbackShortcutDefs.map(def => def.keys)
@@ -392,6 +442,7 @@ export function registerPlaybackShortcuts(actions: PlaybackShortcutActions): () 
             description: def.description,
             category: 'Playback',
             ignoreWhenTyping: true,
+            ignoreOnControls: def.ignoreOnControls,
             when: () => !isPlaybackShortcutsBlocked()
         })
     )

@@ -500,9 +500,3 @@ onMounted(async () => {
   }
 })
 </script>
-
-<style scoped>
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-}
-</style>

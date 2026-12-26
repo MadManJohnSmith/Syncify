@@ -531,3 +531,82 @@ async fn a_borrowed_source_is_queued_and_resolves_to_a_download_plan() {
         Some("777")
     );
 }
+
+/// S-04: con Qobuz apagado, la búsqueda en vivo no se queda en su acierto:
+/// pregunta a Tidal y el preflight propone Tidal.
+#[tokio::test]
+async fn a_switched_off_service_does_not_shadow_an_enabled_one() {
+    let _lock = ENV_LOCK.lock().await;
+    init_crypto();
+    let db = fresh_db().await;
+    add_qobuz_account(&db).await;
+    add_tidal_account(&db).await;
+    set_priority(&db, "qobuz", 1).await;
+    set_priority(&db, "tidal", 2).await;
+    let track = spotify_only_track(&db, "Midnight Drive", "The Ciphers", 200_000).await;
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_disabled_services', 'qobuz')")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (qobuz_url, qobuz_requests) = spawn_mock(Arc::new(|_: &str| {
+        (200, qobuz_body(501, "Midnight Drive", "The Ciphers", 200))
+    }))
+    .await;
+    let (tidal_url, _) = spawn_mock(Arc::new(|_: &str| {
+        (
+            200,
+            tidal_body(601, "Midnight Drive", "The Ciphers", 200, "QZ0000000002"),
+        )
+    }))
+    .await;
+    let _qobuz = EnvGuard::set(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &qobuz_url,
+    );
+    let _tidal = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &tidal_url);
+
+    let preflight = evaluate_track_preflight(&db, track, None, None, false, true)
+        .await
+        .unwrap();
+
+    assert!(preflight.is_eligible, "{}", preflight.reason);
+    assert_eq!(preflight.resolved_service_name.as_deref(), Some("tidal"));
+    assert!(qobuz_requests.lock().unwrap().is_empty());
+}
+
+/// S-04: una fuente local de un servicio apagado no está «lista».
+#[tokio::test]
+async fn preflight_does_not_report_a_switched_off_source_as_ready() {
+    let _lock = ENV_LOCK.lock().await;
+    init_crypto();
+    let db = fresh_db().await;
+    add_qobuz_account(&db).await;
+    let track = spotify_only_track(&db, "Midnight Drive", "The Ciphers", 200_000).await;
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available) \
+         VALUES (?, 2, '501', 'FLAC', 1)",
+    )
+    .bind(track)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_disabled_services', 'qobuz')")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let preflight = evaluate_track_preflight(&db, track, None, None, false, true)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        preflight.status,
+        DownloadPreflightStatus::NoDownloadProvider
+    );
+    assert!(
+        preflight.reason.contains("turned off"),
+        "{}",
+        preflight.reason
+    );
+}
