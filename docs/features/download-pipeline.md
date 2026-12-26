@@ -647,3 +647,42 @@ Referencias upstream pineadas para una eventual reintroducción:
 - Licencia del vendor: GPL-3.0 (LICENSE en el historial git). La copia vendida NO traía versión/commit pineados (el csproj solo pinea dependencias NuGet: Newtonsoft.Json 13.0.3, QobuzApiSharp 0.0.8, TagLibSharp 2.3.0); entró al repo en el commit inicial `cf23c01`.
 
 Para reintroducir un binario real: recuperarlo del historial (`git log -- src-tauri/resources/qbdlx-mod`), compilarlo con dotnet FUERA de este repo, publicarlo como artefacto descargable, volver a añadir `"resources"` al `bundle` de `tauri.conf.json` y apuntar la resolución de ruta al nuevo layout.
+
+### Descargas masivas: favoritas y biblioteca completa (decisión del 2026-12-25)
+
+Pedido de Alan en llamada (25 dic): bajar todas las canciones favoritas, poder
+bajar también las playlists que tengan alguna de ellas, y bajar toda la
+biblioteca con un solo botón, antes de cerrar la beta. El «Download favorites»
+anterior era un formulario de prueba (fuente, destino, cuenta, límite 5–100,
+prioridad) y, con tipo «All», bajaba además todas las pistas de los álbumes y
+artistas favoritos.
+
+Decisiones aceptadas en la llamada:
+
+- **Un solo flujo** para favoritas y biblioteca completa: un diálogo que dice
+  cuántas pistas faltan, cuántas ya están descargadas y cuánto pesan, y un
+  botón para empezar. La calidad es la de Ajustes.
+- **Favoritas = canciones favoritas** (`kind = favorites`, `itemType = tracks`),
+  no las pistas de álbumes y artistas favoritos.
+- **Se sincroniza antes**, solo: cada cuenta activa con sync de favoritos
+  sincroniza sus canciones antes de estimar.
+- **Lo ya descargado no se vuelve a bajar**: `filter.skipDownloaded` deja fuera
+  las pistas con `downloads.file_path` (la misma marca que pinta «downloaded»
+  en Library).
+- **Biblioteca completa**: `kind = selection` con `filter.scope = "library"`
+  (sin tocar el CHECK de `download_jobs.kind`).
+- **Playlists**: el diálogo de favoritas lista las playlists con alguna
+  canción favorita (`get_favorite_track_playlists`), con su número de pistas y
+  cuántas faltan, **ninguna marcada**. Cada playlist elegida es su propio job
+  `kind = playlist` y al cerrarse escribe su `.m3u8` con el escritor de
+  siempre: el formato que ya se probó en Symfonium no cambia. Las pistas que
+  ya están en cola por el job de favoritas no se duplican.
+- **Peso estimado por minutos**: MB por minuto según la capacidad de cada
+  pista (Hi-Res 24, CD 6,6, 320 kbps 2,4, con pérdida 1,2) con la calidad
+  pedida como tope; una pista sin duración cuenta 4 minutos. Antes un Hi-Res
+  contaba 35 MB fijos y se quedaba corto.
+- **Disco**: antes de empezar se compara el peso con el espacio libre de la
+  carpeta de descargas y se avisa si no va a caber.
+- **Bajar solas las nuevas favoritas**: opción en Ajustes, apagada al inicio.
+- **El formulario técnico se queda** como «Advanced job» para pruebas, fuera
+  del botón principal.

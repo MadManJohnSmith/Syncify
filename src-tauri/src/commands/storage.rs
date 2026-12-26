@@ -18,6 +18,50 @@ pub struct StorageStats {
     pub breakdown: Vec<StorageFormatCount>,
 }
 
+/// Free space on the disk that holds `path` (deepest matching mount point).
+fn disk_space_for(path: &std::path::Path) -> (i64, i64) {
+    let disks = Disks::new_with_refreshed_list();
+    let mut best: Option<&sysinfo::Disk> = None;
+    let mut best_len = 0;
+    for disk in &disks {
+        let mount_point = disk.mount_point();
+        if path.starts_with(mount_point) {
+            let len = mount_point.to_string_lossy().len();
+            if len > best_len {
+                best = Some(disk);
+                best_len = len;
+            }
+        }
+    }
+    best.map(|d| (d.total_space() as i64, d.available_space() as i64))
+        .unwrap_or((0, 0))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadFreeSpace {
+    pub path: String,
+    /// 0 when no disk could be matched to the download folder.
+    pub available_bytes: i64,
+}
+
+/// Free space where downloads land, for the «will it fit?» check before a
+/// bulk download. Cheap: no folder walk.
+#[tauri::command]
+pub async fn get_download_free_space(
+    state: State<'_, AppState>,
+) -> Result<DownloadFreeSpace, String> {
+    let effective = resolve_effective_download_paths(&state.db)
+        .await
+        .map_err(|e| format!("Failed to resolve effective download path: {}", e))?;
+    let path = PathBuf::from(&effective.library_root);
+    let (_, available_bytes) = disk_space_for(&path);
+    Ok(DownloadFreeSpace {
+        path: path.to_string_lossy().to_string(),
+        available_bytes,
+    })
+}
+
 #[tauri::command]
 pub async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, String> {
     // 1. Get canonical download path via deterministic resolver
