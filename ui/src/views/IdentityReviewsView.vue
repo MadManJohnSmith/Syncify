@@ -262,7 +262,34 @@ async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<voi
   resolutionError.value = null
   try {
     await resolveLibrarySignal(signal, accept)
-    await loadSignals()
+    if (accept) {
+      const updated = await listLibrarySignals(signal.track_id)
+      const prevForTrack = signals.value.filter((item) => item.track_id === signal.track_id).length
+      const firstIdx = signals.value.findIndex((item) => item.track_id === signal.track_id)
+      const remaining = signals.value.filter((item) => item.track_id !== signal.track_id)
+      if (firstIdx >= 0) {
+        remaining.splice(firstIdx, 0, ...updated.signals)
+      } else {
+        remaining.push(...updated.signals)
+      }
+      signals.value = remaining
+      signalTotal.value = Math.max(0, signalTotal.value + (updated.signals.length - prevForTrack))
+    } else {
+      const before = signals.value.length
+      signals.value = signals.value.filter(
+        (item) =>
+          !(
+            item.track_id === signal.track_id &&
+            item.code === signal.code &&
+            item.evidence === signal.evidence
+          ),
+      )
+      const removed = before - signals.value.length
+      signalTotal.value = Math.max(0, signalTotal.value - removed)
+    }
+    if (signals.value.length === 0 && signalTotal.value > 0) {
+      await loadSignals()
+    }
   } catch (cause) {
     resolutionError.value = errorMessage(cause)
   } finally {
