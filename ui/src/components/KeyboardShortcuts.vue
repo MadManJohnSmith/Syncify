@@ -100,6 +100,7 @@
 </template>
 
 <script setup lang="ts">
+import { matchesQuery } from '@/utils/searchText'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -239,14 +240,10 @@ const shortcutSections = computed(() => {
 const filteredSections = computed(() => {
   if (!searchQuery.value.trim()) return shortcutSections.value
   
-  const query = searchQuery.value.toLowerCase()
   return shortcutSections.value
     .map(section => ({
       ...section,
-      shortcuts: section.shortcuts.filter(s => 
-        s.action.toLowerCase().includes(query) ||
-        s.keys.join(' ').toLowerCase().includes(query)
-      )
+      shortcuts: section.shortcuts.filter(s => matchesQuery(searchQuery.value, s.action, s.keys.join(' ')))
     }))
     .filter(section => section.shortcuts.length > 0)
 })

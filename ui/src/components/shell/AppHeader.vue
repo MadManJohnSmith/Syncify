@@ -92,7 +92,7 @@
       >
         <span class="material-symbols-outlined text-[20px]">search</span>
         <span class="hidden md:inline flex-1 text-left text-[13px] text-ink-2 truncate">Search tracks, artists, albums…</span>
-        <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">⌘F</kbd>
+        <kbd class="hidden md:inline px-2 py-0.5 rounded bg-base border border-line text-[11px] text-ink-2">{{ searchHint }}</kbd>
       </button>
 
       <!-- Spacing density toggle (Cozy / Compact) -->
@@ -239,6 +239,9 @@ defineProps<{
   overlay: boolean
   navOpen: boolean
 }>()
+
+// X-78: the shortcut hint names the key of this system.
+const searchHint = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘F' : 'Ctrl+F'
 
 const emit = defineEmits<{
   (e: 'toggle-nav'): void

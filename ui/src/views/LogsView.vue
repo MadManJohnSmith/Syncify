@@ -271,6 +271,7 @@
 </template>
 
 <script setup lang="ts">
+import { matchesQuery } from '@/utils/searchText'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { exportDiagnosticReport } from '@/utils/diagnosticReport'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -426,14 +427,7 @@ const filteredLogs = computed(() => {
     }
 
     // Search query
-    if (searchQuery.value.trim()) {
-      const q = searchQuery.value.toLowerCase()
-      const match = (log.message || '').toLowerCase().includes(q) ||
-                    (log.category || '').toLowerCase().includes(q) ||
-                    (log.provider || '').toLowerCase().includes(q) ||
-                    (log.level || '').toLowerCase().includes(q)
-      if (!match) return false
-    }
+    if (!matchesQuery(searchQuery.value, log.message, log.category, log.provider, log.level)) return false
 
     return true
   })

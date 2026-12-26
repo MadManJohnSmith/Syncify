@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { matchesQuery } from '@/utils/searchText'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
  * FavoritesView.vue — P16 (#147, spec #130): vista de Favoritos.
@@ -279,12 +280,7 @@ watch([service, trackQuery, trackSort, viewMode], () => {
   void router.replace({ query })
 })
 const visibleTracks = computed(() => {
-  const q = trackQuery.value.trim().toLowerCase()
-  const rows = q
-    ? tracks.value.filter((t) =>
-        [t.title, t.artist, t.album].some((v) => (v ?? '').toLowerCase().includes(q)),
-      )
-    : tracks.value.slice()
+  const rows = tracks.value.filter((t) => matchesQuery(trackQuery.value, t.title, t.artist, t.album))
   if (trackSort.value === 'title') rows.sort((a, b) => (a.title ?? '').localeCompare(b.title ?? ''))
   else if (trackSort.value === 'artist') rows.sort((a, b) => (a.artist ?? '').localeCompare(b.artist ?? ''))
   return rows
