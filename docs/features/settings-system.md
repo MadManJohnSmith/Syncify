@@ -178,7 +178,6 @@ export function useXxxSettings() {
 | `useAdvancedSettings.ts` | Debug mode, log level, cache, diagnostics | KV + typed |
 | `useAccounts.ts` | Account connection state, import triggers | Commands |
 | `useAccountsStatus.ts` | Service connection status polling | Commands |
-| `useGlobalProgressBar.ts` | Barra de progreso global ponderada (agrega todas las tareas activas) | Events |
 | `useIncrementalEnrichment.ts` | Enriquecimiento incremental: modo, preview, progreso del job | Commands + Events |
 | `useLogs.ts` | Logs de sistema y auditoría compartidos (S170) | Events |
 | `useNotificationListener.ts` | Eventos de ciclo de vida del supervisor de descargas | Events |
