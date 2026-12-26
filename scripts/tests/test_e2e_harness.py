@@ -306,6 +306,79 @@ class A11yTest(unittest.TestCase):
             self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
                              {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
 
+    def test_tags_include_wcag22aa_and_run_axe_supports_context(self):
+        self.assertIn("wcag22aa", a11y.TAGS)
+        calls = []
+
+        class FakeApp:
+            def eval(self, body, timeout=30.0):
+                del timeout
+                calls.append(body)
+                if body == "return !!window.axe":
+                    return True
+                return []
+
+        a11y.run_axe(FakeApp(), context="[data-testid='fullscreen-player']")
+        self.assertTrue(any('"wcag22aa"' in c and "fullscreen-player" in c for c in calls))
+
+    def test_accessibility_views_scans_routes_status_popovers_and_fullscreen_player(self):
+        from unittest import mock
+        from e2e.scenarios import accessibility_views
+
+        scanned_contexts = []
+
+        class FakeApp:
+            def __init__(self, artifacts):
+                self.artifacts = artifacts
+
+            def dismiss_hints(self):
+                return 0
+
+            def nav_links(self):
+                return [{"href": "/dashboard", "label": "Dashboard"}]
+
+            def goto(self, href):
+                del href
+
+            def exists(self, selector=None, text=None, exact=False):
+                del selector, text, exact
+                return True
+
+            def click(self, text=None, selector=None, exact=False, within=None, timeout=10.0):
+                del text, selector, exact, within, timeout
+                return {}
+
+            def wait_for(self, body, timeout=15.0, interval=0.2, what=None):
+                del body, timeout, interval, what
+                return True
+
+            def settle(self, seconds=0.5):
+                del seconds
+
+            def eval(self, body, timeout=30.0):
+                del body, timeout
+                return True
+
+        def fake_run_axe(app, context=None):
+            del app
+            scanned_contexts.append(context)
+            return {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = FakeApp(Path(tmp))
+            with mock.patch.object(a11y, "load_baseline", return_value={}), \
+                    mock.patch.object(a11y, "run_axe", side_effect=fake_run_axe):
+                accessibility_views.run(None, app)
+            report = json.loads((Path(tmp) / "a11y.json").read_text(encoding="utf-8"))
+
+        self.assertIn("/dashboard", report)
+        self.assertIn("overlay:status-sync-popover", report)
+        self.assertIn("overlay:status-network-popover", report)
+        self.assertIn("overlay:status-storage-popover", report)
+        self.assertIn("overlay:fullscreen-player", report)
+        self.assertIn(".status-popover", scanned_contexts)
+        self.assertIn("[data-testid='fullscreen-player']", scanned_contexts)
+
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):
         table = {"s": {"a_ms": 100, "b_mb": 50, "missing_s": 1}}

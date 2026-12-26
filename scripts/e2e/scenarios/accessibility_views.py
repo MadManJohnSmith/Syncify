@@ -1,10 +1,23 @@
-"""Accesibilidad WCAG 2.1 A/AA con axe-core en cada vista: ninguna regla empeora respecto al techo de `a11y_baseline.json`."""
+"""Accesibilidad WCAG 2.2 A/AA con axe-core en cada vista y overlays: ninguna regla empeora respecto al techo de `a11y_baseline.json`."""
 
 import json
 
 from e2e import a11y
 
 TAGS = {"smoke", "a11y"}
+
+STATUS_POPOVERS = (
+    ("overlay:status-sync-popover", ".sync-status"),
+    ("overlay:status-network-popover", "[data-testid='status-bar-network']"),
+    ("overlay:status-storage-popover", "[data-testid='status-bar-storage']"),
+)
+
+
+def _record(key, found, baseline, report, worse, better):
+    report[key] = found
+    w, b = a11y.check(key, found, baseline)
+    worse += w
+    better += b
 
 
 def run(session, app):
@@ -13,11 +26,32 @@ def run(session, app):
     report, worse, better = {}, [], []
     for href in dict.fromkeys(link["href"] for link in app.nav_links()):
         app.goto(href)
-        found = a11y.run_axe(app)
-        report[href] = found
-        w, b = a11y.check(href, found, baseline)
-        worse += w
-        better += b
+        _record(href, a11y.run_axe(app), baseline, report, worse, better)
+
+    for key, trigger in STATUS_POPOVERS:
+        if not app.exists(selector=trigger):
+            continue
+        app.click(selector=trigger)
+        app.wait_for("return !!document.querySelector('.status-popover')", what=key)
+        app.settle(0.3)
+        _record(key, a11y.run_axe(app, context=".status-popover"), baseline, report, worse, better)
+        app.click(selector=".status-popover button")
+        app.wait_for("return !document.querySelector('.status-popover')", what=f"cerrar {key}")
+
+    app.eval("window.dispatchEvent(new CustomEvent('syncify:open-fullscreen-player')); return true")
+    app.wait_for("return !!document.querySelector('[data-testid=\"fullscreen-player\"]')", what="overlay:fullscreen-player")
+    app.settle(0.3)
+    _record(
+        "overlay:fullscreen-player",
+        a11y.run_axe(app, context="[data-testid='fullscreen-player']"),
+        baseline,
+        report,
+        worse,
+        better,
+    )
+    app.click(selector="[data-testid='close-fullscreen-player']")
+    app.wait_for("return !document.querySelector('[data-testid=\"fullscreen-player\"]')", what="cerrar fullscreen-player")
+
     (app.artifacts / "a11y.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     if better:
         (app.artifacts / "a11y-better.txt").write_text(
