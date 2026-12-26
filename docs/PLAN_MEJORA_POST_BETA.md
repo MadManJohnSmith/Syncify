@@ -46,11 +46,11 @@ migración #164, letras #176, ajustes/backup #195):
 - **A-07** parcial: búsqueda de catálogo #141–#146 y favoritos #147; falta el feed de novedades.
 - **A-08** parcial: capacidades tipadas #66–#68 y perfiles #69; falta la declaración en UI.
 - **B-01** → #135 (P04). **B-02** → #133 (P02) + verificación real #149 (P18). **B-03** → #138 (P07). **B-04** → #147 (P16). **B-05** → #141–#146 (P10–P15; S194 revocado en spec #130). **B-06** → #136–#140 (P05–P09) y #138.
-- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11, fuera del plan desde el 2026-12-24, ver la enmienda de ADR-0009), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** y **C-06** en espera (sus ajustes muertos quedan ocultos por #197).
+- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11, fuera del plan desde el 2026-12-24, ver la enmienda de ADR-0009), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** y **C-06** descartadas por Alan el 2026-12-26 (sus ajustes muertos quedan ocultos por #197).
 - **D-01** y **D-02** en espera.
 - **E-01** parcial: GUI/audio/MPRIS #149 (P18), descargas reales #127 (D15), letras #178/#194; falta reducir la lista del README como tarea única. **E-02** en espera.
 
-**Espera post-beta real:** A-05, C-04, C-05, C-06, D-01, D-02, E-02, más los residuales
+**Espera post-beta real:** A-05, C-04, D-01, D-02, E-02, más los residuales
 parciales (disparadores A-04/A-06, feed A-07, declaración UI A-08, atajo C-01, cascada
 C-02, C-03 para JioSaavn/YouTube Music/Apple Music Audio).
 
@@ -180,7 +180,9 @@ _A-09 · `idea` · **Reproductor sobre el catálogo completo y playlists semanal
 que Alan describió en llamada el 2026-12-25 (anotada por el asistente de voz, no es cita
 textual): un reproductor sobre todo el catálogo, no solo lo importado, que combine lo
 mejor de cada servicio, con auto-descarga (A-04 a A-06) y playlists semanales
-personalizadas al estilo «For You». Sin diseño todavía; solo plan, sin issue.
+personalizadas al estilo «For You». Alan eligió el 2026-12-26 tres playlists semanales:
+novedades de los artistas que sigue, una mezcla diaria y favoritas olvidadas (dependen del
+historial de B-07). Sin diseño todavía; solo plan, sin issue.
 
 _A-08 · `parcial` · **Registro de capacidades por proveedor.** El botón "Sincronizar"
 miente en los proveedores que no permiten escritura o carecen del concepto: Qobuz y
@@ -279,6 +281,11 @@ actual es una única dependencia externa Python (`src-tauri/src/download/amazon.
 Esto multiplica el valor de cada descargador nuevo: cada fuente sumada se convierte en
 respaldo de todas las demás.
 
+Orden decidido con Alan el 2026-12-25 (llamada, «Sí»): en este grupo va primero C-01 junto
+con C-02, es decir, si una descarga falla, buscar la misma canción en otro servicio y
+usarlo de respaldo, **sin cambiar nunca la explícita por la limpia**. Los plugins (C-04) y
+los descargadores nuevos (C-03) quedan para después. Solo plan, sin issue.
+
 _C-03 · `parcial` · **Seis descargadores nuevos** (en orden de valor estudiado;
 **la descarga de Deezer salió del plan el 2026-12-24**, ver la enmienda de
 ADR-0009: aporta unas 83 pistas exclusivas en la biblioteca del dueño):
@@ -304,15 +311,13 @@ verificado, y el modelo de capacidades por host en lugar de APIs globales— má
 advertencia de que **el SHA-256 protege integridad pero no intención**: un registro
 malicioso puede servir un plugin válidamente firmado que robe tokens de usuario.
 
-_C-05 · `en espera` · **Proxy de red.** El ajuste `use_proxy`/`proxy_url` existe en la
-configuración pero **ningún código lo consume**: no está implementado, a diferencia del
-proxy real que SpotiFLAC aplica en su política de red
-(módulo externo de SpotiFLAC rust_backend/crates/network/src/policy.rs). Pendiente de decidir si es deuda que se
-paga en beta (es ajuste visible que no hace nada) o va a este grupo.
+_C-05 · `descartado` · **Proxy de red.** Descartado por Alan el 2026-12-26 (llamada:
+«Sí, también quítalo»). No se construye. Contexto que se tenía: el ajuste
+`use_proxy`/`proxy_url` se guarda pero ningún código lo consume y está oculto por #197.
 
-_C-06 · `en espera` · **Transcodificación de formato de salida.** No existe. Todos los
-ingredientes están (ffmpeg-kit-audio ya se enlaza en Android, y el pipeline de tagging
-acepta FLAC/MP4), pero no hay ruta que convierta el formato descargado.
+_C-06 · `descartado` · **Transcodificación de formato de salida.** Descartada por Alan el
+2026-12-26 (llamada: «no quiero conversión, quítala»). No se construye. Contexto que se
+tenía: no existía ruta que convirtiera el formato descargado.
 
 ---
 
@@ -326,6 +331,51 @@ tags con Symfonium (`tests/symfonium_tag_parity_test.rs`,
 LABEL/RECORDLABEL "para compatibilidad total con reproductores Android"
 (`docs/auditoria/procesos-y-carpetas-bitacora.md:118`) existen precisamente por esto.
 Lo que no existe es ningún plan, ni checkout, ni configuración de build móvil.
+
+Afinado con Alan el 2026-12-25 (llamada): quiere **los dos modos**, que funcione
+independiente o como compañero de su computadora. Aceptado («De acuerdo, continúa
+mejorando el plan»): empezar por el modo compañero y después el independiente. En modo compañero el teléfono navega la
+biblioteca de la computadora, controla la reproducción, manda descargas a la computadora
+y guarda sin conexión las playlists que se elijan. Para el independiente, pasar a Rust poco
+a poco solo lo que necesitan las descargas. Por verificar: las descargas dependen de
+puentes en Python que no corren tal cual en Android (conteo rápido: unas 3,200 líneas en
+los puentes y unas 7,000 en `scripts/services`; los requisitos incluyen playwright y
+librosa, que en Android necesitan otra solución). Aceptado también («Sí, está bien»):
+emparejar teléfono y computadora con un código QR y aceptar solo equipos
+emparejados; elegir la calidad de lo que se copia al teléfono; como Alan ya reproduce en
+Symfonium, centrar el compañero en descargas, catálogo y Reviews más que en ser otro
+reproductor. Propuestas sobre la conexión, aún no aceptadas: varias rutas (red local, VPN como
+Tailscale) usando la más rápida; lista de equipos emparejados, con aprobación de los nuevos
+y opción de revocar; varias computadoras, sin que una apagada bloquee la app. No se propone
+un relé en la nube propio para Syncify. Alan dijo que sí y que lo quiere «casi más
+completo»: se busca sincronización completa entre todos sus equipos.
+
+**Una biblioteca repartida entre equipos** (Alan, 2026-12-25): si al descargar en una
+computadora no hay espacio suficiente, que ofrezca pasarlo a otra computadora o al
+teléfono, y que la música se vaya a donde se va a escuchar. Su ejemplo: una computadora
+con 500 GB y 300 usables, una biblioteca de más de 700 GB, y otro equipo con 1 TB y 800
+libres. Esto cambia la propuesta anterior de que una computadora sea la fuente que guarda
+todo: puede que ningún equipo tenga la biblioteca entera.
+
+Aceptado («sí», 2026-12-25): avisar del espacio antes de empezar; destino por playlist
+o por artista; ver en qué equipo está cada pista; cola de espera cuando el equipo destino
+está apagado. Alan agregó la opción de **mover todo a un solo equipo**, y pidió aprovechar
+más opciones y funciones de ese estilo. Aceptado («Sí», 2026-12-25): aviso en el teléfono cuando una descarga termina, falla
+o necesita una decisión en Reviews; buscar en todos los equipos a la vez; espacio libre de
+cada equipo a la vista; trabajos programados que corren cuando vuelve un equipo apagado.
+Aceptado («Adelante, continuemos», 2026-12-25): correr en segundo plano como servicio
+(bandeja); datos en caché legibles sin conexión y marcados como no actuales; que una pista
+falte en un equipo nunca prueba que se borró, así que nunca se borra en otro. Aún no
+aceptadas: reconectar por la última ruta que funcionó y pasar a una mejor sin cortar; retomar la sync desde un cursor ligado
+al id de la base de datos, para detectar una copia restaurada; nunca repetir acciones
+solas al reconectar, que sean idempotentes; detectar equipos que suelen estar apagados y no esperarlos; avisar de disco
+bajo; preferencia por equipo (preferido, normal, solo manual) para el destino de las
+descargas. Por decidir: sin un servidor de avisos push en la nube, con conexión directa o
+Tailscale los avisos en el teléfono bloqueado pueden llegar tarde (inferido).
+Propuestas anteriores aún no aceptadas: cada equipo ve en vivo biblioteca, favoritos, playlists,
+historial y cola de descargas; los cambios hechos sin conexión se aplican al reconectar
+(hace falta una regla de conflictos); fuera de casa por una VPN como Tailscale, sin
+servidor propio en la nube. Solo plan, sin issue.
 
 _D-02 · `en espera` · **Almacenamiento y servicio en primer plano para móvil.** SAF /
 scoped storage, notificación de descarga persistente, y comportamiento en segundo plano.
@@ -348,6 +398,11 @@ bitácoras de carril donde el carril no pudo ejecutar (`docs/historico/HANDOFF-2
 _E-02 · `registrado` · **Windows: target de compilación y D-Bus/MPRIS en máquina real.**
 Hoy bloqueado en esta máquina (`docs/historico/HANDOFF-2026-10-11.md:6`). Es prerrequisito de B-02
 y de cualquier promesa de release multiplataforma.
+
+Estado al 2026-12-26: en main ya están el instalador de Windows
+(`.github/workflows/build-windows.yml`), las pruebas de Rust y de la UI en `windows-latest`
+(`ci.yml`) y el E2E con WebView2 (`e2e.yml`). Solo falta probarlo en una PC real con
+Windows; Alan dijo que el instalador lo generará él después.
 
 _E-03 · `resuelto` · **Commitear el árbol de trabajo.** 21 entradas sin commitear
 (16 modificadas, 5 nuevas), incluyendo el importador de dumps de MusicBrainz
@@ -377,6 +432,9 @@ _F-01 · `registrado` · **Fase 1 — puerto de decisiones y primeras familias.*
 (puerto, motor local, endpoint en la red del usuario, modo sombra) y las familias
 `DT-00` (duplicados en zona gris), `DT-01` (ordenar colas de revisión) y `DT-02`
 (artistas homónimos). Prerrequisito: las decisiones humanas conservadas por `DT-C`.
+Aceptado por Alan el 2026-12-26 («Sí»): empezar en **modo sombra**. El modelo local sugiere
+sin cambiar nada y se compara con lo que Alan decide, para duplicados, artistas que se
+llaman igual y el orden de Reviews.
 
 _F-02 · `registrado` · **Fase 2 — motor alojado y familias de catálogo.** `DT-P2`
 (API key en keyring, consentimiento por familia, estimación y tope de coste,
