@@ -16,6 +16,15 @@
        Cabecera de ancho completo, barra de progreso global de 4px debajo,
        barra lateral agrupada a la izquierda y barra de estado fija abajo. -->
   <div class="bg-base text-ink font-display overflow-hidden h-screen w-full flex flex-col">
+    <a
+      href="#page-content"
+      data-testid="skip-to-main"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-accent focus:text-on-accent focus:font-semibold focus:text-sm focus:shadow-lg"
+      @click.prevent="focusMainContent"
+      @keydown.enter.prevent="focusMainContent"
+    >
+      Skip to main content
+    </a>
     <AppHeader
       :overlay="sidebarOverlay"
       :nav-open="sidebarOpenOnMobile"
@@ -97,6 +106,8 @@
            anchor for computing heights, NOT each view's scroller. -->
       <div
         id="page-content"
+        ref="pageContentRef"
+        tabindex="-1"
         data-testid="view-scroll-host"
         class="flex-1 min-h-0 overflow-hidden relative"
         style="padding-bottom: calc(var(--status-bar-h, 48px) + 8px)"
@@ -185,6 +196,11 @@ const route = useRoute()
 // tests). Deriving the path here keeps the template from breaking on render.
 const routePath = computed(() => route?.path ?? '')
 const router = useRouter()
+const pageContentRef = ref<HTMLElement | null>(null)
+
+function focusMainContent(): void {
+  pageContentRef.value?.focus()
+}
 
 const LIBRARY_TAB_PATHS = new Set([
   '/library',
