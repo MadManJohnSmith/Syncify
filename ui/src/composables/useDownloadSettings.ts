@@ -690,19 +690,38 @@ async function setPlaybackGainSettings(next: Partial<PlaybackGainSettings>) {
 
 // Persist the player equalizer (P09b, #428). State rolls back if the backend
 // rejects the write so the editor never shows bands that are not in SQLite.
+// Las escrituras del EQ van en serie y solo la última toca el estado visible:
+// la respuesta de una anterior no puede borrar lo que se editó después.
+let eqSaveChain: Promise<unknown> = Promise.resolve()
+let eqSaveRequest = 0
+let eqSavesInFlight = 0
+let eqConfirmedBands: PlayerEqBand[] = []
+
 async function setPlayerEqSettings(next: PlayerEqBand[]) {
-    const previous = playerEqSettings.bands.map((band) => ({ ...band }))
+    const request = ++eqSaveRequest
+    if (eqSavesInFlight === 0) {
+        eqConfirmedBands = playerEqSettings.bands.map((band) => ({ ...band }))
+    }
+    eqSavesInFlight += 1
     playerEqSettings.bands = next.map((band) => ({ ...band }))
+    const bands = next.map((band) => ({ ...band }))
+    const save = eqSaveChain.then(() => settingsApi.setPlayerEqSettings({ bands }))
+    eqSaveChain = save.catch(() => {})
     try {
-        const updated = await settingsApi.setPlayerEqSettings({
-            bands: playerEqSettings.bands.map((band) => ({ ...band })),
-        })
-        playerEqSettings.bands = updated.bands.map((band) => ({ ...band }))
+        const updated = await save
+        eqConfirmedBands = updated.bands.map((band) => ({ ...band }))
+        if (request === eqSaveRequest) {
+            playerEqSettings.bands = updated.bands.map((band) => ({ ...band }))
+        }
         return updated
     } catch (e) {
-        playerEqSettings.bands = previous
+        if (request === eqSaveRequest) {
+            playerEqSettings.bands = eqConfirmedBands.map((band) => ({ ...band }))
+        }
         console.error('Failed to save player equalizer:', e)
         throw e
+    } finally {
+        eqSavesInFlight -= 1
     }
 }
 

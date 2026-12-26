@@ -830,7 +830,8 @@ async fn engine_is_only_overwritten_by_the_current_generation() {
     // Generación vigente: 2, con la primera pista cargada.
     core_mut(&app, |core| {
         core.seq = 2;
-        load_path_into_core(core, &first, false, 1.0).expect("carga de la pista vigente");
+        load_path_into_core(core, &first, false, 1.0, Default::default())
+            .expect("carga de la pista vigente");
     });
     assert_eq!(engine_loaded_path(&app), Some(first.clone()));
 
@@ -925,7 +926,7 @@ async fn frontier_bench(autoplay: bool) -> FrontierBench {
     let track_id = insert_track(&db, "Pista streaming").await;
     let app = mock_player_app(db, &clock);
     core_mut(&app, |core| {
-        load_path_into_core(core, &wav, autoplay, 1.0).expect("motor cargado");
+        load_path_into_core(core, &wav, autoplay, 1.0, Default::default()).expect("motor cargado");
     });
     let session = StreamSession::new(0, track_id, sample_info(), dir.path().join("cache.flac"));
     session.total_bytes.store(1000, Ordering::SeqCst);
@@ -1339,7 +1340,7 @@ async fn stall_refill_before_prime_restarts_download_and_answers_ready() {
 
     // El motor carga la pista ANTERIOR: la sesión aún no ha primado.
     core_mut(&app, |core| {
-        load_path_into_core(core, &previous, false, 1.0).expect("carga previa");
+        load_path_into_core(core, &previous, false, 1.0, Default::default()).expect("carga previa");
     });
 
     // Sesión instalada con su canal ready, como la deja `open`.

@@ -32,9 +32,11 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
+use syncify_player::agc::AgcSettings;
 use syncify_player::crossfade::CrossfadeConfig;
 use syncify_player::eq::EqSettings;
-use syncify_player::{EngineError, EngineState, PlayerEngine};
+use syncify_player::gain::{GainSettings, ReplayGain};
+use syncify_player::{EngineError, EngineState, GaplessState, PlayerEngine};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
@@ -229,6 +231,9 @@ pub(crate) struct PlayerCore {
     /// para que la creación perezosa del motor lo reciba antes de la primera
     /// carga; `apply_eq` lo cambia también en la pista en curso.
     pub(crate) eq: EqSettings,
+    /// ReplayGain y AGC vigentes; mismo ciclo de vida que `eq`.
+    pub(crate) gain: GainSettings,
+    pub(crate) agc: AgcSettings,
     /// Ajuste de crossfade (#137) que se aplica al encadenar la siguiente.
     pub(crate) crossfade: CrossfadeConfig,
     /// Fuerza un `player:tick` en el siguiente paso del ticker aunque el
@@ -252,6 +257,12 @@ pub(crate) struct PlayerCore {
     /// Siguiente pista ya encadenada en el motor (#136): su entrada de cola,
     /// el fichero que suena y el target para la nueva sesión de escucha.
     pub(crate) gapless_next: Option<PendingGapless>,
+    /// Relevo gapless ya conciliado que el ticker todavía no ha publicado.
+    pub(crate) unreported_advance: Option<GaplessAdvanced>,
+    /// Guardados de EQ y de ganancia aplicados: una carga que leyó el ajuste
+    /// antes de un guardado no puede pisarlo.
+    pub(crate) eq_saves: u64,
+    pub(crate) gain_saves: u64,
     /// Último ticket de apertura entregado a `open_target` (#821): cada
     /// petición toma el siguiente y solo la más reciente puede publicar una
     /// generación. Sin él, una carga lenta (stream) que termina después de otra
@@ -402,10 +413,12 @@ pub(crate) fn load_path_into_core(
     path: &Path,
     autoplay: bool,
     volume: f64,
+    replaygain: ReplayGain,
 ) -> Result<Option<Duration>, String> {
     if core.engine.is_none() {
         let mut engine = PlayerEngine::new().map_err(engine_error)?;
         engine.set_eq(core.eq);
+        engine.set_playback_gain(core.gain, core.agc);
         engine.set_crossfade(core.crossfade);
         core.engine = Some(engine);
     }
@@ -413,11 +426,112 @@ pub(crate) fn load_path_into_core(
         return Err("player engine unavailable".to_string());
     };
     engine.set_volume(volume.clamp(0.0, 1.0) as f32);
-    let loaded = engine.load(path, autoplay).map_err(engine_error)?;
+    let loaded = engine
+        .load_with_gain(path, autoplay, replaygain)
+        .map_err(engine_error)?;
     core.gapless_next = None;
+    core.unreported_advance = None;
     core.ended_reported = false;
     core.dirty = true;
     Ok(loaded.duration)
+}
+
+/// Etiquetas ReplayGain guardadas de una pista de la biblioteca. Sin fila o sin
+/// medida, vacías; un error de BD se registra y no bloquea la reproducción.
+pub async fn load_track_replaygain(db: &SqlitePool, track_id: i64) -> ReplayGain {
+    type Columns = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Result<Option<Columns>, sqlx::Error> = sqlx::query_as(
+        "SELECT replaygain_track_gain, replaygain_track_peak, \
+                replaygain_album_gain, replaygain_album_peak \
+         FROM tracks WHERE id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await;
+    match row {
+        Ok(Some((track_gain, track_peak, album_gain, album_peak))) => ReplayGain::from_tag_strings(
+            track_gain.as_deref(),
+            track_peak.as_deref(),
+            album_gain.as_deref(),
+            album_peak.as_deref(),
+        ),
+        Ok(None) => ReplayGain::default(),
+        Err(error) => {
+            tracing::warn!(
+                track_id,
+                "no se pudo leer el ReplayGain de la pista: {error}"
+            );
+            ReplayGain::default()
+        }
+    }
+}
+
+/// #136: si la pista encadenada tomó el relevo, la generación avanza, la sesión
+/// de escucha es nueva y la transición de cola queda pendiente de publicar.
+/// Antes de reconstruir la fuente activa hay que llamarla, o se reabriría la
+/// pista anterior.
+fn reconcile_gapless(core: &mut PlayerCore) {
+    let Some(track) = core.engine.as_mut().and_then(PlayerEngine::poll_gapless) else {
+        return;
+    };
+    let Some(next) = core.gapless_next.take() else {
+        return;
+    };
+    if next.path != track.path {
+        core.gapless_next = Some(next);
+        return;
+    }
+    core.seq += 1;
+    begin_listen_session(core, next.target.clone());
+    core.ended_reported = false;
+    core.dirty = true;
+    core.unreported_advance = Some(GaplessAdvanced {
+        seq: core.seq,
+        entry_id: next.entry_id,
+        target: next.target,
+        announce_early: next.announce_early,
+    });
+}
+
+fn install_eq(core: &mut PlayerCore, settings: EqSettings) {
+    core.eq = settings;
+    if let Some(engine) = core.engine.as_mut() {
+        engine.set_eq(settings);
+    }
+}
+
+fn install_gain(core: &mut PlayerCore, gain: GainSettings, agc: AgcSettings) {
+    core.gain = gain;
+    core.agc = agc;
+    if let Some(engine) = core.engine.as_mut() {
+        engine.set_playback_gain(gain, agc);
+    }
+}
+
+/// Reconstruye la fuente activa con un ajuste nuevo. Reconstruir vacía la cola
+/// del backend; la marca de encadenado solo se conserva si el motor sigue
+/// teniendo la siguiente, aunque la reapertura o el seek hayan fallado. El fin
+/// de pista volverá a decidir con la cola real (puede haber hueco, nunca una
+/// cola desincronizada).
+fn rebuild_engine_source(
+    core: &mut PlayerCore,
+    apply: impl FnOnce(&mut PlayerEngine) -> Result<(), EngineError>,
+) -> Result<(), String> {
+    reconcile_gapless(core);
+    let Some(engine) = core.engine.as_mut() else {
+        return Ok(());
+    };
+    let result = apply(engine);
+    if !matches!(engine.gapless_state(), GaplessState::Queued { .. }) {
+        core.gapless_next = None;
+    }
+    core.dirty = true;
+    result.map_err(engine_error)
 }
 
 /// Abre la sesión de escucha de una pista (P01): identidad nueva por carga
@@ -625,6 +739,7 @@ impl PlayerState {
         }
         cache.cancel_current();
         core.seq += 1;
+        core.unreported_advance = None;
         core.ended_reported = true;
         Ok(core.seq)
     }
@@ -641,8 +756,10 @@ impl PlayerState {
         path: PathBuf,
         autoplay: bool,
         volume: f64,
+        replaygain: ReplayGain,
     ) -> Result<PlayerLoadResult, String> {
         let session = StreamSession::for_target(seq, target.clone(), info.clone(), path.clone());
+        let _ = session.replaygain.set(replaygain);
         let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         session.total_bytes.store(total, Ordering::SeqCst);
         session.downloaded_bytes.store(total, Ordering::SeqCst);
@@ -652,7 +769,7 @@ impl PlayerState {
         if core.seq != seq {
             return Err(REPLACED_LOAD_ERROR.to_string());
         }
-        let duration = load_path_into_core(&mut core, &path, autoplay, volume)?;
+        let duration = load_path_into_core(&mut core, &path, autoplay, volume, replaygain)?;
         begin_listen_session(&mut core, target);
         session.started.store(true, Ordering::SeqCst);
         stream_cache::emit_state(app, &session, None);
@@ -675,6 +792,8 @@ impl PlayerState {
         // Esta petición es la más reciente hasta que otra tome el siguiente.
         let ticket = lock_core(self)?.claim_open_ticket();
         let track_id = target.track_id();
+        // Guardados vistos antes de leer los ajustes de la BD.
+        let saves_seen = self.dsp_saves()?;
         // P09b (#428): el EQ persistido se aplica antes de abrir la pista. La
         // lectura es tolerante: si la fila KV falta o está corrupta el ajuste
         // queda plano y la reproducción no se bloquea por un ajuste.
@@ -686,7 +805,28 @@ impl PlayerState {
                 EqSettings::flat()
             }
         };
-        self.set_eq_for_next_load(persisted_eq)?;
+        // Mismo criterio tolerante para ReplayGain/AGC: ilegible = apagado.
+        let persisted_gain =
+            match crate::commands::settings::perform_get_playback_gain_settings(db).await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    tracing::warn!(
+                        "no se pudo leer la ganancia persistida; se reproduce sin ella: {error}"
+                    );
+                    Default::default()
+                }
+            };
+        self.install_persisted_dsp(
+            saves_seen,
+            persisted_eq,
+            persisted_gain.replaygain_engine_settings(),
+            persisted_gain.agc_engine_settings(),
+        )?;
+        // Un ítem de proveedor no tiene etiquetas guardadas (AGC sí le aplica).
+        let replaygain = match &target {
+            StreamTarget::Library(library_id) => load_track_replaygain(db, *library_id).await,
+            StreamTarget::Provider(_) => ReplayGain::default(),
+        };
         if let StreamTarget::Provider(item) = &target {
             if let Err(reason) =
                 streaming::ensure_provider_streaming_account(db, item.service_id).await
@@ -722,8 +862,13 @@ impl PlayerState {
                         return Err(REPLACED_LOAD_ERROR.to_string());
                     }
                     cache.cancel_current();
-                    let duration =
-                        load_path_into_core(&mut core, Path::new(&path), autoplay, volume)?;
+                    let duration = load_path_into_core(
+                        &mut core,
+                        Path::new(&path),
+                        autoplay,
+                        volume,
+                        replaygain,
+                    )?;
                     core.seq += 1;
                     begin_listen_session(&mut core, target.clone());
                     return Ok(PlayerLoadResult {
@@ -740,8 +885,9 @@ impl PlayerState {
         if let Some(path) = Self::complete_cache_for_target(app, &target)? {
             if let Some(info) = stream_cache::read_complete_cache(&path) {
                 let seq = self.publish_stream_generation(cache, ticket)?;
-                return self
-                    .load_complete_cache(app, cache, seq, target, info, path, autoplay, volume);
+                return self.load_complete_cache(
+                    app, cache, seq, target, info, path, autoplay, volume, replaygain,
+                );
             }
         }
 
@@ -841,8 +987,9 @@ impl PlayerState {
 
         // 2a) La caché se completó mientras se resolvía la fuente.
         if let Some(info) = stream_cache::read_complete_cache(&cache_path) {
-            return self
-                .load_complete_cache(app, cache, seq, target, info, cache_path, autoplay, volume);
+            return self.load_complete_cache(
+                app, cache, seq, target, info, cache_path, autoplay, volume, replaygain,
+            );
         }
 
         // 2b) Descarga progresiva: prime (buffer inicial) + tarea de fondo.
@@ -852,6 +999,7 @@ impl PlayerState {
         // con la frontera del parcial (bytes y, en DASH, segmentos y audio).
         let session =
             StreamSession::for_target(seq, target.clone(), resolved.info.clone(), cache_path);
+        let _ = session.replaygain.set(replaygain);
         session.set_transport_intent(autoplay, volume);
         if let Some(resume) = partial {
             session
@@ -959,6 +1107,7 @@ impl PlayerState {
             engine.stop();
         }
         core.gapless_next = None;
+        core.unreported_advance = None;
         core.ended_reported = false;
         // Sin pista no hay identidad que publicar en MPRIS ni escucha que
         // acreditar (#644).
@@ -1079,11 +1228,7 @@ impl PlayerState {
     }
 
     pub fn set_eq_for_next_load(&self, settings: EqSettings) -> Result<(), String> {
-        let mut core = lock_core(self)?;
-        core.eq = settings;
-        if let Some(engine) = core.engine.as_mut() {
-            engine.set_eq(settings);
-        }
+        install_eq(&mut *lock_core(self)?, settings);
         Ok(())
     }
 
@@ -1094,16 +1239,61 @@ impl PlayerState {
     pub fn apply_eq(&self, settings: EqSettings) -> Result<(), String> {
         let mut core = lock_core(self)?;
         core.eq = settings;
-        if let Some(engine) = core.engine.as_mut() {
-            engine.apply_eq(settings).map_err(engine_error)?;
-            // El EQ reconstruye la fuente y vacía la cola del backend: la
-            // siguiente encadenada ya no existe. El fin de pista volverá a
-            // decidir con la cola real (puede haber hueco, nunca una cola
-            // desincronizada).
-            core.gapless_next = None;
-            core.dirty = true;
+        core.eq_saves += 1;
+        rebuild_engine_source(&mut core, |engine| engine.apply_eq(settings))
+    }
+
+    /// Cuántos guardados de EQ y de ganancia se han aplicado.
+    fn dsp_saves(&self) -> Result<(u64, u64), String> {
+        let core = lock_core(self)?;
+        Ok((core.eq_saves, core.gain_saves))
+    }
+
+    /// Deja listos para la próxima carga los ajustes leídos de la BD, salvo los
+    /// que se hayan guardado desde que se empezó a leer (`saves_seen`).
+    fn install_persisted_dsp(
+        &self,
+        saves_seen: (u64, u64),
+        eq: EqSettings,
+        gain: GainSettings,
+        agc: AgcSettings,
+    ) -> Result<(), String> {
+        // Un solo lock: un guardado no puede colarse entre comprobar y escribir.
+        let mut core = lock_core(self)?;
+        if core.eq_saves == saves_seen.0 {
+            install_eq(&mut core, eq);
+        }
+        if core.gain_saves == saves_seen.1 {
+            install_gain(&mut core, gain, agc);
         }
         Ok(())
+    }
+
+    /// Deja listos ReplayGain y AGC para la próxima carga sin tocar la pista
+    /// en curso.
+    pub fn set_playback_gain_for_next_load(
+        &self,
+        gain: GainSettings,
+        agc: AgcSettings,
+    ) -> Result<(), String> {
+        install_gain(&mut *lock_core(self)?, gain, agc);
+        Ok(())
+    }
+
+    /// Aplica ReplayGain/AGC a la reproducción en curso reconstruyendo la
+    /// fuente, igual que [`PlayerState::apply_eq`].
+    pub fn apply_playback_gain(&self, gain: GainSettings, agc: AgcSettings) -> Result<(), String> {
+        let mut core = lock_core(self)?;
+        core.gain = gain;
+        core.agc = agc;
+        core.gain_saves += 1;
+        rebuild_engine_source(&mut core, |engine| engine.apply_playback_gain(gain, agc))
+    }
+
+    /// Ajuste de ReplayGain y AGC que usará la próxima carga.
+    pub fn playback_gain(&self) -> Result<(GainSettings, AgcSettings), String> {
+        let core = lock_core(self)?;
+        Ok((core.gain, core.agc))
     }
 
     /// Un paso del ticker: produce lo que hay que emitir — los estados de
@@ -1118,26 +1308,8 @@ impl PlayerState {
         // #136: si la pista encadenada tomó el relevo, la generación avanza y
         // la sesión de escucha es nueva. El tick que sigue ya describe la
         // pista nueva (el ticker aplicará la transición de cola).
-        let mut gapless_advanced = None;
-        let advanced = core.engine.as_mut().and_then(PlayerEngine::poll_gapless);
-        if let Some(track) = advanced {
-            if let Some(next) = core.gapless_next.take() {
-                if next.path == track.path {
-                    core.seq += 1;
-                    begin_listen_session(&mut core, next.target.clone());
-                    core.ended_reported = false;
-                    core.dirty = true;
-                    gapless_advanced = Some(GaplessAdvanced {
-                        seq: core.seq,
-                        entry_id: next.entry_id,
-                        target: next.target,
-                        announce_early: next.announce_early,
-                    });
-                } else {
-                    core.gapless_next = Some(next);
-                }
-            }
-        }
+        reconcile_gapless(&mut core);
+        let gapless_advanced = core.unreported_advance.take();
         // Destructurar el guard: los préstamos disjuntos de campos no funcionan a
         // través de `DerefMut` del MutexGuard (presta el guard entero).
         let PlayerCore {
@@ -1151,8 +1323,13 @@ impl PlayerState {
             listen_credited,
             listen_anchor,
             gapless_next: _,
+            unreported_advance: _,
+            eq_saves: _,
+            gain_saves: _,
             open_ticket: _,
             eq: _,
+            gain: _,
+            agc: _,
             crossfade: _,
         } = &mut *core;
         let Some(engine) = engine.as_mut() else {
@@ -1356,6 +1533,11 @@ impl PlayerState {
             }
         };
 
+        let replaygain = match &target {
+            StreamTarget::Library(library_id) => load_track_replaygain(db, *library_id).await,
+            StreamTarget::Provider(_) => ReplayGain::default(),
+        };
+
         let mut core = lock_core(self)?;
         if let Some(config) = crossfade {
             core.crossfade = config;
@@ -1374,7 +1556,7 @@ impl PlayerState {
             return Ok(PrefetchOutcome::Skipped);
         };
         engine.set_crossfade(crossfade);
-        match engine.prefetch_next(&path) {
+        match engine.prefetch_next_with_gain(&path, replaygain) {
             Ok(_) => {
                 core.gapless_next = Some(PendingGapless {
                     entry_id: entry_id.clone(),
@@ -1660,7 +1842,8 @@ pub(crate) fn load_stream_into_engine<R: tauri::Runtime>(
     if core.seq != session.seq {
         return Err("carga reemplazada por otra pista".to_string());
     }
-    let duration = load_path_into_core(&mut core, &session.path, autoplay, volume)?;
+    let replaygain = session.replaygain.get().copied().unwrap_or_default();
+    let duration = load_path_into_core(&mut core, &session.path, autoplay, volume, replaygain)?;
     begin_listen_session(&mut core, session.target.clone());
     session.started.store(true, Ordering::SeqCst);
     Ok(duration.map(|d| d.as_secs_f64()))
@@ -2459,5 +2642,84 @@ mod tests {
         .await;
         assert_eq!(result, Err("audio file not found".to_string()));
         assert_eq!(attempts.load(Ordering::SeqCst), 2, "un único reintento");
+    }
+
+    /// WAV PCM mono de 16 bits en silencio.
+    fn write_wav(path: &Path, seconds: u32) {
+        let data_len = seconds * 8_000 * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(44 + data_len as usize, 0);
+        std::fs::write(path, bytes).expect("wav");
+    }
+
+    #[test]
+    fn un_ajuste_guardado_tras_el_relevo_reabre_la_pista_nueva_y_lo_publica() {
+        use syncify_player::sim::{SimulatedBackend, VirtualClock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+        write_wav(&first, 1);
+        write_wav(&second, 5);
+        let clock = VirtualClock::new();
+        let mut engine = PlayerEngine::with_backend(Box::new(SimulatedBackend::new(clock.clone())));
+        engine.load(&first, true).unwrap();
+        engine.prefetch_next(&second).unwrap();
+        let state = PlayerState::default();
+        {
+            let mut core = lock_core(&state).unwrap();
+            core.engine = Some(engine);
+            core.gapless_next = Some(PendingGapless {
+                entry_id: "b".to_string(),
+                path: second.clone(),
+                target: StreamTarget::Library(2),
+                announce_early: true,
+            });
+        }
+        // El audio ya cruzó a la segunda, pero el ticker aún no ha pasado.
+        clock.advance(Duration::from_millis(1_500));
+
+        state
+            .apply_playback_gain(GainSettings::track(), AgcSettings::disabled())
+            .unwrap();
+
+        {
+            let core = lock_core(&state).unwrap();
+            let engine = core.engine.as_ref().unwrap();
+            assert_eq!(engine.loaded().map(|t| t.path.clone()), Some(second));
+            assert_eq!(core.seq, 1);
+        }
+        let advanced = state.tick(None).gapless_advanced.expect("relevo publicado");
+        assert_eq!((advanced.seq, advanced.entry_id.as_str()), (1, "b"));
+        assert!(state.tick(None).gapless_advanced.is_none());
+    }
+
+    #[test]
+    fn una_lectura_anterior_a_un_guardado_no_lo_pisa() {
+        let state = PlayerState::default();
+        let seen = state.dsp_saves().unwrap();
+        state
+            .apply_playback_gain(GainSettings::track(), AgcSettings::disabled())
+            .unwrap();
+        let old_eq = EqSettings::from_bands([syncify_player::eq::EqBand::peak(440.0, 1.0, 3.0)]);
+
+        state
+            .install_persisted_dsp(seen, old_eq, GainSettings::off(), AgcSettings::disabled())
+            .unwrap();
+
+        assert_eq!(state.playback_gain().unwrap().0, GainSettings::track());
+        // Del EQ no hubo guardado: la lectura sí se instala.
+        assert_eq!(lock_core(&state).unwrap().eq, old_eq);
     }
 }

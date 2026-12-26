@@ -30,7 +30,7 @@
 
       <!-- Error state -->
       <div v-else-if="error" class="page-body max-w-xl mx-auto">
-        <ErrorMessage title="Failed to load album" :message="error" retry-label="Try Again" @retry="loadAlbum" />
+        <ErrorMessage title="Failed to load album" :message="error" retry-label="Try Again" @retry="loadAlbum()" />
       </div>
 
       <!-- Album content -->
@@ -69,7 +69,7 @@
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.media.track" size="sm" />
-                {{ formatAlbumTrackCount(album.track_count, album.declared_tracks) }}
+                {{ formatAlbumTrackCount(album.track_count, fullTrackCount ?? album.declared_tracks) }}
               </span>
               <span class="flex items-center gap-1">
                 <AppIcon :name="ICONS.status.scheduled" size="sm" />
@@ -119,9 +119,49 @@
 
         <!-- Track list -->
         <section>
-          <h3 class="text-lg font-semibold text-ink mb-4">Tracks</h3>
+          <div class="flex flex-wrap items-center gap-3 mb-4">
+            <h3 class="text-lg font-semibold text-ink">Tracks</h3>
+            <span v-if="fullLoading" class="flex items-center gap-2 text-xs text-ink-2" data-testid="album-full-loading">
+              <AppIcon :name="ICONS.status.loading" size="sm" class="animate-spin" />
+              Loading the full album…
+            </span>
+            <div class="ml-auto flex flex-wrap gap-2">
+              <button
+                v-if="missingRows.length > 0"
+                type="button"
+                class="btn btn--secondary btn--compact target-min flex items-center gap-2"
+                data-testid="album-add-all-missing"
+                :disabled="addingAll"
+                @click="addAllMissing"
+              >
+                <AppIcon :name="addingAll ? ICONS.status.loading : ICONS.action.add" size="sm" :class="{ 'animate-spin': addingAll }" />
+                <span data-testid="album-add-all-label">Add all missing ({{ missingRows.length }})</span>
+              </button>
+              <button
+                v-if="rows.length > 0"
+                type="button"
+                class="btn btn--ghost btn--compact target-min flex items-center gap-2"
+                data-testid="album-refresh-full"
+                :disabled="isRefreshingTracklist"
+                @click="refreshTracklist"
+              >
+                <AppIcon :name="ICONS.sync.retry" size="sm" :class="{ 'animate-spin': isRefreshingTracklist }" />
+                {{ isRefreshingTracklist ? 'Refreshing…' : 'Refresh Album' }}
+              </button>
+            </div>
+          </div>
+          <div
+            v-if="fullError && !fullLoading"
+            class="notice-banner mb-3"
+            role="status"
+            data-testid="album-full-notice"
+          >
+            <AppIcon :name="ICONS.status.info" size="md" />
+            <p class="flex-1">{{ fullList?.cleanOnly ? 'Showing only your tracks. Only a clean edition of this explicit album is available, so nothing from it is shown or added.' : 'Showing only your tracks. The rest of the album could not be loaded from Qobuz or Tidal right now.' }}</p>
+            <button type="button" class="btn btn--ghost btn--compact target-min" data-testid="album-full-retry" @click="loadFullTracklist(true)">Retry</button>
+          </div>
 
-          <div v-if="!album.tracks || album.tracks.length === 0" class="rounded-xl border border-line bg-surface px-6 py-8">
+          <div v-if="rows.length === 0 && !fullLoading" class="rounded-xl border border-line bg-surface px-6 py-8">
             <EmptyState
               :icon="ICONS.media.album"
               title="No tracks indexed for this album yet"
@@ -147,54 +187,111 @@
             </EmptyState>
           </div>
 
-          <div v-else class="bg-surface rounded-xl border border-line overflow-hidden">
-            <template v-for="(track, index) in album.tracks" :key="track.id">
+          <div v-else-if="rows.length > 0" class="bg-surface rounded-xl border border-line overflow-hidden">
+            <template v-for="(row, index) in rows" :key="row.key">
             <!-- L-43: cabecera «Disc N» cuando el álbum tiene más de un disco. -->
             <div
-              v-if="hasMultipleDiscs && (index === 0 || discOf(album.tracks[index - 1]) !== discOf(track))"
+              v-if="hasMultipleDiscs && (index === 0 || discOf(rows[index - 1]) !== discOf(row))"
               class="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-ink-2 bg-elevated border-b border-line"
               data-testid="album-disc-header"
-            >Disc {{ discOf(track) }}</div>
+            >Disc {{ discOf(row) }}</div>
+            <!-- Álbum completo (2026-12-25): las pistas que faltan salen atenuadas, pero se pueden seleccionar. -->
             <div
-              :class="{ 'is-now-playing': player.current?.value?.id === track.id }"
-              :aria-current="player.current?.value?.id === track.id ? 'true' : undefined"
+              v-if="row.ownId === null"
+              data-testid="album-missing-row"
+              class="select-text flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 opacity-55 hover:opacity-80 transition-opacity"
+              :aria-label="`${row.title}, not in your library`"
+            >
+              <span class="w-8 text-center text-sm text-ink-2 tabular-nums" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
+              <div class="w-9 h-9 rounded-md bg-elevated shrink-0" aria-hidden="true" />
+              <div class="flex-1 min-w-0">
+                <p class="font-medium text-ink truncate">{{ row.title }}</p>
+                <p v-if="row.artist_name" class="text-sm text-ink-2 truncate">{{ row.artist_name }}</p>
+              </div>
+              <AppBadge v-if="row.service" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
+              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
+              <button
+                type="button"
+                class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
+                :title="`Play from ${formatServiceName(row.service ?? '')}`"
+                :aria-label="`Play ${row.title}`"
+                :disabled="row.serviceId === null || !row.serviceTrackId"
+                data-testid="album-missing-play"
+                @click="playMissingTrack(row)"
+              >
+                <AppIcon :name="ICONS.media.play" size="md" />
+              </button>
+              <button
+                type="button"
+                class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
+                title="Add to library"
+                :aria-label="`Add ${row.title} to library`"
+                :disabled="row.adding || addingAll || !row.service || !row.serviceTrackId"
+                data-testid="album-missing-add"
+                @click="addTracks([row])"
+              >
+                <AppIcon :name="row.adding ? ICONS.status.loading : ICONS.action.add" size="md" :class="{ 'animate-spin': row.adding }" />
+              </button>
+              <button
+                type="button"
+                class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-heart"
+                :title="`Favorite on ${formatServiceName(row.service ?? '')} and add to your library`"
+                :aria-label="`Favorite ${row.title}`"
+                :disabled="row.adding || addingAll || !row.service || !row.serviceTrackId"
+                data-testid="album-missing-favorite"
+                @click="favoriteMissingTrack(row)"
+              >
+                <AppIcon :name="ICONS.nav.favorites" size="md" />
+              </button>
+            </div>
+            <div
+              v-else
+              :class="{ 'is-now-playing': player.current?.value?.id === row.ownId }"
+              :aria-current="player.current?.value?.id === row.ownId ? 'true' : undefined"
               data-testid="album-track-row"
               class="flex items-center gap-4 px-4 py-3 hover:bg-elevated transition-colors border-b border-line last:border-0 group"
             >
               <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
-              <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ track.track_number ?? index + 1 }}</span>
+              <span class="w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
               <button
                 type="button"
                 class="w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
-                :aria-label="`Play ${track.title}`"
+                :aria-label="`Play ${row.title}`"
                 data-testid="album-track-play"
-                @click="playFromTrack(index)"
+                @click="playFromRow(row)"
               >
                 <AppIcon :name="ICONS.media.play" size="md" />
               </button>
               <!-- All tracks share the album cover. -->
               <TrackCover
                 :src="album.cover_art_url"
-                :item-id="track.id"
+                :item-id="row.ownId"
                 :alt="album.title"
                 size-class="w-9 h-9"
               />
               <div class="flex-1 min-w-0">
-                <p class="font-medium text-ink truncate">{{ track.title }}</p>
+                <p class="font-medium text-ink truncate">{{ row.title }}</p>
                 <button
-                  v-if="track.artist_name"
+                  v-if="row.artist_name"
                   type="button"
                   class="block max-w-full text-sm text-ink-2 truncate hover:text-ink hover:underline cursor-pointer text-left"
-                  @click="goToArtistOf(track.id)"
-                >{{ track.artist_name }}</button>
+                  @click="goToArtistOf(row.ownId)"
+                >{{ row.artist_name }}</button>
               </div>
-              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
+              <!-- La pista propia vive en otra edición del álbum. -->
+              <AppBadge
+                v-if="row.editionTitle"
+                tone="neutral"
+                data-testid="album-track-edition"
+                :title="`This track is in your library from ${row.editionTitle}`"
+              >{{ row.editionTitle }}</AppBadge>
+              <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                 title="Show Metadata"
                 aria-label="Show Metadata"
-                @click="showMetadata(track.id)"
+                @click="showMetadata(row.ownId)"
               >
                 <AppIcon :name="ICONS.action.editNote" size="md" />
               </button>
@@ -203,7 +300,7 @@
                 class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                 title="Download Track"
                 aria-label="Download Track"
-                @click="downloadTrack(track.id, track.title)"
+                @click="downloadTrack(row.ownId, row.title)"
               >
                 <AppIcon :name="ICONS.nav.downloads" size="md" />
               </button>
@@ -222,7 +319,16 @@ import { defaultDownloadQuality } from '@/api/settings'
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { landSharedElement, sharedCoverName } from '@/design/motion'
 import { useRoute, useRouter } from 'vue-router'
-import { getAlbum, getTrackMetadata, hydrateStubAlbum, setFavorite } from '@/api/library'
+import {
+  addMissingAlbumTracks,
+  getAlbum,
+  getFullAlbumTracklist,
+  getTrackMetadata,
+  hydrateStubAlbum,
+  setFavorite,
+  type FullAlbumTracklist,
+} from '@/api/library'
+import { formatServiceName } from '@/composables/useGlobalTasks'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
@@ -290,15 +396,219 @@ async function goToArtistOf(trackId: number) {
 function discOf(track: { disc_number?: number | null }): number {
   return track.disc_number && track.disc_number > 0 ? track.disc_number : 1
 }
-const hasMultipleDiscs = computed(() => new Set((album.value?.tracks ?? []).map(discOf)).size > 1)
 
-/** L-47: reproducir desde una fila, con el resto del álbum detrás. */
-async function playFromTrack(index: number) {
-  await playAlbum(index)
+/**
+ * Álbum completo bajo pedido (2026-12-25, track-browser.md): las pistas propias
+ * se ven al instante y la lista del servicio llega después sin bloquear.
+ */
+interface AlbumRow {
+  key: string
+  ownId: number | null
+  title: string
+  artist_name: string | null
+  duration_ms: number | null
+  track_number: number | null
+  disc_number: number | null
+  /** Título de la otra edición donde vive la pista propia. */
+  editionTitle: string | null
+  service: string | null
+  serviceId: number | null
+  serviceTrackId: string | null
+  adding: boolean
 }
 
+const fullList = ref<FullAlbumTracklist | null>(null)
+const fullLoading = ref(false)
+const fullError = ref<string | null>(null)
+/** Filas con un alta en curso. */
+const adding = ref(new Set<string>())
+const addingAll = ref(false)
+/** Solo la última petición de la lista pinta: A → B → A no deja respuestas viejas. */
+let fullRequest = 0
+
+const rows = computed<AlbumRow[]>(() => {
+  const current = album.value
+  if (!current) return []
+  const list = fullList.value
+  // Sin lista del servicio mandan las pistas de la ficha.
+  if (list && list.albumId === current.id && list.service && list.tracks.length > 0) {
+    return list.tracks.map((t, i) => {
+      const key = t.libraryTrackId !== null ? `own:${t.libraryTrackId}` : `svc:${t.service}:${t.serviceTrackId ?? i}`
+      return {
+        key,
+        ownId: t.libraryTrackId,
+        title: t.title,
+        artist_name: t.artist,
+        duration_ms: t.durationMs,
+        track_number: t.trackNumber,
+        disc_number: t.discNumber,
+        editionTitle: t.libraryAlbumId !== null && t.libraryAlbumId !== current.id ? t.libraryAlbumTitle : null,
+        service: t.service,
+        serviceId: t.serviceId,
+        serviceTrackId: t.serviceTrackId,
+        adding: adding.value.has(key),
+      }
+    })
+  }
+  return (current.tracks ?? []).map((t) => ({
+    key: `own:${t.id}`,
+    ownId: t.id,
+    title: t.title,
+    artist_name: t.artist_name ?? null,
+    duration_ms: t.duration_ms ?? null,
+    track_number: t.track_number ?? null,
+    disc_number: t.disc_number ?? null,
+    editionTitle: null,
+    service: null,
+    serviceId: null,
+    serviceTrackId: null,
+    adding: false,
+  }))
+})
+const ownedRows = computed(() => rows.value.filter((r): r is AlbumRow & { ownId: number } => r.ownId !== null))
+const missingRows = computed(() => rows.value.filter((r) => r.ownId === null && r.service && r.serviceTrackId))
+const fullTrackCount = computed(() =>
+  fullList.value && fullList.value.albumId === album.value?.id && !fullList.value.error ? fullList.value.tracks.length : null,
+)
+const hasMultipleDiscs = computed(() => new Set(rows.value.map(discOf)).size > 1)
+
+async function loadFullTracklist(forceRefresh = false) {
+  const albumId = albumIdRef.value
+  if (isNaN(albumId) || albumId === 0) return
+  const request = ++fullRequest
+  fullLoading.value = true
+  fullError.value = null
+  try {
+    const list = await getFullAlbumTracklist(albumId, forceRefresh)
+    if (request !== fullRequest || albumId !== albumIdRef.value || !Array.isArray(list?.tracks)) return
+    fullList.value = list
+    fullError.value = list.error
+  } catch (e) {
+    if (request !== fullRequest || albumId !== albumIdRef.value) return
+    fullError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (request === fullRequest) fullLoading.value = false
+  }
+}
+
+/** Escucha una pista que falta desde el servicio, sin importarla. */
+async function playMissingTrack(row: AlbumRow) {
+  if (row.serviceId === null || !row.serviceTrackId) return
+  try {
+    await player.playProviderItem({
+      serviceId: row.serviceId,
+      serviceTrackId: row.serviceTrackId,
+      title: row.title,
+      artist: row.artist_name ?? album.value?.artist_name ?? null,
+      album: album.value?.title ?? null,
+      coverUrl: album.value?.cover_art_url ?? null,
+    })
+  } catch (e) {
+    toast.error('Could not play the track', e instanceof Error ? e.message : String(e))
+  }
+}
+
+function markAdding(keys: string[], on: boolean) {
+  const next = new Set(adding.value)
+  for (const key of keys) {
+    if (on) next.add(key)
+    else next.delete(key)
+  }
+  adding.value = next
+}
+
+/** Trae pistas que faltan; el resultado se cuenta tal como fue. */
+async function addTracks(targets: AlbumRow[]) {
+  const albumId = albumIdRef.value
+  const wanted = targets.filter((r) => r.service && r.serviceTrackId && !r.adding)
+  if (wanted.length === 0) return
+  const keys = wanted.map((r) => r.key)
+  markAdding(keys, true)
+  try {
+    const report = await addMissingAlbumTracks(
+      albumId,
+      wanted.map((r) => ({ service: r.service as string, serviceTrackId: r.serviceTrackId as string })),
+    )
+    const parts = [`${report.added} added`]
+    if (report.skipped > 0) parts.push(`${report.skipped} already in your library`)
+    if (report.failed.length > 0) {
+      parts.push(`${report.failed.length} failed`)
+      toast.warning(
+        parts.join(', '),
+        report.failed.map((f) => `${titleOf(wanted, f.title)}: ${f.reason}`).join('\n'),
+      )
+    } else {
+      toast.success(report.added > 0 ? 'Added to your library' : 'Already in your library', parts.join(', '))
+    }
+  } catch (e) {
+    toast.error('Could not add to your library', e instanceof Error ? e.message : String(e))
+  } finally {
+    markAdding(keys, false)
+    if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
+  }
+}
+
+/** Un fallo sin título llega con el id del proveedor. */
+function titleOf(targets: AlbumRow[], value: string): string {
+  return targets.find((r) => r.serviceTrackId === value)?.title ?? value
+}
+
+async function addAllMissing() {
+  addingAll.value = true
+  try {
+    await addTracks(missingRows.value)
+  } finally {
+    addingAll.value = false
+  }
+}
+
+/**
+ * El corazón en una pista atenuada la trae a la biblioteca y la marca como
+ * favorita; el aviso dice lo que de verdad pasó con el servicio.
+ */
+async function favoriteMissingTrack(row: AlbumRow) {
+  if (!row.service || !row.serviceTrackId || row.adding) return
+  const albumId = albumIdRef.value
+  markAdding([row.key], true)
+  try {
+    const report = await addMissingAlbumTracks(albumId, [{ service: row.service, serviceTrackId: row.serviceTrackId }])
+    const trackId = report.tracks?.find((t) => t.serviceTrackId === row.serviceTrackId)?.trackId
+    if (!trackId) {
+      toast.error('Could not add the track', report.failed[0]?.reason ?? row.title)
+      return
+    }
+    try {
+      const favorite = await setFavorite('track', trackId, true)
+      if (favorite.failed.length > 0) {
+        toast.warning(
+          'Added, but not favorited on every service',
+          favorite.failed.map((f) => `${formatServiceName(f.service)}: ${f.message}`).join('\n'),
+        )
+      } else if (favorite.localOnly) {
+        toast.warning('Added as Local favorite', `No service accepted ${row.title}.`)
+      } else {
+        toast.success('Added to your library', `${row.title} is a favorite on ${formatServiceName(row.service)}.`)
+      }
+    } catch (e) {
+      toast.warning('Added, but not marked as favorite', e instanceof Error ? e.message : String(e))
+    }
+  } catch (e) {
+    toast.error('Could not add the track', e instanceof Error ? e.message : String(e))
+  } finally {
+    markAdding([row.key], false)
+    if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
+  }
+}
+
+/** L-47: reproducir desde una fila, con el resto del álbum detrás. */
+async function playFromRow(row: AlbumRow) {
+  const index = ownedRows.value.findIndex((r) => r.key === row.key)
+  await playAlbum(Math.max(0, index))
+}
+
+/** «Play all» reproduce solo las pistas propias, en el orden del álbum completo. */
 async function playAlbum(startIndex = 0) {
-  if (!album.value?.tracks || album.value.tracks.length === 0) return
+  if (!album.value || ownedRows.value.length === 0) return
   const cover = album.value.cover_art_url || null
   // L-57: cada pista lleva su propio artista en la cola, no el del álbum.
   const toPlayerTrack = (t: { id: number; title: string; artist_name?: string | null }) => ({
@@ -313,8 +623,9 @@ async function playAlbum(startIndex = 0) {
     // Phase 1: play the first track and queue the rest IN ORDER (playNext
     // inserts at the front; the previous chaining reversed the tracklist).
     // L-44: una pista sin fuente no corta el álbum; se salta, como en Library.
-    await player.playFrom(album.value.tracks.slice(startIndex).map(toPlayerTrack))
-    toast.success('Playing album', `${album.value.title} · ${album.value.tracks.length} tracks queued`)
+    const queue = ownedRows.value.slice(startIndex).map((r) => toPlayerTrack({ id: r.ownId, title: r.title, artist_name: r.artist_name }))
+    await player.playFrom(queue)
+    toast.success('Playing album', `${album.value.title} · ${ownedRows.value.length} tracks queued`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     if (errStr.includes('SourceIdentityMissing')) {
@@ -393,9 +704,14 @@ function formatTrackDuration(ms: number | null): string {
   return `${minutes}:${seconds.toString().padStart(2, '0')}`
 }
 
-async function loadAlbum() {
+/** Solo la última carga del álbum pinta. */
+let albumRequest = 0
+
+/** `silent`: relee sin tapar la vista con el indicador de carga. */
+async function loadAlbum({ silent = false }: { silent?: boolean } = {}) {
   const albumId = albumIdRef.value
-  isLoading.value = true
+  const request = ++albumRequest
+  if (!silent || !album.value) isLoading.value = true
   error.value = null
   
   if (isNaN(albumId) || albumId === 0) {
@@ -407,19 +723,22 @@ async function loadAlbum() {
   try {
     const result = await getAlbum(albumId)
     // Respuesta de un álbum anterior: se descarta.
-    if (albumId !== albumIdRef.value) return
+    if (request !== albumRequest || albumId !== albumIdRef.value) return
     if (result) {
       album.value = result
       isFavorite.value = result.is_favorite === true
       isLocalFavorite.value = result.favorite_local_only === true
+      // Lo propio ya está en pantalla; lo que falta llega sin bloquear.
+      void loadFullTracklist()
     } else {
       error.value = 'Failed to load album'
     }
   } catch (e) {
+    if (request !== albumRequest || albumId !== albumIdRef.value) return
     error.value = e instanceof Error ? e.message : 'Failed to load album'
     console.error('Failed to load album:', e)
   } finally {
-    isLoading.value = false
+    if (request === albumRequest) isLoading.value = false
   }
 }
 
@@ -441,6 +760,7 @@ async function refreshTracklist() {
       return
     }
     await loadAlbum()
+    if (albumId !== albumIdRef.value) return
     if (!album.value?.tracks?.length) {
       if (report.total_processed === 0) {
         toast.info('Nothing to refresh', 'This album already gets its tracks from another album in your library.')
@@ -451,6 +771,7 @@ async function refreshTracklist() {
   } catch (e) {
     toast.error('Could not refresh album', e instanceof Error ? e.message : String(e))
   } finally {
+    if (albumId === albumIdRef.value) await loadFullTracklist(true)
     isRefreshingTracklist.value = false
   }
 }
@@ -468,6 +789,12 @@ const eventBus = useEventBus()
 watch(albumIdRef, (next, prev) => {
   if (next === prev || (route.path && !route.path.startsWith('/album/'))) return
   album.value = null
+  fullList.value = null
+  fullError.value = null
+  fullRequest++
+  fullLoading.value = false
+  adding.value = new Set()
+  addingAll.value = false
   isFavorite.value = false
   void loadAlbum()
 })
@@ -477,14 +804,14 @@ onMounted(() => {
   
   // Auto-refresh album if sync/import completes
   eventBus.on(TauriEvents.SYNC_COMPLETE, () => {
-    loadAlbum()
+    loadAlbum({ silent: true })
   })
   eventBus.on(TauriEvents.IMPORT_COMPLETE, () => {
-    loadAlbum()
+    loadAlbum({ silent: true })
   })
   eventBus.on(TauriEvents.SYNC_PROGRESS, (e: any) => {
     if (e?.status === 'completed' || e?.status === 'complete') {
-      loadAlbum()
+      loadAlbum({ silent: true })
     }
   })
 })
