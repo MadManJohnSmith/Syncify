@@ -55,6 +55,7 @@ jobs:
   rust:
     name: Rust (src-tauri · check · test · clippy · fmt)
     needs: changed
+    if: ${{ !cancelled() }}
     # La familia de verificacion corre en las dos patas (#268): la de Linux es
     # la hermana historica; la de Windows consume solo lo versionado (WebView2
     # en vez de webkit2gtk, herramientas de test desde el proveedor pineado).
@@ -68,21 +69,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changed.outputs.rust_os) }}
+        os: ${{ fromJSON(needs.changed.outputs.rust_os || (((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]')) }}
     defaults:
       run:
         working-directory: src-tauri
     steps:
+    - name: Fallar cerrado si la detección de cambios falló
+      working-directory: ${{ github.workspace }}
+      if: needs.changed.result != 'success'
+      run: |
+        echo "::error::El job 'changed' terminó con '${{ needs.changed.result }}'; se falla cerrado para no saltar CI (rust)."
+        exit 1
     - name: Area sin cambios
       working-directory: ${{ github.workspace }}
-      if: "!contains(fromJSON(needs.changed.outputs.areas), 'rust')"
+      if: needs.changed.result == 'success' && !contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
       run: 'echo "Sin cambios en src-tauri/ ni crates/: no hay nada que probar."
 
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
     - name: Checkout del repositorio
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
       uses: actions/checkout@v4
     # El incidente del 2026-11-07 (corrida 42216381025) murio a los 60
     # minutos descargando .deb de un mirror lento. Dos defensas baratas:
@@ -106,29 +113,29 @@ jobs:
         set -euo pipefail
         sudo mkdir -p /var/cache/apt/archives
         sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
     - name: Cache de paquetes apt descargados
       uses: actions/cache@v4
       with:
         path: /var/cache/apt/archives
         key: apt-v1-ci-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
     - name: Instalar dependencias nativas de Tauri (GTK y WebKit2GTK)
       working-directory: ${{ github.workspace }}
       run: bash scripts/install_native_deps.sh
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
     # En Windows Tauri usa WebView2 (no webkit2gtk): check/clippy/test no
     # necesitan dependencias GTK. Las herramientas de test (ffmpeg/ffprobe/
     # fpcalc/flac) no vienen de un gestor de paquetes sino del proveedor
     # pineado del arbol (scripts/dependency_manager.py, SHA-256 verificado),
     # la misma tabla que consumen los builds de release.
     - name: Configurar Python 3.11 (host CI para el proveedor de pines)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       uses: actions/setup-python@v5
       with:
         python-version: '3.11'
     - name: Descargar y colocar herramientas pineadas (ffmpeg, ffprobe, fpcalc, flac)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       working-directory: ${{ github.workspace }}
       shell: bash
       run: |
@@ -141,7 +148,7 @@ jobs:
     # runtime empaquetado (la higiene de cmd_utils_test lo vigila y los
     # builds de release montan el runtime real con install-runtime).
     - name: Marcador del recurso python/ que exige el overlay de Windows
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       working-directory: ${{ github.workspace }}
       shell: bash
       run: |
@@ -149,7 +156,7 @@ jobs:
         printf 'Marcador de CI: tauri-build exige que el glob ../python/**/* matchee. El runtime real lo monta dependency_manager.py install-runtime en los builds de release (build-windows.yml).\n' > python/CI-RESOURCE-PLACEHOLDER.txt
         ls -la python/
     - name: Herramientas pineadas en PATH
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       working-directory: ${{ github.workspace }}
       shell: bash
       run: |
@@ -164,23 +171,23 @@ jobs:
         done
     - name: Comprobar ejecutable FLAC requerido por tests
       run: flac --version
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Comprobar capacidad FFmpeg para WebP animado
       shell: bash
       run: "ffmpeg -version\nffmpeg -hide_banner -decoders | grep -E 'webp(_anim)?' || true\nif ffmpeg -hide_banner -loglevel error \\\n  -i tests/fixtures/animated-cover.webp -f null -; then\n  echo \"\
         SYNCIFY_ANIMATED_WEBP_E2E=1\" >> \"$GITHUB_ENV\"\n  echo \"FFmpeg decodifica el fixture WebP animado; se ejecutará el E2E real.\"\nelse\n  echo \"SYNCIFY_ANIMATED_WEBP_E2E=0\" >> \"$GITHUB_ENV\"\
         \n  echo \"::warning::FFmpeg del runner no decodifica WebP animado; el E2E real se omite explícitamente.\"\nfi\n"
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Instalar toolchain Rust fijado 1.98.1 (con clippy y rustfmt)
       uses: dtolnay/rust-toolchain@1.98.1
       with:
         components: clippy, rustfmt
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Instalar cargo-nextest fijado
       uses: taiki-e/install-action@v2
       with:
         tool: cargo-nextest@0.9.151
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Cache de artefactos cargo (workspace virtual de la raiz)
       uses: Swatinem/rust-cache@v2
       with:
@@ -201,18 +208,18 @@ jobs:
         # contiene artefactos MSVC en Windows y ELF en Linux; que no se
         # crucen aunque la accion ya separe por OS.
         key: ${{ runner.os }}
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Configurar Node.js 20 con cache npm
       uses: actions/setup-node@v4
       with:
         node-version: 20
         cache: npm
         cache-dependency-path: ui/package-lock.json
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Construir frontend requerido por Tauri
       working-directory: ui
       run: npm ci && npm run build
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     # --workspace: el job corre desde `src-tauri`, que es un miembro del
     # workspace virtual de la raiz; sin la bandera solo se compilaba ese
     # paquete y los crates/ solo entraban como dependencias. Con ella se
@@ -220,7 +227,7 @@ jobs:
     # el directorio de trabajo ni el target cacheado (`./target`).
     - name: cargo check --workspace --all-targets --locked
       run: cargo check --workspace --all-targets --locked
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     # Los exe de test no llevan el manifiesto que tauri-build embebe en el
     # binario de la app: el loader de Windows resuelve comctl32 v5 y mueren al
     # cargar (STATUS_ENTRYPOINT_NOT_FOUND) por imports que solo existen en v6
@@ -230,10 +237,10 @@ jobs:
     # En Linux el mismo paso compila con red antes de que la suite corra en un
     # namespace sin red (ver «Suite de tests completa (sin red)»).
     - name: Compilar binarios de test sin ejecutar (base del manifiesto comctl32)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
       run: cargo test --workspace --locked --no-run
     - name: Embeber manifiesto comctl32 v6 en los exe de test
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       shell: pwsh
       run: |
         $ErrorActionPreference = "Stop"
@@ -262,7 +269,7 @@ jobs:
     # los demas. --failure-output final: la salida de los tests que fallan
     # queda al final del log, donde la ve quien lee la cola.
     - name: Abrir namespaces de usuario sin privilegios
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
       # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
       run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     - name: Suite de tests completa (sin red)
@@ -270,15 +277,15 @@ jobs:
       # comprueba: la suite corre en un network namespace con solo loopback
       # (los mocks HTTP locales siguen funcionando) y un test que salga a la
       # red falla siempre en Linux, no a veces en Windows.
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
       run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail --offline'
     - name: Suite de tests completa
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Windows'
       run: cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail
     - name: Doctests
       # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
       run: cargo test --workspace --locked --doc
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: batch_50_audit_test serializado (--test-threads=1)
       timeout-minutes: 10
       shell: bash
@@ -298,20 +305,21 @@ jobs:
           echo "::error::El paso serializado recompilo syncify-tauri: algo que el build script vigila cambio durante la suite."
           exit 1
         fi
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: cargo clippy estricto
       run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: cargo fmt --all -- --check
       run: cargo fmt --all -- --check
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust')
     - name: Preparar permisos de la caché apt (post-save)
       run: |
         set -euo pipefail
         sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'rust') && runner.os == 'Linux'
   frontend:
     needs: changed
+    if: ${{ !cancelled() }}
     name: Frontend (ui · vue-tsc · vitest)
     # Mismo matrix que la familia rust (#268): la UI y su suite son
     # cross-platform (Node/Vitest/Vue-tsc), no hay pasos por OS.
@@ -325,16 +333,22 @@ jobs:
       run:
         working-directory: ui
     steps:
+    - name: Fallar cerrado si la detección de cambios falló
+      working-directory: ${{ github.workspace }}
+      if: needs.changed.result != 'success'
+      run: |
+        echo "::error::El job 'changed' terminó con '${{ needs.changed.result }}'; se falla cerrado para no saltar CI (frontend)."
+        exit 1
     - name: Area sin cambios
       working-directory: ${{ github.workspace }}
-      if: "!contains(fromJSON(needs.changed.outputs.areas), 'frontend')"
+      if: needs.changed.result == 'success' && !contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
       run: 'echo "Sin cambios en ui/: no hay nada que probar."
 
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
     - name: Checkout del repositorio
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
       uses: actions/checkout@v4
     - name: Configurar Node.js 20 con cache npm
       uses: actions/setup-node@v4
@@ -342,25 +356,26 @@ jobs:
         node-version: 20
         cache: npm
         cache-dependency-path: ui/package-lock.json
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     - name: Instalar dependencias (npm ci, reproducible desde package-lock.json)
       run: npm ci
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     - name: Chequeo de tipos Vue/TS (vue-tsc --noEmit)
       run: npx vue-tsc --noEmit
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     # ESLint (#259): errores reales de eslint-plugin-vue + las dos reglas de
     # specs de ui/eslint-local. `--max-warnings` es un ratchet: el tope solo
     # baja (hoy 7 sleeps de #258, 5 v-html y 1 rama muerta en LibraryView);
     # un aviso nuevo rompe el job. Se recalcula tras #254/#258.
     - name: Lint (eslint, tope de avisos)
       run: npm run lint
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
     - name: Tests unitarios (vitest run, modo CI)
       run: npm run test:run
-      if: contains(fromJSON(needs.changed.outputs.areas), 'frontend')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'frontend')
   python:
     needs: changed
+    if: ${{ !cancelled() }}
     name: Python (bridges · tests unitarios)
     # Mismo matrix que la familia rust (#268): la suite ya declara sus casos
     # POSIX con skipIf(IS_WINDOWS) y las dependencias tienen ruedas Windows.
@@ -371,16 +386,21 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
+    - name: Fallar cerrado si la detección de cambios falló
+      if: needs.changed.result != 'success'
+      run: |
+        echo "::error::El job 'changed' terminó con '${{ needs.changed.result }}'; se falla cerrado para no saltar CI (python)."
+        exit 1
     - name: Area sin cambios
       working-directory: ${{ github.workspace }}
-      if: "!contains(fromJSON(needs.changed.outputs.areas), 'python')"
+      if: needs.changed.result == 'success' && !contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: 'echo "Sin cambios en scripts/: no hay nada que probar."
 
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
     - name: Checkout del repositorio
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       uses: actions/checkout@v4
       with:
         # #368: la suite Python incluye `test_agents_claims`; se mide el árbol
@@ -390,7 +410,7 @@ jobs:
         repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     - name: Configurar Python
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       uses: actions/setup-python@v5
       with:
         # La misma 3.11.x que empaquetan los builds de release: lo que CI
@@ -400,24 +420,25 @@ jobs:
         # publicado llega con #242 y sus smokes sobre el Python empaquetado.
         python-version: '3.11'
     - name: Instalar dependencias de bridges
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
     # Ruff (#259): solo errores reales (E9 + F: sintaxis, imports y variables
     # sin usar, nombres indefinidos); config en ruff.toml. Versión fijada: una
     # regla nueva de una versión flotante rompería main sin tocar código.
     - name: Ruff (scripts/, errores reales E9 + F)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: |
         python -m pip install --disable-pip-version-check ruff==0.17.7
         python -m ruff check scripts
     - name: Suite unittest de scripts/
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
     - name: Suite del banco de identidad por audio (sin red)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
       run: python -m unittest discover -s tools/identity_audio_bench/tests -p 'test_*.py' -v
   docs:
     needs: changed
+    if: ${{ !cancelled() }}
     name: Docs (consistencia · claims · README)
     # Las tres puertas de docs viven en scripts/tests/ y no necesitan la suite
     # Python entera. El area `docs` existe para que un PR que solo toca
@@ -438,15 +459,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+    - name: Fallar cerrado si la detección de cambios falló
+      if: needs.changed.result != 'success'
+      run: |
+        echo "::error::El job 'changed' terminó con '${{ needs.changed.result }}'; se falla cerrado para no saltar CI (docs)."
+        exit 1
     - name: Area sin cambios
-      if: "!contains(fromJSON(needs.changed.outputs.areas), 'docs')"
+      if: needs.changed.result == 'success' && !contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: 'echo "Sin cambios en docs/ ni en los ficheros de claims: no hay nada que probar."
 
         echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
 
         '
     - name: Checkout del repositorio
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       uses: actions/checkout@v4
       with:
         # El HEAD del PR, no el merge con la base (#368). En push,
@@ -454,27 +480,27 @@ jobs:
         repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
     - name: Configurar Python 3.11
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       uses: actions/setup-python@v5
       with:
         python-version: '3.11'
     - name: Instalar dependencias de scripts/ (la discovery cuenta imports)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
     - name: Instalar toolchain Rust fijado 1.98.1 (cargo metadata)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       uses: dtolnay/rust-toolchain@1.98.1
     - name: Consistencia de docs y referencias
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_docs_consistency.py' -v
     - name: Cifras de los README
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_readme_claims.py' -v
     - name: Cifras del AGENTS.md
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
     - name: Verificar freeze del protocolo de audio
-      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
       # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su
       # .sha256 no activa el área python; el docs job debe detectar el
       # manifiesto obsoleto en el mismo cambio que lo introduce.
