@@ -60,12 +60,18 @@ export function resolveColor(themeId: string, token: string, over?: Rgb, overrid
   return color.a !== undefined && over ? compositeOver(color, over) : color;
 }
 
-/** The three layers on which content is drawn, opaque. */
-export function resolveSurfaces(themeId: string, overrides: Record<string, string> = {}): { bg: Rgb; surface1: Rgb; surface2: Rgb } {
+/** Every layer on which content is drawn, opaque. */
+export function resolveSurfaces(
+  themeId: string,
+  overrides: Record<string, string> = {},
+): { bg: Rgb; surface1: Rgb; surface2: Rgb; shell: Rgb; highest: Rgb } {
   const bg = resolveColor(themeId, "--bg-base", undefined, overrides);
+  const over = (token: string) => resolveColor(themeId, token, bg, overrides);
   return {
     bg,
-    surface1: resolveColor(themeId, "--surface-1", bg, overrides),
-    surface2: resolveColor(themeId, "--surface-2", bg, overrides),
+    surface1: over("--surface-1"),
+    surface2: over("--surface-2"),
+    shell: over("--bg-shell"),
+    highest: over("--surface-highest"),
   };
 }

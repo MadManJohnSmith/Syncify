@@ -29,10 +29,10 @@ describe('computeDynamicAccent', () => {
 
   it.each(THEME_IDS)('%s: the palette table matches the tokens of main.css', (id) => {
     const css = resolveSurfaces(id, { '--tint-h': '340', '--tint-k': '1' })
-    const [bg, s1, s2] = THEME_PALETTES[id].surfaces(340)
-    const bgRgb = parseColor(bg)!
-    const table = [bgRgb, { ...parseColor(s1)! }, { ...parseColor(s2)! }]
-    const fromCss = [css.bg, css.surface1, css.surface2]
+    const table = THEME_PALETTES[id].surfaces(340).map((c) => parseColor(c)!)
+    const bgRgb = table[0]
+    const fromCss = [css.bg, css.surface1, css.surface2, css.shell, css.highest]
+    expect(table).toHaveLength(fromCss.length)
     table.forEach((t, i) => {
       // Table translucent layers are compared against the same background.
       const a = t.a ?? 1

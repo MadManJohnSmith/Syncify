@@ -320,4 +320,116 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(vm.showTourOverlay).toBe(false)
     expect(wrapper.emitted('complete')).toBeTruthy()
   })
+
+  const commands = () => calls.map(c => c.command)
+  const escape = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+  it('S-73: Escape goes back a step instead of throwing the setup away', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    vm.currentStep = 4
+
+    escape()
+    expect(vm.currentStep).toBe(3)
+    expect(wrapper.emitted('skip')).toBeFalsy()
+    wrapper.unmount()
+  })
+
+  it('S-73: skipping keeps the folder and the picked quality, not what was never seen', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    vm.services.find((s: any) => s.id === 'spotify').connected = true
+    vm.currentStep = 3
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('button.quality-preset')[1].trigger('click')
+
+    await vm.skipSetup()
+
+    expect(calls.find(c => c.command === 'save_settings_batch')!.args?.settings).toMatchObject({ download_dir: '/music/library' })
+    expect(calls.find(c => c.command === 'update_quality_preference')!.args).toMatchObject({ maxQuality: 'lossless' })
+    expect(commands()).not.toContain('update_service_import_preferences')
+    expect(wrapper.emitted('skip')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('S-73: a failed save keeps the wizard open once; skipping again leaves', async () => {
+    const wrapper = await mountWizard(calls, { save_settings_batch: new Error('db locked') })
+    const vm = wrapper.vm as any
+    vm.currentStep = 1
+
+    await vm.skipSetup()
+    expect(wrapper.emitted('skip')).toBeFalsy()
+    expect(useToast().error).toHaveBeenCalled()
+
+    await vm.skipSetup()
+    expect(wrapper.emitted('skip')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('S-74: saves the chosen folder before a URL import queues anything', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    vm.downloadPath = '/music/picked'
+    vm.currentStep = 4
+    await wrapper.vm.$nextTick()
+
+    await wrapper.findAll('input[type="text"]')[1].setValue('https://open.spotify.com/playlist/abc')
+    await wrapper.findAll('button').find(b => b.text() === 'Import')!.trigger('click')
+    await flushPromises()
+
+    const saved = commands().indexOf('save_settings_batch')
+    expect(saved).toBeGreaterThanOrEqual(0)
+    expect(saved).toBeLessThan(commands().indexOf('enqueue_downloads'))
+    expect(calls[saved].args?.settings).toMatchObject({ dl_download_path: '/music/picked' })
+    wrapper.unmount()
+  })
+
+  it('S-75: each step is saved when it is left, and a saved folder is offered again', async () => {
+    const wrapper = await mountWizard(calls, { get_kv_settings: { dl_download_path: '/music/earlier' } })
+    const vm = wrapper.vm as any
+    expect(vm.downloadPath).toBe('/music/earlier')
+    vm.currentStep = 1
+    await wrapper.vm.$nextTick()
+
+    await wrapper.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
+    await flushPromises()
+
+    expect(commands()).toContain('save_settings_batch')
+    wrapper.unmount()
+  })
+
+  it('S-77: scans the folder typed in the field', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    vm.currentStep = 4
+    await wrapper.vm.$nextTick()
+
+    ;(open as Mock).mockClear()
+    await wrapper.findAll('input[type="text"]')[0].setValue('/music/typed')
+    await wrapper.find('[data-testid="onboarding-scan-typed"]').trigger('click')
+    await flushPromises()
+
+    expect(calls.find(c => c.command === 'scan_local_library_with_progress')!.args).toMatchObject({ directory: '/music/typed' })
+    expect(open).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Select Music Folder to Scan' }))
+    wrapper.unmount()
+  })
+
+  it('S-78: a login error is shown whole and can be copied, and every connected service is listed', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    const [spotify, , qobuz] = vm.services
+    qobuz.error = 'A long provider error that must not be cut off'
+    vm.currentStep = 2
+    await wrapper.vm.$nextTick()
+    const errors = wrapper.find('[data-testid="onboarding-service-errors"]')
+    expect(errors.text()).toContain(qobuz.error)
+    expect(errors.findAll('button').length).toBeGreaterThan(0)
+
+    spotify.connected = true
+    qobuz.connected = true
+    vm.currentStep = 5
+    await flushPromises()
+    expect(wrapper.find('.setup-complete').text()).toContain(`${spotify.name}, ${qobuz.name}`)
+    wrapper.unmount()
+  })
 })

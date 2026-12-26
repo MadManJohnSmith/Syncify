@@ -189,6 +189,16 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
+  it('L-19: offers a three-step setup checklist while there are no accounts or tracks', async () => {
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.findAll('li')).toHaveLength(3)
+    await checklist.get('[data-testid="setup-location"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
+  })
+
   it('routes the primary action to Accounts, where each account is synced', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
@@ -289,6 +299,13 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/reviews')
     await wrapper.get('[data-testid="kpi-queue"]').trigger('click')
     expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
+  })
+
+  it('L-19: hides the setup checklist once the library has content', async () => {
+    mockInvoke(populated())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
   })
 
   it('C-15: opens the Reviews inbox on the Duplicates tab when only duplicates are pending', async () => {

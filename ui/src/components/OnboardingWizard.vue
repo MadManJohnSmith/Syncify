@@ -7,11 +7,11 @@
       aria-modal="true"
       aria-label="Welcome to Syncify"
       tabindex="-1"
-      class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-shell via-base to-shell flex items-center justify-center overflow-hidden"
+      class="onboarding-wizard fixed inset-0 z-50 bg-gradient-to-br from-shell via-base to-shell flex flex-col items-center overflow-y-auto"
     >
       
       <!-- Step Indicator (not on welcome) -->
-      <div v-if="currentStep > 0 && currentStep < 5" class="step-indicator absolute top-8 left-1/2 -translate-x-1/2 flex items-center gap-2">
+      <div v-if="currentStep > 0 && currentStep < 5" class="step-indicator shrink-0 pt-8 flex items-center gap-2">
         <div v-for="step in 4" :key="step" :class="[
           'w-2.5 h-2.5 rounded-full transition-all',
           currentStep === step ? 'w-8 bg-accent' : currentStep > step ? 'bg-accent' : 'bg-elevated border border-line'
@@ -20,7 +20,7 @@
       </div>
       
       <!-- Content Container -->
-      <div class="wizard-content w-full max-w-3xl mx-auto px-8">
+      <div class="wizard-content w-full max-w-3xl mx-auto px-8 py-8 my-auto shrink-0">
         
         <!-- Step 0: Welcome -->
         <Transition name="slide" mode="out-in">
@@ -164,8 +164,17 @@
                   Connected
                 </p>
                 <p v-else class="text-sm text-ink-2">Click to connect</p>
-                <p v-if="service.error" class="text-xs text-error mt-1 truncate" :title="service.error">{{ service.error }}</p>
               </button>
+            </div>
+
+            <div v-if="failedServices.length > 0" class="space-y-2 mb-6" data-testid="onboarding-service-errors">
+              <ErrorMessage
+                v-for="service in failedServices"
+                :key="service.id"
+                variant="inline"
+                :title="`Could not connect to ${service.name}`"
+                :message="service.error ?? ''"
+              />
             </div>
 
             <!-- Login in progress: the same window/browser flow as Accounts -->
@@ -222,7 +231,7 @@
                 v-for="preset in qualityPresets" 
                 :key="preset.id"
                 type="button"
-                @click="selectedQuality = preset.id"
+                @click="chooseQuality(preset.id)"
                 :class="[
                   'quality-preset w-full p-5 rounded-2xl border transition-all text-left flex items-center gap-4',
                   selectedQuality === preset.id 
@@ -284,7 +293,7 @@
                   'flex items-center gap-4 p-4 rounded-xl border cursor-pointer transition-all',
                   option.selected ? 'bg-accent-soft border-accent/50' : 'bg-surface border-line hover:border-line-strong'
                 ]">
-                  <input type="checkbox" v-model="option.selected" class="w-5 h-5 rounded border-line text-accent accent-accent focus:ring-accent">
+                  <input type="checkbox" v-model="option.selected" @change="markImportsTouched" class="w-5 h-5 rounded border-line text-accent accent-accent focus:ring-accent">
                   <div class="flex-1">
                     <p class="text-ink font-medium">{{ option.name }}</p>
                   </div>
@@ -307,8 +316,19 @@
                       type="text"
                       v-model="localFolderPath"
                       placeholder="/home/username/Music"
-                      class="flex-1 px-4 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3"
+                      aria-label="Local music folder"
+                      @keydown.enter="scanTypedFolder"
+                      class="flex-1 min-w-0 px-4 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3"
                     >
+                    <button
+                      type="button"
+                      data-testid="onboarding-scan-typed"
+                      @click="scanTypedFolder"
+                      :disabled="isScanning || !localFolderPath.trim()"
+                      class="min-h-8 px-4 py-2 bg-elevated hover:bg-highest border border-line text-ink rounded-lg font-medium disabled:opacity-60"
+                    >
+                      Scan
+                    </button>
                     <button
                       type="button"
                       @click="browseAndScanLocalFolder"
@@ -374,7 +394,7 @@
                 <span class="material-symbols-outlined text-ok">check_circle</span>
                 <div>
                   <p class="text-sm text-ink-2">Connected</p>
-                  <p class="text-ink font-medium">{{ connectedServiceName || 'No service' }}</p>
+                  <p class="text-ink font-medium">{{ connectedServiceNames || 'No service' }}</p>
                 </div>
               </div>
               <div class="p-4 bg-surface border border-line rounded-xl flex items-center gap-3 text-left">
@@ -480,11 +500,12 @@ import { TauriEvents } from '@/api/tauri'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { accountsApi } from '@/api/accounts'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
-import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
+import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSettingsByKeys, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
 
 export interface OnboardingService {
@@ -528,7 +549,8 @@ const services = ref<OnboardingService[]>([
 ])
 
 const hasConnectedService = computed(() => services.value.some(s => s.connected))
-const connectedServiceName = computed(() => services.value.find(s => s.connected)?.name || '')
+const connectedServiceNames = computed(() => services.value.filter(s => s.connected).map(s => s.name).join(', '))
+const failedServices = computed(() => services.value.filter(s => s.error))
 
 // Step 3: Quality
 const selectedQuality = ref('audiophile')
@@ -661,10 +683,41 @@ function positionTourStep(attempt = 0) {
 }
 
 // Methods
+// Each step is saved as it is left, so quitting midway or skipping keeps it
+// (S-73, S-75). `completeSetup` writes everything again and confirms.
+let furthestStep = 0
+let qualityTouched = false
+let importTouched = false
+let skipFailed = false
+const isSkipping = ref(false)
+let saveQueue: Promise<unknown> = Promise.resolve()
+
+/** Saves run one at a time, so an older choice never lands after a newer one. */
+function enqueueSave(save: () => Promise<string[]>): Promise<string[]> {
+  const result = saveQueue.then(save)
+  saveQueue = result.catch(() => {})
+  return result
+}
+
+function reportSaveFailures(failures: string[]) {
+  if (failures.length > 0) toast.error(`Some settings could not be saved: ${failures.join('; ')}`)
+}
+
+function chooseQuality(id: string) {
+  selectedQuality.value = id
+  qualityTouched = true
+}
+
+function markImportsTouched() {
+  importTouched = true
+}
+
 function nextStep() {
-  if (currentStep.value < 5) {
-    currentStep.value++
-  }
+  if (currentStep.value >= 5) return
+  const save = ({ 1: saveDownloadLocation, 3: saveQuality, 4: saveImportOptions } as Record<number, () => Promise<string[]>>)[currentStep.value]
+  if (save) void enqueueSave(save).then(reportSaveFailures)
+  currentStep.value++
+  furthestStep = Math.max(furthestStep, currentStep.value)
 }
 
 function prevStep() {
@@ -673,7 +726,28 @@ function prevStep() {
   }
 }
 
-function skipSetup() {
+/**
+ * Skipping keeps what was already chosen: the folder once its step was shown,
+ * quality and imports once picked or passed. A failed save keeps the wizard
+ * open once; skipping again leaves without it.
+ */
+async function skipSetup() {
+  if (isSkipping.value) return
+  const reached = Math.max(furthestStep, currentStep.value)
+  if (reached > 0 && !skipFailed) {
+    isSkipping.value = true
+    const failures = await enqueueSave(async () => [
+      ...await saveDownloadLocation(),
+      ...(qualityTouched || reached > 3 ? await saveQuality() : []),
+      ...(importTouched || reached > 4 ? await saveImportOptions() : []),
+    ])
+    isSkipping.value = false
+    if (failures.length > 0) {
+      skipFailed = true
+      toast.error(`Some settings could not be saved: ${failures.join('; ')}. Skip again to leave without them.`)
+      return
+    }
+  }
   isVisible.value = false
   emit('skip')
 }
@@ -742,6 +816,39 @@ async function chooseDifferentFolder() {
   }
 }
 
+async function scanFolder(path: string) {
+  const res = await libraryApi.scanLocalLibraryWithProgress(path, { recursive: true })
+  if (res.success && res.data) {
+    scanStatus.value = `Scanned ${res.data.total_files} files into your library.`
+  } else {
+    scanFailed.value = true
+    scanStatus.value = res.error || 'Scan failed.'
+  }
+}
+
+/** Scans the path typed in the field, after checking that it is a folder. */
+async function scanTypedFolder() {
+  const path = localFolderPath.value.trim()
+  if (!path || isScanning.value) return
+  isScanning.value = true
+  scanFailed.value = false
+  scanStatus.value = null
+  try {
+    const check = await validateDirectoryPath(path)
+    if (check && check.exists && check.is_dir) {
+      await scanFolder(path)
+    } else {
+      scanFailed.value = true
+      scanStatus.value = check?.error_message || 'That folder does not exist.'
+    }
+  } catch (err) {
+    scanFailed.value = true
+    scanStatus.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    isScanning.value = false
+  }
+}
+
 /** Opens the folder dialog and scans the selected folder into the local library. */
 async function browseAndScanLocalFolder() {
   if (isScanning.value) return
@@ -759,13 +866,7 @@ async function browseAndScanLocalFolder() {
     if (!selected) return
 
     localFolderPath.value = selected
-    const res = await libraryApi.scanLocalLibraryWithProgress(selected, { recursive: true })
-    if (res.success && res.data) {
-      scanStatus.value = `Scanned ${res.data.total_files} files into your library.`
-    } else {
-      scanFailed.value = true
-      scanStatus.value = res.error || 'Scan failed.'
-    }
+    await scanFolder(selected)
   } catch (err) {
     scanFailed.value = true
     scanStatus.value = err instanceof Error ? err.message : String(err)
@@ -782,6 +883,9 @@ async function importFromUrlInput() {
   urlImportFailed.value = false
   urlImportStatus.value = null
   try {
+    // The download goes to the folder on file: save step 1's before queueing.
+    const failures = await enqueueSave(saveDownloadLocation)
+    if (failures.length > 0) throw new Error(`Could not save the ${failures.join('; ')}`)
     const res = await enqueueDownloads({ target: 'url', url })
     urlImportStatus.value = res && res.id
       ? `Parsed ${res.service} ${res.content_type} — find it in Downloads.`
@@ -795,20 +899,9 @@ async function importFromUrlInput() {
   }
 }
 
-/**
- * Persists the onboarding choices with the existing settings APIs:
- *  - download location (KV + folder settings, same keys as Settings > General)
- *  - quality preset (per-service quality preferences, same as Settings > Quality)
- *  - import options (per-service import preferences, upserted)
- * Returns the list of failures so the user is told exactly what did not save.
- *
- * #197 (SB02): la KV de auto-descarga de favoritos ya no se escribe aquí —
- * el disparador no existe (PLAN A-04) y el ajuste se retiró de la superficie.
- */
-async function persistOnboardingChoices(): Promise<string[]> {
+/** Download location (KV + folder settings, same keys as Settings > General); only when one was resolved or chosen. */
+async function saveDownloadLocation(): Promise<string[]> {
   const failures: string[] = []
-
-  // 1. Download location (only when one was actually resolved or chosen)
   const path = downloadPath.value.trim()
   if (path) {
     try {
@@ -822,8 +915,12 @@ async function persistOnboardingChoices(): Promise<string[]> {
       failures.push(`download location (${err instanceof Error ? err.message : String(err)})`)
     }
   }
+  return failures
+}
 
-  // 2. Quality preset across all services (same path as Settings > Quality)
+/** Quality preset across all services (same path as Settings > Quality). */
+async function saveQuality(): Promise<string[]> {
+  const failures: string[] = []
   const quality = QUALITY_PRESET_MAP[selectedQuality.value]
   if (quality) {
     try {
@@ -832,8 +929,13 @@ async function persistOnboardingChoices(): Promise<string[]> {
       failures.push(`quality (${err instanceof Error ? err.message : String(err)})`)
     }
   }
+  return failures
+}
 
-  // 3. Import options — only when a service is connected
+/** Import options per connected service (upserted).
+ * #197 (SB02): the auto-download favorites KV is gone (PLAN A-04). */
+async function saveImportOptions(): Promise<string[]> {
+  const failures: string[] = []
   if (hasConnectedService.value) {
     const selected = new Map(importOptions.value.map(o => [o.id, o.selected]))
     for (const service of services.value.filter(s => s.connected)) {
@@ -861,8 +963,16 @@ async function persistOnboardingChoices(): Promise<string[]> {
       }
     }
   }
-
   return failures
+}
+
+/** Saves every choice with the settings APIs and returns exactly what failed. */
+async function persistOnboardingChoices(): Promise<string[]> {
+  return enqueueSave(async () => [
+    ...await saveDownloadLocation(),
+    ...await saveQuality(),
+    ...await saveImportOptions(),
+  ])
 }
 
 /**
@@ -996,13 +1106,14 @@ async function connectService(service: OnboardingService) {
   }
 }
 
-/** Escape cancels a pending login first, then skips the tour or the setup. */
+/** Escape cancels a pending login, closes the tour, or goes back a step. */
 function handleEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || isSavingSetup.value) return
   if (showTourOverlay.value) skipTour()
   else if (!isVisible.value) return
   else if (activeLogin.value) void cancelActiveLogin()
-  else skipSetup()
+  else if (currentStep.value > 0) prevStep()
+  else void skipSetup()
 }
 
 onBeforeUnmount(() => {
@@ -1080,14 +1191,13 @@ onMounted(async () => {
   window.addEventListener('keydown', handleEscape)
   dialogEl.value?.focus()
 
-  // Asynchronously query default download location if available
+  // A folder saved on an earlier, unfinished run wins over the OS default.
   try {
-    const defaultPath = await getDefaultDownloadPath()
-    if (defaultPath && defaultPath.trim()) {
-      downloadPath.value = defaultPath.trim()
-    }
+    const saved = await getSettingsByKeys(['dl_download_path']).catch(() => null)
+    const path = saved?.dl_download_path?.trim() || (await getDefaultDownloadPath())?.trim()
+    if (path && !downloadPath.value) downloadPath.value = path
   } catch {
-    // Keep default fallback path
+    // No path: the step says so.
   }
 
   // Real free-space metric for the chosen location
