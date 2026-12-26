@@ -9,6 +9,7 @@ import type {
   LibraryArtistsResult,
   MergeProposal,
   Service,
+  TrackDuplicateDismissal,
   TrackMerge,
 } from '@/api/types'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
@@ -35,6 +36,7 @@ export interface DuplicatesSnapshot {
   clusters: DuplicateCluster[]
   merges: TrackMerge[]
   proposals: MergeProposal[]
+  dismissals: TrackDuplicateDismissal[]
 }
 
 export const duplicatesSnapshot: DuplicatesSnapshot = {
@@ -42,6 +44,7 @@ export const duplicatesSnapshot: DuplicatesSnapshot = {
   clusters: [],
   merges: [],
   proposals: [],
+  dismissals: [],
 }
 
 export async function getSharedAccounts(): Promise<Account[]> {
@@ -79,6 +82,7 @@ export function invalidateDuplicatesSnapshot(): void {
   duplicatesSnapshot.clusters = []
   duplicatesSnapshot.merges = []
   duplicatesSnapshot.proposals = []
+  duplicatesSnapshot.dismissals = []
 }
 
 export function resetLibraryTabCachesForTests(): void {

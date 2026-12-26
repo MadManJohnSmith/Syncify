@@ -1217,6 +1217,9 @@ async fn merge_supporting_rows(
     merge_lyrics_versions(tx, source_track_id, target_track_id).await?;
     merge_appearances(tx, source_track_id, target_track_id).await?;
     crate::services::metadata_review::fold_track(tx, source_track_id, target_track_id).await?;
+    crate::services::track_duplicates::repoint_dismissals(tx, source_track_id, target_track_id)
+        .await
+        .map_err(|e| format!("identity review duplicate dismissals merge failed: {e}"))?;
 
     Ok(())
 }

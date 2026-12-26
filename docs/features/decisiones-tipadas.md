@@ -1,13 +1,13 @@
 # Decisiones tipadas: duplicados, colas de revisión y calidad de biblioteca
 
-**Estado de revisión:** 2026-11-30 (actualizado 2026-12-08) — `DT-A`
-implementado; `DT-B` y `DT-C` siguen en diseño. Las rutas citadas se verificaron
+**Estado de revisión:** 2026-11-30 (actualizado 2026-12-25) — `DT-A`, `DT-B`
+y `DT-C` implementados. Las rutas citadas se verificaron
 contra `main` (`95818e9`). La decisión de arquitectura y alcance es ADR-0026, y
 lo diferido está registrado en `docs/PLAN_MEJORA_POST_BETA.md`, grupo F.
 
-Queda de la beta determinista: `DT-B` (acción «no es duplicado» y registro de
-descartes en la vista de duplicados) y `DT-C` (retención verificada y
-exportación de las decisiones humanas).
+La beta determinista está completa: `DT-B` añade «Not duplicates» con su
+registro reversible (migración 0165) y `DT-C` la retención verificada y la
+exportación de las decisiones humanas.
 
 ## La regla
 
@@ -75,8 +75,8 @@ mínima (una línea en Settings → Advanced, con «Delete») y todo en el equip
   final de la lista. Nunca oculta ni decide.
 - **Borrar:** vacía `decision_log`; la biblioteca y las revisiones resueltas no
   cambian.
-- **Falta:** «no es duplicado» en la vista de duplicados (`DT-B`, #516), idioma
-  y escritura por ejemplo, la zona de duda de cada familia, y el modelo.
+- **Falta:** idioma y escritura por ejemplo, la zona de duda de cada familia, y
+  el modelo.
 
 ---
 
@@ -324,6 +324,40 @@ poda o una limpieza no las borre.
 - Los tests de retención están en verde.
 - La exportación corre contra una BD desechable y no abre la BD en modo
   escritura.
+
+#### Inventario (verificado 2026-12-25)
+
+Positivo = la persona aceptó la propuesta o la coincidencia; negativo = la
+rechazó; neutro = cerró sin juzgar o retiró su decisión. Lo pendiente no es
+decisión y sí puede podarse. El reset explícito de la biblioteca vacía todos
+salvo `migration_review_decisions`, que se conserva.
+
+| Almacén (migración) | Positivo | Negativo | Neutro | Retención y avisos |
+|---|---|---|---|---|
+| `edition_item_tracks` (0097) | `verified` (aparición confirmada) | rechazarla borra el enlace: no queda fila | | `ON DELETE CASCADE` desde `tracks`. Las fusiones llevan `verified` al ganador |
+| `track_identity_reviews` (0115) | `resolved_merged` | `resolved_separate` | `dismissed` | El refresco solo toca la fila `pending`. La fila no cae con la pista y las fusiones repuntan `resolved_track_id` |
+| `track_identity_review_candidates` (0115) | la de su revisión | | | `ON DELETE CASCADE` desde `tracks`. La fusión automática de duplicados las pasa al ganador; un borrado explícito o una reparación las arrastra. La foto queda en `decision_log` |
+| `metadata_reviews` (0126) | `resolved_provider` | `resolved_local` | `dismissed` (también las pendientes que una fusión cierra sola) | `ON DELETE CASCADE` desde `tracks`. Fusión de identidad y automática pasan las resueltas al ganador |
+| `download_reviews` (0157) | `kept` | `rejected` | | Sin FK. `superseded` es del sistema y solo sale de `pending` |
+| `playlist_duplicate_reviews` (0129) | `merged` | `dismissed` | | La poda solo borra `possible_duplicate`. Un par decidido que deja de cumplir se conserva, oculto y separado. `ON DELETE CASCADE` al borrar la playlist o su cuenta; queda en `decision_log` |
+| `playlist_conflict_reviews` (0120) | `resolved_provider` | `resolved_local` | `dismissed` | Solo se refresca `needs_review`. `ON DELETE CASCADE` al borrar la playlist o su cuenta, **sin** copia en `decision_log` |
+| `library_signal_decisions` (0158) | `accepted` | `dismissed` | | `ON DELETE CASCADE` desde `tracks`. La fusión automática las pasa al ganador y la de identidad se niega a borrar la pista que las tenga. Queda en `decision_log` |
+| `track_merges` + `track_merge_items` (0131, 0148) | `applied` | `undone` | | Sin FK a `tracks`; nada las poda |
+| `track_duplicate_dismissals` (0165) | | descarte vigente | deshecho (`undone_at`) | Sin FK; deshacer no borra la fila. La fusión automática y las propuestas no juntan un par vigente; al plegar una pista, su descarte pasa al ganador |
+| `migration_review_decisions` (0128) | `match` | `skip` | | Sin FK. Solo la persona la cambia o la quita |
+| `favorite_local_overrides` (0163) | `is_favorite = 1` | `is_favorite = 0` | | Los triggers de 0163 la borran al borrarse la pista, el álbum o el artista, **también al fusionar**, sin copia en `decision_log` |
+| `lyrics_deletion_marks` (0098) | | marca presente | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian. Guardar o importar letra la quita (acción explícita) |
+| `lyrics_restored_formats` (0098) | formato restaurado | | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian |
+| `decision_log` (0164) | según familia | según familia | `undone`, `corrected` | Sin FK. Solo «Delete» de Settings y el reset la vacían |
+
+Riesgos que quedan: las cascadas marcadas arriba (quitarlas pide reconstruir
+tablas) y la deduplicación de ISRC heredada del arranque (`apply_0064_effect`
+en `src-tauri/src/db.rs`), que solo actúa en una BD anterior al índice único.
+
+**Exportación:** `tools/export-decisions.sh [--db PATH] [--out-dir DIR | --out
+FILE]` (`scripts/export_decisions.py`) lee la BD en `mode=ro` y escribe un
+JSONL 0600 en `~/.local/state/syncify-decisions/`. `decision_log` repite como
+foto decisiones de las colas: se filtra por `store`.
 
 ### DT-D — Aviso de artistas homónimos (con holgura)
 
