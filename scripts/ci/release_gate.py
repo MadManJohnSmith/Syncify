@@ -19,13 +19,14 @@ repetía).
 Tres reglas, evaluadas en este orden (la primera que falla detiene la puerta):
 
   1. El tag tiene forma vX.Y.Z.
-  2. El SHA que se va a publicar tiene una corrida de CI *exitosa*.
-     Solo cuentan corridas completadas: una en curso no da por bueno un
-     workflow que se lanzó pero todavía no terminó.
+  2. El SHA que se va a publicar tiene una corrida *exitosa* de cada workflow
+     requerido (`ci.yml` y `e2e.yml`). Solo cuentan corridas completadas: una
+     en curso no da por bueno un workflow que se lanzó pero todavía no terminó.
   3. El tag no existe todavía, o existe apuntando EXACTAMENTE al mismo SHA.
      Nunca se mueve un tag existente, ni se borra. Para tags anotados se
      consulta la línea peeled (`refs/tags/TAG^{}`): un tag anotado en el
-     mismo SHA se permite, en otro SHA se rechaza.
+     mismo SHA se permite, en otro SHA se rechaza. Si `git ls-remote` falla,
+     la puerta falla cerrada para no asumir que el tag está ausente.
 
 CLI:
 
@@ -34,9 +35,10 @@ CLI:
 `--repo` por defecto sale de `GITHUB_REPOSITORY` (definido en cualquier job de
 Actions). El token llega por el entorno (`GH_TOKEN`; en Actions el paso lo
 fija a `github.token`). Exit 0 aprueba; exit 1 rechaza emitiendo mensajes
-`::error::` con el diagnóstico completo: la pista de paths-ignore para
-commits solo-de-docs y el comando `gh workflow run` que relanza CI bajo
-demanda. Cualquier otro código de salida es un error de uso, no un veredicto.
+`::error::` con el diagnóstico completo: el workflow faltante o fallido, la
+pista de paths-ignore para commits solo-de-docs y el comando `gh workflow run`
+que relanza el workflow bajo demanda. Cualquier otro código de salida es un
+error de uso, no un veredicto.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ import subprocess
 import sys
 
 TAG_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
-CI_WORKFLOW = "ci.yml"
+REQUIRED_WORKFLOWS: tuple[str, ...] = ("ci.yml", "e2e.yml")
 
 
 def emit_error(message: str) -> None:
@@ -69,12 +71,12 @@ def check_tag_format(tag: str) -> bool:
     return True
 
 
-def _ci_conclusions(repo: str, sha: str) -> list[str] | None:
-    """Completed CI run conclusions for the exact SHA, or None if gh itself failed."""
+def _workflow_conclusions(repo: str, sha: str, workflow: str) -> list[str] | None:
+    """Completed run conclusions for a workflow on the exact SHA, or None if gh failed."""
     proc = _run([
         "gh", "run", "list",
         "--repo", repo,
-        "--workflow", CI_WORKFLOW,
+        "--workflow", workflow,
         "--commit", sha,
         "--status", "completed",
         "--json", "conclusion",
@@ -82,7 +84,7 @@ def _ci_conclusions(repo: str, sha: str) -> list[str] | None:
     ])
     if proc.returncode != 0:
         emit_error(
-            f"gh no pudo listar las corridas de CI de {sha} en {repo} "
+            f"gh no pudo listar las corridas de {workflow} para {sha} en {repo} "
             f"(salida {proc.returncode}): {proc.stderr.strip()}"
         )
         return None
@@ -90,7 +92,7 @@ def _ci_conclusions(repo: str, sha: str) -> list[str] | None:
 
 
 def _current_ref(fallback: str) -> str:
-    """Branch to suggest when relaunching CI; the SHA itself if there is no clone."""
+    """Branch to suggest when relaunching a workflow; the SHA itself if there is no clone."""
     proc = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     if proc.returncode == 0:
         ref = proc.stdout.strip()
@@ -100,44 +102,54 @@ def _current_ref(fallback: str) -> str:
 
 
 def check_ci_green(repo: str, sha: str) -> bool:
-    """Rule 2: the exact SHA has a successful (not merely running) CI run."""
-    print(f"Verificando CI para el commit {sha}", flush=True)
-    conclusions = _ci_conclusions(repo, sha)
-    if conclusions is None:
+    """Rule 2: the exact SHA has a successful completed run for every required workflow."""
+    print(
+        f"Verificando workflows requeridos ({', '.join(REQUIRED_WORKFLOWS)}) para el commit {sha}",
+        flush=True,
+    )
+    all_green = True
+    for workflow in REQUIRED_WORKFLOWS:
+        conclusions = _workflow_conclusions(repo, sha, workflow)
+        if conclusions is None:
+            return False
+
+        # Se filtran las corridas fallidas/incompletas para no dar por bueno un
+        # workflow que se lanzo pero todavia no termino.
+        if not conclusions:
+            emit_error(f"No hay ninguna corrida completada de {workflow} para {sha}.")
+            if workflow == "ci.yml":
+                emit_error("Si el commit solo toca .md o docs/, CI no se dispara por paths-ignore.")
+            emit_error("Lanzala bajo demanda antes de publicar:")
+            emit_error(f"  gh workflow run {workflow} --ref {_current_ref(sha)}")
+            all_green = False
+            continue
+
+        if "success" not in conclusions:
+            emit_error(f"El workflow {workflow} de {sha} no esta en verde. Se obtuvo:")
+            for conclusion in conclusions:
+                print(conclusion, flush=True)
+            all_green = False
+            continue
+
+        print(f"Workflow {workflow} en verde para {sha}", flush=True)
+
+    if not all_green:
         return False
 
-    # Se filtran las corridas fallidas/incompletas para no dar por bueno un
-    # workflow que se lanzo pero todavia no termino.
-    if not conclusions:
-        emit_error(f"No hay ninguna corrida de CI completada para {sha}.")
-        emit_error("Si el commit solo toca .md o docs/, CI no se dispara por paths-ignore.")
-        emit_error("Lanzala bajo demanda antes de publicar:")
-        emit_error(f"  gh workflow run {CI_WORKFLOW} --ref {_current_ref(sha)}")
-        return False
-
-    if "success" not in conclusions:
-        emit_error(f"La CI de {sha} no esta en verde. Se obtuvo:")
-        for conclusion in conclusions:
-            print(conclusion, flush=True)
-        return False
-
-    print(f"CI en verde para {sha}", flush=True)
+    print(
+        f"Workflows requeridos ({', '.join(REQUIRED_WORKFLOWS)}) en verde para {sha}",
+        flush=True,
+    )
     return True
 
 
 def _ls_remote(repo: str, pattern: str) -> list[str] | None:
-    """First field of every `git ls-remote` line for the pattern, or None on failure.
-
-    None replica la semántica actual del gate (`|| true` en el shell): un
-    fallo del ls-remote no bloquea la publicación, pero se avisa en stderr
-    para que no pase en silencio.
-    """
+    """First field of every `git ls-remote` line for the pattern, or None on failure."""
     proc = _run(["git", "ls-remote", "--tags", f"https://github.com/{repo}", pattern])
     if proc.returncode != 0:
-        print(
-            f"aviso: git ls-remote fallo para {pattern} en {repo}: {proc.stderr.strip()}",
-            file=sys.stderr,
-            flush=True,
+        emit_error(
+            f"git ls-remote fallo para {pattern} en {repo} "
+            f"(salida {proc.returncode}): {proc.stderr.strip()}"
         )
         return None
     return [line.split()[0] for line in proc.stdout.splitlines() if line.split()]
@@ -146,12 +158,21 @@ def _ls_remote(repo: str, pattern: str) -> list[str] | None:
 def check_tag_not_moved(repo: str, tag: str, sha: str) -> bool:
     """Rule 3: the tag does not exist yet, or points exactly to this SHA."""
     remote_shas = _ls_remote(repo, f"refs/tags/{tag}")
+    if remote_shas is None:
+        emit_error(f"No se pudo verificar si el tag {tag} existe en {repo}. Se aborta por seguridad.")
+        return False
     if not remote_shas:
         print(f"El tag {tag} no existe todavia. Se creara apuntando a {sha}.", flush=True)
         return True
 
     # peeled: para tags anotados hay una segunda linea refs/tags/TAG^{}
-    peeled_shas = _ls_remote(repo, f"refs/tags/{tag}^{{}}") or []
+    peeled_shas = _ls_remote(repo, f"refs/tags/{tag}^{{}}")
+    if peeled_shas is None:
+        emit_error(
+            f"No se pudo resolver la referencia peeled (^{{}}) del tag {tag} en {repo}. "
+            "Se aborta por seguridad."
+        )
+        return False
     resolved = peeled_shas[0] if peeled_shas else remote_shas[0]
 
     if resolved != sha:
@@ -166,8 +187,8 @@ def check_tag_not_moved(repo: str, tag: str, sha: str) -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Puerta de publicación: formato vX.Y.Z -> CI verde para el SHA exacto "
-            "-> tag no movible. Exit 0 aprueba, exit 1 rechaza con ::error::."
+            "Puerta de publicación: formato vX.Y.Z -> workflows requeridos (ci.yml, e2e.yml) "
+            "verdes para el SHA exacto -> tag no movible. Exit 0 aprueba, exit 1 rechaza con ::error::."
         ),
     )
     parser.add_argument("--tag", required=True, help="Tag candidato (debe ser vX.Y.Z)")

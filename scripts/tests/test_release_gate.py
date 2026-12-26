@@ -29,8 +29,8 @@ SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 OTHER_SHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 # El fake de `gh` no se limita a responder: valida el contrato de la
-# invocacion (listar corridas completadas de ci.yml para el SHA y el repo
-# pedidos) para que un cambio de contrato en el script falle aqui y no en
+# invocacion (listar corridas completadas de ci.yml y e2e.yml para el SHA y el
+# repo pedidos) para que un cambio de contrato en el script falle aqui y no en
 # Actions.
 FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -47,8 +47,9 @@ if args[:2] == ["run", "list"]:
         if flag not in args:
             sys.stderr.write(f"fake gh: missing {flag}\n")
             sys.exit(5)
-    if args[args.index("--workflow") + 1] != "ci.yml":
-        sys.stderr.write("fake gh: expected ci.yml\n")
+    workflow = args[args.index("--workflow") + 1]
+    if workflow not in ("ci.yml", "e2e.yml"):
+        sys.stderr.write(f"fake gh: unexpected workflow {workflow}\n")
         sys.exit(5)
     if args[args.index("--status") + 1] != "completed":
         sys.stderr.write("fake gh: expected completed\n")
@@ -59,7 +60,9 @@ if args[:2] == ["run", "list"]:
         sys.stderr.write(f"fake gh: expected repo {expected_repo}, got {repo}\n")
         sys.exit(5)
     sha = args[args.index("--commit") + 1]
-    for conclusion in state.get("runs", {}).get(sha, []):
+    runs = state.get("runs", {})
+    workflow_runs = runs.get(workflow, {})
+    for conclusion in workflow_runs.get(sha, []):
         print(conclusion)
     sys.exit(0)
 
@@ -68,9 +71,10 @@ sys.exit(5)
 """
 
 # El fake de `git` resuelve refs/tags/<TAG> y refs/tags/<TAG>^{} contra el
-# escenario, igual que `git ls-remote --tags` contra el remoto real. El
-# rev-parse falla a proposito: el gate corre sin clone (asi lo hace el job
-# gate en Actions) y debe caer al SHA como ref sugerida.
+# escenario, igual que `git ls-remote --tags` contra el remoto real, y puede
+# simular fallos no-cero de `git ls-remote` por patron. El rev-parse falla a
+# proposito: el gate corre sin clone (asi lo hace el job gate en Actions) y
+# debe caer al SHA como ref sugerida.
 FAKE_GIT = r"""#!/usr/bin/env python3
 import json, os, sys
 
@@ -85,8 +89,12 @@ if args[:2] == ["rev-parse", "--abbrev-ref"]:
     sys.exit(1)
 
 if args[:1] == ["ls-remote"]:
-    refs = state.get("remote_refs", {})
     pattern = args[-1]
+    fail_patterns = state.get("ls_remote_fail", {})
+    if pattern in fail_patterns:
+        sys.stderr.write(f"fatal: unable to access remote for {pattern}\n")
+        sys.exit(int(fail_patterns[pattern]))
+    refs = state.get("remote_refs", {})
     sha = refs.get(pattern)
     if sha:
         print(f"{sha}\t{pattern}")
@@ -158,8 +166,14 @@ class ReleaseGateCLITest(unittest.TestCase):
         ]
 
     def _approved_scenario(self) -> dict:
-        """Scenario that passes all three rules: green CI, tag nonexistent."""
-        return {"runs": {SHA: ["success"]}, "remote_refs": {}}
+        """Scenario that passes all three rules: green CI and E2E, tag nonexistent."""
+        return {
+            "runs": {
+                "ci.yml": {SHA: ["success"]},
+                "e2e.yml": {SHA: ["success"]},
+            },
+            "remote_refs": {},
+        }
 
     def _assert_rejected(self, proc: subprocess.CompletedProcess) -> None:
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -167,21 +181,29 @@ class ReleaseGateCLITest(unittest.TestCase):
 
     # ── regla 1: formato ───────────────────────────────────────────────
 
-    # ── regla 2: CI verde ──────────────────────────────────────────────
+    # ── regla 2: workflows requeridos (ci.yml y e2e.yml) verdes ────────
 
     def test_no_completed_runs_rejects_with_paths_ignore_hint_and_relaunch_command(self):
         self._write_state({"runs": {}})
         proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
         self._assert_rejected(proc)
-        self.assertIn(f"No hay ninguna corrida de CI completada para {SHA}", proc.stdout)
+        self.assertIn(f"No hay ninguna corrida completada de ci.yml para {SHA}", proc.stdout)
         # Diagnosticos que la copia muerta conservaba y las copias vivas
         # habian perdido: la pista de paths-ignore y el comando de relanzo.
         self.assertIn("paths-ignore", proc.stdout)
         self.assertIn(f"gh workflow run ci.yml --ref {SHA}", proc.stdout)
+        self.assertIn(f"gh workflow run e2e.yml --ref {SHA}", proc.stdout)
+
+    def test_missing_e2e_run_rejects_with_relaunch_command(self):
+        self._write_state({"runs": {"ci.yml": {SHA: ["success"]}, "e2e.yml": {}}})
+        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
+        self._assert_rejected(proc)
+        self.assertIn(f"No hay ninguna corrida completada de e2e.yml para {SHA}", proc.stdout)
+        self.assertIn(f"gh workflow run e2e.yml --ref {SHA}", proc.stdout)
 
     def test_failed_ci_runs_reject(self):
         # Tabla de casos del gate: formato invalido (no se llega a consultar
-        # nada) y CI roja para el SHA.
+        # nada) y ci.yml roja para el SHA.
         cases = [
             {
                 "name": "formato invalido",
@@ -192,9 +214,14 @@ class ReleaseGateCLITest(unittest.TestCase):
             },
             {
                 "name": "CI roja",
-                "state": {"runs": {SHA: ["failure", "cancelled"]}},
+                "state": {
+                    "runs": {
+                        "ci.yml": {SHA: ["failure", "cancelled"]},
+                        "e2e.yml": {SHA: ["success"]},
+                    }
+                },
                 "tag": "v0.2.1",
-                "diagnostics": [f"La CI de {SHA} no esta en verde", "failure"],
+                "diagnostics": [f"El workflow ci.yml de {SHA} no esta en verde", "failure"],
                 "no_invocations": False,
             },
         ]
@@ -206,9 +233,28 @@ class ReleaseGateCLITest(unittest.TestCase):
                 for expected in case["diagnostics"]:
                     self.assertIn(expected, proc.stdout)
                 if case["no_invocations"]:
-                    # El orden de la puerta es formato -> CI -> tag: con
+                    # El orden de la puerta es formato -> workflows -> tag: con
                     # formato invalido no se consulta ninguna corrida ni ref.
                     self.assertEqual(self._invocations(), [])
+
+    def test_failed_or_cancelled_e2e_run_rejects(self):
+        cases = [
+            {"name": "E2E failure", "conclusions": ["failure"], "expected": "failure"},
+            {"name": "E2E cancelled", "conclusions": ["cancelled"], "expected": "cancelled"},
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self._write_state({
+                    "runs": {
+                        "ci.yml": {SHA: ["success"]},
+                        "e2e.yml": {SHA: case["conclusions"]},
+                    },
+                    "remote_refs": {},
+                })
+                proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
+                self._assert_rejected(proc)
+                self.assertIn(f"El workflow e2e.yml de {SHA} no esta en verde", proc.stdout)
+                self.assertIn(case["expected"], proc.stdout)
 
     # ── exito / regla 3: tag no movible ────────────────────────────────
 
@@ -223,7 +269,10 @@ class ReleaseGateCLITest(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case["name"]):
                 self._write_state({
-                    "runs": {SHA: ["success"]},
+                    "runs": {
+                        "ci.yml": {SHA: ["success"]},
+                        "e2e.yml": {SHA: ["failure", "success"]},
+                    },
                     "remote_refs": {
                         "refs/tags/v0.2.1": "cccccccccccccccccccccccccccccccccccccccc",
                         "refs/tags/v0.2.1^{}": case["peeled"],
@@ -237,19 +286,54 @@ class ReleaseGateCLITest(unittest.TestCase):
                     self._assert_rejected(proc)
                     self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
 
+    def test_ls_remote_error_fails_closed(self):
+        cases = [
+            {
+                "name": "fallo en consulta directa refs/tags/<tag>",
+                "remote_refs": {},
+                "ls_remote_fail": {"refs/tags/v0.2.1": 128},
+                "expected": "refs/tags/v0.2.1",
+            },
+            {
+                "name": "fallo en consulta peeled refs/tags/<tag>^{}",
+                "remote_refs": {
+                    "refs/tags/v0.2.1": "cccccccccccccccccccccccccccccccccccccccc",
+                },
+                "ls_remote_fail": {"refs/tags/v0.2.1^{}": 128},
+                "expected": "refs/tags/v0.2.1^{}",
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self._write_state({
+                    "runs": {
+                        "ci.yml": {SHA: ["success"]},
+                        "e2e.yml": {SHA: ["success"]},
+                    },
+                    "remote_refs": case["remote_refs"],
+                    "ls_remote_fail": case["ls_remote_fail"],
+                })
+                proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
+                self._assert_rejected(proc)
+                self.assertIn("git ls-remote fallo", proc.stdout)
+                self.assertIn(case["expected"], proc.stdout)
+
     # ── interfaz: --repo por defecto desde GITHUB_REPOSITORY ──────────
 
     def test_repo_defaults_to_github_repository_env(self):
         self._write_state({**self._approved_scenario(), "expect_repo": REPO})
         proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, github_repository=REPO)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        # La invocacion registrada de gh lleva --repo con el valor exacto del
-        # entorno, no solo un exit 0.
+        # Las invocaciones registradas de gh llevan --repo con el valor exacto
+        # del entorno y cubren ambos workflows requeridos.
         gh_calls = [inv["args"] for inv in self._invocations() if inv["tool"] == "gh"]
-        self.assertTrue(gh_calls, "gh should have been invoked")
-        run_list = next(args for args in gh_calls if args[:2] == ["run", "list"])
-        self.assertIn("--repo", run_list)
-        self.assertEqual(run_list[run_list.index("--repo") + 1], REPO)
+        run_lists = [args for args in gh_calls if args[:2] == ["run", "list"]]
+        self.assertEqual(len(run_lists), 2, f"expected 2 gh run list calls, got {run_lists}")
+        workflows_checked = [args[args.index("--workflow") + 1] for args in run_lists]
+        self.assertEqual(workflows_checked, ["ci.yml", "e2e.yml"])
+        for run_list in run_lists:
+            self.assertIn("--repo", run_list)
+            self.assertEqual(run_list[run_list.index("--repo") + 1], REPO)
 
 if __name__ == "__main__":
     unittest.main()
