@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use sqlx::SqlitePool;
 use tauri::State;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::commands::library_query::library_membership_sql;
 use crate::commands::listening::ListeningTrack;
@@ -24,6 +25,13 @@ const SIMILAR_LIMIT_MAX: i64 = 50;
 const MAX_PER_ARTIST: usize = 3;
 /// Candidatas que se traen de la base antes de repartir por artista.
 const CANDIDATE_POOL: i64 = 400;
+
+/// Clave de título para no repetir canción: en Rust y no con `lower()` de
+/// SQLite (solo pliega ASCII), y en NFC para que «Á» compuesta y descompuesta
+/// sean la misma.
+fn title_key(title: &str) -> String {
+    title.nfc().collect::<String>().to_lowercase()
+}
 
 /// Devuelve hasta `limit` pistas parecidas a `seed_id`, sin la semilla, sin
 /// `exclude` y sin repetir título y artista. Solo las que pueden sonar: con
@@ -61,10 +69,9 @@ pub async fn perform_similar_tracks(
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
-    // En Rust y no con `lower()` de SQLite, que solo pliega ASCII.
     let mut seen: HashSet<(String, Option<i64>)> = heard
         .into_iter()
-        .map(|(title, artist_id)| (title.to_lowercase(), artist_id))
+        .map(|(title, artist_id)| (title_key(&title), artist_id))
         .collect();
 
     let sql = format!(
@@ -120,7 +127,7 @@ pub async fn perform_similar_tracks(
         use sqlx::{FromRow, Row};
         let track = ListeningTrack::from_row(&row).map_err(|e| e.to_string())?;
         let artist_id: Option<i64> = row.try_get("artist_id").map_err(|e| e.to_string())?;
-        if !seen.insert((track.title.to_lowercase(), artist_id)) {
+        if !seen.insert((title_key(&track.title), artist_id)) {
             continue;
         }
         let count = per_artist.entry(artist_id.unwrap_or_default()).or_default();

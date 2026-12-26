@@ -202,6 +202,7 @@ async fn metadatos_vacios_y_titulos_no_ascii() {
     };
     let seed = bare("Ángel").await;
     let same_title = bare("Ángel").await;
+    let decomposed = bare("A\u{301}ngel").await;
     let other = bare("Otra").await;
 
     let ids: Vec<i64> = perform_similar_tracks(&pool, seed, &[], Some(10))
@@ -213,6 +214,7 @@ async fn metadatos_vacios_y_titulos_no_ascii() {
 
     assert_eq!(ids, vec![other]);
     assert!(!ids.contains(&same_title));
+    assert!(!ids.contains(&decomposed));
 }
 
 #[tokio::test]

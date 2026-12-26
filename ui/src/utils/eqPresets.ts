@@ -32,14 +32,16 @@ export function graphicBands(gains: readonly number[]): PlayerEqBand[] {
 
 /**
  * Ganancias de los 10 controles para la curva guardada: ceros si está vacía y
- * `null` si es una curva paramétrica propia, que estos controles no representan.
+ * `null` si es una curva paramétrica propia, que estos controles no representan
+ * (otras bandas, o ganancias fuera de su recorrido).
  */
 export function graphicGains(bands: readonly PlayerEqBand[]): number[] | null {
     if (bands.length === 0) return GRAPHIC_EQ_FREQUENCIES.map(() => 0)
     const matches = bands.length === GRAPHIC_EQ_FREQUENCIES.length && bands.every((band, i) =>
         band.kind === 'peak'
         && Math.abs(band.frequency_hz - GRAPHIC_EQ_FREQUENCIES[i]) < 0.5
-        && Math.abs(band.q - GRAPHIC_EQ_Q) < 0.01)
+        && Math.abs(band.q - GRAPHIC_EQ_Q) < 0.01
+        && Math.abs(band.gain_db) <= GRAPHIC_EQ_MAX_GAIN_DB)
     return matches ? bands.map(band => band.gain_db) : null
 }
 

@@ -15,5 +15,6 @@ describe('eqPresets', () => {
         expect(matchingPreset(graphicGains([]))).toBe('flat')
         expect(graphicGains([createDefaultEqBand(700)])).toBeNull()
         expect(matchingPreset(null)).toBe('custom')
+        expect(graphicGains(graphicBands([18, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBeNull()
     })
 })

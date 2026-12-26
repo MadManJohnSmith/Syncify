@@ -319,6 +319,7 @@ let activeTransition: Transition | null = null;
 
 /** Abre una transición y deja sin efecto la anterior (si la hay). */
 function beginTransition(): Transition {
+    playbackRequestSeq += 1;
     const transition: Transition = { aborted: false };
     if (activeTransition) activeTransition.aborted = true;
     activeTransition = transition;
@@ -483,6 +484,10 @@ function persistAutoplayEntryIds(): void {
     }
 }
 let autoplayBusy = false;
+/** Generación en la que el backend dio la cola por terminada. */
+let queueEndedSeq: number | null = null;
+/** Cambia con cada acción de reproducir o parar. */
+let playbackRequestSeq = 0;
 /** Reemplazos de cola en curso: mientras dure uno, el autoplay no escribe. */
 const queueReplacements = ref(0);
 /** Pista en la que el usuario vació la cola: ahí no se vuelve a rellenar. */
@@ -502,7 +507,8 @@ async function similarTracks(seedId: number, excludeIds: number[], limit: number
 /** El autoplay solo actúa sobre una pista de biblioteca sin nada detrás. */
 function autoplaySeed(): PlaybackQueueEntry | null {
     const seed = currentEntry.value;
-    if (!autoplay.value || repeat.value !== 'off' || !isPlaying.value) return null;
+    // Una pista que acabó sola sigue valiendo de semilla; una pausa o un stop, no.
+    if (!autoplay.value || repeat.value !== 'off' || !(isPlaying.value || trackEnded.value)) return null;
     if (queueReplacements.value > 0) return null;
     if (queueFeeder || queue.value.length > 0) return null;
     if (!seed || seed.trackId <= 0 || seed.entryId === autoplayHeldFor) return null;
@@ -541,6 +547,12 @@ async function maybeAutoplay(): Promise<void> {
         for (const entry of entries) autoplayEntryIds.add(entry.entryId);
         queue.value = [...queue.value, ...entries];
         baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+        // La pista acabó y el backend ya cerró la cola antes de que llegaran:
+        // nadie más va a avanzar.
+        if (queueEndedSeq === engineSeq) {
+            queueEndedSeq = null;
+            void advanceTrack();
+        }
     } catch (err) {
         console.warn(`[player] autoplay could not pick the next tracks: ${messageOf(err)}`);
     } finally {
@@ -577,7 +589,10 @@ function setAutoplay(on: boolean): void {
  * biblioteca, por tandas. Devuelve `false` si no hay ninguna parecida.
  */
 async function startRadio(seed: PlayerTrack): Promise<boolean> {
+    const request = ++playbackRequestSeq;
     const first = await similarTracks(seed.id, [], RADIO_BATCH);
+    // Otra reproducción o un stop llegaron mientras se buscaba: mandan ellos.
+    if (request !== playbackRequestSeq) return true;
     if (first.length === 0) return false;
     const seen = [seed.id, ...first.map(t => t.id)];
     await replaceQueueAndPlay([seed, ...first], {
@@ -860,6 +875,7 @@ function bindEngineEvents(): void {
         // ella). Una anterior es de una carga ya sustituida.
         if (seq < engineSeq) return;
         engineSeq = seq;
+        queueEndedSeq = seq;
         engineState = 'stopped';
         isPlaying.value = false;
         trackEnded.value = true;
@@ -1739,6 +1755,7 @@ function stop(): void {
     // estado); la siguiente acción abre una transición nueva.
     if (activeTransition) activeTransition.aborted = true;
     activeTransition = null;
+    playbackRequestSeq += 1;
     void playerStop().catch(() => {
         // Without a loaded track it is a no-op; IPC failure is unrecoverable anyway.
     });

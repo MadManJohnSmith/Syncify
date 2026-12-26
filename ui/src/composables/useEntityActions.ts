@@ -80,13 +80,14 @@ export function useEntityActions() {
             playNow: () => player.play?.(pt),
             playNext: () => player.playNext?.(pt),
             addToPlayQueue: () => player.enqueue?.(pt),
-            startRadio: async () => {
+            // Un ítem de proveedor (id 0) no puede ser semilla de la biblioteca.
+            startRadio: track.id > 0 ? async () => {
                 try {
                     if (!(await player.startRadio?.(pt))) toast.info('No radio yet', 'No other playable tracks to follow this one.')
                 } catch (err) {
                     toast.error('Could not start the radio', String(err))
                 }
-            },
+            } : undefined,
             download: () => download(track.id),
             downloadFrom: (service, quality) => download(track.id, {
                 serviceName: service,

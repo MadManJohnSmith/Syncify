@@ -199,6 +199,42 @@ describe('usePlayer: autoplay y radio de canción', () => {
         expect(queued()).toEqual([]);
     });
 
+    /** Deja la próxima búsqueda de parecidas en el aire hasta llamar a lo devuelto. */
+    function holdSimilar(): () => void {
+        const answer = mockInvoke.getMockImplementation()!;
+        const held: Array<() => void> = [];
+        mockInvoke.mockImplementation((cmd, args) => cmd === 'get_similar_tracks'
+            ? new Promise(resolve => { held.push(() => resolve(answer(cmd, args))); })
+            : answer(cmd, args));
+        return () => held.splice(0).forEach(release => release());
+    }
+
+    it('si la pista acaba mientras se buscan sugerencias, suena la primera', async () => {
+        const player = usePlayer();
+        await player.play(track(7));
+        const release = holdSimilar();
+        player.setAutoplay(true);
+        await flushPromises();
+        endedCb!(seq);
+        queueEndedCb!(seq);
+        release();
+        await flushPromises();
+        expect(player.current.value?.id).toBe(101);
+        expect(queued()).toEqual([102, 103]);
+    });
+
+    it('un stop mientras se busca la radio manda', async () => {
+        const player = usePlayer();
+        const release = holdSimilar();
+        const radio = player.startRadio(track(5));
+        player.stop();
+        release();
+        await radio;
+        await flushPromises();
+        expect(player.current.value).toBeNull();
+        expect(queued()).toEqual([]);
+    });
+
     it('la radio pone la semilla y detrás las parecidas', async () => {
         const player = usePlayer();
         expect(await player.startRadio(track(5))).toBe(true);
