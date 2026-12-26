@@ -618,10 +618,16 @@ pub async fn perform_import_playlist_url<E: SyncProgressEmitter>(
     use crate::services::playlist_canonical::read_playlist_track_ids;
 
     let (service, source_id) = parse_playlist_url(url)?;
+    let service_name = match service {
+        "spotify" => "Spotify",
+        "qobuz" => "Qobuz",
+        "tidal" => "Tidal",
+        _ => "Deezer",
+    };
     let accounts = url_import_accounts(db, service, &source_id, account_id).await?;
     if accounts.is_empty() {
         return Err(format!(
-            "Connect a {service} account in Accounts to import this playlist."
+            "Connect a {service_name} account in Accounts to import this playlist."
         ));
     }
 
@@ -632,35 +638,27 @@ pub async fn perform_import_playlist_url<E: SyncProgressEmitter>(
             Some((id, _)) => Some(read_playlist_track_ids(db, id).await?),
             None => None,
         };
-        let prefs = playlist_preferences(base.clone(), vec![source_id.clone()]);
-        let mut result = match run_or_queue(db, service, account, prefs.clone(), emitter).await {
+        // Pedir la URL de una playlist borrada es pedirla de vuelta; el sync
+        // la reabre solo si la cuenta la lista.
+        let prefs = ImportPreferences {
+            reopen_deleted_mixes: true,
+            ..playlist_preferences(base.clone(), vec![source_id.clone()])
+        };
+        let result = match run_or_queue(db, service, account, prefs, emitter).await {
             Ok(result) => result,
             Err(error) => {
                 failures.push(format!("{account_name}: {error}"));
                 continue;
             }
         };
-        if result.playlists_total == 0 {
+        let imported = live_playlist_by_source(db, account, &source_id).await?;
+        let (Some((playlist_id, name)), true) = (imported, result.playlists_total > 0) else {
             failures.extend(
                 result
                     .errors
                     .iter()
                     .map(|error| format!("{account_name}: {error}")),
             );
-            continue;
-        }
-        let mut imported = live_playlist_by_source(db, account, &source_id).await?;
-        if imported.is_none() {
-            // La cuenta la lista pero está borrada en Syncify: pedir su URL es
-            // pedirla de vuelta.
-            crate::services::tidal_mix::reopen_deleted_mix(db, account, &source_id)
-                .await
-                .map_err(|e| format!("Failed to restore the deleted playlist: {e}"))?;
-            result = run_or_queue(db, service, account, prefs, emitter).await?;
-            imported = live_playlist_by_source(db, account, &source_id).await?;
-        }
-        let Some((playlist_id, name)) = imported else {
-            failures.push(format!("{account_name}: {}", result.message));
             continue;
         };
         let after = read_playlist_track_ids(db, playlist_id).await?;
@@ -679,14 +677,16 @@ pub async fn perform_import_playlist_url<E: SyncProgressEmitter>(
         });
     }
 
-    let mut message = format!(
-        "No connected {service} account lists this playlist. Save or follow it in {service}, then import it again."
-    );
-    if !failures.is_empty() {
-        message.push(' ');
-        message.push_str(&failures.join("; "));
-    }
-    Err(message)
+    Err(if !failures.is_empty() {
+        format!("{service_name} import failed. {}", failures.join("; "))
+    } else if service == "tidal" {
+        // `/users/{id}/playlists` solo lista las propias: seguirla no basta.
+        "No connected Tidal account owns this playlist. Syncify can only import Tidal playlists you created; copy its tracks into a playlist of yours and import that link.".to_string()
+    } else {
+        format!(
+            "No connected {service_name} account lists this playlist. Save or follow it in {service_name}, then import it again."
+        )
+    })
 }
 
 /// Importa una sola playlist desde su URL.

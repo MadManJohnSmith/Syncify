@@ -132,6 +132,22 @@ pub(crate) async fn resolve_effective_account_id(
     Ok(active.unwrap_or(0))
 }
 
+/// Import URL pide de vuelta una playlist borrada. Cada brazo lo llama cuando
+/// el proveedor ya la ha listado, así que un fallo antes no la resucita.
+async fn reopen_requested_playlist(
+    db: &sqlx::SqlitePool,
+    prefs: &ImportPreferences,
+    account_id: i64,
+    service_playlist_id: &str,
+) -> Result<(), String> {
+    if !prefs.reopen_deleted_mixes {
+        return Ok(());
+    }
+    crate::services::tidal_mix::reopen_deleted_mix(db, account_id, service_playlist_id)
+        .await
+        .map_err(|e| format!("Failed to restore the deleted playlist: {e}"))
+}
+
 /// Upsert or reuse playlist by (account_id, service_playlist_id) strictly when remote ID is provided,
 /// or by (account_id, LOWER(TRIM(name))) only when service_playlist_id is null/empty (manual local playlists).
 /// Registers/updates its entry in `playlist_sources` (TASK-78: decoupling collisions).
@@ -4899,6 +4915,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                 if !prefs.includes_playlist(&pl.id) {
                     continue;
                 }
+                reopen_requested_playlist(db, &prefs, account_id, &pl.id).await?;
                 let t_pers = std::time::Instant::now();
                 let playlist_db_id: Option<(i64,)> = match upsert_playlist_and_source(
                     db,
@@ -4967,6 +4984,10 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                                     "[S189] Deezer playlist '{}' expansion incomplete at offset {}: {}",
                                     pl.title, track_offset, e
                                 );
+                                arm.errors.push(format!(
+                                    "Deezer playlist '{}' is incomplete: {}",
+                                    pl.title, e
+                                ));
                                 break;
                             }
                         };
@@ -5545,6 +5566,7 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                         if !prefs.includes_playlist(&pl.id) {
                             continue;
                         }
+                        reopen_requested_playlist(db, &prefs, account_id, &pl.id).await?;
                         arm.playlists_total += 1;
                         arm.playlists_seen += 1;
                         emit(SyncProgressEvent::running(
@@ -5631,6 +5653,10 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                             "[S198] Spotify playlist '{}' expansion incomplete at offset {}: {}",
                                             pl.name, track_offset, e
                                         );
+                                        arm.errors.push(format!(
+                                            "Spotify playlist '{}' is incomplete: {}",
+                                            pl.name, e
+                                        ));
                                         break;
                                     }
                                 };
@@ -8382,6 +8408,7 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                             pl.images300.as_ref().and_then(|imgs| imgs.first().cloned());
                         let t_pers = std::time::Instant::now();
                         let pl_id_str = pl.id.to_string();
+                        reopen_requested_playlist(db, &prefs, account_id, &pl_id_str).await?;
                         let playlist_db_id: Option<(i64,)> = match upsert_playlist_and_source(
                             db,
                             account_id,
@@ -8457,6 +8484,10 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                             "[S198] Qobuz playlist '{}' expansion incomplete at offset {}: {}",
                                             pl.name, track_offset, e
                                         );
+                                        arm.errors.push(format!(
+                                            "Qobuz playlist '{}' is incomplete: {}",
+                                            pl.name, e
+                                        ));
                                         break;
                                     }
                                 };

@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import PlaylistView from '@/views/PlaylistView.vue';
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue';
+import { listPlaylistConflictReviews } from '@/api/playlists';
+import { useDensity, resetDensityForTests } from '@/composables/useDensity';
 import { mockInvoke, resetMocks } from '../setup';
 
 const RULES = '{"version":2,"match":"all","rules":[{"field":"genre","operator":"contains","value":"rock"}]}';
@@ -201,5 +203,135 @@ describe('PlaylistView WP-11', () => {
 
         expect(wrapper.emitted('resolve')).toEqual([[5, 'dismiss']]);
         wrapper.unmount();
+    });
+
+    function dragData() {
+        const data: Record<string, string> = {};
+        return {
+            setData: (type: string, value: string) => { data[type] = value; },
+            getData: (type: string) => data[type] ?? '',
+            get types() { return Object.keys(data); },
+        };
+    }
+
+    it('a drop stays on its target when another playlist is opened while it loads', async () => {
+        let releaseTarget = () => {};
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_playlists') {
+                return [...PLAYLISTS.map(playlist => ({ ...playlist })), { id: 3, name: 'Other', track_count: 1 }];
+            }
+            if (cmd === 'get_local_playlist_tracks') {
+                const page = { tracks: [TRACK], total: 1, offset: 0, limit: args?.limit ?? 100, has_more: false };
+                if (args?.playlistId !== 1 || args?.limit !== 100) return page;
+                return new Promise(resolve => { releaseTarget = () => resolve(page); });
+            }
+            return null;
+        });
+        const wrapper = await open('Rock Rules');
+        const dataTransfer = dragData();
+        const row = (name: string) => wrapper.findAll('.playlist-item').find(item => item.text().includes(name))!;
+
+        await wrapper.find('[data-track-id="301"]').trigger('dragstart', { dataTransfer });
+        await row('Road Trip').trigger('drop', { dataTransfer });
+        await flushPromises();
+        await row('Other').trigger('click');
+        await flushPromises();
+        releaseTarget();
+        await flushPromises();
+
+        expect(calls.filter(call => call.cmd === 'add_to_playlist').map(call => call.args))
+            .toEqual([{ playlistId: 1, trackIds: [301] }]);
+        expect(wrapper.find('[data-testid="playlist-name-heading"]').text()).toMatch(/Other/);
+        wrapper.unmount();
+    });
+
+    it('a page requested before a removal is discarded and asked again', async () => {
+        const row = (index: number, position: number) => ({ ...TRACK, id: index, position, display_title: `Song ${index}` });
+        let removed = false;
+        let releaseStale = () => {};
+        const offsets: number[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return PLAYLISTS.map(playlist => ({ ...playlist }));
+            if (cmd === 'remove_from_playlist') { removed = true; return 1; }
+            if (cmd !== 'get_local_playlist_tracks' || args?.limit !== 100) return null;
+            const ids = Array.from({ length: 150 }, (_, i) => i + 1).filter(id => !removed || id !== 1);
+            const offset = Number(args?.offset ?? 0);
+            const page = {
+                tracks: ids.slice(offset, offset + 100).map((id, i) => row(id, offset + i)),
+                total: ids.length, offset, limit: 100, has_more: offset + 100 < ids.length,
+            };
+            if (offset === 0) return page;
+            offsets.push(offset);
+            if (offsets.length > 1) return page;
+            return new Promise(resolve => { releaseStale = () => resolve(page); });
+        });
+        const wrapper = await open('Road Trip');
+        const view = (wrapper.vm as any).$.setupState;
+
+        const loading = view.loadMorePlaylistTracks();
+        await view.removeTrack(view.playlistTracks[0]);
+        releaseStale();
+        await loading;
+        await flushPromises();
+
+        expect(offsets).toEqual([100, 99]);
+        expect(view.playlistTracks.map((track: any) => track.id))
+            .toEqual(Array.from({ length: 149 }, (_, i) => i + 2));
+        wrapper.unmount();
+    });
+
+    it('the conflict details survive the API normalizer', async () => {
+        mockInvoke(() => [{
+            id: 5, playlist_id: 1, conflict_kind: 'membership', status: 'needs_review',
+            provider_added: [{ track_id: 3, title: 'New Song', artist_name: null }],
+            provider_removed: [{ track_id: 2, title: 'Old Song', artist_name: 'Someone' }],
+        }]);
+
+        const [review] = await listPlaylistConflictReviews();
+
+        expect(review.provider_added).toEqual([{ track_id: 3, title: 'New Song', artist_name: null }]);
+        expect(review.provider_removed).toEqual([{ track_id: 2, title: 'Old Song', artist_name: 'Someone' }]);
+    });
+
+    it('a Tidal mix link offers no account choice, the import ignores it', async () => {
+        mockInvoke(cmd => {
+            if (cmd === 'get_playlists') return [];
+            if (cmd === 'get_accounts') {
+                return [1, 2].map(id => ({ id, service_name: 'tidal', is_active: true, display_name: `T${id}` }));
+            }
+            return null;
+        });
+        const wrapper = mount(PlaylistView, { attachTo: document.body });
+        await flushPromises();
+        await wrapper.findAll('button').find(button => button.text().includes('Import URL'))!.trigger('click');
+        const input = document.getElementById('import-playlist-url') as HTMLInputElement;
+        const paste = async (url: string) => {
+            input.value = url;
+            input.dispatchEvent(new Event('input'));
+            await flushPromises();
+        };
+
+        await paste('https://tidal.com/browse/playlist/1b418bb8-90a7-4f87-901d-707993838346');
+        expect(inBody('import-playlist-account')).not.toBeNull();
+        await paste('https://tidal.com/browse/mix/001cef7389daa048adc4e5f9f1c7fd');
+        expect(inBody('import-playlist-account')).toBeNull();
+        wrapper.unmount();
+    });
+
+    it('compact rows grow to the touch target with a coarse pointer', async () => {
+        const original = window.matchMedia;
+        window.matchMedia = ((query: string) => ({
+            matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+        })) as unknown as typeof window.matchMedia;
+        useDensity().setDensity('compact');
+        try {
+            const wrapper = await open('Road Trip');
+            expect((wrapper.find('[data-track-id="301"]').element as HTMLElement).style.height).toBe('44px');
+            wrapper.unmount();
+        } finally {
+            window.matchMedia = original;
+            resetDensityForTests();
+        }
     });
 });

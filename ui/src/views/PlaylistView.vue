@@ -926,9 +926,9 @@
           class="form-field"
           data-autofocus
         >
-        <p class="form-hint">Imports only this Spotify, Qobuz, Tidal or Deezer playlist. It has to be in the library of one of your connected accounts.</p>
+        <p class="form-hint">Imports only this Spotify, Qobuz, Tidal or Deezer playlist. It has to be in the library of one of your connected accounts; for Tidal, a playlist you created.</p>
         <p class="form-hint">A Tidal mix link imports only that mix. Import it again to update it.</p>
-        <template v-if="importAccounts.length > 1">
+        <template v-if="importAccounts.length > 1 && !isTidalMixUrl(importUrl)">
           <label class="form-label mt-3" for="import-playlist-account">Account</label>
           <select
             id="import-playlist-account"
@@ -1167,7 +1167,7 @@ import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
-import { DENSITY_ROW_HEIGHTS } from '@/design/system'
+import { DENSITY_ROW_HEIGHTS, TOUCH_TARGET_PX } from '@/design/system'
 import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
@@ -1225,6 +1225,8 @@ const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
 let conflictModeResolver: ((allowed: boolean) => void) | null = null
+/** Playlist sobre la que pregunta el diálogo; puede no ser ya la abierta. */
+let conflictModeTargetId: number | null = null
 
 // #422: aviso de cambios sin enviar por playlist y por cuenta, con su estado.
 const pushState = ref<PlaylistPushState | null>(null)
@@ -1374,8 +1376,12 @@ const canEditSelectedDetails = computed(() => {
 })
 
 /** Pistas: en una smart mandan las reglas, que pisarían cualquier cambio a mano. */
-const canMutateSelectedPlaylist = computed(() =>
-  canEditSelectedDetails.value && !isSelectedSmartPlaylist.value)
+const canMutateSelectedPlaylist = computed(() => acceptsManualTracks(selectedPlaylist.value))
+
+function acceptsManualTracks(playlist: any): boolean {
+  return Boolean(playlist && typeof playlist.id === 'number' && playlist.id > 0
+    && !playlist.is_smart && playlist.category !== 'smart')
+}
 
 const canDeleteSelectedPlaylist = computed(() => {
   const playlist = selectedPlaylist.value
@@ -1447,7 +1453,10 @@ function mapToTrack(item: LibraryTrack, index: number) {
 }
 
 const { density } = useDensity()
-const playlistRowHeight = computed(() => DENSITY_ROW_HEIGHTS.playlistTrack[density.value])
+/** Con puntero grueso los botones de fila miden 44px: una fila más baja los solaparía. */
+const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+const playlistRowHeight = computed(() =>
+  Math.max(DENSITY_ROW_HEIGHTS.playlistTrack[density.value], coarsePointer ? TOUCH_TARGET_PX : 0))
 
 const {
   containerRef: playlistTracksContainer,
@@ -1667,13 +1676,21 @@ async function loadMorePlaylistTracks() {
   if (!playlist || isLoading.value || isLoadingMore.value || tracksError.value || !hasMoreTracks.value) return
 
   const seq = playlistLoadSeq
-  const offset = nextPlaylistOffset.value
   isLoadingMore.value = true
   tracksLoadMoreError.value = null
   try {
-    const page = await fetchPlaylistPage(playlist.id, offset, PLAYLIST_PAGE_SIZE)
-    if (seq !== playlistLoadSeq) return
-    if (page.tracks.length === 0) {
+    let page: LibraryPage
+    let offset: number
+    let generation: number
+    do {
+      await rowRemovals
+      if (seq !== playlistLoadSeq) return
+      generation = rowGeneration
+      offset = nextPlaylistOffset.value
+      page = await fetchPlaylistPage(playlist.id, offset, PLAYLIST_PAGE_SIZE)
+      if (seq !== playlistLoadSeq) return
+    } while (generation !== rowGeneration)
+    if (page.tracks.length === 0 && offset < page.total) {
       throw new Error('Playlist returned an empty page before the end')
     }
 
@@ -2077,15 +2094,14 @@ function incompleteLabel(playlist: Playlist): string | null {
  * «gana el proveedor» pregunta si pasa a editable o a local. Cancelar aborta la
  * edición: nunca se guarda un cambio que el sync pueda pisar en silencio.
  */
-async function ensureConflictModeBeforeEdit(): Promise<boolean> {
-  const playlist = selectedPlaylist.value
+async function ensureConflictModeBeforeEdit(playlist: any = selectedPlaylist.value): Promise<boolean> {
   if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0) return true
 
   let state = conflictState.value
   if (!state || state.playlist_id !== playlist.id) {
     try {
       state = await playlistsApi.getPlaylistConflictState(playlist.id)
-      conflictState.value = state
+      if (selectedPlaylist.value?.id === playlist.id) conflictState.value = state
     } catch (error) {
       toast.error('Failed to load conflict mode', String(error))
       return false
@@ -2093,6 +2109,7 @@ async function ensureConflictModeBeforeEdit(): Promise<boolean> {
   }
   if (!state.requires_mode_choice) return true
 
+  conflictModeTargetId = playlist.id
   showConflictModeDialog.value = true
   return new Promise(resolve => {
     conflictModeResolver = resolve
@@ -2100,12 +2117,15 @@ async function ensureConflictModeBeforeEdit(): Promise<boolean> {
 }
 
 async function onConflictModeChosen(mode: 'editable' | 'gana_local') {
-  const playlist = selectedPlaylist.value
-  if (!playlist) return
+  const playlistId = conflictModeTargetId
+  if (playlistId === null) return
   isSavingConflictMode.value = true
   try {
-    conflictState.value = await playlistsApi.setPlaylistConflictMode(playlist.id, mode)
-    void loadPlaylistPushState(playlist.id)
+    const state = await playlistsApi.setPlaylistConflictMode(playlistId, mode)
+    if (selectedPlaylist.value?.id === playlistId) {
+      conflictState.value = state
+      void loadPlaylistPushState(playlistId)
+    }
     toast.success(
       mode === 'editable'
         ? 'Playlist is now editable; conflicts will go to review'
@@ -2160,7 +2180,8 @@ async function onResolveConflict(reviewId: number, resolution: PlaylistConflictR
   if (isResolvingConflict.value) return
   isResolvingConflict.value = true
   try {
-    const entry = await playlistsApi.resolvePlaylistConflictReview(reviewId, resolution)
+    const seen = pendingConflictReviews.value.find(review => review.id === reviewId)?.provider_value
+    const entry = await playlistsApi.resolvePlaylistConflictReview(reviewId, resolution, seen)
     pendingConflictReviews.value = pendingConflictReviews.value.filter(review => review.id !== reviewId)
     if (selectedPlaylist.value?.id === entry.playlist_id) {
       if (resolution === 'provider' && entry.conflict_kind === 'name' && entry.provider_value) {
@@ -2179,6 +2200,8 @@ async function onResolveConflict(reviewId: number, resolution: PlaylistConflictR
     if (!pendingConflictReviews.value.length) showConflictReviewsDialog.value = false
   } catch (error) {
     toast.error('Failed to resolve playlist conflict', String(error))
+    // Si un refresco cambió la revisión, el diálogo tiene que enseñar la nueva.
+    await loadPendingConflictReviews()
   } finally {
     isResolvingConflict.value = false
   }
@@ -2271,7 +2294,7 @@ async function deletePlaylistWithConfirm(playlist: any) {
   // P-18: en una importada solo se borra la copia de Syncify; se dice cómo volver.
   const service = playlist.is_smart ? null : getPlaylistServiceKey(playlist)
   // Import URL recupera lo que sabe importar; SoundCloud y Apple Music no tienen enlace aún.
-  const restore = service && ['spotify', 'qobuz', 'tidal'].includes(service)
+  const restore = service && ['spotify', 'qobuz', 'tidal', 'deezer'].includes(service)
     ? ' To restore it, use Import URL with its link.'
     : ''
   const message = service
@@ -2312,17 +2335,17 @@ function openAddTracks() {
   if (canMutateSelectedPlaylist.value) showAddTracks.value = true
 }
 
-/** Añade a la playlist abierta; la usan el buscador y el arrastre al sidebar. */
-async function addTracks(trackIds: number[]) {
-  if (!canMutateSelectedPlaylist.value || !trackIds.length || isAddingTracks.value) return
+/** El destino se fija al llamar: cambiar de playlist a mitad no lo desvía. */
+async function addTracks(trackIds: number[], target: any = selectedPlaylist.value) {
+  if (!acceptsManualTracks(target) || !trackIds.length || isAddingTracks.value) return
   isAddingTracks.value = true
   try {
-    if (!(await ensureConflictModeBeforeEdit())) return
-    await playlistsApi.addTracksToPlaylist(selectedPlaylist.value.id, trackIds)
+    if (!(await ensureConflictModeBeforeEdit(target))) return
+    await playlistsApi.addTracksToPlaylist(target.id, trackIds)
     showAddTracks.value = false
-    await selectPlaylist(selectedPlaylist.value)
+    if (selectedPlaylist.value?.id === target.id) await selectPlaylist(selectedPlaylist.value)
     await loadPlaylists()
-    toast.success(`Added ${trackIds.length} track${trackIds.length === 1 ? '' : 's'}`)
+    toast.success(`Added ${trackIds.length} track${trackIds.length === 1 ? '' : 's'} to “${target.name}”`)
   } catch (error) {
     toast.error('Failed to add tracks', String(error))
   } finally {
@@ -2338,6 +2361,12 @@ async function removeTrack(track: any) {
     return
   }
   if (!(await ensureConflictModeBeforeEdit())) return
+  // Una página pedida antes de borrar trae posiciones que el backend va a
+  // recompactar: se descarta y la siguiente espera a `dropRow`.
+  rowGeneration += 1
+  let releaseRemoval = () => {}
+  const removal = new Promise<void>(resolve => { releaseRemoval = resolve })
+  rowRemovals = Promise.all([rowRemovals, removal])
   try {
     // PL02 (#155, #367): se quita la ocurrencia clicada, no la de menor
     // posición de esa pista. La `position` viaja junto al track id y el
@@ -2357,8 +2386,13 @@ async function removeTrack(track: any) {
     toast.success('Track removed from playlist')
   } catch (error) {
     toast.error('Failed to remove track', String(error))
+  } finally {
+    releaseRemoval()
   }
 }
+
+let rowGeneration = 0
+let rowRemovals: Promise<unknown> = Promise.resolve()
 
 /** El backend recompacta a 0..n-1: las filas de abajo suben una posición. */
 function dropRow(playlistId: number, position: number) {
@@ -2504,6 +2538,8 @@ async function importPlaylist() {
     if (row) await selectPlaylist(row)
   } catch (error) {
     toast.error('Failed to import the playlist', String(error))
+    // Un fallo tardío puede haber dejado la playlist ya importada o recuperada.
+    await loadPlaylists()
   } finally {
     isImporting.value = false
   }
@@ -2999,9 +3035,14 @@ async function onSidebarDrop(event: DragEvent, playlist: any) {
   const data = event.dataTransfer?.getData('track')
   if (!data || playlist.id === selectedPlaylist.value?.id) return
   event.preventDefault()
+  if (!acceptsManualTracks(playlist)) return
+  if (isAddingTracks.value) {
+    toast.info('Still adding the previous tracks', 'Drop the track again in a moment.')
+    return
+  }
   const { track } = JSON.parse(data)
   await selectPlaylist(playlist)
-  await addTracks([track.id])
+  await addTracks([track.id], playlist)
 }
 
 async function onTrackDrop(event: DragEvent, newIndex: number) {

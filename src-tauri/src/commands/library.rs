@@ -1560,8 +1560,12 @@ pub async fn fetch_local_playlist_tracks_page(
             COALESCE(d.file_format, ts.format) as quality,
             CASE
                 WHEN d.file_path IS NOT NULL THEN 'downloaded'
-                WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
-                ELSE 'not_downloaded'
+                ELSE COALESCE(
+                    (SELECT dq.status FROM download_queue dq
+                     WHERE dq.track_id = t.id AND dq.status IN ('downloading', 'queued', 'failed')
+                     ORDER BY CASE dq.status WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END
+                     LIMIT 1),
+                    'not_downloaded')
             END as download_status,
             {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
@@ -1587,7 +1591,6 @@ pub async fn fetch_local_playlist_tracks_page(
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
         ORDER BY pt.position ASC

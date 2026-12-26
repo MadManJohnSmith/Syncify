@@ -1,7 +1,8 @@
 //! WP-11 (auditoría QA 2026-12-22): P-03, P-05, P-16 y P-21.
 
 use syncify_tauri_lib::commands::{
-    create_smart_playlist_core, list_playlist_conflict_reviews_core, parse_playlist_url,
+    create_smart_playlist_core, fetch_local_playlist_tracks_page,
+    list_playlist_conflict_reviews_core, parse_playlist_url, resolve_seen_conflict_review_core,
     update_playlist_core,
 };
 
@@ -81,6 +82,13 @@ async fn a_membership_conflict_names_the_added_and_removed_tracks() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    // Desde que se registró el conflicto el usuario quitó "Stays".
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)")
+        .bind(playlist_id)
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO playlist_conflict_reviews
             (playlist_id, conflict_kind, local_value, provider_value, status)
@@ -103,8 +111,133 @@ async fn a_membership_conflict_names_the_added_and_removed_tracks() {
             .filter_map(|track| track.title.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(titles(&reviews[0].provider_added), ["Only provider"]);
+    assert_eq!(
+        titles(&reviews[0].provider_added),
+        ["Stays", "Only provider"]
+    );
     assert_eq!(titles(&reviews[0].provider_removed), ["Only local"]);
+
+    // Un refresco cambia el valor bajo el mismo id: la decisión vista ya no vale.
+    let seen = reviews[0].provider_value.clone().unwrap();
+    sqlx::query("UPDATE playlist_conflict_reviews SET provider_value = ? WHERE id = ?")
+        .bind(format!("[{}]", ids[2]))
+        .bind(reviews[0].id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for resolution in ["provider", "dismiss"] {
+        let error =
+            resolve_seen_conflict_review_core(&pool, reviews[0].id, resolution, Some(&seen))
+                .await
+                .expect_err("stale decision");
+        assert!(error.starts_with("This conflict changed"), "{error}");
+    }
+    let pending = list_playlist_conflict_reviews_core(&pool, None, None)
+        .await
+        .expect("still pending");
+    assert_eq!(pending.len(), 1);
+}
+
+#[tokio::test]
+async fn restoring_a_playlist_forgets_only_the_requesting_source() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut accounts = Vec::new();
+    for name in ["A", "B"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, ?, 1) RETURNING id",
+        )
+        .bind(service_id)
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        accounts.push(id);
+    }
+    let playlist_id: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (name, track_count, deleted_at) VALUES ('P', 0, CURRENT_TIMESTAMP) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for account in &accounts {
+        sqlx::query(
+            "INSERT INTO playlist_sources (playlist_id, account_id, service_id, service_playlist_id, provider_track_ids)
+             VALUES (?, ?, ?, '702', '[1]')",
+        )
+        .bind(playlist_id)
+        .bind(account)
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    syncify_tauri_lib::services::tidal_mix::reopen_deleted_mix(&pool, accounts[0], "702")
+        .await
+        .expect("restore");
+
+    let baselines: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT provider_track_ids FROM playlist_sources ORDER BY account_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(baselines, vec![None, Some("[1]".to_string())]);
+}
+
+#[tokio::test]
+async fn playlist_rows_report_downloading_and_failed() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    let playlist_id: i64 = sqlx::query_scalar(
+        "INSERT INTO playlists (name, track_count) VALUES ('P', 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let cases: [(&[&str], &str); 5] = [
+        (&["downloading"], "downloading"),
+        (&["failed"], "failed"),
+        (&["failed", "queued"], "queued"),
+        (&["cancelled"], "not_downloaded"),
+        (&[], "not_downloaded"),
+    ];
+    for (position, (jobs, _)) in cases.iter().enumerate() {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(playlist_id)
+        .bind(track_id)
+        .bind(position as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for status in jobs.iter() {
+            sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (?, ?)")
+                .bind(track_id)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    let rows = fetch_local_playlist_tracks_page(&pool, playlist_id, 0, 10)
+        .await
+        .expect("page");
+
+    let statuses: Vec<&str> = rows
+        .iter()
+        .map(|row| row.download_status.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(statuses, cases.map(|(_, expected)| expected));
 }
 
 #[tokio::test]

@@ -316,9 +316,14 @@ pub async fn list_playlist_conflict_reviews_core(
     let mut entries: Vec<PlaylistConflictReviewEntry> =
         rows.into_iter().map(ReviewRow::into_entry).collect();
     for entry in &mut entries {
-        if let (Some(local), Some(provider)) = (&entry.local_track_ids, &entry.provider_track_ids) {
-            let added = occurrences_missing(provider, local);
-            let removed = occurrences_missing(local, provider);
+        if let Some(provider) = &entry.provider_track_ids {
+            // Contra la pertenencia de ahora, que es la que «Use provider»
+            // reemplaza; `local_value` queda como evidencia del momento.
+            let current =
+                crate::services::playlist_canonical::read_playlist_track_ids(db, entry.playlist_id)
+                    .await?;
+            let added = occurrences_missing(provider, &current);
+            let removed = occurrences_missing(&current, provider);
             entry.provider_added = describe_tracks(db, &added).await?;
             entry.provider_removed = describe_tracks(db, &removed).await?;
         }
@@ -334,6 +339,21 @@ pub async fn resolve_playlist_conflict_review_core(
     review_id: i64,
     resolution: &str,
 ) -> Result<PlaylistConflictReviewEntry, String> {
+    resolve_seen_conflict_review_core(db, review_id, resolution, None).await
+}
+
+const REVIEW_CHANGED: &str =
+    "This conflict changed since you opened it. Check the new values and choose again.";
+
+/// Como `resolve_playlist_conflict_review_core`, pero rechaza la decisión si un
+/// refresco cambió el valor del proveedor desde que el usuario lo vio: la
+/// revisión pendiente se actualiza bajo el mismo id.
+pub async fn resolve_seen_conflict_review_core(
+    db: &SqlitePool,
+    review_id: i64,
+    resolution: &str,
+    seen_provider_value: Option<&str>,
+) -> Result<PlaylistConflictReviewEntry, String> {
     let resolution = ReviewResolution::parse(resolution)?;
     let review = load_review_row(db, review_id)
         .await?
@@ -343,6 +363,10 @@ pub async fn resolve_playlist_conflict_review_core(
             "Playlist conflict review {review_id} is already {}",
             review.status
         ));
+    }
+
+    if seen_provider_value.is_some_and(|seen| review.provider_value.as_deref() != Some(seen)) {
+        return Err(REVIEW_CHANGED.to_string());
     }
 
     let mut tx = db
@@ -393,16 +417,17 @@ pub async fn resolve_playlist_conflict_review_core(
     let result = sqlx::query(
         "UPDATE playlist_conflict_reviews
          SET status = ?, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND status = 'needs_review'",
+         WHERE id = ? AND status = 'needs_review' AND provider_value IS ?",
     )
     .bind(resolution.status())
     .bind(review_id)
+    .bind(review.provider_value.as_deref())
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("Failed to resolve playlist conflict review: {e}"))?;
     if result.rows_affected() == 0 {
         return Err(format!(
-            "Playlist conflict review {review_id} was already resolved"
+            "Playlist conflict review {review_id} changed or was already resolved"
         ));
     }
 
@@ -554,6 +579,13 @@ pub async fn resolve_playlist_conflict_review(
     state: tauri::State<'_, crate::AppState>,
     review_id: i64,
     resolution: String,
+    seen_provider_value: Option<String>,
 ) -> Result<PlaylistConflictReviewEntry, String> {
-    resolve_playlist_conflict_review_core(&state.db, review_id, &resolution).await
+    resolve_seen_conflict_review_core(
+        &state.db,
+        review_id,
+        &resolution,
+        seen_provider_value.as_deref(),
+    )
+    .await
 }

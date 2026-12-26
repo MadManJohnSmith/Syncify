@@ -17,6 +17,7 @@ import type {
     PlaylistConflictReviewStatus,
     PlaylistConflictState,
     PlaylistConflictResolution,
+    PlaylistConflictTrack,
     PlaylistDuplicateCandidate,
     PlaylistDuplicateDecision,
     PlaylistDuplicateDiffTrack,
@@ -61,6 +62,17 @@ function normalizeConflictTrackIds(raw: unknown): number[] | null {
     return raw.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id));
 }
 
+function normalizeConflictTracks(raw: unknown): PlaylistConflictTrack[] {
+    return asArray(raw).map(item => {
+        const rec = asRecord(item);
+        return {
+            track_id: asNumber(rec?.track_id),
+            title: typeof rec?.title === 'string' ? rec.title : null,
+            artist_name: typeof rec?.artist_name === 'string' ? rec.artist_name : null,
+        };
+    });
+}
+
 function normalizeConflictReview(raw: unknown): PlaylistConflictReview {
     const rec = asRecord(raw);
     return {
@@ -77,6 +89,8 @@ function normalizeConflictReview(raw: unknown): PlaylistConflictReview {
         resolved_at: typeof rec?.resolved_at === 'string' ? rec.resolved_at : null,
         local_track_ids: normalizeConflictTrackIds(rec?.local_track_ids),
         provider_track_ids: normalizeConflictTrackIds(rec?.provider_track_ids),
+        provider_added: normalizeConflictTracks(rec?.provider_added),
+        provider_removed: normalizeConflictTracks(rec?.provider_removed),
     };
 }
 
@@ -132,11 +146,13 @@ export async function listPlaylistConflictReviews(params: {
  */
 export async function resolvePlaylistConflictReview(
     reviewId: number,
-    resolution: PlaylistConflictResolution
+    resolution: PlaylistConflictResolution,
+    seenProviderValue?: string | null
 ): Promise<PlaylistConflictReview> {
     const raw = await invokeCommand<unknown>('resolve_playlist_conflict_review', {
         reviewId,
         resolution,
+        seenProviderValue: seenProviderValue ?? undefined,
     });
     if (resolution === 'provider') invalidateLibraryPages('playlist');
     return normalizeConflictReview(raw);
