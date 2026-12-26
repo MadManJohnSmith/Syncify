@@ -71,7 +71,7 @@
           </button>
         </div>
 
-        <div v-if="taskProgressRows.length > 0" class="space-y-2">
+        <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-info text-lg animate-spin">sync</span>
             <span class="text-ink-2">{{ syncService }}</span>
@@ -90,15 +90,15 @@
             <ProgressBar :value="row.progress" :indeterminate="!row.determinate" tone="info" size="sm" :label="row.name" />
           </div>
           <div v-if="syncETA" class="text-xs text-ink-3">ETA: ~{{ syncETA }}</div>
-          <button v-if="runningSyncTask" @click="goToDownloads" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage Sync in Downloads
+          <button v-if="runningSyncTask" @click="goToAccounts" class="w-full mt-2 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Manage Sync in Accounts
           </button>
         </div>
 
         <div v-else-if="syncState === 'error'" class="text-sm">
           <p class="text-error mb-2">{{ syncErrorMessage }}</p>
           <button @click="retrySync" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Retry Sync
+            {{ latestSyncErrorTask?.status === 'requires_auth' ? 'Reconnect in Accounts' : 'Retry Sync' }}
           </button>
         </div>
 
@@ -107,8 +107,8 @@
             <span class="material-symbols-outlined">pause_circle</span>
             Background process paused
           </p>
-          <button @click="goToDownloads" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
-            Manage in Downloads
+          <button @click="goToAccounts" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            Open Accounts
           </button>
         </div>
 
@@ -585,7 +585,7 @@ function networkPopoverStyle(): Record<string, string> {
 }
 
 // Global Tasks Integration
-const { activeTasks, allTasks } = useGlobalTasks()
+const { activeTasks, allTasks, retryTask } = useGlobalTasks()
 const eventBus = useEventBus()
 const router = useRouter()
 
@@ -771,7 +771,12 @@ watch(() => syncState.value === 'syncing', (syncing) => {
   }
 }, { immediate: true })
 
-// Real error message from the most recent failed sync task (no invented text)
+// Real error message and latest failing sync task (same sort order as deriveSyncErrorMessage)
+const latestSyncErrorTask = computed(() =>
+  backgroundAllTasks.value
+    .filter(t => t.type === 'sync' && (t.status === 'failed' || t.status === 'requires_auth'))
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0] ?? null
+)
 const syncErrorMessage = computed(() => deriveSyncErrorMessage(backgroundAllTasks.value) ?? 'Background process failed')
 
 const syncTooltip = computed(() => {
@@ -938,14 +943,22 @@ function syncAll() {
   router.push('/accounts')
 }
 
-function retrySync() {
+async function retrySync() {
   showSyncPopover.value = false
-  router.push('/downloads')
+  const task = latestSyncErrorTask.value
+  if (!task || task.status !== 'failed') {
+    router.push('/accounts')
+    return
+  }
+  const retried = await retryTask(task.id)
+  if (!retried) {
+    router.push('/accounts')
+  }
 }
 
-function goToDownloads() {
+function goToAccounts() {
   showSyncPopover.value = false
-  router.push('/downloads')
+  router.push('/accounts')
 }
 
 // UI-CORR-1 (10-oct-2026): REAL minimum height of the bottom bar, in px.

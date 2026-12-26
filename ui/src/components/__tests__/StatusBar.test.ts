@@ -14,8 +14,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
+const routerPush = vi.fn()
+
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: routerPush }),
 }))
 
 vi.mock('../../api/storage', () => ({
@@ -30,6 +32,7 @@ vi.mock('../../api/storage', () => ({
 
 vi.mock('../../api/accounts', () => ({
   getServiceStatuses: vi.fn().mockResolvedValue([]),
+  syncService: vi.fn().mockResolvedValue({ service: 'qobuz', success: true, message: 'ok', errors: [] }),
 }))
 
 vi.mock('../../api/settings', () => ({
@@ -51,11 +54,12 @@ vi.mock('../../composables/useToast', () => ({
 
 import StatusBar from '../StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '../../composables/useGlobalTasks'
-import { getServiceStatuses } from '../../api/accounts'
+import { getServiceStatuses, syncService } from '../../api/accounts'
 import { emitMockEvent } from '../../__tests__/setup'
 import { TauriEvents } from '../../api/tauri'
 
 const mockedGetServiceStatuses = vi.mocked(getServiceStatuses)
+const mockedSyncService = vi.mocked(syncService)
 
 function sqliteTimestamp(msAgo: number): string {
   const d = new Date(Date.now() - msAgo)
@@ -72,7 +76,10 @@ async function mountStatusBar() {
 
 beforeEach(() => {
   resetGlobalTasks()
+  routerPush.mockReset()
   mockedGetServiceStatuses.mockResolvedValue([])
+  mockedSyncService.mockReset()
+  mockedSyncService.mockResolvedValue({ service: 'qobuz', success: true, message: 'ok', errors: [] } as never)
 })
 
 describe('StatusBar (FE-7 fake telemetry removal)', () => {
@@ -185,5 +192,189 @@ describe('StatusBar (Tinta frame footer)', () => {
     await nextTick()
     expect(wrapper.find('.sync-status').attributes('aria-expanded')).toBe('true')
     wrapper.unmount()
+  })
+})
+
+describe('StatusBar Background Processes popover actions', () => {
+  it('routes active running sync button to /accounts', async () => {
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'sync-qobuz',
+      type: 'sync',
+      name: 'Syncing Qobuz',
+      service: 'Qobuz',
+      status: 'running',
+      progress: 45,
+      current: 9,
+      total: 20,
+    })
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Manage Sync in Accounts')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
+  })
+
+  it('routes paused background process button to /accounts', async () => {
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'sync-tidal',
+      type: 'sync',
+      name: 'Syncing Tidal',
+      service: 'Tidal',
+      status: 'paused',
+      progress: 50,
+    })
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Open Accounts')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
+  })
+
+  it('retries the latest failed sync task via retryTask without navigating when retry succeeds', async () => {
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'sync-tidal',
+      type: 'sync',
+      name: 'Syncing Tidal',
+      status: 'failed',
+      progress: 10,
+      accountId: 1,
+      error: 'Old failure',
+      startedAt: 1000,
+    } as never)
+    addTask({
+      id: 'sync-qobuz',
+      type: 'sync',
+      name: 'Syncing Qobuz',
+      status: 'failed',
+      progress: 30,
+      accountId: 4,
+      error: 'Qobuz timeout',
+      startedAt: 2000,
+    } as never)
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Retry Sync')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(mockedSyncService).toHaveBeenCalledWith('qobuz', 4)
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
+  })
+
+  it('falls back to /accounts when retryTask returns false for a failed sync task', async () => {
+    mockedSyncService.mockResolvedValueOnce({ service: 'qobuz', success: false, message: 'failed', errors: ['boom'] } as never)
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'sync-qobuz',
+      type: 'sync',
+      name: 'Syncing Qobuz',
+      status: 'failed',
+      progress: 30,
+      accountId: 4,
+      error: 'Qobuz timeout',
+    })
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Retry Sync')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(mockedSyncService).toHaveBeenCalledWith('qobuz', 4)
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
+  })
+
+  it('shows "Reconnect in Accounts" and navigates to /accounts for requires_auth sync tasks', async () => {
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'sync-tidal',
+      type: 'sync',
+      name: 'Syncing Tidal',
+      status: 'requires_auth',
+      progress: 0,
+      error: 'Session expired',
+    })
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Reconnect in Accounts')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(mockedSyncService).not.toHaveBeenCalled()
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
+  })
+
+  it('falls back to /accounts when error state is caused by a failed non-sync background task', async () => {
+    const wrapper = await mountStatusBar()
+    const { addTask } = useGlobalTasks()
+
+    addTask({
+      id: 'metadata-1',
+      type: 'metadata',
+      name: 'Enriching metadata',
+      status: 'failed',
+      progress: 20,
+      error: 'Provider unavailable',
+    })
+    await nextTick()
+
+    await wrapper.find('.sync-status').trigger('click')
+    await nextTick()
+
+    const actionButton = wrapper.find('.status-popover button.w-full')
+    expect(actionButton.text()).toBe('Retry Sync')
+
+    await actionButton.trigger('click')
+    await flushPromises()
+
+    expect(mockedSyncService).not.toHaveBeenCalled()
+    expect(routerPush).toHaveBeenCalledWith('/accounts')
+    expect(wrapper.find('.status-popover').exists()).toBe(false)
   })
 })
