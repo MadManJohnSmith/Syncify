@@ -51,6 +51,8 @@
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
   /* Outline of inputs (forms.css): 3:1 on every surface (WCAG 1.4.11). */
   --border-field: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
+  /* Interactive control boundary (inputs, selects, textareas, outline buttons): ≥ 3:1 on every surface (WCAG 1.4.11). */
+  --border-control: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
   --text-1: oklch(0.95 0.012 var(--tint-h));
   --text-2: oklch(0.72 0.03 var(--tint-h));
   --text-3: oklch(0.5 0.025 var(--tint-h));
@@ -112,6 +114,7 @@
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
   --border-field: #8e9cb2;
+  --border-control: #8e9cb2;
 }
 
 /* ---------- Tinta: graphite ink, cool slate accent ----------
@@ -147,6 +150,7 @@
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
   --border-field: #7d7d87;
+  --border-control: #7d7d87;
 }
 
 /* ---------- Consola: amber over neutral charcoal ---------- */
@@ -179,6 +183,7 @@
   --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55);
   --border-field: #76767f;
+  --border-control: #76767f;
 }
 
 /* ---------- Riso: warm paper, two inks (cobalt blue / now-playing pink) ---------- */
@@ -213,6 +218,7 @@
   --shadow-card: 0 2px 0 rgba(63, 48, 24, 0.10);
   --shadow-pop: 0 16px 40px rgba(63, 48, 24, 0.18);
   --border-field: #6e7688;
+  --border-control: #6e7688;
 }
 
 /* Service palettes: their own surface, ink, accent, status colors and heart,
@@ -224,6 +230,7 @@
   --accent: #1ed760; --accent-hover: #53ef85; --accent-soft: #1ed76025;
   --on-accent: #06120a; --prog: #1ed760;
   --border-field: #76a886;
+  --border-control: #76a886;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -235,6 +242,7 @@
   --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
   --on-accent: #23070d; --prog: #ff5574;
   --border-field: #a87890;
+  --border-control: #a87890;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -246,6 +254,7 @@
   --accent: #4bdbe6; --accent-hover: #83f0f3; --accent-soft: #4bdbe626;
   --on-accent: #042124; --prog: #4bdbe6;
   --border-field: #5f9ca4;
+  --border-control: #5f9ca4;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -257,6 +266,7 @@
   --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
   --on-accent: #081736; --prog: #79a7ff;
   --border-field: #7390c6;
+  --border-control: #7390c6;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -268,6 +278,7 @@
   --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
   --on-accent: #220d32; --prog: #c488f7;
   --border-field: #9d7ebb;
+  --border-control: #9d7ebb;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -279,6 +290,7 @@
   --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
   --on-accent: #2c1105; --prog: #ff8a3d;
   --border-field: #b3836a;
+  --border-control: #b3836a;
   --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
   --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
   --glow: 0 -20px 50px var(--accent-soft);
@@ -296,6 +308,7 @@
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
   --color-line-field: var(--border-field);
+  --color-line-control: var(--border-control);
   --color-ink: var(--text-1);
   --color-ink-2: var(--text-2);
   --color-ink-3: var(--text-3);
@@ -371,6 +384,14 @@
   select,
   select option {
     @apply bg-surface text-ink;
+  }
+
+  /* WCAG 2.2 SC 1.4.11: bordered native form controls inherit a ≥ 3:1 border
+     color by default while keeping decorative dividers on --border. */
+  input:not([type="range"]),
+  select,
+  textarea {
+    border-color: var(--border-control);
   }
 
   .glass-panel {
