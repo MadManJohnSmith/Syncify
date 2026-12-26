@@ -47,6 +47,8 @@ const props = withDefaults(
     cardTestid?: string
     /** Extra class on the card itself, for screens whose tests already name it. */
     cardClass?: string
+    /** Optional explicit id for the modal title heading (e.g. for aria-labelledby). */
+    titleId?: string
     role?: 'dialog' | 'alertdialog'
     /** `dialog` stacks above toasts and other modals (the app-wide confirm queue). */
     layer?: 'modal' | 'dialog'
@@ -83,7 +85,8 @@ function releaseLevel() {
 watch(open, (on) => (on ? claimLevel() : releaseLevel()), { immediate: true })
 onBeforeUnmount(releaseLevel)
 
-const titleId = useId()
+const generatedTitleId = useId()
+const titleId = computed(() => props.titleId?.trim() || generatedTitleId)
 const subtitleId = useId()
 const describedBy = computed(() => (props.subtitle ? subtitleId : undefined))
 

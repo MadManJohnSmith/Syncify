@@ -113,6 +113,7 @@
   <ConfirmDialog
     :open="!!activeDialog"
     :title="activeDialog?.title ?? ''"
+    :title-id="dialogTitleId"
     :message="activeDialog?.message || undefined"
     :tone="dialogTone"
     :confirm-label="activeDialog?.confirmLabel"
@@ -128,6 +129,7 @@
       v-model="dialogValue"
       type="text"
       data-autofocus
+      :aria-labelledby="dialogTitleId"
       :placeholder="activeDialog.placeholder"
       class="dialog-input"
       @keydown.enter.prevent="acceptDialog"
@@ -141,6 +143,9 @@ import { useToast, useDialog, MAX_VISIBLE_TOASTS, type Toast, type ToastAction }
 import { useCopy, fullMessage } from '@/composables/useCopy'
 import { TOAST_POLICY } from '@/design/system'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import { nextFormId } from '@/utils/formId'
+
+const dialogTitleId = nextFormId('confirm-dialog-title')
 
 const { toasts, dismiss, pauseToast, resumeToast } = useToast()
 const { activeDialog, dialogValue, resolveDialog } = useDialog()

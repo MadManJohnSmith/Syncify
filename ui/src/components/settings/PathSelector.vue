@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-2">
     <div class="flex items-center justify-between">
-      <label class="block text-sm font-medium text-ink">{{ label }}</label>
+      <label :for="inputId" class="block text-sm font-medium text-ink">{{ label }}</label>
       <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
         <span class="material-symbols-outlined text-[14px] animate-spin">sync</span>
         Validating...
@@ -15,8 +15,11 @@
     <div class="flex gap-2">
       <div class="relative flex-1">
         <input 
+          :id="inputId"
           type="text"
           :value="currentValue"
+          :aria-invalid="isInvalid"
+          :aria-describedby="describedBy"
           @input="handleInput"
           @blur="handleBlur"
           :placeholder="placeholder || 'Select directory...'"
@@ -54,11 +57,11 @@
     </div>
 
     <!-- Error / validation feedback message -->
-    <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
+    <p v-if="isInvalid" :id="errorId" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
       <span class="material-symbols-outlined text-[14px]">error</span>
-      {{ validationStatus.message }}
+      {{ validationStatus?.message }}
     </p>
-    <p v-else-if="subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
+    <p v-else-if="subtitle" :id="subtitleId" class="text-xs text-ink-2">{{ subtitle }}</p>
   </div>
 </template>
 
@@ -66,8 +69,10 @@
 import { ref, computed, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { validateDirectoryPath } from '@/api/settings'
+import { nextFormId } from '@/utils/formId'
 
 const props = defineProps<{
+  id?: string
   label: string
   modelValue?: string
   defaultPath?: string
@@ -76,6 +81,11 @@ const props = defineProps<{
   hasReset?: boolean
   disabled?: boolean
 }>()
+
+const fallbackId = nextFormId('path-selector')
+const inputId = computed(() => props.id?.trim() || fallbackId)
+const errorId = computed(() => `${inputId.value}-error`)
+const subtitleId = computed(() => `${inputId.value}-subtitle`)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
@@ -87,6 +97,12 @@ const isBrowsing = ref(false)
 const isValidating = ref(false)
 const localValue = ref('')
 const validationStatus = ref<{ valid: boolean; message: string } | null>(null)
+const isInvalid = computed(() => Boolean(validationStatus.value && !validationStatus.value.valid))
+const describedBy = computed(() => {
+  if (isInvalid.value) return errorId.value
+  if (props.subtitle) return subtitleId.value
+  return undefined
+})
 
 const currentValue = computed(() => {
   if (props.modelValue !== undefined && props.modelValue !== '') {

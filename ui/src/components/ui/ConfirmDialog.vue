@@ -13,6 +13,7 @@ import { ICONS, type IconName } from '@/design/icons'
 const props = withDefaults(
   defineProps<{
     title: string
+    titleId?: string
     message?: string
     confirmLabel?: string
     cancelLabel?: string
@@ -48,6 +49,7 @@ function cancel() {
   <BaseModal
     v-model:open="open"
     :title="title"
+    :title-id="titleId"
     size="sm"
     role="alertdialog"
     :layer="layer"

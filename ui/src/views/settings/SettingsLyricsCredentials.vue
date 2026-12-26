@@ -44,6 +44,7 @@
           :id="`credential-input-${source.providerId}`"
           v-model="drafts[source.providerId]"
           type="password"
+          :aria-label="`${source.label} credential`"
           autocomplete="off"
           spellcheck="false"
           :placeholder="source.requiresCredential ? 'Paste credential' : 'Paste optional token'"

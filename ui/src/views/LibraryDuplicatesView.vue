@@ -634,6 +634,7 @@ onUnmounted(() => {
             </select>
             <span class="text-xs text-ink-2">into</span>
             <select
+              :aria-label="`Target track to merge into for cluster ${cluster.clusterId}`"
               class="filter-field target-min text-sm"
               data-testid="duplicate-target-select"
               :value="targetByCluster[cluster.clusterId] ?? ''"

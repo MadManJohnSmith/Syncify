@@ -59,7 +59,7 @@
 
           <div>
             <div class="flex items-center gap-2 mb-1">
-              <label class="block text-xs font-medium text-ink-2">ReplayGain mode</label>
+              <label :for="`${formId}-rg-mode`" class="block text-xs font-medium text-ink-2">ReplayGain mode</label>
               <span
                 class="relative group/rg-tip inline-flex items-center"
               >
@@ -70,6 +70,7 @@
               </span>
             </div>
             <select
+              :id="`${formId}-rg-mode`"
               aria-describedby="rg-mode-tip"
               :value="audioProcessing.replay_gain_mode"
               @change="setReplayGainMode(getEventValue($event))"
@@ -85,7 +86,7 @@
           <div v-if="audioProcessing.replay_gain_mode !== 'off'" class="pt-3 border-t border-line">
             <div class="flex justify-between items-center text-xs mb-1">
               <div class="flex items-center gap-2">
-                <label class="font-medium text-ink">Target loudness</label>
+                <label :for="`${formId}-target-loudness`" class="font-medium text-ink">Target loudness</label>
                 <span
                   class="relative group/lufs-tip inline-flex items-center"
                 >
@@ -98,6 +99,7 @@
               <span class="text-accent-ink font-bold">{{ audioProcessing.target_loudness_lufs }} LUFS</span>
             </div>
             <input
+              :id="`${formId}-target-loudness`"
               type="range"
               aria-describedby="rg-lufs-tip"
               min="-23" max="-9" step="0.5"
@@ -396,6 +398,9 @@ import {
 import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-processing')
 
 const getEventValue = (e: any) => e.target?.value || ''
 

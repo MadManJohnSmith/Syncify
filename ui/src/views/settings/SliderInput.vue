@@ -3,7 +3,7 @@
     <div class="flex justify-between text-xs mb-1">
       <div>
         <div class="flex items-center gap-2">
-          <span class="text-ink font-medium block">{{ label }}</span>
+          <label :for="sliderId" class="text-ink font-medium block">{{ label }}</label>
           <span
             v-if="tooltip"
             class="relative group/slider-tip inline-flex items-center"
@@ -20,13 +20,14 @@
             </span>
           </span>
         </div>
-        <span v-if="subtitle" class="text-ink-2 scale-90 origin-top-left block">{{ subtitle }}</span>
+        <span v-if="subtitle" :id="subtitleId" class="text-ink-2 scale-90 origin-top-left block">{{ subtitle }}</span>
       </div>
       <span class="text-accent-ink font-bold">{{ modelValue }}</span>
     </div>
     <input
+      :id="sliderId"
       type="range"
-      :aria-describedby="tooltip ? tooltipId : undefined"
+      :aria-describedby="describedBy"
       class="w-full h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent mt-1"
       :min="min ?? 0"
       :max="max ?? 10"
@@ -38,10 +39,13 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { nextTooltipId } from '@/components/settings/tooltipId'
+import { nextFormId } from '@/utils/formId'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
+    id?: string
     label: string
     modelValue: number
     subtitle?: string
@@ -60,5 +64,14 @@ withDefaults(
 )
 defineEmits(['update:modelValue'])
 
+const fallbackId = nextFormId('slider-input')
+const sliderId = computed(() => props.id?.trim() || fallbackId)
+const subtitleId = computed(() => `${sliderId.value}-subtitle`)
 const tooltipId = nextTooltipId('slider-tip')
+const describedBy = computed(() => {
+  const ids: string[] = []
+  if (props.tooltip) ids.push(tooltipId)
+  if (props.subtitle) ids.push(subtitleId.value)
+  return ids.length ? ids.join(' ') : undefined
+})
 </script>

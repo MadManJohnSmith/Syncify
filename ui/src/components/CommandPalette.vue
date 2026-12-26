@@ -15,6 +15,7 @@
         ref="searchInput"
         v-model="query"
         type="text"
+        aria-label="Search commands, tracks, artists, and settings"
         data-autofocus
         :placeholder="placeholder"
         class="w-full h-16 pl-14 pr-12 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
