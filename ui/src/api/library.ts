@@ -1969,13 +1969,27 @@ export interface FullAlbumTrack {
     /** Álbum (edición) de la biblioteca donde vive la pista propia. */
     libraryAlbumId: number | null
     libraryAlbumTitle: string | null
-    matchedBy: 'isrc' | 'title' | null
+    /** `choice`: la versión que eligió el usuario para este hueco. */
+    matchedBy: 'isrc' | 'title' | 'choice' | null
     service: string | null
     /** Id del servicio, para la reproducción efímera. */
     serviceId: number | null
     serviceTrackId: string | null
     isrc: string | null
     explicit: boolean | null
+    /** Hueco de la lista, para guardar la versión elegida. */
+    slotKey?: string
+    /** Copias propias entre las que se puede cambiar. */
+    versions?: TrackVersion[]
+}
+
+export interface TrackVersion {
+    trackId: number
+    albumTitle: string
+    title: string
+    explicit: boolean
+    durationMs: number | null
+    downloaded: boolean
 }
 
 export interface FullAlbumTracklist {
