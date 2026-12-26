@@ -108,6 +108,8 @@ pub use migration_batch::*;
 pub mod notifications;
 pub use notifications::*;
 
+pub mod path_confinement;
+
 // El módulo playback ya no expone comandos IPC (#132, P01): el crédito de
 // escucha lo llama el ticker vía `perform_record_local_play` (ruta completa),
 // así que sin glob re-export que quede huérfano en el binario.
