@@ -16,6 +16,7 @@ pub mod empty_upc_albums;
 pub mod enriched_file_tags;
 pub mod enrichment;
 pub mod favorite_collections;
+pub mod favorite_release;
 pub mod flac_cover_sanitizer;
 pub mod flac_picture;
 pub mod http_retry;

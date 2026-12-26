@@ -2,7 +2,7 @@
   <BaseModal
     :open="modelValue"
     title="Local Library Sync"
-    subtitle="Treat your local music folder as a first-class streaming service: scan, deduplicate, score metadata, and stream."
+    subtitle="Scan a music folder, skip duplicates and score its metadata."
     :icon="ICONS.system.storage"
     size="lg"
     :persistent="isSyncing"
@@ -60,7 +60,11 @@
         <div v-if="lastReport" class="p-4 rounded-xl bg-accent-tint border border-accent/20 flex flex-col gap-2.5">
           <div class="flex items-center justify-between text-xs font-bold text-ink">
             <span class="flex items-center gap-2 text-accent">
-              <span class="material-symbols-outlined text-[16px]">check_circle</span>
+              <span
+                class="material-symbols-outlined text-[16px]"
+                :class="lastReport.success ? '' : 'text-error'"
+                data-testid="local-report-icon"
+              >{{ lastReport.success ? 'check_circle' : 'error' }}</span>
               Sync Report
             </span>
             <span class="text-ink-2 font-normal">{{ lastReport.directory }}</span>
@@ -86,7 +90,7 @@
           </div>
 
           <div v-if="lastReport.errors && lastReport.errors.length > 0" class="text-[11px] text-error">
-            <span class="font-semibold">Notices:</span> {{ lastReport.errors.join('; ') }}
+            <span class="font-semibold">{{ lastReport.success ? 'Notices:' : 'Errors:' }}</span> {{ lastReport.errors.join('; ') }}
           </div>
         </div>
       </div>

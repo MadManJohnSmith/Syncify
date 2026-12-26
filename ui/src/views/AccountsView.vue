@@ -10,7 +10,7 @@
         subtitle="Manage your linked services and local library paths"
       >
         <template #badges>
-          <AppBadge v-if="!accountsNeverLoaded" tone="ok" data-testid="accounts-online-badge">
+          <AppBadge v-if="!accountsNeverLoaded" :tone="connectedServiceCount > 0 ? 'ok' : 'neutral'" data-testid="accounts-online-badge">
             {{ connectedServiceCount }} / {{ services.length }} Online
           </AppBadge>
         </template>
@@ -371,15 +371,15 @@
                   :class="['btn btn--primary btn--compact flex-1', syncingServices[service.id] && 'cursor-wait']"
                 >
                   <span v-if="syncingServices[service.id]" class="material-symbols-outlined animate-spin">sync</span>
-                  <span v-else class="material-symbols-outlined">sync_disabled</span>
+                  <span v-else class="material-symbols-outlined">sync</span>
                   {{ syncingServices[service.id] ? 'Syncing...' : 'Sync' }}
                 </button>
                 <button
                   v-if="service.id === 'qobuz'"
                   @click="importQobuzPurchases"
                   :disabled="syncingServices[service.id]"
-                  class="btn btn--compact border-warn/30 bg-warn/10 text-warn hover:bg-warn/20"
-                  title="TASK-108: import Qobuz account purchases into the library"
+                  class="btn btn--compact btn--secondary"
+                  title="Import your Qobuz purchases into the library"
                 >
                   Purchases
                 </button>
@@ -512,7 +512,7 @@
                 button-class="btn btn--compact btn--secondary"
                 menu-label="More sync options"
                 :disabled="syncingServices[selectedServiceCard.id] || syncingAllServices"
-                :options="[{ id: 'all', label: 'Sync all accounts', description: 'Every connected service, one after another per service' }]"
+                :options="[{ id: 'all', label: 'Sync all participating accounts', description: 'The active account of each service, unless paused in its Sync profile' }]"
                 @primary="importFromService(selectedServiceCard.id)"
                 @choose="syncAllServices"
               >
@@ -670,18 +670,18 @@
             :key="path.id"
             class="library-path flex items-center justify-between p-5 border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
           >
-            <div class="flex items-center gap-4">
-              <div class="h-11 w-11 flex items-center justify-center rounded-xl bg-info/10 text-info">
+            <div class="flex min-w-0 flex-1 items-center gap-4">
+              <div class="h-11 w-11 shrink-0 flex items-center justify-center rounded-xl bg-info/10 text-info">
                 <span class="material-symbols-outlined text-[24px]">folder</span>
               </div>
-              <div class="flex flex-col">
-                <span class="text-sm font-medium text-ink font-mono">{{ path.path }}</span>
-                <div class="flex items-center gap-3 mt-1">
+              <div class="flex min-w-0 flex-col">
+                <span class="truncate text-sm font-medium text-ink font-mono" :title="path.path" data-testid="library-path-name">{{ path.path }}</span>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                   <span class="text-xs text-ink-2">{{ path.tracks }} Tracks</span>
                   <span class="text-label-sm text-ink-3">•</span>
-                  <span :class="['flex items-center gap-1 text-xs', path.status === 'healthy' ? 'text-ok' : 'text-warn']">
-                    <span class="w-2 h-2 rounded-full" :class="path.status === 'healthy' ? 'bg-ok' : 'bg-warn'"></span>
-                    {{ path.status === 'healthy' ? 'Healthy' : 'Needs Scan' }}
+                  <span :class="['flex items-center gap-1 text-xs', path.status === 'scanned' ? 'text-ok' : 'text-warn']">
+                    <span class="w-2 h-2 rounded-full" :class="path.status === 'scanned' ? 'bg-ok' : 'bg-warn'"></span>
+                    {{ path.status === 'scanned' ? 'Scanned' : 'Needs Scan' }}
                   </span>
                   <span class="text-label-sm text-ink-3">•</span>
                   <span class="text-xs text-ink-2">Last scan: {{ path.lastScan }}</span>
@@ -689,7 +689,7 @@
               </div>
             </div>
             
-            <div class="flex items-center gap-1">
+            <div class="flex shrink-0 items-center gap-1">
               <button @click="rescanPath(path)" class="inline-flex h-8 w-8 items-center justify-center text-ink-3 hover:text-accent hover:bg-accent-soft rounded-lg transition-colors" title="Rescan">
                 <span class="material-symbols-outlined text-[20px]">sync</span>
               </button>
@@ -728,6 +728,7 @@
         <button @click="showActivityLog = !showActivityLog" class="w-full flex items-center justify-between py-4">
           <div class="flex items-center gap-3">
             <h2 class="text-xl font-semibold text-ink">Recent Activity</h2>
+            <span class="text-xs text-ink-2">This session</span>
             <span class="px-2 py-0.5 bg-accent-soft text-accent text-xs font-medium rounded-full">{{ activityLog.length }} recent</span>
           </div>
           <span :class="['material-symbols-outlined text-ink-3 transition-transform', showActivityLog ? 'rotate-180' : '']">expand_more</span>
@@ -758,11 +759,11 @@
                   :key="entry.id"
                   class="activity-entry border-b border-line/50 last:border-0 hover:bg-elevated/40 transition-colors"
                 >
-                  <td class="px-4 py-3 text-sm text-ink-2">{{ entry.time }}</td>
+                  <td class="px-4 py-3 text-sm text-ink-2" data-testid="activity-time">{{ formatRelativeTime(new Date(entry.at), activityNow) }}</td>
                   <td class="px-4 py-3">
                     <div class="flex items-center gap-2">
                       <ServiceLogo :service="entry.service" size="sm" :fallback-icon="entry.serviceIcon" />
-                      <span class="text-sm text-ink-2">{{ entry.service }}</span>
+                      <span class="text-sm text-ink-2" data-testid="activity-service">{{ formatServiceName(entry.service) }}</span>
                     </div>
                   </td>
                   <td class="px-4 py-3 text-sm text-ink">{{ entry.action }}</td>
@@ -898,7 +899,7 @@
                                 : 'Sync this account now (same phases and progress as the service sync)'"
                               :data-testid="`sync-run-start-${acct.id}`"
                             >
-                              Sync now
+                              {{ syncRunChannelFor(selectedService?.id) === 'persisted' ? 'Sync favorites' : 'Sync now' }}
                             </button>
                             <!-- #78 (ADR-0006, decisión 25): sync manual por
                                  cuenta o por colección. Si el servicio ya
@@ -930,9 +931,10 @@
                             </span>
                             <button
                               @click="resyncAccount(selectedService?.id, acct.id)"
-                              :disabled="syncingServices[selectedService?.id]"
+                              :disabled="isAccountSyncing(acct.id, selectedService?.id)"
                               class="min-h-8 px-2 py-1 text-accent hover:bg-accent-soft rounded font-medium disabled:opacity-50"
-                              title="Delete this account's imported data and sync it again from scratch"
+                              :title="isAccountSyncing(acct.id, selectedService?.id) ? SYNCING_REASON : 'Delete this account\'s imported data and sync it again from scratch'"
+                              :data-testid="`account-resync-${acct.id}`"
                             >
                               Re-sync
                             </button>
@@ -944,7 +946,7 @@
                               Rename
                             </button>
                             <button
-                              @click="reconnectAccount(acct)"
+                              @click="reauthenticateAccount(acct)"
                               class="min-h-8 px-2 py-1 text-ink-2 hover:text-accent rounded"
                             >
                               Reconnect
@@ -957,10 +959,18 @@
                             </button>
                             <button
                               @click="openDeleteDialog(acct)"
-                              class="min-h-8 px-2 py-1 text-error hover:bg-error/10 rounded"
+                              :disabled="isAccountSyncing(acct.id, selectedService?.id)"
+                              class="min-h-8 px-2 py-1 text-error hover:bg-error/10 rounded disabled:opacity-50"
+                              :title="isAccountSyncing(acct.id, selectedService?.id) ? SYNCING_REASON : undefined"
+                              :data-testid="`account-remove-${acct.id}`"
                             >
                               Remove
                             </button>
+                            <span
+                              v-if="isAccountSyncing(acct.id, selectedService?.id)"
+                              class="w-full text-ink-2"
+                              :data-testid="`account-syncing-reason-${acct.id}`"
+                            >{{ SYNCING_REASON }}</span>
                           </div>
                         </template>
 
@@ -1118,7 +1128,7 @@
                       <button @click="reconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact btn--secondary">
                         Re-authenticate
                       </button>
-                      <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact border border-error/50 text-error hover:bg-error/10">
+                      <button @click="disconnectService(selectedService?.id); showSettingsModal = false" class="btn btn--compact btn--danger">
                         Disconnect Service
                       </button>
                     </div>
@@ -1132,8 +1142,23 @@
                   <span class="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
                   <span class="text-sm">Loading preferences...</span>
                 </div>
+                <div
+                  v-else-if="preferencesLoadError"
+                  class="space-y-2"
+                  role="alert"
+                  data-testid="import-preferences-error"
+                >
+                  <p class="text-sm text-error select-text">Could not load the saved preferences: {{ preferencesLoadError }}</p>
+                  <button
+                    type="button"
+                    class="btn btn--compact btn--secondary"
+                    data-testid="import-preferences-retry"
+                    @click="loadServicePreferences(selectedService?.id)"
+                  >Retry</button>
+                </div>
                 <div v-else class="space-y-4">
                   <h4 class="text-sm font-semibold text-ink">What will be imported:</h4>
+                  <p class="text-xs text-ink-2">An account's Sync profile can override favorites, playlists, albums and artists.</p>
                   <div class="space-y-2.5">
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
                       <div class="flex items-center gap-2.5">
@@ -1205,8 +1230,10 @@
                 Cancel
               </button>
               <button 
+                v-if="activeSettingsTab === 'import'"
                 @click="saveServicePreferences" 
-                :disabled="savingServicePreferences"
+                :disabled="savingServicePreferences || loadingServicePreferences || preferencesLoadError !== null"
+                data-testid="import-preferences-save"
                 class="btn btn--primary"
               >
                 <AppIcon v-if="savingServicePreferences" :name="ICONS.status.loading" size="sm" class="animate-spin" />
@@ -1358,10 +1385,16 @@
         :data-state="accountState(detailsContext.account)"
       >
         <div class="space-y-2 text-xs">
-          <div v-if="accountCount(detailsContext.service, detailsContext.account.id)" class="text-ink-2" :data-testid="`account-count-${detailsContext.account.id}`">
+          <div
+            v-if="accountCount(detailsContext.service, detailsContext.account.id)"
+            class="text-ink-2"
+            :data-testid="`account-count-${detailsContext.account.id}`"
+            :data-scanned-at="accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt ?? ''"
+            :data-completeness="accountCount(detailsContext.service, detailsContext.account.id)?.completeness"
+          >
             Reported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.reported }} · Imported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.imported }}
-            · {{ accountCount(detailsContext.service, detailsContext.account.id)?.completeness }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · stale</span>
-            · {{ accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt || 'no time' }}
+            · {{ completenessLabel(accountCount(detailsContext.service, detailsContext.account.id)?.completeness) }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · out of date</span>
+            · {{ scannedLabel(accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt ?? null) }}
           </div>
           <div v-if="formatPauseRetry(detailsContext.account.last_synced ?? null)" class="text-ink-2" :data-testid="`account-last-synced-${detailsContext.account.id}`">
             Last synced: {{ formatPauseRetry(detailsContext.account.last_synced ?? null) }}
@@ -1434,7 +1467,7 @@
                 type="button"
                 class="min-h-8 shrink-0 rounded bg-error/10 px-2 py-1 text-xs font-medium text-error hover:bg-error/20"
                 :data-testid="`account-subscription-reauth-${detailsContext.account.id}`"
-                @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
+                @click="reauthenticateAccount(detailsContext.account); closeAccountDetails()"
               >Reconnect</button>
             </div>
           </template>
@@ -1496,7 +1529,7 @@
           <button
             type="button"
             class="min-h-8 text-xs text-ink-2 hover:text-accent"
-            @click="reconnectAccount(detailsContext.account); closeAccountDetails()"
+            @click="reauthenticateAccount(detailsContext.account); closeAccountDetails()"
           >Reconnect</button>
           <button
             v-if="accountState(detailsContext.account) === 'enabled'"
@@ -1513,15 +1546,17 @@
             @click="setAccountLifecycle(detailsContext.account.id, 'archived')"
           >Archive</button>
           <button
-            v-if="!detailsContext.account.is_active"
             type="button"
             class="min-h-8 text-xs text-ink-2 hover:text-error"
+            data-testid="account-details-disconnect"
             @click="disconnectService(detailsContext.service.id, detailsContext.account.id)"
           >Disconnect</button>
           <button
-            v-if="!detailsContext.account.is_active"
             type="button"
-            class="min-h-8 text-xs text-ink-2 hover:text-error"
+            class="min-h-8 text-xs text-ink-2 hover:text-error disabled:opacity-50"
+            :disabled="isAccountSyncing(detailsContext.account.id, detailsContext.service.id)"
+            :title="isAccountSyncing(detailsContext.account.id, detailsContext.service.id) ? SYNCING_REASON : undefined"
+            data-testid="account-details-remove"
             @click="openDeleteDialog(detailsContext.account); closeAccountDetails()"
           >Remove</button>
         </div>
@@ -1543,8 +1578,25 @@
   </div>
 </template>
 
+<script lang="ts">
+import { ref as sessionRef } from 'vue'
+
+export interface ActivityItem {
+  id: number | string
+  at: number
+  service: string
+  serviceIcon: string
+  action: string
+  result: string
+  success: boolean
+}
+
+/** S-45: el registro vive mientras la app, no mientras la vista. */
+const sessionActivity = sessionRef<ActivityItem[]>([])
+</script>
+
 <script setup lang="ts">
-import { parseSqliteUtc } from '@/utils/statusTelemetry'
+import { parseSqliteUtc, formatRelativeTime } from '@/utils/statusTelemetry'
 import AccountEmail from '@/components/AccountEmail.vue'
 import SplitActionButton from '@/components/ui/SplitActionButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -1585,6 +1637,8 @@ import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
 import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import AccountSyncProfile from '@/components/AccountSyncProfile.vue'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
+import { syncProfileApi } from '@/api/syncProfile'
+import { libraryRootsApi, type LibraryRoot } from '@/api/libraryRoots'
 
 const router = useRouter()
 const toast = useToast()
@@ -2203,6 +2257,7 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
 }
 
 onBeforeUnmount(() => {
+  clearInterval(activityTicker)
   viewDisposed = true
   window.removeEventListener('keydown', onDetailsKeydown)
   const profileKey = activeLoginProfileKey.value
@@ -2222,6 +2277,17 @@ onBeforeUnmount(() => {
  */
 function accountCount(service: { accountCounts: { accountId: number; reported: string; imported: string; completeness: string; stale: boolean; scannedAt: string | null }[] }, accountId: number) {
   return service.accountCounts.find(item => item.accountId === accountId)
+}
+
+function completenessLabel(value: string | undefined): string {
+  if (value === 'complete') return 'Complete'
+  if (value === 'partial') return 'Partial scan'
+  return 'Completeness unknown'
+}
+
+function scannedLabel(value: string | null): string {
+  const date = value ? parseSqliteUtc(value) : null
+  return date ? `Last scanned ${formatRelativeTime(date)}` : 'Never scanned'
 }
 
 function accountLabelCollision(accounts: { id: number; display_name?: string | null; email?: string | null }[], account: { id: number; display_name?: string | null; email?: string | null }) {
@@ -2381,16 +2447,8 @@ function getServiceIconForName(serviceName: string): string {
   return SERVICE_ICON_SYMBOLS[String(serviceName || '').toLowerCase()] || 'cloud'
 }
 
-/** Reconnect a single account (re-authenticate) instead of the whole service. */
-async function reconnectAccount(account: any) {
-  if (!account) return
-  // Same auth flow as connecting: re-do the provider login for this service.
-  const serviceId = findServiceIdForAccount(account)
-  if (serviceId) await connectServiceFromCard(serviceId)
-}
-
 /**
- * Reautentica UNA cuenta desde su aviso de pausa (87b, #449).
+ * Reautentica UNA cuenta (87b, #449; S-29): todo «Reconnect» de una cuenta.
  *
  * Usa el comando aditivo que resuelve el servicio en el backend desde la fila
  * de la cuenta, espera el resultado del webview y recarga. Al completar, el
@@ -2401,18 +2459,35 @@ async function reauthenticateAccount(account: any) {
   const accountId = typeof account?.id === 'number' ? account.id : null
   if (accountId == null) return
   const serviceId = findServiceIdForAccount(account)
+  // #662: un login a la vez.
+  if (authLoading.value !== null) return
   authLoading.value = serviceId ?? 'reauth'
   try {
+    if (serviceId === 'spotify') {
+      const spotifyConfig = await ensureSpotifyApiConfigLoaded()
+      if (spotifyConfig !== null && !spotifyConfig.configured) {
+        handleSpotifyCredentialsError()
+        return
+      }
+    }
+    if (serviceId) void revealLoginPanel(serviceId)
     const started = await accountsApi.reauthenticateAccount(accountId)
     if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
     if (outcome === 'completed') {
       await fetchData()
-      highlightedAccountId.value = accountId
-      showToast(
-        `Reconnected ${formatAccountLabel(account)}: sync and downloads resumed for this account`,
-        'success',
-      )
+      highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : accountId
+      if (serviceId && payload.account_outcome) {
+        loginResolution.value = describeLoginResolution(serviceId, payload)
+      }
+      if (payload.account_outcome === 'added') {
+        showToast(`That sign-in added a new account; ${formatAccountLabel(account)} still needs to reconnect`, 'error')
+      } else {
+        showToast(
+          `Reconnected ${formatAccountLabel(account)}: sync and downloads resumed for this account`,
+          'success',
+        )
+      }
     } else if (outcome === 'failed') {
       showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
     } else if (outcome === 'gone') {
@@ -2598,6 +2673,21 @@ function safeAuthError(error: unknown): string {
     .slice(0, 300)
 }
 
+/**
+ * S-37: el panel de Tidal y «Cancel» viven en la tarjeta del servicio; un login
+ * pedido desde el modal de ajustes lo cierra y deja la tarjeta a la vista.
+ */
+async function revealLoginPanel(serviceId: string): Promise<void> {
+  if (!showSettingsModal.value) return
+  showSettingsModal.value = false
+  activeSection.value = 'services'
+  selectedServiceId.value = serviceId
+  await nextTick()
+  document
+    .querySelector(`[data-testid="service-card-${serviceId}"]`)
+    ?.scrollIntoView?.({ block: 'center' })
+}
+
 // Connect service from the "Add New Service" modal.
 async function connectService(service: { id: string; name: string }) {
   showServiceModal.value = false
@@ -2631,6 +2721,7 @@ async function connectServiceFromCard(serviceId: string) {
         return
       }
     }
+    void revealLoginPanel(serviceId)
     const started = await accountsApi.startAccountLogin(serviceId)
     if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
@@ -2682,6 +2773,12 @@ async function connectServiceFromCard(serviceId: string) {
  * otra petición: el video del 2026-12-01 mostró ocho borrados de una cuenta.
  */
 const busyAccountIds = ref<number[]>([])
+const SYNCING_REASON = 'Syncing now. Wait for it to finish before removing or re-syncing.'
+/** S-38: quitar o resetear mientras la sync escribe deja filas huérfanas. */
+function isAccountSyncing(accountId: number, serviceId: string | null | undefined): boolean {
+  const live = liveRuns[accountId]
+  return Boolean((serviceId && syncingServices[serviceId.toLowerCase()]) || (live && !live.terminal))
+}
 function isAccountBusy(accountId: number | null | undefined): boolean {
   return accountId != null && busyAccountIds.value.includes(accountId)
 }
@@ -2819,6 +2916,11 @@ async function confirmDeleteAccount() {
     showToast('This account is still busy with another action; try again when it finishes', 'info')
     return
   }
+  const target = rawAccounts.value.find(a => a.id === accountId)
+  if (isAccountSyncing(accountId, findServiceIdForAccount(target))) {
+    showToast(SYNCING_REASON, 'info')
+    return
+  }
   await withAccountBusy(accountId, async () => {
     deletingAccount.value = true
     try {
@@ -2936,10 +3038,12 @@ async function refreshAccountIdentitiesOnce() {
   }
 }
 
-// Reconnect service (re-authenticate)
+// Service-level Reconnect: re-authenticate the account the card reports. Only a
+// service without any account starts a generic login.
 async function reconnectService(serviceId: string) {
-  // Same as connect - just re-do the auth flow
-  await connectServiceFromCard(serviceId)
+  const account = findAccountForService(serviceId)
+  if (account) await reauthenticateAccount(account)
+  else await connectServiceFromCard(serviceId)
 }
 
 // Import from URL - parse and enqueue streaming service URL (C-03)
@@ -2963,7 +3067,7 @@ async function handleImportUrl() {
 
     activityLog.value.unshift({
       id: Date.now(),
-      time: 'Just now',
+      at: Date.now(),
       service: serviceName,
       serviceIcon: getServiceIconForName(serviceName),
       action: 'Imported from URL',
@@ -3065,7 +3169,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       toast.error(`${serviceName} sync failed`, firstError || 'The service did not report a reason.')
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: serviceName,
         serviceIcon: services.value.find(item => item.id === serviceKey)?.icon || 'library_music',
         action: 'Sync failed',
@@ -3125,7 +3229,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       )
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: serviceName,
         serviceIcon: services.value.find(item => item.id === serviceKey)?.icon || 'library_music',
         action: 'Synced service',
@@ -3139,7 +3243,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
       showToast(skippedCount > 0 ? `Synced ${details}` : `Synced ${details}`, skippedCount > 0 ? 'info' : 'success')
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: serviceName,
         serviceIcon: services.value.find(item => item.id === serviceKey)?.icon || 'library_music',
         action: 'Synced service',
@@ -3162,7 +3266,7 @@ async function importFromService(serviceName: string, accountId?: number): Promi
     const reportedMsg = isAuthError ? classifyAuthFailure(errorMsg) : errorMsg
     activityLog.value.unshift({
       id: Date.now(),
-      time: 'Just now',
+      at: Date.now(),
       service: formattedServiceName,
       serviceIcon: services.value.find(item => item.id === serviceKey)?.icon || 'library_music',
       action: 'Sync failed',
@@ -3248,7 +3352,7 @@ async function processImportedFile(file: File) {
 
     activityLog.value.unshift({
       id: Date.now(),
-      time: 'Just now',
+      at: Date.now(),
       service: 'File',
       serviceIcon: 'description',
       action: 'Imported playlist from file',
@@ -3260,7 +3364,7 @@ async function processImportedFile(file: File) {
     showToast(`Playlist import failed: ${errorMsg.substring(0, 150)}`, 'error')
     activityLog.value.unshift({
       id: Date.now(),
-      time: 'Just now',
+      at: Date.now(),
       service: 'File',
       serviceIcon: 'description',
       action: 'Playlist file import failed',
@@ -3288,50 +3392,54 @@ async function handleFileSelect(e: Event) {
 }
 
 // Library paths & Activity Log types
-export interface LibraryPathEntry {
-  id: number | string
+interface LibraryPathEntry {
+  id: string
   path: string
   tracks: string
-  status: 'healthy' | 'pending'
+  status: 'scanned' | 'pending'
   lastScan: string
 }
 
-export interface ActivityItem {
-  id: number | string
-  time: string
-  service: string
-  serviceIcon: string
-  action: string
-  result: string
-  success: boolean
-}
-
-// Reactive state initialized honestly empty (no hardcoded mocks)
+// S-33: las carpetas y su recuento los guarda el backend.
 const libraryPaths = ref<LibraryPathEntry[]>([])
+
+function toLibraryPath(root: LibraryRoot): LibraryPathEntry {
+  const scanned = root.last_scan ? new Date(root.last_scan) : null
+  return {
+    id: root.path,
+    path: root.path,
+    tracks: root.tracks.toLocaleString(),
+    status: scanned ? 'scanned' : 'pending',
+    lastScan: scanned ? formatRelativeTime(scanned) : 'Never',
+  }
+}
 
 async function loadLibraryPaths() {
   try {
     await downloadSettings.loadSettings().catch(() => {})
-    const configuredPath = (downloadSettings.downloadPath.value || downloadSettings.libraryRoot.value || '').trim()
-    if (configuredPath && !libraryPaths.value.some(p => p.path === configuredPath)) {
-      const stats = await libraryApi.getLibraryStats().catch(() => null)
-      const tracksCount = stats?.total_tracks ? stats.total_tracks.toLocaleString() : '0'
-      libraryPaths.value.push({
-        id: Date.now(),
-        path: configuredPath,
-        tracks: tracksCount,
-        status: 'healthy',
-        lastScan: 'Configured',
-      })
-    }
+    const configured = downloadSettings.downloadPath.value || downloadSettings.libraryRoot.value
+    const configuredPath = typeof configured === 'string' ? configured.trim() : ''
+    const roots = await libraryRootsApi.listLibraryRoots(configuredPath || null)
+    libraryPaths.value = Array.isArray(roots) ? roots.map(toLibraryPath) : []
   } catch (e) {
-    console.warn('Failed to load library download paths:', e)
+    toast.error('Could not load the library folders', redactSecrets(e instanceof Error ? e.message : String(e)))
+  }
+}
+
+async function rememberLibraryPath(path: string) {
+  try {
+    await libraryRootsApi.addLibraryRoot(path)
+    await loadLibraryPaths()
+  } catch (e) {
+    toast.error('Could not save the library folder', redactSecrets(e instanceof Error ? e.message : String(e)))
   }
 }
 
 // Activity Log
-const showActivityLog = ref(false)
-const activityLog = ref<ActivityItem[]>([])
+const showActivityLog = ref(true)
+const activityLog = sessionActivity
+const activityNow = ref(Date.now())
+const activityTicker = setInterval(() => { activityNow.value = Date.now() }, 30_000)
 
 // Service Settings Modal
 const showSettingsModal = ref(false)
@@ -3339,6 +3447,7 @@ const selectedService = ref<any>(null)
 const activeSettingsTab = ref('import')
 const loadingServicePreferences = ref(false)
 const savingServicePreferences = ref(false)
+const preferencesLoadError = ref<string | null>(null)
 
 const servicePreferencesData = reactive<any>({
   service_name: '',
@@ -3360,16 +3469,21 @@ async function openServiceSettings(service: any) {
   selectedService.value = service
   activeSettingsTab.value = 'import'
   showSettingsModal.value = true
-  loadingServicePreferences.value = true
 
   // SyncRun: reconciliar corridas vivas y traer el historial reciente de las
   // cuentas de este servicio (issue #65).
   void reconcileLiveRunsWithBackend(service.accounts || [])
   void refreshRunHistoryForAccounts(service.accounts || [])
-  
+
+  await loadServicePreferences(service.id)
+}
+
+async function loadServicePreferences(serviceId: string) {
+  loadingServicePreferences.value = true
+  preferencesLoadError.value = null
   try {
-    const prefs = await accountsApi.getServiceImportPreferences(service.id)
-    servicePreferencesData.service_name = prefs.service_name || service.id
+    const prefs = await accountsApi.getServiceImportPreferences(serviceId)
+    servicePreferencesData.service_name = prefs.service_name || serviceId
     servicePreferencesData.favorite_tracks = prefs.favorite_tracks
     servicePreferencesData.favorite_albums = prefs.favorite_albums
     servicePreferencesData.favorite_artists = prefs.favorite_artists
@@ -3378,14 +3492,14 @@ async function openServiceSettings(service: any) {
     servicePreferencesData.library_history = prefs.library_history
     servicePreferencesData.include_appearances = prefs.include_appearances
   } catch (e) {
-    console.error('Failed to load service import preferences:', e)
+    preferencesLoadError.value = redactSecrets(e instanceof Error ? e.message : String(e))
   } finally {
     loadingServicePreferences.value = false
   }
 }
 
 async function saveServicePreferences() {
-  if (!selectedService.value) return
+  if (!selectedService.value || preferencesLoadError.value !== null) return
   savingServicePreferences.value = true
   try {
     const updated = await accountsApi.updateServiceImportPreferences({
@@ -3414,14 +3528,14 @@ async function saveServicePreferences() {
 const showScanDialog = ref(false)
 // F-01/F-02: when the local scan finishes, the library is reloaded so newly
 // added tracks appear without restarting the app.
-async function handleLocalSyncCompleted(report: { imported: number; errors: string[] }) {
+async function handleLocalSyncCompleted(report: { directory?: string; imported: number; errors: string[] }) {
+  if (report.directory) await rememberLibraryPath(report.directory)
   if (report.errors.length > 0) {
     toast.error(report.errors[0])
     return
   }
   if (report.imported === 0) toast.info('Local library is up to date', 'No new tracks were found in your folders.')
   else toast.success(`Local library updated: ${report.imported} tracks imported`)
-  await loadLibraryPaths()
 }
 
 const showLocalSyncModal = ref(false)
@@ -3477,15 +3591,7 @@ async function startScan() {
       const count = result.data.total_files
       const errorCount = result.data.errors?.length ?? 0
       
-      // Add to library paths
-      const newPath = {
-        id: Date.now(),
-        path,
-        tracks: count.toLocaleString(),
-        status: 'healthy' as const,
-        lastScan: 'Just now',
-      }
-      libraryPaths.value.push(newPath)
+      await rememberLibraryPath(path)
       
       // Complete task and show toast
       globalTasks.completeTask(taskId, true)
@@ -3499,7 +3605,7 @@ async function startScan() {
       // Add activity log entry
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: 'Local',
         serviceIcon: 'folder',
         action: 'Scanned folder',
@@ -3529,14 +3635,12 @@ async function rescanPath(pathEntry: LibraryPathEntry) {
     })
     
     if (result.success && result.data) {
-      pathEntry.tracks = result.data.total_files.toLocaleString()
-      pathEntry.status = 'healthy'
-      pathEntry.lastScan = 'Just now'
+      await rememberLibraryPath(pathEntry.path)
       globalTasks.completeTask(taskId, true)
       showToast(`Rescanned: ${result.data.total_files} files`, 'success')
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: 'Local',
         serviceIcon: 'folder',
         action: 'Rescanned folder',
@@ -3548,7 +3652,7 @@ async function rescanPath(pathEntry: LibraryPathEntry) {
       showToast(`Rescan failed: ${result.error}`, 'error')
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: 'Local',
         serviceIcon: 'folder',
         action: 'Rescan failed',
@@ -3563,13 +3667,20 @@ async function rescanPath(pathEntry: LibraryPathEntry) {
 }
 
 // Remove a library path
-function removePath(pathEntry: LibraryPathEntry) {
-  const index = libraryPaths.value.findIndex(p => p.id === pathEntry.id)
-  if (index !== -1) {
-    libraryPaths.value.splice(index, 1)
+async function removePath(pathEntry: LibraryPathEntry) {
+  const ok = await askConfirm(
+    `Remove ${pathEntry.path} from the local library folders? Your files and tracks are kept.`,
+    { title: 'Remove folder', confirmLabel: 'Remove' },
+  )
+  if (!ok) return
+  try {
+    await libraryRootsApi.removeLibraryRoot(pathEntry.path)
     // FE-6: if the path had an auto-rescan watcher, stop it.
     libraryApi.stopLibraryWatcher(pathEntry.path).catch(() => {})
+    await loadLibraryPaths()
     showToast('Library path removed', 'info')
+  } catch (e) {
+    toast.error('Could not remove the library folder', redactSecrets(e instanceof Error ? e.message : String(e)))
   }
 }
 
@@ -3599,13 +3710,22 @@ const selectedAccountLabel = computed(() => {
 })
 
 const syncingAllServices = ref(false)
-/** Lanza la sincronización de cada servicio conectado; cada uno se serializa por su compuerta. */
+/** S-28: mismo recorrido que «Sync All» de la bandeja: respeta la pausa de cada cuenta. */
 async function syncAllServices(): Promise<void> {
   if (syncingAllServices.value) return
   syncingAllServices.value = true
   try {
-    const targets = services.value.filter(s => s.status === 'connected' && !syncingServices[s.id])
-    await Promise.allSettled(targets.map(s => importFromService(s.id)))
+    const { synced, failures } = await syncProfileApi.syncAllParticipatingAccounts()
+    if (synced === 0 && failures.length > 0) {
+      toast.error('Sync all failed', redactSecrets(failures.join('; ')))
+    } else if (synced === 0) {
+      toast.info('No accounts were synced', 'Paused accounts and accounts that need to reconnect are skipped.')
+    } else {
+      await eventBus.emit('library-updated')
+    }
+    await fetchData()
+  } catch (e) {
+    toast.error('Sync all failed', redactSecrets(e instanceof Error ? e.message : String(e)))
   } finally {
     syncingAllServices.value = false
   }
@@ -3651,7 +3771,7 @@ onMounted(async () => {
       delete syncingServices[payload.service.toLowerCase()]
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: payload.service,
         serviceIcon: 'library_music',
         action: 'Import complete',
@@ -3670,7 +3790,7 @@ onMounted(async () => {
       delete syncingServices[payload.service.toLowerCase()]
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: payload.service,
         serviceIcon: 'library_music',
         action: 'Sync complete',
@@ -3707,7 +3827,7 @@ onMounted(async () => {
       delete syncingServices[payload.service.toLowerCase()]
       activityLog.value.unshift({
         id: Date.now(),
-        time: 'Just now',
+        at: Date.now(),
         service: payload.service,
         serviceIcon: 'library_music',
         action: 'Import failed',
@@ -3819,24 +3939,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.custom-scrollbar::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.3);
-  border-radius: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.5);
-}
-
 /* Service card hover effect */
 .service-card:hover {
   transform: translateY(-2px);

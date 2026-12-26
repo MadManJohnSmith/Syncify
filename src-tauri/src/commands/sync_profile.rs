@@ -28,3 +28,13 @@ pub async fn update_sync_profile(
 ) -> Result<SyncProfile, String> {
     sync_profile::save_account_profile(&state.db, account_id, &profile).await
 }
+
+/// S-28: «Sync all» de Cuentas es el mismo recorrido que el de la bandeja:
+/// todas las cuentas activas que participan, respetando la pausa de cada una.
+/// Devuelve cuántas terminaron sin error y el motivo de cada fallo.
+#[tauri::command]
+pub async fn sync_all_participating_accounts(
+    app: tauri::AppHandle,
+) -> Result<crate::tray::SyncAllOutcome, String> {
+    crate::tray::sync_all_services(&app).await
+}

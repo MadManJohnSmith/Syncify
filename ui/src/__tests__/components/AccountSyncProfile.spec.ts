@@ -53,12 +53,12 @@ describe('account_sync_profile', () => {
         }
 
         expect(
-            wrapper.get('[data-testid="sync-profile-unavailable-42-bidirectional"]').text()
-        ).toContain('write_back_not_available');
+            wrapper.get('[data-testid="sync-profile-unavailable-42-bidirectional"]').attributes('data-reason')
+        ).toBe('write_back_not_available');
         for (const value of ['mirror_quarantine', 'strict_mirror']) {
             expect(
-                wrapper.get(`[data-testid="sync-profile-unavailable-42-${value}"]`).text()
-            ).toContain('mirror_engine_not_available');
+                wrapper.get(`[data-testid="sync-profile-unavailable-42-${value}"]`).attributes('data-reason')
+            ).toBe('mirror_engine_not_available');
         }
     });
 
@@ -92,5 +92,60 @@ describe('account_sync_profile', () => {
         await flushPromises();
         expect(wrapper.find('[data-testid="sync-profile-panel-42"]').exists()).toBe(false);
         expect(wrapper.find('[data-testid="sync-profile-open-42"]').exists()).toBe(true);
+    });
+
+    async function openWith(current: SyncProfile) {
+        const sent: unknown[] = [];
+        mockInvoke((command, args) => {
+            if (command === 'update_sync_profile') {
+                sent.push((args as { profile: unknown }).profile);
+                return resolved;
+            }
+            return command === 'get_sync_profile' ? current : null;
+        });
+        const wrapper = mount(AccountSyncProfile, { props: { accountId: 42 } });
+        await flushPromises();
+        await wrapper.get('[data-testid="sync-profile-open-42"]').trigger('click');
+        await flushPromises();
+        return { wrapper, sent };
+    }
+
+    it('pausar o cambiar el intervalo no crea un override de colecciones', async () => {
+        const { wrapper, sent } = await openWith(resolved);
+
+        await wrapper.get('[data-testid="sync-profile-enabled-42"]').setValue(false);
+        await wrapper.get('[data-testid="sync-profile-interval-42"]').setValue(6);
+        await wrapper.get('[data-testid="sync-profile-save-42"]').trigger('click');
+        await flushPromises();
+
+        expect(sent).toEqual([expect.objectContaining({ enabled: false, interval_hours: 6, collections: null })]);
+        expect(wrapper.find('[data-testid="sync-profile-collections-reset-42"]').exists()).toBe(false);
+    });
+
+    it('cambiar una colección sí crea el override', async () => {
+        const { wrapper, sent } = await openWith(resolved);
+
+        await wrapper.get('[data-testid="sync-profile-collection-42-playlists"]').setValue(false);
+        await wrapper.get('[data-testid="sync-profile-save-42"]').trigger('click');
+        await flushPromises();
+
+        expect(sent).toEqual([
+            expect.objectContaining({ collections: { ...resolved.collections, playlists: false } }),
+        ]);
+    });
+
+    it('un override existente se ve y se puede devolver al default del servicio', async () => {
+        const { wrapper, sent } = await openWith({
+            ...resolved,
+            enabled: false,
+            collections: { ...resolved.collections, albums: false },
+            collections_source: 'account',
+        });
+
+        await wrapper.get('[data-testid="sync-profile-collections-reset-42"]').trigger('click');
+        await flushPromises();
+
+        expect(sent).toEqual([{ enabled: false, mode: null, interval_hours: null, collections: null }]);
+        expect(wrapper.find('[data-testid="sync-profile-collections-reset-42"]').exists()).toBe(false);
     });
 });
