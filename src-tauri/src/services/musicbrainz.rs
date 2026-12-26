@@ -1267,11 +1267,13 @@ impl MusicBrainzClient {
         db: &sqlx::SqlitePool,
         only: Option<i64>,
     ) -> Result<StubAlbumHydrationReport, String> {
+        use crate::services::library_dedup;
+
         let mut report = StubAlbumHydrationReport::default();
 
-        let stub_albums: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        let stub_albums: Vec<StubAlbumRow> = sqlx::query_as(
             r#"
-            SELECT a.id, a.title, a.release_date, a.cover_art_url, a.spotify_id, a.qobuz_id, a.tidal_id, a.upc
+            SELECT a.id, a.title, a.release_date, a.upc, a.musicbrainz_id
             FROM albums a
             WHERE (a.is_favorite = 1 OR ?1 IS NOT NULL)
               AND a.id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
@@ -1281,7 +1283,7 @@ impl MusicBrainzClient {
               AND a.id NOT IN (SELECT album_id FROM track_album_links)
               AND (?1 IS NULL OR a.id = ?1)
             ORDER BY a.id
-            "#
+            "#,
         )
         .bind(only)
         .fetch_all(db)
@@ -1293,8 +1295,7 @@ impl MusicBrainzClient {
         // Copia verificada, una por pasada y solo si hay algo que ligar.
         let mut backed_up: Option<bool> = None;
 
-        for (stub_id, stub_title, rel_date, cover_url, spot_id, qob_id, tid_id, upc) in stub_albums
-        {
+        for (stub_id, stub_title, rel_date, upc, stored_mbid) in stub_albums {
             let clean_upc = upc
                 .as_deref()
                 .map(|u| u.trim_start_matches('0'))
@@ -1326,56 +1327,15 @@ impl MusicBrainzClient {
             if let (Some((target_id,)), Some(_)) = (target_populated, only) {
                 report.same_album_id = Some(target_id);
             } else if let Some((target_id,)) = target_populated {
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query(
-                        r#"
-                    UPDATE albums
-                    SET is_favorite = 1,
-                        favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP),
-                        spotify_id = COALESCE(spotify_id, ?),
-                        qobuz_id = COALESCE(qobuz_id, ?),
-                        tidal_id = COALESCE(tidal_id, ?),
-                        upc = COALESCE(upc, ?),
-                        cover_art_url = COALESCE(cover_art_url, ?)
-                    WHERE id = ?
-                    "#,
-                    )
-                    .bind(spot_id)
-                    .bind(qob_id)
-                    .bind(tid_id)
-                    .bind(upc)
-                    .bind(cover_url)
-                    .bind(target_id)
-                    .execute(db),
-                )
-                .await;
-
-                let _ = crate::db::write_or_log("hydrate_stub_albums", sqlx::query(
-                    "INSERT OR IGNORE INTO album_artists (album_id, artist_id) SELECT ?, artist_id FROM album_artists WHERE album_id = ?"
-                )
-                .bind(target_id)
-                .bind(stub_id)
-                .execute(db)
-                )
-                .await;
-
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query("DELETE FROM album_artists WHERE album_id = ?")
-                        .bind(stub_id)
-                        .execute(db),
-                )
-                .await;
-                let _ = crate::db::write_or_log(
-                    "hydrate_stub_albums",
-                    sqlx::query("DELETE FROM albums WHERE id = ?")
-                        .bind(stub_id)
-                        .execute(db),
-                )
-                .await;
-
-                report.duplicate_stubs_merged += 1;
+                // Nada se borra sin copia verificada de la base.
+                if !ensure_stub_backup(db, &mut backed_up).await {
+                    continue;
+                }
+                match library_dedup::link_empty_album(db, stub_id, target_id).await {
+                    Ok(()) => report.duplicate_stubs_merged += 1,
+                    Err(library_dedup::DedupError::Stale) => {}
+                    Err(error) => return Err(error.to_string()),
+                }
             } else {
                 let artist_name_row: Option<(String,)> = sqlx::query_as(
                     r#"
@@ -1392,26 +1352,37 @@ impl MusicBrainzClient {
 
                 let artist_name = artist_name_row.map(|r| r.0).unwrap_or_default();
 
-                let searched = if let Some(u) = clean_upc {
-                    self.search_release_by_barcode(u).await
-                } else {
-                    self.search_release_by_title_and_artist(&stub_title, &artist_name)
-                        .await
-                };
-                // Con un solo álbum, un fallo de red no se disfraza de «no hay
-                // lanzamiento»; la pasada de todos sigue con el siguiente.
-                let mb_release = match searched {
-                    Ok(found) => found,
-                    Err(e) if only.is_some() => return Err(e),
-                    Err(_) => None,
+                // Un álbum sin UPC que ya sabe su lanzamiento de MusicBrainz
+                // se rellena con ese, sin volver a adivinar por el título.
+                let stored = stored_mbid
+                    .filter(|id| !has_upc && FieldValidator::is_valid_musicbrainz_id(id));
+                let found = match stored {
+                    Some(id) => Some((id, None, None)),
+                    None => {
+                        let searched = if let Some(u) = clean_upc {
+                            self.search_release_by_barcode(u).await
+                        } else {
+                            self.search_release_by_title_and_artist(&stub_title, &artist_name)
+                                .await
+                        };
+                        // Con un solo álbum, un fallo de red no se disfraza de
+                        // «no hay lanzamiento»; la pasada de todos sigue.
+                        match searched {
+                            Ok(found) => found.map(|r| (r.id, r.date, r.release_group)),
+                            Err(e) if only.is_some() => return Err(e),
+                            Err(_) => None,
+                        }
+                    }
                 };
 
-                if let Some(rel) = mb_release {
-                    let detail = match self.get_release_with_tracks(&rel.id).await {
+                if let Some((release_id, search_date, search_group)) = found {
+                    let detail = match self.get_release_with_tracks(&release_id).await {
                         Err(e) if only.is_some() => return Err(e),
                         other => other,
                     };
                     if let Ok(Some(full_rel)) = detail {
+                        let release_group = search_group.or(full_rel.release_group);
+                        let release_date = search_date.or(full_rel.date);
                         let mut inserted_for_album = 0;
                         if let Some(media_list) = full_rel.media {
                             for medium in media_list {
@@ -1490,13 +1461,12 @@ impl MusicBrainzClient {
                                             .await;
                                         }
 
-                                        let mb_track_genre = rel
-                                            .release_group
+                                        let mb_track_genre = release_group
                                             .as_ref()
                                             .and_then(|rg| rg.genres.as_ref())
                                             .and_then(|g| g.first().map(|g| g.name.as_str()))
                                             .or_else(|| {
-                                                rel.release_group
+                                                release_group
                                                     .as_ref()
                                                     .and_then(|rg| rg.tags.as_ref())
                                                     .and_then(|t| {
@@ -1508,7 +1478,7 @@ impl MusicBrainzClient {
                                             );
 
                                         let effective_rel_date =
-                                            rel_date.as_deref().or(rel.date.as_deref());
+                                            rel_date.as_deref().or(release_date.as_deref());
                                         let effective_track_year =
                                             effective_rel_date.and_then(|d| {
                                                 d.get(..4).and_then(|y| y.parse::<i32>().ok())
@@ -1551,13 +1521,14 @@ impl MusicBrainzClient {
                         }
 
                         if inserted_for_album > 0 {
-                            let rel_mbid = if FieldValidator::is_valid_musicbrainz_id(&rel.id) {
-                                Some(rel.id.as_str())
+                            let rel_mbid = if FieldValidator::is_valid_musicbrainz_id(&release_id) {
+                                Some(release_id.as_str())
                             } else {
                                 None
                             };
 
-                            let effective_rel_date = rel_date.as_deref().or(rel.date.as_deref());
+                            let effective_rel_date =
+                                rel_date.as_deref().or(release_date.as_deref());
                             let _ = crate::db::write_or_log("hydrate_stub_albums", sqlx::query("UPDATE albums SET musicbrainz_id = COALESCE(?, musicbrainz_id), release_date = COALESCE(release_date, ?), total_tracks = ? WHERE id = ?")
                                 .bind(rel_mbid)
                                 .bind(effective_rel_date)
@@ -1891,6 +1862,26 @@ mod mb_gate_tests {
     }
 }
 
+type StubAlbumRow = (i64, String, Option<String>, Option<String>, Option<String>);
+
+/// Copia verificada de la base, una por pasada. `false` si no se pudo.
+async fn ensure_stub_backup(db: &sqlx::SqlitePool, backed_up: &mut Option<bool>) -> bool {
+    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
+
+    if let Some(done) = *backed_up {
+        return done;
+    }
+    let copied = match backup_path_beside(db, "stub_album_link").await {
+        Some(target) => backup_and_verify(db, &target).await,
+        None => Err("no database file to back up".to_string()),
+    };
+    if let Err(error) = &copied {
+        tracing::warn!(%error, "stub albums left unlinked: no verified backup");
+    }
+    *backed_up = Some(copied.is_ok());
+    copied.is_ok()
+}
+
 /// Qué pasó con un stub con UPC en la pasada de todos.
 #[derive(Debug, PartialEq, Eq)]
 enum UpcStub {
@@ -1907,7 +1898,6 @@ async fn link_stub_by_upc(
     backed_up: &mut Option<bool>,
 ) -> Result<UpcStub, String> {
     use crate::services::library_dedup::{self, DedupError, UpcTwinClass};
-    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
 
     let candidate = {
         let mut conn = db
@@ -1927,21 +1917,7 @@ async fn link_stub_by_upc(
         (UpcTwinClass::Linkable, Some(twin)) => twin.id,
         _ => return Ok(UpcStub::LeftForReview),
     };
-    let safe = match *backed_up {
-        Some(done) => done,
-        None => {
-            let copied = match backup_path_beside(db, "stub_album_link").await {
-                Some(target) => backup_and_verify(db, &target).await,
-                None => Err("no database file to back up".to_string()),
-            };
-            if let Err(error) = &copied {
-                tracing::warn!(%error, "stub albums left unlinked: no verified backup");
-            }
-            *backed_up = Some(copied.is_ok());
-            copied.is_ok()
-        }
-    };
-    if !safe {
+    if !ensure_stub_backup(db, backed_up).await {
         return Ok(UpcStub::LeftForReview);
     }
     match library_dedup::link_empty_upc_album(db, stub_id, twin).await {
@@ -1951,7 +1927,7 @@ async fn link_stub_by_upc(
     }
 }
 
-/// El álbum con pistas al que se une un stub: por UPC, o por título igual
+/// El álbum con pistas al que se une un stub: por UPC, o por título y artista
 /// cuando `upc_only` es falso (la pasada de todos los stubs). L-75.
 async fn stub_merge_target(
     db: &sqlx::SqlitePool,
@@ -1985,11 +1961,13 @@ async fn stub_merge_target(
     } else if upc_only {
         None
     } else {
-        sqlx::query_as(
+        // Sin UPC, el título solo no identifica: además comparte artista, no
+        // tiene ids de proveedor distintos y es el único así.
+        let twins: Vec<(i64,)> = sqlx::query_as(
             r#"
-            SELECT a.id FROM albums a
-            WHERE a.id != ?
-              AND LOWER(a.title) = LOWER(?)
+            SELECT a.id FROM albums a JOIN albums s ON s.id = ?1
+            WHERE a.id != s.id
+              AND LOWER(a.title) = LOWER(?2)
               AND a.id IN (
                   SELECT DISTINCT t.album_id FROM tracks t
                   WHERE t.album_id IS NOT NULL
@@ -1998,14 +1976,33 @@ async fn stub_merge_target(
                         WHERE tm.source_track_id = t.id AND tm.status = 'applied'
                     )
               )
-            LIMIT 1
+              AND EXISTS (
+                  SELECT 1 FROM album_artists mine
+                  JOIN album_artists theirs ON theirs.artist_id = mine.artist_id
+                  JOIN artists ar ON ar.id = mine.artist_id
+                  WHERE mine.album_id = s.id AND theirs.album_id = a.id
+                    AND LOWER(TRIM(ar.name)) <> 'various artists'
+              )
+              AND (NULLIF(s.spotify_id, '') IS NULL OR NULLIF(a.spotify_id, '') IS NULL
+                   OR s.spotify_id = a.spotify_id)
+              AND (NULLIF(s.tidal_id, '') IS NULL OR NULLIF(a.tidal_id, '') IS NULL
+                   OR s.tidal_id = a.tidal_id)
+              AND (NULLIF(s.qobuz_id, '') IS NULL OR NULLIF(a.qobuz_id, '') IS NULL
+                   OR s.qobuz_id = a.qobuz_id)
+              AND (NULLIF(s.musicbrainz_id, '') IS NULL OR NULLIF(a.musicbrainz_id, '') IS NULL
+                   OR s.musicbrainz_id = a.musicbrainz_id)
+            LIMIT 2
             "#,
         )
         .bind(stub_id)
         .bind(stub_title)
-        .fetch_optional(db)
+        .fetch_all(db)
         .await
-        .unwrap_or(None)
+        .unwrap_or_default();
+        match twins.as_slice() {
+            [twin] => Some(*twin),
+            _ => None,
+        }
     }
 }
 
@@ -2098,7 +2095,17 @@ mod stub_album_link_tests {
             super::stub_merge_target(&db, same_title, "Greatest Hits", None, true).await,
             None
         );
-        // La pasada de todos los stubs sí une por título (comportamiento previo).
+        // Sin artista en común, la pasada de todos tampoco une por título.
+        assert_eq!(
+            super::stub_merge_target(&db, same_title, "Greatest Hits", None, false).await,
+            None
+        );
+        for sql in [
+            "INSERT INTO artists (id, name) VALUES (1, 'Band')",
+            "INSERT INTO album_artists (album_id, artist_id) SELECT id, 1 FROM albums",
+        ] {
+            sqlx::query(sql).execute(&db).await.expect(sql);
+        }
         assert_eq!(
             super::stub_merge_target(&db, same_title, "Greatest Hits", None, false).await,
             Some((populated,))
@@ -2258,6 +2265,71 @@ mod stub_album_link_tests {
 
         assert_eq!(report.duplicate_stubs_merged, 0);
         assert_eq!(album_ids(&db).await, [1, 2, 3]);
+    }
+
+    /// Un favorito vacío sin UPC (2) y un álbum con pistas del mismo título (1).
+    async fn title_pair(db: &sqlx::SqlitePool, second_artist: &str) {
+        for sql in [
+            "INSERT INTO artists (id, name) VALUES (1, 'Band'), (2, 'Other')",
+            "INSERT INTO albums (id, title) VALUES (1, 'Hits')",
+            "INSERT INTO tracks (title, album_id) VALUES ('t', 1)",
+            "INSERT INTO albums (id, title, is_favorite, qobuz_id) VALUES (2, 'Hits', 1, 'q2')",
+            "INSERT INTO album_artists (album_id, artist_id) VALUES (1, 1)",
+        ] {
+            run(db, sql).await;
+        }
+        run(
+            db,
+            &format!("INSERT INTO album_artists (album_id, artist_id) VALUES (2, {second_artist})"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn la_pasada_une_por_titulo_solo_el_mismo_artista_y_con_copia() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(dir.path()).await;
+        title_pair(&db, "1").await;
+
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_albums(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(report.duplicate_stubs_merged, 1);
+        assert_eq!(album_ids(&db).await, [1]);
+        let kept: (bool, Option<String>) =
+            sqlx::query_as("SELECT is_favorite, qobuz_id FROM albums WHERE id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, (true, Some("q2".to_string())));
+        let copies = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".db.bak"))
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[tokio::test]
+    async fn la_pasada_no_une_por_titulo_otro_artista_ni_sin_copia() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_artist = file_db(dir.path()).await;
+        title_pair(&other_artist, "2").await;
+        let no_file = crate::db::test_migrated_memory_pool().await;
+        title_pair(&no_file, "1").await;
+        // Sin red: MusicBrainz responde «ocupado» al momento.
+        super::force_busy_cooldown_for_tests();
+
+        for db in [&other_artist, &no_file] {
+            let report = MusicBrainzClient::new()
+                .hydrate_stub_albums(db)
+                .await
+                .unwrap();
+            assert_eq!(report.duplicate_stubs_merged, 0);
+            assert_eq!(album_ids(db).await, [1, 2]);
+        }
     }
 
     /// L-75: un álbum cuyas pistas están todas plegadas en otras (fusión

@@ -131,7 +131,16 @@ export function useScrollMemory(
         applyPending()
     }
 
-    return { restore, reapply }
+    /**
+     * The list went back to the top on purpose (new query): a scroller already
+     * at 0 fires no scroll event, so the old position is dropped here.
+     */
+    function forget(): void {
+        positions.delete(toValue(key))
+        pending = null
+    }
+
+    return { restore, reapply, forget }
 }
 
 /** Solo para tests: deja la memoria sin entradas entre casos. */

@@ -155,8 +155,6 @@ const syncSettings = useSyncSettings()
 const isLoading = ref(true)
 const { status: saveStatus, error: saveError } = useSaveStatus()
 
-// Backend state
-const healthStatus = ref<{ database_ok: boolean; python_ok: boolean; ffmpeg_available: boolean; chromaprint_available: boolean; services_configured: string[]; errors: string[] } | null>(null)
 
 async function handleResetToDefaults() {
   const confirmed = await confirm('Reset all settings to their default values? This cannot be undone.', {
@@ -270,9 +268,6 @@ onMounted(async () => {
       advancedSettings.loadSettings(),
       syncSettings.loadSettings()
     ])
-
-    const health = await settingsApi.runHealthCheck()
-    healthStatus.value = health
   } catch (err) {
     console.error('Failed to initialize settings:', err)
   } finally {

@@ -162,6 +162,32 @@ pub async fn default_backup_path(db: &SqlitePool) -> Option<std::path::PathBuf> 
     backup_path_beside(db, "empty_album_cleanup").await
 }
 
+/// Deja las `keep` copias más nuevas de `operation` junto a `latest` (el nombre
+/// lleva la fecha, así que ordenar por nombre es ordenar por edad). No toca
+/// ningún otro fichero; un borrado que falla solo se avisa.
+pub(crate) fn prune_backups(latest: &std::path::Path, operation: &str, keep: usize) {
+    let prefix = format!("syncify_before_{operation}_");
+    let Some(entries) = latest.parent().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return;
+    };
+    let mut backups: Vec<std::path::PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(&prefix))
+                .and_then(|rest| rest.strip_suffix(".db.bak"))
+                .is_some_and(|stamp| stamp.chars().all(|c| c.is_ascii_digit() || c == '_'))
+        })
+        .collect();
+    backups.sort();
+    for old in backups.iter().rev().skip(keep) {
+        if let Err(error) = std::fs::remove_file(old) {
+            tracing::warn!(%error, "Could not remove an old database backup");
+        }
+    }
+}
+
 /// Igual, con el nombre de la operación que la pide.
 pub(crate) async fn backup_path_beside(
     db: &SqlitePool,
@@ -418,4 +444,27 @@ pub async fn settle_imported_track_album_conn(
             .map_err(|e| format!("track album settle error: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod prune_tests {
+    #[test]
+    fn only_the_oldest_backups_of_that_operation_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let old = file("syncify_before_empty_album_link_20260101_000000_000.db.bak");
+        let kept = file("syncify_before_empty_album_link_20260102_000000_000.db.bak");
+        let latest = file("syncify_before_empty_album_link_20260103_000000_000.db.bak");
+        let other = file("syncify_before_reset_20250101_000000_000.db.bak");
+        let manual = file("syncify_before_empty_album_link_mine.db.bak");
+
+        super::prune_backups(&latest, "empty_album_link", 2);
+
+        assert!(!old.exists());
+        assert!(kept.exists() && latest.exists() && other.exists() && manual.exists());
+    }
 }

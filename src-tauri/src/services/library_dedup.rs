@@ -779,6 +779,36 @@ pub(crate) async fn link_empty_upc_album(
         .map_err(db_error("empty album link commit failed"))
 }
 
+/// Liga un álbum vacío al gemelo por título y artista que eligió la pasada de
+/// stubs, con la fusión de siempre. `Stale` si ya no está vacío. El llamador
+/// hace antes la copia verificada de la base.
+pub(crate) async fn link_empty_album(
+    pool: &SqlitePool,
+    album_id: i64,
+    twin_id: i64,
+) -> Result<(), DedupError> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_error("empty album link transaction failed"))?;
+    let still_empty: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM albums a WHERE a.id = ?1 \
+           AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id) \
+           AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = a.id))",
+    )
+    .bind(album_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error("empty album lookup failed"))?;
+    if !still_empty {
+        return Err(DedupError::Stale);
+    }
+    merge_album(&mut tx, album_id, twin_id).await?;
+    tx.commit()
+        .await
+        .map_err(db_error("empty album link commit failed"))
+}
+
 // ---------------------------------------------------------------------------
 // Artistas: detección
 // ---------------------------------------------------------------------------
