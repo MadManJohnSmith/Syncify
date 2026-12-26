@@ -152,6 +152,8 @@ import type { LibraryTrack } from '@/api/types';
 interface TrackInput {
   id: number;
   title: string;
+  /** PL-49: Metadata rows show `display_title` in `title`; this is `tracks.title`. */
+  canonicalTitle?: string;
   artist_name?: string | null;
   album_name?: string | null;
   release_year?: number | null;
@@ -194,20 +196,26 @@ const form = ref({
   explicit: false,
 });
 
-// Watch for track changes to update form
-watch(() => props.track, (newTrack) => {
-  if (newTrack) {
+// What the form was filled with: only fields that differ from it are saved.
+let initial = { ...form.value };
+
+// Filled when the modal opens or the track changes, not when a background
+// refresh replaces the same row and would wipe what is being typed (PL-11).
+watch([() => props.modelValue, () => props.track?.id], () => {
+  const track = props.track;
+  if (track) {
     form.value = {
-      title: newTrack.title || '',
-      artist: newTrack.artist_name || newTrack.artist || '',
-      album: newTrack.album_name || newTrack.album || '',
-      year: newTrack.release_year || newTrack.year || null,
-      genre: newTrack.genre || '',
-      isrc: newTrack.isrc || '',
-      bpm: newTrack.bpm || null,
-      musicalKey: newTrack.musical_key || newTrack.musicalKey || '',
-      explicit: newTrack.explicit || false,
+      title: track.canonicalTitle ?? track.title ?? '',
+      artist: track.artist_name || track.artist || '',
+      album: track.album_name || track.album || '',
+      year: track.release_year || track.year || null,
+      genre: track.genre || '',
+      isrc: track.isrc || '',
+      bpm: track.bpm || null,
+      musicalKey: track.musical_key || track.musicalKey || '',
+      explicit: track.explicit || false,
     };
+    initial = { ...form.value };
   }
 }, { immediate: true });
 
@@ -227,24 +235,23 @@ async function saveMetadata() {
   error.value = null;
   
   try {
-    // PL-01/02/03 (#58): artista, álbum y tonalidad solo viajan si cambian y
-    // no están vacíos: enviarlos siempre movía la pista de álbum o borraba la
-    // tonalidad.
+    // PL-01/02/03 (#58): solo viajan los campos que el usuario cambió (y no
+    // vacíos): enviarlos siempre movía la pista de álbum, borraba la
+    // tonalidad o devolvía valores que un refresco ya había actualizado.
     const t = props.track
-    const prevArtist = t.artist_name || t.artist || ''
-    const prevAlbum = t.album_name || t.album || ''
-    const prevKey = t.musical_key || t.musicalKey || ''
-    const changed = (next: string, prev: string) => next.trim() !== '' && next.trim() !== prev.trim()
+    const next = form.value
+    const text = (value: string, prev: string) =>
+      value.trim() !== '' && value.trim() !== prev.trim() ? value : undefined
     const updatedTrack = await metadataApi.updateTrackMetadata(t.id, {
-      title: form.value.title,
-      artistName: changed(form.value.artist, prevArtist) ? form.value.artist : undefined,
-      albumName: changed(form.value.album, prevAlbum) ? form.value.album : undefined,
-      year: form.value.year || undefined,
-      genre: form.value.genre || undefined,
-      isrc: form.value.isrc || undefined,
-      bpm: form.value.bpm || undefined,
-      musicalKey: changed(form.value.musicalKey, prevKey) ? form.value.musicalKey : undefined,
-      explicit: form.value.explicit,
+      title: text(next.title, initial.title),
+      artistName: text(next.artist, initial.artist),
+      albumName: text(next.album, initial.album),
+      year: next.year && next.year !== initial.year ? next.year : undefined,
+      genre: text(next.genre, initial.genre),
+      isrc: text(next.isrc, initial.isrc),
+      bpm: next.bpm && next.bpm !== initial.bpm ? next.bpm : undefined,
+      musicalKey: text(next.musicalKey, initial.musicalKey),
+      explicit: next.explicit !== initial.explicit ? next.explicit : undefined,
     });
     // PL-10: la respuesta no trae archivo ni descarga; se relee la fila canónica.
     const fresh = await libraryApi.getTrackDetail(t.id).then(d => d.track as unknown as LibraryTrack).catch(() => null);
