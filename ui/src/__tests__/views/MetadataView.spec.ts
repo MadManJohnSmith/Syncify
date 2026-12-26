@@ -9,6 +9,7 @@ import MetadataView from '@/views/MetadataView.vue';
 import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
 import type { LibraryTrack } from '@/api/types';
+import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes';
 
 vi.mock('vue-router', () => ({
     useRouter: () => ({ push: vi.fn() }),
@@ -54,6 +55,12 @@ const PREFS = {
     weight_album: 1, weight_isrc: 1, weight_mb_id: 1, weight_cover: 1,
     weight_year: 1, weight_genre: 1,
 };
+
+function bodyButton(selector: string): HTMLButtonElement {
+    const button = document.body.querySelector<HTMLButtonElement>(selector);
+    if (!button) throw new Error(`no element matches ${selector}`);
+    return button;
+}
 
 describe('MetadataView (fully wired tab)', () => {
     beforeEach(() => {
@@ -163,6 +170,11 @@ describe('MetadataView (fully wired tab)', () => {
                 const applyBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Apply Fixes');
                 expect(applyBtn).toBeDefined();
                 await applyBtn!.trigger('click');
+                await flushPromises();
+
+                // PL-15: nothing is written until the preview is confirmed
+                expect(updates.length).toBe(0);
+                bodyButton('[data-testid="fix-preview-confirm"]').click();
                 await flushPromises();
 
                 expect(updates.length).toBe(1);
@@ -495,5 +507,205 @@ describe('selección por rango (#747)', () => {
 
         await rows[1].trigger('click', { ctrlKey: true });
         expect(checked()).toEqual([true, false, true]);
+    });
+});
+
+describe('WP-14 metadata fixes', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    type Call = { cmd: string; args: Record<string, unknown> };
+
+    function mockLibrary(rows: () => LibraryTrack[], extra: (cmd: string, args: Record<string, unknown>) => unknown = () => undefined) {
+        const calls: Call[] = [];
+        mockInvoke((cmd, args) => {
+            const payload = (args ?? {}) as Record<string, unknown>;
+            calls.push({ cmd, args: payload });
+            const custom = extra(cmd, payload);
+            if (custom !== undefined) return custom;
+            if (cmd === 'ediciones_de_pista') return [];
+            if (cmd === 'get_library') return { tracks: rows(), total: rows().length, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+        return calls;
+    }
+
+    async function mountView() {
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        return wrapper;
+    }
+
+    const titleInput = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.find<HTMLInputElement>('[data-testid="edit-title"]');
+    const composerInput = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.findAll('label').find(l => l.text() === 'Composer')!.element.parentElement!.querySelector('input')!;
+    const buttonByText = (wrapper: ReturnType<typeof mount>, text: string) =>
+        wrapper.findAll('button').find(b => b.text().trim() === text)!;
+
+    const two = () => [
+        createTestTrack({ id: 1, title: 'Alpha', metadata_score: 90 }),
+        createTestTrack({ id: 2, title: 'Beta', metadata_score: 50 }),
+    ];
+
+    it('PL-04: the row menu acts on its row, and a closed menu leaves no target behind', async () => {
+        mockLibrary(two);
+        const wrapper = await mountView();
+        const rows = wrapper.findAll('.track-row');
+
+        await rows[0].trigger('click');
+        await rows[1].trigger('contextmenu');
+        await flushPromises();
+        bodyButton('[data-testid="metadata-context-edit"]').click();
+        await flushPromises();
+        expect(titleInput(wrapper).element.value).toBe('Beta');
+
+        await rows[1].trigger('contextmenu');
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flushPromises();
+        await rows[0].trigger('click', { ctrlKey: true });
+        await rows[1].trigger('click', { ctrlKey: true });
+        await flushPromises();
+        await buttonByText(wrapper, 'Fetch from MusicBrainz').trigger('click');
+        await flushPromises();
+        expect(titleInput(wrapper).element.value).toBe('Alpha');
+    });
+
+    it('PL-07: batch AcoustID only fills a missing MBID, from a confident match, and never the title', async () => {
+        const calls = mockLibrary(
+            () => [
+                createTestTrack({ id: 1, musicbrainz_id: null, file_path: '/music/sure.flac' }),
+                createTestTrack({ id: 2, musicbrainz_id: null, file_path: '/music/guess.flac' }),
+                createTestTrack({ id: 3, musicbrainz_id: 'mbid-3' }),
+            ],
+            (cmd, args) => {
+                if (cmd === 'identify_audio') {
+                    const score = args.filePath === '/music/sure.flac' ? 0.97 : 0.4;
+                    return { success: true, data: { matches: [{ recording_id: 'rec', title: 'Other title', score }] } };
+                }
+                if (cmd === 'apply_musicbrainz_match') return true;
+                return undefined;
+            },
+        );
+        const wrapper = await mountView();
+        for (const box of wrapper.findAll('.track-row input[type="checkbox"]')) await box.trigger('click');
+        await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
+        await buttonByText(wrapper, 'Analyze Selected').trigger('click');
+        await flushPromises();
+
+        expect(calls.filter(c => c.cmd === 'identify_audio')).toHaveLength(2);
+        expect(calls.filter(c => c.cmd === 'apply_musicbrainz_match').map(c => c.args)).toEqual([
+            { trackId: 1, recordingId: 'rec', onlyIfMissing: true },
+        ]);
+        expect(calls.filter(c => c.cmd === 'update_track_metadata')).toEqual([]);
+    });
+
+    it('PL-09: editor fields are filled from the selected row, not carried over', async () => {
+        mockLibrary(() => [
+            createTestTrack({ id: 1, title: 'Alpha', record_label: 'Label A' }),
+            createTestTrack({ id: 2, title: 'Beta' }),
+        ]);
+        const wrapper = await mountView();
+        const rows = wrapper.findAll('.track-row');
+        const rowOf = (title: string) => rows.find(r => r.text().includes(title))!;
+        const labelInput = () =>
+            wrapper.findAll('label').find(l => l.text() === 'Label')!.element.parentElement!.querySelector('input')!;
+
+        await rowOf('Alpha').trigger('click');
+        await flushPromises();
+        expect(labelInput().value).toBe('Label A');
+        composerInput(wrapper).value = 'Someone';
+        composerInput(wrapper).dispatchEvent(new Event('input'));
+
+        await rowOf('Beta').trigger('click');
+        await flushPromises();
+        expect(composerInput(wrapper).value).toBe('');
+        expect(labelInput().value).toBe('');
+    });
+
+    it('PL-11: a background refresh keeps unsaved edits, even if the track left the page', async () => {
+        let rows = [createTestTrack({ id: 1, title: 'Alpha', genre: 'Rock' })];
+        const calls = mockLibrary(() => rows);
+        const wrapper = await mountView();
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+        await titleInput(wrapper).setValue('My unsaved title');
+        const genre = () => wrapper.find<HTMLInputElement>('input[placeholder="Rock, Pop..."]').element.value;
+        const loads = () => calls.filter(c => c.cmd === 'get_library').length;
+        const refresh = async (expected: number) => {
+            emitMockEvent('background-enrichment-status', { type: 'musicbrainz', status: 'waiting', message: 'done' });
+            await vi.waitFor(() => expect(loads()).toBe(expected), { timeout: 3000 });
+            await flushPromises();
+        };
+
+        rows = [createTestTrack({ id: 1, title: 'Alpha', genre: 'Jazz' })];
+        await refresh(2);
+        expect(titleInput(wrapper).element.value).toBe('My unsaved title');
+        expect(genre()).toBe('Jazz');
+
+        rows = [createTestTrack({ id: 9, title: 'Elsewhere' })];
+        await refresh(3);
+        expect(titleInput(wrapper).element.value).toBe('My unsaved title');
+    });
+
+    it('PL-49: a disambiguated row edits its canonical title and saving something else leaves it alone', async () => {
+        const calls = mockLibrary(() => [
+            createTestTrack({ id: 1, title: 'Song', display_title: 'Song (Live)', file_path: null }),
+        ]);
+        const wrapper = await mountView();
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+        expect(titleInput(wrapper).element.value).toBe('Song');
+
+        await buttonByText(wrapper, 'Save Changes').trigger('click');
+        await flushPromises();
+        const save = calls.find(c => c.cmd === 'update_track_metadata')!;
+        expect((save.args.metadata as Record<string, unknown>).title).toBeUndefined();
+    });
+
+    it('X-09/PL-58: keeps the server matches the old client filter dropped', async () => {
+        mockLibrary(
+            () => [createTestTrack({ id: 1 })],
+            (cmd) => (cmd === 'query_library'
+                ? { tracks: [createTestTrack({ id: 7, title: 'Halo', artist_name: 'Beyoncé' })], total: 1, offset: 0, limit: 500, has_more: false }
+                : undefined),
+        );
+        const wrapper = await mountView();
+        await wrapper.find('input[placeholder="Search tracks..."]').setValue('beyonce halo');
+        await vi.waitFor(() => expect(wrapper.findAll('.track-row').map(r => r.find('p').text())).toEqual(['Halo']), { timeout: 3000 });
+    });
+
+    it('X-11: a search with no results is not reported as an empty library', async () => {
+        const calls = mockLibrary(
+            () => [createTestTrack({ id: 1 })],
+            (cmd) => (cmd === 'query_library' ? { tracks: [], total: 0, offset: 0, limit: 500, has_more: false } : undefined),
+        );
+        const wrapper = await mountView();
+        await wrapper.find('input[placeholder="Search tracks..."]').setValue('zzzz');
+        await vi.waitFor(() => expect(calls.some(c => c.cmd === 'query_library')).toBe(true), { timeout: 3000 });
+        await flushPromises();
+        expect(wrapper.find('[data-testid="metadata-no-matches"]').exists()).toBe(true);
+        expect(wrapper.text()).not.toMatch('No tracks in library');
+    });
+
+    it('PL-15: re-casing and «feat.» leave stylised names and recordings alone', () => {
+        for (const name of ['BJÖRK', 'AC/DC', 'deadmau5', 'MGMT', 'Sigur Rós']) {
+            expect(capitalizeArtistName(name)).toBe(name);
+        }
+        expect(capitalizeArtistName('SIGUR RÓS')).toBe('Sigur Rós');
+        expect(capitalizeArtistName('the beatles')).toBe('The Beatles');
+        expect(standardizeFeaturing('Song (ft. X)')).toBe('Song (feat. X)');
+        expect(standardizeFeaturing('Song feat.. X')).toBe('Song feat.. X');
+        expect(standardizeFeaturing('Song feat X')).toBe('Song feat. X');
+        expect(standardizeFeaturing('Defeat ft')).toBe('Defeat ft');
+        for (const title of ['Song (Official Remix)', 'Song (Video Edit)', 'Song (Audio Mix)']) {
+            expect(stripJunkFromTitle(title)).toBe(title);
+        }
+        expect(stripJunkFromTitle('Song (Official Music Video) [HD]')).toBe('Song');
     });
 });

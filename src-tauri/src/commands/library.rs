@@ -592,6 +592,27 @@ async fn get_library_inner(
             t.bpm,
             t.musical_key,
             t.release_year,
+            -- PL-07: without it every row looked unidentified.
+            t.musicbrainz_id,
+            -- PL-08/PL-09/PL-12: same editor fields as `query_library`.
+            (SELECT a_al.name FROM album_artists aa_al
+             JOIN artists a_al ON a_al.id = aa_al.artist_id
+             WHERE aa_al.album_id = t.album_id
+             ORDER BY aa_al.is_primary DESC, aa_al.rowid LIMIT 1) as album_artist_name,
+            t.subgenre,
+            t.record_label,
+            (SELECT GROUP_CONCAT(a_cr.name, ', ') FROM track_credits tc_cr
+             JOIN artists a_cr ON a_cr.id = tc_cr.artist_id
+             WHERE tc_cr.track_id = t.id AND tc_cr.role = 'composer') as composer,
+            al.upc as album_upc,
+            COALESCE(al.musicbrainz_id, d.musicbrainz_release_id) as album_musicbrainz_id,
+            t.energy,
+            t.danceability,
+            t.valence,
+            d.file_format as file_format,
+            d.file_size_bytes as file_size_bytes,
+            d.bit_depth as file_bit_depth,
+            d.sample_rate as file_sample_rate,
             t.explicit,
             t.is_favorite,
             t.favorite_at,

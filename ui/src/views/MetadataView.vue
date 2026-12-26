@@ -93,20 +93,12 @@
         <!-- Enhanced Batch Toolbar -->
         <Transition name="slide-down">
           <div v-if="selectedTracks.length > 0" class="batch-toolbar mt-3 p-3 bg-accent-soft rounded-lg">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-sm text-accent font-semibold">{{ selectedTracks.length }} track{{ selectedTracks.length > 1 ? 's' : '' }} selected</span>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <button @click="showAutoFixPanel = !showAutoFixPanel" class="btn btn--compact btn--secondary text-accent-ink">
                   <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
                   Auto-Fix
-                </button>
-                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="btn btn--compact btn--secondary text-ok">
-                  <span :class="['material-symbols-outlined text-[14px]', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
-                  Fetch Art
-                </button>
-                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="btn btn--compact btn--secondary text-info" title="TASK-84: reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
-                  <span :class="['material-symbols-outlined text-[14px]', isReconcilingMbTags && 'animate-spin']">{{ isReconcilingMbTags ? 'progress_activity' : 'sync' }}</span>
-                  Reconcile MB
                 </button>
                 <button @click="exportSelectedMetadata" :disabled="isExportingMetadata" class="btn btn--compact btn--secondary text-info">
                   <span :class="['material-symbols-outlined text-[14px]', isExportingMetadata && 'animate-spin']">{{ isExportingMetadata ? 'progress_activity' : 'download' }}</span>
@@ -115,6 +107,15 @@
                 <div class="w-px h-4 bg-line-strong"></div>
                 <button @click="selectAll" class="text-xs text-accent hover:underline">Select All</button>
                 <button @click="clearSelection" class="text-xs text-accent hover:underline">Clear</button>
+                <div class="w-px h-4 bg-line-strong"></div>
+                <button @click="fetchMissingArtwork()" :disabled="isFetchingArt" class="btn btn--compact btn--secondary text-ok" title="Whole library, not only the selection: up to 100 albums without a cover per run">
+                  <span :class="['material-symbols-outlined text-[14px]', isFetchingArt && 'animate-spin']">{{ isFetchingArt ? 'progress_activity' : 'image' }}</span>
+                  Fetch Art (library)
+                </button>
+                <button @click="reconcileMbTags()" :disabled="isReconcilingMbTags" class="btn btn--compact btn--secondary text-info" title="Whole library, not only the selection. Reconciles Vorbis MUSICBRAINZ_TRACKID comments in physical FLACs with tracks.musicbrainz_id in the database">
+                  <span :class="['material-symbols-outlined text-[14px]', isReconcilingMbTags && 'animate-spin']">{{ isReconcilingMbTags ? 'progress_activity' : 'sync' }}</span>
+                  Reconcile MB (library)
+                </button>
               </div>
             </div>
           </div>
@@ -141,11 +142,21 @@
       </div>
 
       <!-- Empty State -->
-      <div v-else-if="!isLoading && tracks.length === 0" class="flex-1 flex items-center justify-center">
+      <div v-else-if="!isLoading && tracks.length === 0 && !isNarrowed" class="flex-1 flex items-center justify-center">
         <EmptyState
           :icon="ICONS.nav.library"
           title="No tracks in library"
           hint="Import music from streaming services to get started"
+        />
+      </div>
+
+      <div v-else-if="!isLoading && tracks.length === 0" data-testid="metadata-no-matches" class="flex-1 p-6">
+        <EmptyState
+          kind="filtered"
+          compact
+          title="No tracks match your search or filters"
+          action-label="Clear filters"
+          @action="clearSearchAndFilters"
         />
       </div>
 
@@ -156,13 +167,13 @@
         @scroll="onTrackScroll"
         class="track-list flex-1 overflow-y-auto custom-scrollbar relative"
       >
-        <div v-if="filteredTracks.length === 0" class="p-6">
+        <div v-if="filteredTracks.length === 0" data-testid="metadata-no-matches" class="p-6">
           <EmptyState
             kind="filtered"
             compact
             title="No tracks match current filters"
             action-label="Clear filters"
-            @action="filterType = 'all'; searchQuery = ''"
+            @action="clearSearchAndFilters"
           />
         </div>
         <!-- Virtual scroll spacer -->
@@ -291,7 +302,7 @@
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">AcoustID Fingerprint</h5>
-                  <p class="text-xs text-ink-2 mt-1">Identify tracks using audio fingerprint</p>
+                  <p class="text-xs text-ink-2 mt-1">Identify tracks using audio fingerprint · up to 25 per run</p>
                   <p :class="['text-xs mt-1', unidentifiedWithFiles > 0 ? 'text-warn' : 'text-ok']">
                     {{ unidentifiedWithFiles }} track(s) without MBID with a local file
                   </p>
@@ -315,7 +326,7 @@
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">Last.fm Tags</h5>
-                  <p class="text-xs text-ink-2 mt-1">Fetch community genre tags</p>
+                  <p class="text-xs text-ink-2 mt-1">Fetch community genre tags for the whole library</p>
                   <p class="text-xs mt-1" :class="tracksWithoutGenre > 0 ? 'text-warn' : 'text-ok'">
                     {{ tracksWithoutGenre }} track(s) without genre · only fills empty ones
                   </p>
@@ -365,7 +376,7 @@
                 </div>
                 <div class="flex-1 min-w-0">
                   <h5 class="font-medium text-ink text-sm">Album Art Search</h5>
-                  <p class="text-xs text-ink-2 mt-0.5">Cover Art Archive via ISRC → release-group</p>
+                  <p class="text-xs text-ink-2 mt-0.5">Cover Art Archive via ISRC → release-group · whole library, up to 100 albums per run</p>
                   <p :class="['text-xs mt-1', tracksWithoutArt > 0 ? 'text-error' : 'text-ok']">
                     {{ tracksWithoutArt }} track(s) without album art
                   </p>
@@ -513,9 +524,9 @@
               </button>
             </div>
 
-            <div class="flex-1">
-              <h2 class="text-2xl font-bold text-ink mb-1">{{ currentTrack?.title }}</h2>
-              <p class="text-lg text-ink-2 mb-4">{{ currentTrack?.artist }}</p>
+            <div class="flex-1 min-w-0">
+              <h2 class="text-2xl font-bold text-ink mb-1 break-words">{{ currentTrack?.title }}</h2>
+              <p class="text-lg text-ink-2 mb-4 break-words">{{ currentTrack?.artist }}</p>
 
               <!-- Quick Stats -->
               <div class="flex items-center gap-4">
@@ -546,7 +557,8 @@
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label class="block text-xs text-ink-2 mb-1">Title</label>
-                  <input type="text" v-model="editForm.title" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input type="text" v-model="editForm.title" data-testid="edit-title" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <p v-if="currentTrack && currentTrack.title !== currentTrack.canonicalTitle" class="mt-1 text-label-sm text-ink-2 break-words">Shown in lists as “{{ currentTrack.title }}”</p>
                 </div>
                 <div>
                   <label class="block text-xs text-ink-2 mb-1">Artist</label>
@@ -797,11 +809,11 @@
                 <div class="grid grid-cols-3 gap-4">
                   <div>
                     <span class="text-xs text-ink-2">Format</span>
-                    <p class="text-sm font-medium text-ink">{{ currentTrack?.quality?.split(' ')[0] || '—' }}</p>
+                    <p class="text-sm font-medium text-ink">{{ currentTrack?.fileFormat || currentTrack?.quality?.split(' ')[0] || '—' }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Quality</span>
-                    <p class="text-sm font-medium text-ink">{{ currentTrack?.quality || '—' }}</p>
+                    <p class="text-sm font-medium text-ink">{{ currentTrack?.bitDepth ? `${currentTrack.bitDepth}-bit` : currentTrack?.quality || '—' }}</p>
                   </div>
                   <div>
                     <span class="text-xs text-ink-2">Bitrate</span>
@@ -823,7 +835,10 @@
                 <div v-if="currentTrack?.filePath" class="mt-4 pt-4 border-t border-line">
                   <span class="text-xs text-ink-2">File Path</span>
                   <div class="flex items-center gap-2 mt-1">
-                    <p class="text-sm font-mono text-ink-2 truncate flex-1">{{ currentTrack.filePath }}</p>
+                    <p class="select-text text-sm font-mono text-ink-2 truncate flex-1 min-w-0" :title="currentTrack.filePath">{{ currentTrack.filePath }}</p>
+                    <button @click="copyPath(currentTrack.filePath)" class="p-2 hover:bg-highest rounded transition-colors" :title="pathCopied ? 'Copied' : 'Copy path'" aria-label="Copy file path">
+                      <AppIcon :name="pathCopied ? ICONS.status.success : ICONS.action.copy" size="sm" />
+                    </button>
                     <button @click="openInFolder" class="p-2 hover:bg-highest rounded transition-colors" title="Open Folder">
                       <span class="material-symbols-outlined text-[18px] text-ink-3">folder_open</span>
                     </button>
@@ -843,7 +858,7 @@
                 <span class="material-symbols-outlined text-[18px] text-ink-3">sell</span>
                 File Tags
               </h4>
-              <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
+              <button @click="readTrackFileTags" :disabled="isReadingFileTags || !currentTrack?.filePath" :title="currentTrack?.filePath ? undefined : NEEDS_FILE" data-testid="read-file-tags" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                 <span v-if="isReadingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 <span v-else class="material-symbols-outlined text-[14px]">visibility</span>
                 {{ isReadingFileTags ? 'Reading…' : 'Read file tags' }}
@@ -857,7 +872,7 @@
             <!-- S202: country/region tag repair (dry run + apply, FLAC only) -->
             <div class="mb-4">
               <div class="flex items-center gap-2 flex-wrap">
-                <button @click="planCountryTagRepair" :disabled="isPlanningCountryRepair || isApplyingCountryRepair || !currentTrack" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
+                <button @click="planCountryTagRepair" :disabled="isPlanningCountryRepair || isApplyingCountryRepair || !isFlacPath(currentTrack?.filePath)" :title="isFlacPath(currentTrack?.filePath) ? undefined : 'Needs a downloaded FLAC file'" data-testid="review-country-tags" class="px-3 py-2 bg-info/10 text-info hover:bg-info/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-2">
                   <span v-if="isPlanningCountryRepair" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                   <span v-else class="material-symbols-outlined text-[14px]">fact_check</span>
                   {{ isPlanningCountryRepair ? 'Calculating…' : 'Review country/region' }}
@@ -896,10 +911,11 @@
                   <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
               </div>
-              <button @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" class="mb-4 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
+              <button v-if="isFlacPath(fileTagsSnapshot.file_path)" @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" data-testid="write-file-tags" class="mb-4 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
                 <span v-if="isWritingFileTags" class="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
                 {{ isWritingFileTags ? 'Writing and verifying…' : 'Write to file (roundtrip)' }}
               </button>
+              <p v-else class="mb-4 text-xs text-ink-2">Read-only: tags can only be written to FLAC files.</p>
               <div v-if="tagVerification" :class="['mb-3 px-3 py-2 rounded-lg text-xs', tagVerification.tags_match ? 'bg-ok/10 border border-ok/30 text-ok' : 'bg-error/10 border border-error/30 text-error']">
                 Roundtrip {{ tagVerification.tags_match ? 'verified' : 'FAILED' }} · cover: {{ tagVerification.cover_present ? 'present' : 'missing' }} · lyrics: {{ tagVerification.unsynced_lyrics_present ? 'yes' : 'no' }}
               </div>
@@ -932,7 +948,7 @@
             <button @click="showEditModal = true" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors">
               Edit in Modal
             </button>
-            <button @click="openComparison" :disabled="!currentTrack" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-40">
+            <button @click="openComparison" :disabled="!currentTrack?.filePath" :title="currentTrack?.filePath ? undefined : NEEDS_FILE" class="px-5 py-2.5 bg-elevated hover:bg-highest text-ink-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-40">
               Compare Sources
             </button>
             <div class="relative ml-auto">
@@ -1146,7 +1162,7 @@
             <tr>
               <th class="px-4 py-3 text-left font-medium text-ink-2">Field</th>
               <th class="px-4 py-3 text-left font-medium text-ink-2">Database (editable)</th>
-              <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags (FLAC)</th>
+              <th class="px-4 py-3 text-left font-medium text-ink-2">File Tags ({{ comparisonFileTags?.file_format?.toUpperCase() || 'file' }})</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-line">
@@ -1237,6 +1253,29 @@
         </button>
       </template>
     </BaseModal>
+    <!-- PL-15: preview before «Fix Common Issues» writes anything -->
+    <BaseModal
+      :open="!!fixPreview"
+      data-testid="fix-preview-modal"
+      title="Review fixes"
+      :subtitle="`${fixPreview?.length ?? 0} track(s) will change, out of ${fixPreviewScope}.`"
+      size="lg"
+      close-label="Close fix preview"
+      @close="fixPreview = null"
+    >
+      <ul class="space-y-2">
+        <li v-for="fix in fixPreview ?? []" :key="fix.id" class="rounded-lg bg-elevated border border-line px-3 py-2">
+          <p v-for="change in fix.changes" :key="change" class="text-sm text-ink break-words">{{ change }}</p>
+        </li>
+      </ul>
+      <template #footer>
+        <button type="button" class="btn btn--secondary" @click="fixPreview = null">Cancel</button>
+        <button type="button" class="btn btn--primary" data-testid="fix-preview-confirm" @click="confirmCommonFixes">
+          Apply to {{ fixPreview?.length ?? 0 }} track(s)
+        </button>
+      </template>
+    </BaseModal>
+
     <!-- Metadata Edit Modal -->
     <MetadataEditModal
       v-model="showEditModal"
@@ -1406,6 +1445,8 @@
 
 <script setup lang="ts">
 import { rangeIds } from '@/utils/rangeSelection'
+import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes'
+import { useCopy } from '@/composables/useCopy'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -1462,7 +1503,10 @@ const showRepairHistoryModal = ref(false)
 
 interface MetadataTrack {
   id: number
+  /** What the list shows: `display_title` when there is one. */
   title: string
+  /** PL-49: `tracks.title`, the only title the editors write. */
+  canonicalTitle: string
   artist: string
   album: string
   albumArtist: string
@@ -1471,6 +1515,9 @@ interface MetadataTrack {
   discNumber: number | null
   genre: string
   subgenre: string | null
+  composer: string | null
+  label: string | null
+  mbReleaseId: string | null
   isrc: string | null
   musicbrainzId: string | null
   coverUrl: string | null
@@ -1543,7 +1590,9 @@ const browser = useTrackBrowser<LibraryTrack, MetadataTrack>({
 })
 const isLoading = browser.isLoading
 const isRefreshing = ref(false)
-let isLoadingTracks = false
+let loadTracksSeq = 0
+/** PL-11: the row being edited survives a refresh that no longer returns it. */
+const heldTrack = ref<MetadataTrack | null>(null)
 const isSaving = ref(false)
 const isEnriching = ref(false)
 let unlistenBg: UnlistenFn | null = null
@@ -1711,9 +1760,10 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
   return {
     id: item.id,
     title: item.display_title || item.title,
+    canonicalTitle: item.title,
     artist: item.artist_name || 'Unknown Artist',
     album: item.album_name || '',
-    albumArtist: item.artist_name || '',
+    albumArtist: item.album_artist_name || item.artist_name || '',
     displayTitle: item.display_title || null,
     sourceTitle: item.source_title || item.title,
     fileDisambiguator: item.file_disambiguator || null,
@@ -1721,9 +1771,13 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
     trackNumber: item.track_number,
     discNumber: item.disc_number,
     genre: item.genre || '',
-    subgenre: null,
+    subgenre: item.subgenre ?? null,
+    composer: item.composer ?? null,
+    label: item.record_label ?? null,
+    mbReleaseId: item.album_musicbrainz_id ?? null,
     isrc: item.isrc,
-    musicbrainzId: item.musicbrainz_id,
+    // Lookup sentinels are not identifiers: they must not show up as one.
+    musicbrainzId: item.musicbrainz_id === 'NOT_FOUND' || item.musicbrainz_id === 'MISMATCH' ? null : item.musicbrainz_id,
     coverUrl: item.cover_art_url,
     importedFrom: item.imported_from || null,
     downloadedFrom: item.downloaded_from || null,
@@ -1738,17 +1792,17 @@ function mapToMetadataTrack(item: LibraryTrack): MetadataTrack {
     explicit: item.explicit ?? false,
     bpm: item.bpm,
     musicalKey: item.musical_key,
-    energy: null,
-    danceability: null,
-    valence: null,
-    upc: null,
+    energy: item.energy ?? null,
+    danceability: item.danceability ?? null,
+    valence: item.valence ?? null,
+    upc: item.album_upc ?? null,
     copyright: null,
-    // Audio file info
-    bitrate: null,
-    sampleRate: null,
-    bitDepth: null,
-    fileFormat: null,
-    fileSize: null,
+    // Audio file info (only downloaded tracks have it)
+    bitrate: item.file_size_bytes && item.duration_ms ? Math.round((item.file_size_bytes * 8) / item.duration_ms) : null,
+    sampleRate: item.file_sample_rate ?? null,
+    bitDepth: item.file_bit_depth ?? null,
+    fileFormat: item.file_format ?? null,
+    fileSize: item.file_size_bytes ?? null,
   }
 }
 
@@ -1812,12 +1866,15 @@ async function fetchMetadataPage(offset: number, limit: number): Promise<Browser
   }
 }
 
-// Load tracks from backend (MET-01: supports silent background refresh)
+// Load tracks from backend (MET-01: supports silent background refresh).
+// PL-19: a newer call always wins; the composable drops stale responses.
+// PL-11: `isRefresh` marks a reload nobody asked for by navigating, so the
+// track being edited stays selected even if it is not in the reloaded page.
 async function loadTracks(isRefresh = false) {
   if (!isMounted) return
-  if (isLoadingTracks) return
-  isLoadingTracks = true
+  const seq = ++loadTracksSeq
 
+  if (isRefresh && currentTrack.value) heldTrack.value = currentTrack.value
   if (isRefresh && tracks.value.length > 0) {
     isRefreshing.value = true
   } else {
@@ -1826,19 +1883,35 @@ async function loadTracks(isRefresh = false) {
 
   try {
     await browser.load()
-    if (!isMounted) return
+    if (!isMounted || seq !== loadTracksSeq) return
 
     // Preserve selections for tracks that still exist (solo tras una carga
     // con éxito: en fallo, el composable conserva las filas y su selección).
     if (browser.loadError.value === null) {
-      browser.selection.preserve(tracks.value.map(t => t.id))
+      const liveIds = tracks.value.map(t => t.id)
+      const editing = isRefresh ? heldTrack.value : null
+      if (editing && !liveIds.includes(editing.id)) {
+        liveIds.push(editing.id)
+        void refreshHeldTrack(editing.id)
+      }
+      browser.selection.preserve(liveIds)
     }
   } finally {
-    isLoadingTracks = false
-    if (isMounted) {
+    if (isMounted && seq === loadTracksSeq) {
       isLoading.value = false
       isRefreshing.value = false
     }
+  }
+}
+
+async function refreshHeldTrack(trackId: number) {
+  try {
+    const detail = await libraryApi.getTrackDetail(trackId)
+    if (isMounted && heldTrack.value?.id === trackId && detail?.track) {
+      heldTrack.value = mapToMetadataTrack(detail.track as unknown as LibraryTrack)
+    }
+  } catch (error) {
+    console.warn('Failed to refresh the track being edited:', error)
   }
 }
 
@@ -2093,18 +2166,28 @@ onMounted(async () => {
 // COMPUTED
 // ==============================================
 
+const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** X-11: an empty result with a query or filter is not an empty library. */
+const isNarrowed = computed(() => searchQuery.value.trim() !== '' || filterType.value !== 'all')
+
+function clearSearchAndFilters() {
+  filterType.value = 'all'
+  searchQuery.value = ''
+}
+
 // Filtered tracks
 const filteredTracks = computed(() => {
   let result = [...tracks.value]
 
-  // Search filter
-  if (searchQuery.value) {
-    const query = searchQuery.value.toLowerCase()
-    result = result.filter(t =>
-      t.title.toLowerCase().includes(query) ||
-      t.artist.toLowerCase().includes(query) ||
-      t.album.toLowerCase().includes(query)
-    )
+  // X-09: the server already searched (accents, genre, ISRC, several fields).
+  // Only «Missing metadata» comes from an endpoint that takes no text.
+  if (filterType.value === 'missing' && searchQuery.value.trim()) {
+    const words = fold(searchQuery.value).split(/\s+/).filter(Boolean)
+    result = result.filter(t => {
+      const haystack = fold([t.title, t.artist, t.album, t.genre, t.isrc ?? ''].join(' '))
+      return words.every(word => haystack.includes(word))
+    })
   }
 
   // Type filter
@@ -2213,7 +2296,8 @@ onUnmounted(() => {
 // Current track being edited
 const currentTrack = computed(() => {
   if (selectedTracks.value.length === 1) {
-    return tracks.value.find(t => t.id === selectedTracks.value[0])
+    const id = selectedTracks.value[0]
+    return tracks.value.find(t => t.id === id) ?? (heldTrack.value?.id === id ? heldTrack.value : undefined)
   }
   return null
 })
@@ -2250,13 +2334,19 @@ const editableTagFields = [
 ] as const
 
 const editableFileTags = reactive<Record<string, string>>({})
+
+/** PL-46: the writer only handles FLAC; other containers are read-only. */
+const isFlacPath = (path: string | null | undefined) => !!path && path.toLowerCase().endsWith('.flac')
+const NEEDS_FILE = 'Needs a downloaded file'
 function resetFileTagEditor() {
   fileTagsSnapshot.value = null
   fileTagsError.value = null
   tagVerification.value = null
   Object.keys(editableFileTags).forEach(k => delete editableFileTags[k])
 }
-watch(selectedTracks, () => resetFileTagEditor())
+// Keyed by track id: a refresh rebuilds the selection array and must not wipe
+// tags being edited (PL-11), and toggling rows mutates it in place (PL-09).
+watch(() => currentTrack.value?.id, () => resetFileTagEditor())
 
 async function readTrackFileTags() {
   if (!currentTrack.value || isReadingFileTags.value) return
@@ -2264,7 +2354,9 @@ async function readTrackFileTags() {
   fileTagsError.value = null
   tagVerification.value = null
   try {
-    const snap = await metadataApi.readTrackTags(currentTrack.value.id)
+    const trackId = currentTrack.value.id
+    const snap = await metadataApi.readTrackTags(trackId)
+    if (currentTrack.value?.id !== trackId) return
     fileTagsSnapshot.value = snap
     // Prefill editable fields from the raw facets (first value wins).
     const first = (k: string) => (snap.all_tags[k] && snap.all_tags[k][0]) ?? ''
@@ -2347,7 +2439,7 @@ const countryRepairReport = ref<CountryTagRepairReport | null>(null)
 const isPlanningCountryRepair = ref(false)
 const isApplyingCountryRepair = ref(false)
 
-watch(selectedTracks, () => { countryRepairReport.value = null })
+watch(() => currentTrack.value?.id, () => { countryRepairReport.value = null })
 
 async function planCountryTagRepair() {
   if (!currentTrack.value || isPlanningCountryRepair.value) return
@@ -2387,8 +2479,15 @@ function statPct(part: number, total: number): number {
 }
 
 // Counts for auto-fix tools
+/** Actions that run on the selection count over the selection. */
+const selectionScope = computed(() => {
+  if (selectedTracks.value.length === 0) return tracks.value
+  const selected = new Set(selectedTracks.value)
+  return tracks.value.filter(t => selected.has(t.id))
+})
+
 const tracksWithIsrcNoMb = computed(() => {
-  return tracks.value.filter(t => t.isrc && !t.musicbrainzId).length
+  return selectionScope.value.filter(t => t.isrc && !t.musicbrainzId).length
 })
 
 const tracksWithoutArt = computed(() => {
@@ -2401,7 +2500,7 @@ const tracksWithoutGenre = computed(() => {
 
 // Tracks that can actually be fingerprinted: no MBID and a local file
 const unidentifiedWithFiles = computed(() => {
-  return tracks.value.filter(t => !t.musicbrainzId && !!t.filePath).length
+  return selectionScope.value.filter(t => !t.musicbrainzId && !!t.filePath).length
 })
 
 // ==============================================
@@ -2409,15 +2508,16 @@ const unidentifiedWithFiles = computed(() => {
 // ==============================================
 
 // ---- AcoustID batch identification ----
+/** PL-07: below this fingerprint score a match is a guess, not an identification. */
+const ACOUSTID_MIN_SCORE = 0.9
+const ACOUSTID_BATCH_LIMIT = 25
 const isBatchIdentifying = ref(false)
 const batchIdentifyProgress = ref({ done: 0, total: 0 })
 
 async function batchIdentifyAcoustID() {
   if (isBatchIdentifying.value) return
-  const selectedSet = new Set(selectedTracks.value)
-  const targets = tracks.value.filter(
-    t => (!selectedTracks.value.length || selectedSet.has(t.id)) && !t.musicbrainzId && !!t.filePath
-  ).slice(0, 25)
+  const eligible = selectionScope.value.filter(t => !t.musicbrainzId && !!t.filePath)
+  const targets = eligible.slice(0, ACOUSTID_BATCH_LIMIT)
   if (targets.length === 0) {
     showToast('No tracks eligible for fingerprinting (requires a local file and no MBID)', 'warning')
     return
@@ -2432,20 +2532,23 @@ async function batchIdentifyAcoustID() {
         // Bridge contract: identify_audio -> data.matches[] (see scripts/fingerprint_bridge.py).
         const matches = await metadataApi.identifyAudio(track.filePath as string)
         const match = matches[0]
-        if (match?.recording_id) {
-          await metadataApi.updateTrackMetadata(track.id, {
-            mbTrackId: match.recording_id,
-            ...(match.title ? { title: match.title } : {}),
-          })
-          identified++
+        // Nobody reviews a batch: only the MBID is filled, never the title,
+        // and the backend refuses to replace one that is already there.
+        if (match?.recording_id && match.score >= ACOUSTID_MIN_SCORE) {
+          const applied = await metadataApi.applyMusicBrainzMatch(track.id, match.recording_id, { onlyIfMissing: true })
+          if (applied) identified++
         }
       } catch (err) {
         console.warn(`AcoustID failed for track ${track.id}:`, err)
       }
       batchIdentifyProgress.value.done++
     }
-    if (identified > 0) await loadTracks()
-    showToast(`AcoustID: ${identified}/${targets.length} track(s) identified`, identified > 0 ? 'success' : 'info')
+    if (identified > 0) await loadTracks(true)
+    const rest = eligible.length - targets.length
+    showToast(
+      `AcoustID: ${identified}/${targets.length} track(s) identified${rest > 0 ? ` (${rest} more: run it again)` : ''}`,
+      identified > 0 ? 'success' : 'info',
+    )
   } finally {
     isBatchIdentifying.value = false
     batchIdentifyProgress.value = { done: 0, total: 0 }
@@ -2460,7 +2563,7 @@ async function runLastfmEnrichment() {
   try {
     const summary = await metadataApi.enrichGenreLastfm()
     showToast(summary || 'Genre enrichment finished', 'info')
-    await loadTracks()
+    await loadTracks(true)
   } catch (error) {
     console.error('Last.fm enrichment failed:', error)
     showToast(error instanceof Error ? error.message : String(error), 'error')
@@ -2503,7 +2606,7 @@ async function fetchMissingArtwork() {
   isFetchingArt.value = true
   try {
     const res = await metadataApi.fetchMissingCoverArt(100)
-    if (res.updated > 0) await loadTracks()
+    if (res.updated > 0) await loadTracks(true)
     showToast(`Album art: ${res.updated} updated, ${res.skipped} unavailable, ${res.failed} errors`, res.updated > 0 ? 'success' : 'info')
   } catch (error) {
     console.error('Cover art backfill failed:', error)
@@ -2523,7 +2626,7 @@ async function reconcileMbTags() {
     const rec = res as Record<string, unknown>
     const summary = typeof rec.summary === 'string' ? rec.summary : 'MusicBrainz tag reconciliation completed'
     showToast(summary, 'success')
-    await loadTracks()
+    await loadTracks(true)
   } catch (error) {
     console.error('MusicBrainz tag reconciliation failed:', error)
     showToast(error instanceof Error ? error.message : String(error), 'error')
@@ -2548,12 +2651,6 @@ const fixTargets = computed(() => {
   return filteredTracks.value
 })
 
-function toTitleCase(s: string): string {
-  return s.replace(/\w[\w'’]*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-}
-
-const JUNK_TITLE_RE = /\s*[\(\[](official|lyric[s]?\s*video|audio|video|music\s*video|hd|hq|4k|visualizer|explicit)[^\)\]]*[\)\]]/gi
-
 /** Computes DB field updates for one track according to the enabled fixes. */
 function computeFixUpdates(track: MetadataTrack): Partial<Parameters<typeof metadataApi.updateTrackMetadata>[1]> | null {
   const updates: Record<string, unknown> = {}
@@ -2565,48 +2662,67 @@ function computeFixUpdates(track: MetadataTrack): Partial<Parameters<typeof meta
 
   if (fixOptions.capitalizeArtists) {
     const artist = track.artist.trim()
-    const fixed = artist === artist.toUpperCase() || artist === artist.toLowerCase() ? toTitleCase(artist) : artist
+    const fixed = capitalizeArtistName(artist)
     if (fixed && fixed !== artist) updates.artistName = fixed
   }
 
-  let title = track.title
-  let titleChanged = false
-  if (fixOptions.stripJunkTitles) {
-    const cleaned = title.replace(JUNK_TITLE_RE, '').trim()
-    if (cleaned && cleaned !== title) {
-      title = cleaned
-      titleChanged = true
-    }
-  }
-  if (fixOptions.standardizeFeat) {
-    const standardized = title.replace(/\bft\.?\b/gi, 'feat.').replace(/\bfeat\b(?!\.)/gi, 'feat.')
-    if (standardized !== title) {
-      title = standardized
-      titleChanged = true
-    }
-  }
-  if (titleChanged) updates.title = title
+  let title = track.canonicalTitle
+  if (fixOptions.stripJunkTitles) title = stripJunkFromTitle(title)
+  if (fixOptions.standardizeFeat) title = standardizeFeaturing(title)
+  if (title !== track.canonicalTitle) updates.title = title
 
   return Object.keys(updates).length > 0 ? (updates as Parameters<typeof metadataApi.updateTrackMetadata>[1]) : null
 }
 
-async function applyCommonFixes() {
+interface PlannedFix {
+  id: number
+  updates: NonNullable<ReturnType<typeof computeFixUpdates>>
+  changes: string[]
+}
+
+/** PL-15: what «Apply Fixes» would write; nothing is written until confirmed. */
+const fixPreview = ref<PlannedFix[] | null>(null)
+const fixPreviewScope = ref('')
+
+function applyCommonFixes() {
   if (isFixingCommon.value || fixTargets.value.length === 0) return
+  const planned: PlannedFix[] = []
+  for (const track of fixTargets.value) {
+    const updates = computeFixUpdates(track)
+    if (!updates) continue
+    const changes: string[] = []
+    if (updates.artistName !== undefined) changes.push(`Artist: ${track.artist} → ${updates.artistName}`)
+    if (updates.title !== undefined) changes.push(`Title: ${track.canonicalTitle} → ${updates.title}`)
+    if (updates.trackNumber !== undefined) changes.push(`Track #: ${track.trackNumber} → ${updates.trackNumber}`)
+    planned.push({ id: track.id, updates, changes })
+  }
+  if (planned.length === 0) {
+    showToast('Nothing to fix in these tracks', 'info')
+    return
+  }
+  fixPreviewScope.value = selectedTracks.value.length > 0
+    ? 'the selected tracks'
+    : 'every track in the filtered list (nothing is selected)'
+  fixPreview.value = planned
+}
+
+async function confirmCommonFixes() {
+  const planned = fixPreview.value
+  if (!planned || isFixingCommon.value) return
+  fixPreview.value = null
   isFixingCommon.value = true
   let changed = 0
   let failed = 0
   try {
-    for (const track of fixTargets.value) {
-      const updates = computeFixUpdates(track)
-      if (!updates) continue
+    for (const fix of planned) {
       try {
-        await metadataApi.updateTrackMetadata(track.id, updates)
+        await metadataApi.updateTrackMetadata(fix.id, fix.updates)
         changed++
       } catch {
         failed++
       }
     }
-    if (changed > 0) await loadTracks()
+    if (changed > 0) await loadTracks(true)
     showToast(`Common fixes: ${changed} track(s) fixed${failed ? `, ${failed} errors` : ''}`, changed > 0 ? 'success' : 'info')
   } finally {
     isFixingCommon.value = false
@@ -2658,6 +2774,8 @@ async function exportSelectedMetadata() {
   }
 }
 
+const { copied: pathCopied, copy: copyPath } = useCopy()
+
 // ---- Open containing folder ----
 async function openInFolder() {
   if (!currentTrack.value) return
@@ -2698,37 +2816,69 @@ const editForm = reactive({
 })
 const editFormState = { ...editForm }
 
+/** PL-09: every field comes from the row, so nothing carries over between tracks. */
+function formFromTrack(track: MetadataTrack): typeof editFormState {
+  return {
+    title: track.canonicalTitle,
+    artist: track.artist,
+    album: track.album,
+    albumArtist: track.albumArtist,
+    year: track.year,
+    trackNumber: track.trackNumber?.toString() || '',
+    discNumber: track.discNumber?.toString() || '',
+    genre: track.genre,
+    subgenre: track.subgenre || '',
+    composer: track.composer || '',
+    label: track.label || '',
+    releaseType: 'album',
+    isrc: track.isrc || '',
+    mbTrackId: track.musicbrainzId || '',
+    mbReleaseId: track.mbReleaseId || '',
+    explicit: track.explicit,
+    bpm: track.bpm,
+    musicalKey: track.musicalKey || '',
+    upc: track.upc || '',
+    copyright: track.copyright || '',
+  }
+}
+
+/** What the form was last filled with: a field that differs has unsaved edits. */
+let formBaseline: typeof editFormState = { ...editFormState }
+let formTrackId: number | null = null
+
+/**
+ * Fills the form from `track`. For the track already in the form (a refreshed
+ * row) only untouched fields change (PL-11), unless `replace` is set.
+ */
+function loadForm(track: MetadataTrack, replace = false) {
+  const next = formFromTrack(track)
+  const keepEdits = !replace && track.id === formTrackId
+  const target = editForm as Record<string, unknown>
+  for (const key of Object.keys(next) as Array<keyof typeof next>) {
+    if (!keepEdits || editForm[key] === formBaseline[key]) target[key] = next[key]
+  }
+  formBaseline = next
+  formTrackId = track.id
+}
+
 // Track Sources & Availability
 const trackSources = ref<TrackSourceAvailability[]>([])
 
 // Watch for track selection to populate form
 watch(currentTrack, async (track) => {
-  if (track) {
-    editForm.title = track.title
-    editForm.artist = track.artist
-    editForm.album = track.album
-    editForm.albumArtist = track.albumArtist
-    editForm.year = track.year
-    editForm.trackNumber = track.trackNumber?.toString() || ''
-    editForm.discNumber = track.discNumber?.toString() || ''
-    editForm.genre = track.genre
-    editForm.subgenre = track.subgenre || ''
-    editForm.isrc = track.isrc || ''
-    editForm.mbTrackId = track.musicbrainzId || ''
-    editForm.explicit = track.explicit
-    editForm.bpm = track.bpm
-    editForm.musicalKey = track.musicalKey || ''
-    editForm.upc = track.upc || ''
-    editForm.copyright = track.copyright || ''
-
-    try {
-      trackSources.value = await libraryApi.getTrackSourcesAvailability(track.id)
-    } catch {
-      trackSources.value = []
-    }
-  } else {
+  if (!track) {
+    formTrackId = null
     trackSources.value = []
+    return
   }
+  loadForm(track)
+  let sources: TrackSourceAvailability[] = []
+  try {
+    sources = await libraryApi.getTrackSourcesAvailability(track.id)
+  } catch {
+    sources = []
+  }
+  if (currentTrack.value?.id === track.id) trackSources.value = sources
 })
 
 function getServiceBadgeClass(serviceName: string): string {
@@ -2864,11 +3014,12 @@ async function applyAlbumArt() {
  * PL-18: campos que tenían valor y el usuario vació. Antes un campo vacío
  * se omitía y el valor viejo volvía; ahora el servidor los pone a NULL.
  */
-function clearedFields(before: { genre?: string | null; subgenre?: string | null; isrc?: string | null; year?: number | null; bpm?: number | null; musicalKey?: string | null; musicbrainzId?: string | null; trackNumber?: number | null; discNumber?: number | null }): string[] {
+function clearedFields(before: { label?: string | null; genre?: string | null; subgenre?: string | null; isrc?: string | null; year?: number | null; bpm?: number | null; musicalKey?: string | null; musicbrainzId?: string | null; trackNumber?: number | null; discNumber?: number | null }): string[] {
   const had = (value: unknown) => value !== null && value !== undefined && String(value).trim() !== '' && value !== 0
   const empty = (value: unknown) => value === null || value === undefined || String(value).trim() === ''
   const pairs: Array<[string, unknown, unknown]> = [
     ['genre', before.genre, editForm.genre],
+    ['label', before.label, editForm.label],
     ['subgenre', before.subgenre, editForm.subgenre],
     ['isrc', before.isrc, editForm.isrc],
     ['year', before.year, editForm.year],
@@ -2895,8 +3046,10 @@ async function saveTrackMetadata() {
     const formSnapshot = { ...editForm }
     const trackId = before.id
     const wasDownloaded = !!before.filePath
+    // PL-49: the field edits `tracks.title`; it only travels when it changed.
+    const titleChanged = changed(editForm.title, before.canonicalTitle) && editForm.title.trim() !== ''
     await metadataApi.updateTrackMetadata(trackId, {
-      title: editForm.title,
+      title: titleChanged ? editForm.title : undefined,
       artistName: changed(editForm.artist, before.artist) && editForm.artist.trim() ? editForm.artist : undefined,
       albumName: changed(editForm.album, before.album) && editForm.album.trim() ? editForm.album : undefined,
       trackNumber: editForm.trackNumber ? parseInt(editForm.trackNumber) : undefined,
@@ -2917,14 +3070,17 @@ async function saveTrackMetadata() {
     // se relee la fila canónica de la biblioteca para no mostrar la pista
     // como «Not Downloaded» tras guardar.
     const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
-    if (fresh) onTrackSaved(fresh as unknown as LibraryTrack)
+    if (fresh) onTrackSaved(fresh as unknown as LibraryTrack, { replaceForm: true })
 
     // #58: con la pista descargada, lo editado también se escribe en el
     // archivo. Se parte de las etiquetas que ya tiene el archivo para no
     // borrar las que este formulario no edita (compositor, comentario…).
-    if (wasDownloaded) {
+    if (wasDownloaded && !isFlacPath(before.filePath)) {
+      showToast('Saved to the library. Tags can only be written to FLAC files, so the audio file was not changed.', 'info')
+    } else if (wasDownloaded) {
       try {
-        await syncLibraryEditToFile(trackId, formSnapshot)
+        // An unchanged title keeps the file's own (maybe disambiguated) TITLE.
+        await syncLibraryEditToFile(trackId, { ...formSnapshot, title: titleChanged ? formSnapshot.title : '' })
         showToast('Saved to the library and the audio file', 'success')
       } catch (fileError) {
         showToast(`Saved to the library, but the audio file could not be updated: ${fileError instanceof Error ? fileError.message : String(fileError)}`, 'warning')
@@ -2985,40 +3141,20 @@ async function syncLibraryEditToFile(trackId: number, editForm: typeof editFormS
 
 // Revert changes to form
 function revertChanges() {
-  if (currentTrack.value) {
-    editForm.title = currentTrack.value.title
-    editForm.artist = currentTrack.value.artist
-    editForm.album = currentTrack.value.album
-    editForm.albumArtist = currentTrack.value.albumArtist
-    editForm.year = currentTrack.value.year
-    editForm.trackNumber = currentTrack.value.trackNumber?.toString() || ''
-    editForm.discNumber = currentTrack.value.discNumber?.toString() || ''
-    editForm.genre = currentTrack.value.genre
-    editForm.subgenre = currentTrack.value.subgenre || ''
-    editForm.isrc = currentTrack.value.isrc || ''
-    editForm.mbTrackId = currentTrack.value.musicbrainzId || ''
-    editForm.explicit = currentTrack.value.explicit
-    editForm.bpm = currentTrack.value.bpm
-    editForm.musicalKey = currentTrack.value.musicalKey || ''
-    editForm.upc = currentTrack.value.upc || ''
-    editForm.copyright = currentTrack.value.copyright || ''
-  }
+  if (currentTrack.value) loadForm(currentTrack.value, true)
 }
 
-// Handle save from modal
-function onTrackSaved(updatedTrack: LibraryTrack) {
-  // Update local track list
+/**
+ * Puts a saved row back in the list. Only «Save Changes» replaces the form:
+ * after a modal or a cover change, unsaved edits stay (PL-11).
+ */
+function onTrackSaved(updatedTrack: LibraryTrack, options: { replaceForm?: boolean } = {}) {
+  const metaTrack = mapToMetadataTrack(updatedTrack)
   const index = tracks.value.findIndex(t => t.id === updatedTrack.id)
-  if (index !== -1) {
-    // Merge updates into our MetadataTrack shape
-    const metaTrack = mapToMetadataTrack(updatedTrack)
-    tracks.value[index] = metaTrack
-
-    // Also update editForm if it's the current track
-    if (currentTrack.value?.id === updatedTrack.id) {
-       revertChanges() // This will reload form from currentTrack
-    }
-  }
+  if (index !== -1) tracks.value[index] = metaTrack
+  else if (heldTrack.value?.id === updatedTrack.id) heldTrack.value = metaTrack
+  else return
+  if (options.replaceForm && currentTrack.value?.id === updatedTrack.id) revertChanges()
 }
 
 // ==============================================
@@ -3063,7 +3199,7 @@ async function runMusicBrainzEnrichment() {
 
     // Reload tracks to show updated scores
     if (result.enriched > 0 || result.failed > 0) {
-      await loadTracks()
+      await loadTracks(true)
     }
   } catch (error) {
     console.error('Failed to enrich metadata:', error)
@@ -3076,16 +3212,13 @@ async function runMusicBrainzEnrichment() {
 
 // Single track MusicBrainz lookup - Open Modal
 function fetchFromMusicBrainz() {
-  const track = contextMenu.track || currentTrack.value
-  if (!track) return
+  if (currentTrack.value) showMatchModal.value = true
+}
 
-  // If triggered from context menu, set as current track so modal works
-  if (contextMenu.track) {
-    selectTrack(contextMenu.track)
-  }
-
-  showMatchModal.value = true
-  contextMenu.visible = false
+/** PL-04: a row action targets that row, whatever else is selected. */
+function focusTrack(track: MetadataTrack) {
+  browser.selection.clear()
+  selectTrack(track)
 }
 
 const entityActions = useEntityActions()
@@ -3104,15 +3237,15 @@ const metadataTrackMenu = computed<MenuItem[]>(() => {
     // Ya estamos en Metadata: en lugar de «Show Metadata» se edita aquí.
     showMetadata: undefined,
     leading: [
-      { id: 'edit', label: 'Edit Metadata', icon: 'edit', run: () => { selectTrack(track); showEditModal.value = true } },
-      { id: 'fetch-musicbrainz', label: 'Fetch from MusicBrainz', icon: 'search', run: () => { selectTrack(track); showMatchModal.value = true } },
+      { id: 'edit', label: 'Edit Metadata', icon: 'edit', run: () => { focusTrack(track); showEditModal.value = true } },
+      { id: 'fetch-musicbrainz', label: 'Fetch from MusicBrainz', icon: 'search', run: () => { focusTrack(track); showMatchModal.value = true } },
       {
         id: 'identify-acoustid',
         label: 'Identify with AcoustID',
         icon: 'graphic_eq',
         disabled: !track.filePath,
         title: track.filePath ? undefined : 'Needs a downloaded file',
-        run: () => { selectTrack(track); void identifyWithAcoustID() },
+        run: () => { focusTrack(track); void identifyWithAcoustID() },
       },
     ],
   })
@@ -3152,6 +3285,7 @@ function openActionMenu(track: MetadataTrack, event: MouseEvent) {
 // Close context menu on click outside
 function closeContextMenu() {
   contextMenu.visible = false
+  contextMenu.track = null
 }
 
 // AcoustID fingerprint identification
@@ -3165,8 +3299,11 @@ async function identifyWithAcoustID() {
   isIdentifying.value = true
   try {
     // Bridge contract: identify_audio -> data.matches[] (see scripts/fingerprint_bridge.py).
+    const trackId = currentTrack.value.id
     const matches = await metadataApi.identifyAudio(currentTrack.value.filePath)
     const match = matches[0]
+    // The form may show another track by now.
+    if (currentTrack.value?.id !== trackId) return
 
     if (match?.recording_id) {
       editForm.mbTrackId = match.recording_id
@@ -3233,7 +3370,7 @@ async function saveBatchEdits() {
 
     if (successCount > 0) {
       showToast(`Updated ${successCount} tracks`, 'success')
-      await loadTracks()
+      await loadTracks(true)
     }
     if (failCount > 0) {
       showToast(`Failed to update ${failCount} tracks`, 'error')
@@ -3467,9 +3604,22 @@ const COMPARISON_FIELDS: Array<{ field: string; fileKey: string; dbKey: keyof ty
   { field: 'BPM', fileKey: 'BPM', dbKey: 'bpm' },
 ]
 
+/** Other containers name some facets differently (ffprobe keys). */
+const TAG_KEY_ALIASES: Record<string, string[]> = {
+  ALBUMARTIST: ['ALBUM_ARTIST'],
+  YEAR: ['DATE'],
+  TRACKNUMBER: ['TRACK'],
+  ISRC: ['TSRC'],
+  BPM: ['TBPM', 'TMPO'],
+  LABEL: ['PUBLISHER'],
+}
+
 function firstTag(key: string): string {
-  const values = comparisonFileTags.value?.all_tags[key]
-  return (values && values[0]) ? String(values[0]).trim() : ''
+  for (const candidate of [key, ...(TAG_KEY_ALIASES[key] ?? [])]) {
+    const value = comparisonFileTags.value?.all_tags[candidate]?.[0]
+    if (value) return String(value).trim()
+  }
+  return ''
 }
 
 const comparisonRows = computed<ComparisonRow[]>(() => {
@@ -3477,7 +3627,10 @@ const comparisonRows = computed<ComparisonRow[]>(() => {
   return COMPARISON_FIELDS.map(({ field, fileKey, dbKey }) => {
     const rawDb = editForm[dbKey]
     const dbValue = rawDb === null || rawDb === undefined ? '' : String(rawDb).trim()
-    const fileValue = firstTag(fileKey)
+    let fileValue = firstTag(fileKey)
+    // Containers without YEAR/TRACKNUMBER store a full date and «n/total».
+    if (dbKey === 'year') fileValue = fileValue.slice(0, 4)
+    if (dbKey === 'trackNumber') fileValue = fileValue.split('/')[0]
     // Numeric fields compare by numeric value so "07" vs "7" is not a diff.
     const dbNum = Number(dbValue)
     const fileNum = Number(fileValue)

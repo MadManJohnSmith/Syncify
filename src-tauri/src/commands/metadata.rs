@@ -194,6 +194,11 @@ pub async fn update_track_metadata(
         let mut separated = qb.separated(", ");
 
         if let Some(ref t) = metadata.title {
+            // PL-49: a `display_title` that only mirrored the title follows it;
+            // a disambiguated one stays. SQLite reads the old row on the right.
+            separated.push("display_title = CASE WHEN display_title = title THEN ");
+            separated.push_bind_unseparated(t);
+            separated.push_unseparated(" ELSE display_title END");
             separated.push("title = ");
             separated.push_bind_unseparated(t);
             has_updates = true;
@@ -547,7 +552,7 @@ pub async fn get_tracks_needing_metadata(
             CAST(NULL as TEXT) as available_services,
             CAST(NULL as TEXT) as availability_summary,
             ts.format as quality,
-            CAST(NULL as TEXT) as download_status,
+            CASE WHEN d.file_path IS NOT NULL THEN 'downloaded' ELSE 'not_downloaded' END as download_status,
             {metadata_score} as metadata_score,
             CAST(NULL as TEXT) as lyrics_type,
             al.cover_art_url,
@@ -561,7 +566,7 @@ pub async fn get_tracks_needing_metadata(
             t.explicit,
             t.is_favorite,
             t.favorite_at,
-            CAST(NULL as TEXT) as file_path
+            d.file_path
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
         -- PL-01: el artista principal es 'primary' (import) o 'main' (antiguo).
@@ -571,7 +576,9 @@ pub async fn get_tracks_needing_metadata(
             ORDER BY ta2.role = 'primary' DESC, ta2.rowid LIMIT 1)
         LEFT JOIN artists ar ON ta.artist_id = ar.id
         LEFT JOIN track_sources ts ON t.id = ts.track_id
+        LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
         WHERE (t.musicbrainz_id IS NULL OR t.musicbrainz_id = 'NOT_FOUND')
+        GROUP BY t.id
         ORDER BY t.id DESC
         LIMIT ?
         "#
@@ -694,15 +701,21 @@ pub async fn apply_musicbrainz_match(
     state: State<'_, AppState>,
     track_id: i64,
     recording_id: String,
+    only_if_missing: Option<bool>,
 ) -> Result<bool, String> {
-    sqlx::query("UPDATE tracks SET musicbrainz_id = ? WHERE id = ?")
-        .bind(recording_id)
-        .bind(track_id)
-        .execute(&state.db)
-        .await
-        .map_err(|e| format!("Failed to update track: {}", e))?;
+    // PL-07: an unattended batch only fills gaps (lookup sentinels included).
+    let updated = sqlx::query(
+        "UPDATE tracks SET musicbrainz_id = ? WHERE id = ? AND (? = 0 \
+         OR musicbrainz_id IS NULL OR TRIM(musicbrainz_id) IN ('', 'NOT_FOUND', 'MISMATCH'))",
+    )
+    .bind(recording_id)
+    .bind(track_id)
+    .bind(only_if_missing.unwrap_or(false))
+    .execute(&state.db)
+    .await
+    .map_err(|e| format!("Failed to update track: {}", e))?;
 
-    Ok(true)
+    Ok(updated.rows_affected() > 0)
 }
 
 // ==============================================

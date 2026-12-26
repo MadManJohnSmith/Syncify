@@ -339,10 +339,15 @@ export async function matchMusicBrainz(params: {
 /**
  * Apply a MusicBrainz match to a track
  */
-export async function applyMusicBrainzMatch(trackId: number, recordingId: string): Promise<boolean> {
+export async function applyMusicBrainzMatch(
+    trackId: number,
+    recordingId: string,
+    options: { onlyIfMissing?: boolean } = {},
+): Promise<boolean> {
     const applied = await invokeCommand<boolean>('apply_musicbrainz_match', {
         trackId,
-        recordingId
+        recordingId,
+        ...options
     });
     invalidateLibraryPages('metadata');
     return applied;
