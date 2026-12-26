@@ -159,11 +159,24 @@ async fn estimate_counts_by_source_destination_and_capacity() {
     assert_eq!(estimate.by_capacity.unknown, 1);
     assert_eq!(estimate.by_capacity.high, 0);
     assert_eq!(estimate.by_capacity.lossy, 0);
+    // Por minutos: 3 min en Hi-Res y 6 min en CD (la pista sin fuente cuenta
+    // como CD).
     assert_eq!(
         estimate.estimated_size_mb,
-        2 * jobs::SIZE_LOSSLESS_MB,
-        "hires y lossless cuentan como FLAC"
+        jobs::estimated_size_from_minutes(None, 3.0, 6.0, 0.0, 0.0),
+        "el tamaño sale de la duración y la calidad de cada pista"
     );
+    assert!(estimate.estimated_size_mb > 2 * jobs::SIZE_LOSSLESS_MB);
+
+    // Con «lossless» como tope, el Hi-Res baja en CD y pesa menos.
+    let mut capped = selection_request(ids.clone());
+    capped.quality_preference = Some("lossless".into());
+    let capped = jobs::estimate(&pool, &capped).await.expect("estimate");
+    assert_eq!(
+        capped.estimated_size_mb,
+        jobs::estimated_size_from_minutes(Some("lossless"), 3.0, 6.0, 0.0, 0.0)
+    );
+    assert!(capped.estimated_size_mb < estimate.estimated_size_mb);
 
     let qobuz = estimate
         .by_source
@@ -852,4 +865,89 @@ async fn favorites_job_matches_what_the_favorites_view_shows() {
         .await
         .expect("estimate albums only");
     assert_eq!(estimate.total, 0, "solo álbumes no trae pistas sueltas");
+}
+
+// ── Biblioteca completa y «sin lo ya descargado» ─────────────────────────────
+
+#[tokio::test]
+async fn library_scope_takes_every_track_and_skips_downloaded_ones() {
+    let pool = migrated_pool().await;
+    let ids = insert_tracks(&pool, 3).await;
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, '/m/a.flac', 'FLAC')",
+    )
+    .bind(ids[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut req = base_request("selection");
+    req.filter.scope = Some("library".into());
+    assert_eq!(
+        jobs::resolve_candidate_ids(&pool, &req)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    req.filter.skip_downloaded = Some(true);
+    let mut got = jobs::resolve_candidate_ids(&pool, &req).await.unwrap();
+    got.sort_unstable();
+    assert_eq!(got, vec![ids[0], ids[2]]);
+    assert_eq!(jobs::estimate(&pool, &req).await.unwrap().total, 2);
+
+    // El alcance solo vale como «library» en una selección.
+    let mut bad = base_request("favorites");
+    bad.filter.scope = Some("library".into());
+    assert!(jobs::resolve_candidate_ids(&pool, &bad).await.is_err());
+}
+
+#[tokio::test]
+async fn favorite_track_playlists_lists_playlists_with_a_favorite() {
+    let pool = migrated_pool().await;
+    let ids = insert_tracks(&pool, 3).await;
+    sqlx::query("UPDATE tracks SET is_favorite = 1 WHERE id = ?")
+        .bind(ids[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let with_fav: i64 =
+        sqlx::query_scalar("INSERT INTO playlists (name) VALUES ('Con favorita') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let without: i64 =
+        sqlx::query_scalar("INSERT INTO playlists (name) VALUES ('Sin favorita') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for (pl, track, pos) in [
+        (with_fav, ids[0], 0),
+        (with_fav, ids[1], 1),
+        (without, ids[2], 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(pl)
+        .bind(track)
+        .bind(pos)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, '/m/b.flac', 'FLAC')",
+    )
+    .bind(ids[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let options = jobs::favorite_track_playlists(&pool).await.unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].playlist_id, with_fav);
+    assert_eq!(options[0].track_count, 2);
+    assert_eq!(options[0].favorite_tracks, 1);
+    assert_eq!(options[0].missing_tracks, 1);
 }

@@ -425,6 +425,13 @@
       </template>
     </BaseModal>
 
+    <BulkDownloadDialog
+      v-model="bulkDownloadOpen"
+      scope="favorites"
+      :initial-quality="favoritesQuality"
+      @advanced="showDownloadFavoritesModal = true"
+      @started="handleBulkStarted"
+    />
     <!-- Download Favorites Modal -->
     <DownloadFavoritesModal
       v-model="showDownloadFavoritesModal"
@@ -453,6 +460,7 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
 import MissingDownloadsNotice from '@/components/MissingDownloadsNotice.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
+import BulkDownloadDialog from '@/components/BulkDownloadDialog.vue'
 import DownloadJobPanel from '@/components/DownloadJobPanel.vue'
 import DownloadDetailPanel from '@/components/DownloadDetailPanel.vue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
@@ -586,9 +594,14 @@ const toast = useToast()
 
 const favoritesQuality = ref<JobQuality | undefined>(undefined)
 
+const bulkDownloadOpen = ref(false)
 function openFavorites(quality: JobQuality | undefined) {
   favoritesQuality.value = quality
-  showDownloadFavoritesModal.value = true
+  bulkDownloadOpen.value = true
+}
+
+async function handleBulkStarted(jobIds: number[]) {
+  if (jobIds.length > 0) await Promise.all([fetchData(), loadJobs()])
 }
 
 const showDownloadFavoritesModal = ref(false)

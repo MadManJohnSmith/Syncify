@@ -257,3 +257,37 @@ lista.
   página (sin N+1).
 - Los specs de vistas (`ui/src/__tests__/views/`) cubren el comportamiento de
   mount; `DownloadsViewQueue.spec.ts` fija R11 (la cola no es ref profundo).
+
+## Álbum completo y ediciones mezcladas (decisión del 2026-12-25, antes de cerrar la beta)
+
+Decidido por Alan en llamada el 2026-12-25; se construye antes de cerrar la beta.
+
+### Álbum completo bajo pedido
+
+- La vista de álbum siempre muestra el álbum entero. Las pistas que el usuario no tiene salen atenuadas, pero se pueden seleccionar (no se bloquean).
+- La lista se pide al servicio al abrir el álbum, no se importa por adelantado; caché corta. Las pistas propias se ven al instante y las que faltan llegan después, sin bloquear la pantalla.
+- Sin conexión: solo las pistas propias y un aviso pequeño de que no se pudo traer el resto.
+- Cada pista que falta indica de qué servicio viene (Qobuz o Tidal).
+- «Play all» reproduce solo las pistas propias.
+- Una pista agregada se enciende en el momento, sin nueva sincronización. El corazón en una pista atenuada también la agrega a la biblioteca.
+- Las pistas propias se reconocen aunque vengan de otra edición del álbum.
+- No aprobado todavía: escuchar o agregar cada pista que falta desde la fila, «Add all missing», edición estándar por defecto, lo mismo para la discografía de un artista y cargar solo en vez de «Refresh Album».
+
+### Ediciones mezcladas, por pista
+
+El usuario puede tener, por ejemplo, la 1 y la 3 de la edición normal, la 2 y la 5 de la explícita y la 7 y la 9 de la deluxe.
+
+- Un solo álbum en pantalla; cada pista conserva su edición y lleva una etiqueta que lo dice. En cada pista se puede cambiar a otra versión.
+- Por álbum se elige una edición, una mezcla o ver las ediciones como álbumes separados. La regla aprobada el 2026-12-22 (deluxe del mismo máster se junta, se prefiere la explícita, en vivo y regrabaciones aparte) solo hace la primera sugerencia; el usuario la cambia sin que se borre ningún archivo.
+- La elección por álbum se guarda y se respeta en cada sincronización.
+- Reconocer la misma canción entre ediciones: primero el ISRC y luego título, duración y huella de audio, porque la explícita y la limpia casi siempre traen ISRC distintos. Los casos dudosos van a Reviews y nunca se juntan solos.
+- Explícita contra limpia: nunca se cambia sola; preferencia en Ajustes.
+- Exportación (otro reproductor, p. ej. Symfonium): por defecto juntas, sin quedar regadas. Una carpeta, mismas etiquetas de álbum y artista del álbum, numeración tomada de la edición más completa con número de disco, y lo que no esté en ella va al final. Separar por edición queda como opción del usuario.
+- Una portada, la de la edición base; la calidad se queda por pista.
+- Antes de mover archivos se muestra cómo quedan carpetas y numeración, con opción de deshacer.
+- El formato .m3u8 de las playlists no cambia.
+
+### Cómo está hoy (2026-12-25)
+
+- La carpeta sale de `folder_template` (por defecto `{AlbumArtist}/{Album}`) con el título del álbum de cada edición, así que «Album» y «Album (Deluxe)» quedan en carpetas distintas.
+- El nombre de archivo usa `{TrackNumber:pad2} - {Title}` con el número de cada edición, de modo que al juntar ediciones pueden chocar números (la 2 de la normal y la 2 de la deluxe).

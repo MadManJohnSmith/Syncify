@@ -28,7 +28,20 @@ pub async fn create_download_job(
     state: State<'_, AppState>,
     request: DownloadJobRequest,
 ) -> Result<CreateDownloadJobResponse, String> {
-    let (job_id, enqueue_turn) = jobs::create_job_unless_pending(&state.db, &request)
+    let job_id =
+        start_download_job(app, state.db.clone(), state.worker_state.clone(), request).await?;
+    Ok(CreateDownloadJobResponse { job_id })
+}
+
+/// Crea el job y lanza su estimación y encolado en segundo plano. Lo comparten
+/// el comando y la descarga automática de nuevas favoritas.
+pub async fn start_download_job(
+    app: AppHandle,
+    db: crate::db::DbPool,
+    worker_state: crate::worker::DownloadWorkerState,
+    request: DownloadJobRequest,
+) -> Result<i64, String> {
+    let (job_id, enqueue_turn) = jobs::create_job_unless_pending(&db, &request)
         .await
         .map_err(|e| e.to_string())?;
     tracing::info!(
@@ -39,10 +52,8 @@ pub async fn create_download_job(
 
     // Contrato D07: el evento de job se emite al crear y el watcher cubre el
     // ciclo hasta la transición terminal.
-    job_events::spawn_job_watch(app.clone(), state.db.clone(), job_id);
+    job_events::spawn_job_watch(app.clone(), db.clone(), job_id);
 
-    let db = state.db.clone();
-    let worker_state = state.worker_state.clone();
     tauri::async_runtime::spawn(async move {
         let outcome = jobs::run_job(&db, job_id, &request).await;
         drop(enqueue_turn);
@@ -87,7 +98,61 @@ pub async fn create_download_job(
         worker_state.notify_available();
     });
 
-    Ok(CreateDownloadJobResponse { job_id })
+    Ok(job_id)
+}
+
+/// Clave de Ajustes de «Download new favorites automatically». Apagada si no
+/// existe. Es una clave nueva: la vieja `dl_auto_download_favorites` (#197) se
+/// normalizaba a 1 y no debe encenderla.
+pub const AUTO_DOWNLOAD_NEW_FAVORITES_KEY: &str = "auto_download_new_favorites";
+
+pub async fn auto_download_new_favorites_enabled(db: &crate::db::DbPool) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(AUTO_DOWNLOAD_NEW_FAVORITES_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "true" || v == "1")
+}
+
+#[tauri::command]
+pub async fn get_auto_download_new_favorites(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(auto_download_new_favorites_enabled(&state.db).await)
+}
+
+#[tauri::command]
+pub async fn set_auto_download_new_favorites(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(AUTO_DOWNLOAD_NEW_FAVORITES_KEY)
+    .bind(if enabled { "true" } else { "false" })
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+/// El request de «bajar mis canciones favoritas que faltan», el mismo del
+/// diálogo y de la descarga automática.
+pub fn missing_favorite_tracks_request() -> DownloadJobRequest {
+    DownloadJobRequest {
+        kind: "favorites".into(),
+        label: Some("Favorite tracks".into()),
+        allow_fallback: Some(true),
+        priority: Some(50),
+        filter: jobs::DownloadJobFilter {
+            item_type: Some("tracks".into()),
+            skip_downloaded: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 /// Aggregate estimate for a would-be job: counts by source, destination and
@@ -98,6 +163,17 @@ pub async fn estimate_download_job(
     request: DownloadJobRequest,
 ) -> Result<DownloadJobEstimate, String> {
     jobs::estimate(&state.db, &request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Playlists that contain at least one favorite track, for the optional
+/// «also download these playlists» step of the favorites download.
+#[tauri::command]
+pub async fn get_favorite_track_playlists(
+    state: State<'_, AppState>,
+) -> Result<Vec<jobs::FavoritePlaylistOption>, String> {
+    jobs::favorite_track_playlists(&state.db)
         .await
         .map_err(|e| e.to_string())
 }

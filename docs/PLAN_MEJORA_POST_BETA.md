@@ -134,17 +134,53 @@ nuevos lanzamientos. La condición natural es: sigue a X → sale álbum → se 
 descarga o se notifica. Depende de A-04 (mismo motor de disparo) y de A-01 (para saber
 qué artistas se siguen de verdad, no solo los guardados en la app).
 
+Afinado con Alan el 2026-12-25 (llamada; dijo que es «un muy buen inicio»). Cómo se
+haría: revisar la discografía de los artistas seguidos y compararla con lo que ya se
+conoce; la calidad sale de Ajustes; todo apagado al inicio, con opción por artista; aviso
+cuando baje algo; el motor de ediciones evita duplicar un sencillo que luego sale en un
+álbum (se junta). Alan pidió elegir **el nivel** (tipos de lanzamiento: solo álbumes,
+álbumes y EPs, o todo, con sencillos y colaboraciones) y **la frecuencia** (diaria,
+semanal o manual), las dos ajustables por artista. Solo plan: no se construye ni se abre
+issue hasta que Alan termine de afinar el plan.
+
 _A-06 · `parcial` · **Auto-descarga por cambios en playlist.** Al igual que A-05 pero
 por playlist: seguidas, automáticas, o de terceros que cambian solas. Nota de diseño:
 hoy las playlists propias y las seguidas **son indistinguibles**; `owner_id` se guarda
 pero nunca se compara con la identidad de la cuenta. La derivación ya es posible
 (`is_owned = owner_id == external_user_id`), solo falta el campo calculado.
 
+Afinado con Alan el 2026-12-25 (llamada). Se activa por playlist, propia o de alguien más,
+cada una con su frecuencia, y lo nuevo se baja solo. Si quitan una canción de la playlist,
+sale del .m3u8 pero el archivo no se borra del disco. Alan agregó poder activarlo para
+**todas las playlists a la vez**, con un solo interruptor y pudiendo excluir alguna, y que
+antes de prenderlo muestre cuánto va a pesar. Si las playlists nuevas entran solas lo
+**elige el usuario**. Solo plan: no se construye ni se abre issue todavía.
+
 _A-07 · `parcial` · **Avisos de novedades / pantalla de descubrimiento.** No existe
 ninguna pantalla de "explorar" ni avisos de lanzamientos. Como referencia de formato (no
 de producto): SpotiFLAC resuelve esto con un feed de lanzamientos semanales
 (`lib/providers/weekly_releases_provider.dart`) más pantalla de artistas favoritos
 (`lib/screens/favorite_artists_screen.dart`), ambos con pull-to-refresh manual.
+
+Afinado con Alan el 2026-12-25 (llamada; dijo que sí a la pantalla de novedades y
+«Adelante» a sumar lo siguiente). Pantalla con lo que va saliendo de sus artistas:
+- Lista por fecha, lo más nuevo arriba, con escuchar, agregar y descargar desde ahí.
+- Un relanzamiento o una deluxe no sale como algo nuevo: el motor de ediciones lo pega al
+  álbum que ya tiene, como «nueva edición».
+- Filtros por tipo (álbum, EP, sencillo), igual que los niveles por artista de A-05.
+- Marcar lo ya visto y lo ya descargado, para no revisar lo mismo dos veces.
+- Sección de próximos lanzamientos: lo ya anunciado, con su fecha.
+- Recopilaciones, en vivo y remixes apagados por defecto.
+- Lo que no esté en sus servicios o en su región sale atenuado, con el servicio donde sí está.
+- Contador pequeño en el menú con lo nuevo sin ver.
+Por verificar antes de diseñar: si algún servicio o MusicBrainz expone de verdad fechas de
+lanzamientos anunciados y disponibilidad entre servicios y regiones. Solo plan.
+
+_A-09 · `idea` · **Reproductor sobre el catálogo completo y playlists semanales.** Visión
+que Alan describió en llamada el 2026-12-25 (anotada por el asistente de voz, no es cita
+textual): un reproductor sobre todo el catálogo, no solo lo importado, que combine lo
+mejor de cada servicio, con auto-descarga (A-04 a A-06) y playlists semanales
+personalizadas al estilo «For You». Sin diseño todavía; solo plan, sin issue.
 
 _A-08 · `parcial` · **Registro de capacidades por proveedor.** El botón "Sincronizar"
 miente en los proveedores que no permiten escritura o carecen del concepto: Qobuz y
@@ -154,6 +190,19 @@ concepto de favoritos (la biblioteca *es* el favorito, documentado en
 (`src-tauri/src/service.rs:6892`). Hay que declarar capacidad por proveedor para que la
 UI deje de prometer lo imposible. Ninguna API permite simetría completa, en ningún
 proveedor: esto es límite del ecosistema, no deuda nuestra.
+
+### Dejar una cuenta en ceros (idea del 2026-12-25, después de la beta)
+
+Alan, en llamada: «Quiero poder dejar en ceros una cuenta. Por ejemplo, si tiene una
+cuenta de Spotify, de Qobuz, bueno, de cualquier servicio que soportemos. Que pueda
+eliminar toda su biblioteca, todos sus artistas, todas sus canciones favoritas, todos los
+álbumes, todas las playlists, para dejarlo totalmente vacío, como si fuera una cuenta
+nueva.» Lo puso después de cerrar la beta. Solo registrado; no se construye todavía.
+
+Propuestas abiertas, no aceptadas aún: respaldo automático antes, para poder restaurar;
+confirmación fuerte (escribir el nombre de la cuenta); declarar por servicio qué se puede
+borrar, porque no todos lo permiten (en Spotify una playlist ajena solo se deja de seguir).
+Es la acción más peligrosa de la app: borra en el servicio, no solo en Syncify.
 
 ---
 
@@ -196,6 +245,21 @@ S194) o se resuelve con el sheet de "buscar en otro servicio" (ver C-01).
 _B-06 · `cubierto` · **Características de motor de reproducción:** gapless, crossfade,
 ecualizador y normalización en reproducción. Ninguno existe. B-03 es el prerrequisito
 natural de la normalización.
+
+_B-07 · `idea` · **Historial de escucha como base de mixes, favoritas olvidadas, radar y
+estadísticas.** Alan dijo que sí en llamada el 2026-12-25 a guardar su historial en local y,
+de forma opcional, mandarlo a ListenBrainz o Last.fm, con estadísticas como un resumen del
+año; pidió mejorarlo. Hoy ya existe una parte: `tracks.play_count`, `tracks.last_played` y
+`playback_listens` (migración 0091) cuentan una escucha por sesión a partir de 30 s, solo
+de pistas locales. Last.fm solo se usa para etiquetas; no hay envío de escuchas ni
+ListenBrainz. Mejoras que Alan escuchó y a las que respondió «Sigue mejorándolo» (rumbo
+aceptado, sin cerrar): distinguir escuchas completas de saltos; contar juntas las ediciones de una misma canción; importar el historial pasado
+(por verificar qué permiten Spotify, Last.fm y ListenBrainz; la API de Spotify puede dar
+solo lo muy reciente y hacer falta su archivo de exportación); el historial se queda en
+local, con modo privado y opción de borrarlo. Aceptado por Alan («Adelante», 2026-12-25):
+traer lo que se escucha en Symfonium a través de ListenBrainz o Last.fm (por verificar si
+Symfonium lo admite); excluir canciones o sesiones enteras de los mixes; exportar el
+historial. Solo plan, sin issue.
 
 ---
 
