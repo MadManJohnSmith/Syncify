@@ -73,6 +73,8 @@ export interface PlaylistListItem extends Playlist {
     serviceKey: string | null;
     coverImageUrl: string | null;
     mosaicTiles: PlaylistMosaicTile[];
+    /** P-29: playlists merged into this entry. */
+    mergedSources: PlaylistListItem[];
 }
 
 export interface PlaylistServiceGroup {
@@ -116,6 +118,9 @@ export function aggregatePlaylists(
     const local: PlaylistListItem[] = [];
     const smart: PlaylistListItem[] = [];
     const services = new Map<string, PlaylistListItem[]>();
+    const present = new Set(playlists.map(playlist => playlist.id));
+    const entries = new Map<number, PlaylistListItem>();
+    const merged: PlaylistListItem[] = [];
 
     for (const playlist of playlists) {
         const serviceKey = playlist.is_smart ? null : getPlaylistServiceKey(playlist);
@@ -128,9 +133,13 @@ export function aggregatePlaylists(
             serviceKey,
             coverImageUrl: providerImageUrl,
             mosaicTiles: artwork?.tiles ?? [],
+            mergedSources: [],
         };
 
-        if (category === 'smart') {
+        entries.set(item.id, item);
+        if (item.merged_into != null && present.has(item.merged_into)) {
+            merged.push(item);
+        } else if (category === 'smart') {
             smart.push(item);
         } else if (serviceKey) {
             const group = services.get(serviceKey) ?? [];
@@ -140,6 +149,8 @@ export function aggregatePlaylists(
             local.push(item);
         }
     }
+
+    for (const item of merged) entries.get(item.merged_into as number)?.mergedSources.push(item);
 
     return {
         local,

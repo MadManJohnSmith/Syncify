@@ -6,9 +6,17 @@
 //! ya fusionado). Nada se fusiona sin esta acción.
 
 use crate::services::playlist_duplicates::{
-    decide_playlist_duplicate, list_playlist_duplicates, PlaylistDuplicateCandidate,
-    PlaylistDuplicateDecision,
+    decide_playlist_duplicate, list_pending_playlist_duplicates, list_playlist_duplicates,
+    PendingPlaylistDuplicate, PlaylistDuplicateCandidate, PlaylistDuplicateDecision,
 };
+
+/// Pares de casi duplicados sin decidir, de todas las playlists.
+#[tauri::command]
+pub async fn get_pending_playlist_duplicates(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<PendingPlaylistDuplicate>, String> {
+    list_pending_playlist_duplicates(&state.db).await
+}
 
 /// Casi duplicados vigentes de una playlist con el diff de pistas.
 #[tauri::command]

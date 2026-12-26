@@ -19,7 +19,7 @@ import {
 
 defineOptions({ name: 'LibraryCatalogDedup' })
 
-/** Filas que se pintan por lista; «Merge all» aplica todas las propuestas. */
+/** Filas que se pintan por lista; “Merge all” aplica todas las propuestas. */
 const VISIBLE_LIMIT = 100
 
 const preview = ref<LibraryDedupPreview | null>(null)
@@ -164,7 +164,7 @@ async function confirm(): Promise<void> {
           </li>
         </ul>
         <p v-if="preview.albums.length > VISIBLE_LIMIT" class="text-xs text-ink-2">
-          Showing {{ VISIBLE_LIMIT }} of {{ preview.albums.length }}. «Merge all» covers every group.
+          Showing {{ VISIBLE_LIMIT }} of {{ preview.albums.length }}. “Merge all” covers every group.
         </p>
       </div>
 
@@ -196,7 +196,7 @@ async function confirm(): Promise<void> {
           </li>
         </ul>
         <p v-if="preview.artists.length > VISIBLE_LIMIT" class="text-xs text-ink-2">
-          Showing {{ VISIBLE_LIMIT }} of {{ preview.artists.length }}. «Merge all» covers every group.
+          Showing {{ VISIBLE_LIMIT }} of {{ preview.artists.length }}. “Merge all” covers every group.
         </p>
       </div>
     </div>
@@ -212,7 +212,7 @@ async function confirm(): Promise<void> {
       <p class="text-ink-2">
         Tracks, favorites, library memberships, credits and provider ids end up on the row that
         stays. Audio files are never deleted. Everything is merged together or not at all, and the
-        database is backed up first.
+        database is backed up first. This cannot be undone.
       </p>
       <template #footer>
         <button

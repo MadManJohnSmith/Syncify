@@ -2330,7 +2330,23 @@ pub async fn get_playlists_core(db: &sqlx::SqlitePool) -> Result<Vec<Playlist>, 
             (SELECT COALESCE(SUM(d.file_size_bytes), 0) FROM playlist_tracks pt
              JOIN downloads d ON d.track_id = pt.track_id WHERE pt.playlist_id = p.id) AS downloaded_size_bytes,
             (SELECT GROUP_CONCAT(DISTINCT s2.name) FROM playlist_sources ps
-             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services
+             JOIN services s2 ON s2.id = ps.service_id WHERE ps.playlist_id = p.id) AS linked_services,
+            NULLIF((
+                SELECT head.playlist_id
+                FROM playlist_canonical_members me
+                JOIN playlist_canonical_members head ON head.canonical_id = me.canonical_id
+                JOIN playlists hp ON hp.id = head.playlist_id AND hp.deleted_at IS NULL
+                WHERE me.playlist_id = p.id
+                  AND EXISTS (
+                      SELECT 1 FROM playlist_duplicate_reviews r
+                      JOIN playlist_canonical_members l
+                        ON l.playlist_id = r.playlist_low_id AND l.canonical_id = me.canonical_id
+                      JOIN playlist_canonical_members h
+                        ON h.playlist_id = r.playlist_high_id AND h.canonical_id = me.canonical_id
+                      WHERE r.status = 'merged')
+                ORDER BY COALESCE(hp.created_at, '9999-12-31 23:59:59'), hp.id
+                LIMIT 1
+            ), p.id) AS merged_into
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id

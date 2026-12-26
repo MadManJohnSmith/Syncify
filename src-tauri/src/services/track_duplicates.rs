@@ -23,17 +23,20 @@
 //!     origen y destino estén en el mismo clúster en ese momento.
 //!   * **Una fila sin ISRC se empareja por la puerta de identidad** (#779,
 //!     `services::identity_duplicates`). Esos grupos solo se pliegan si
-//!     siguen siendo los que la puerta propone al aplicar, y traspasan además
-//!     escuchas, letras, cola y metadatos (`track_duplicates_identity.rs`).
-//!   * **Fusionar no borra nada que no quede en el registro.** Se mueven
-//!     fuentes, entradas y pertenencias de biblioteca, filas de playlist y la
+//!     siguen siendo los que la puerta propone al aplicar.
+//!   * **Fusionar no borra nada que no quede en el registro.** Toda fusión,
+//!     manual o propuesta, mueve y combina lo mismo
+//!     (`track_duplicates_identity.rs`): fuentes, entradas y pertenencias de biblioteca, filas de playlist y la
 //!     descarga. La fila que no puede coexistir con una del destino por una
 //!     clave única se retira con su foto entera (`absorbed`); la descarga que
 //!     no cabe se queda en el origen (`kept`). La pista origen no se borra y
-//!     el audio no se toca.
+//!     el audio no se toca. La decisión local de corazón y las revisiones de
+//!     descarga viajan con ella (`track_duplicates_carry.rs`).
 //!   * **Deshacer no fuerza.** Si una fila movida cambió, una clave única ya
 //!     está ocupada o falta una de las pistas, no se restaura nada y se dice
-//!     qué lo impide. Deshacer es todo o nada.
+//!     qué lo impide. Deshacer es todo o nada. El uso normal no cuenta como
+//!     cambio: en las colas solo vuelve `track_id`, y las escuchas
+//!     posteriores se quedan en el destino.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -47,6 +50,9 @@ use crate::services::library_membership::refresh_track_library_added_at;
 
 #[path = "track_duplicates_identity.rs"]
 mod identity;
+
+#[path = "track_duplicates_carry.rs"]
+mod carry;
 
 #[path = "track_duplicates_dismissals.rs"]
 mod dismissals;
@@ -121,7 +127,38 @@ pub struct TrackMerge {
     pub status: String,
     pub created_at: String,
     pub undone_at: Option<String>,
+    /// Título, artista y álbum de cada lado, si las pistas siguen existiendo.
+    pub source: MergeSide,
+    pub target: MergeSide,
     pub items: Vec<TrackMergeItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromRow)]
+pub struct MergeSide {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+async fn merge_side(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+) -> Result<MergeSide, TrackMergeError> {
+    sqlx::query_as(
+        "SELECT t.title,
+                (SELECT ar.name FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+                 WHERE ta.track_id = t.id
+                 ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, ar.name LIMIT 1)
+                    AS artist,
+                al.title AS album
+         FROM tracks t LEFT JOIN albums al ON al.id = t.album_id
+         WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map(Option::unwrap_or_default)
+    .map_err(db_error("track merge side lookup failed"))
 }
 
 #[derive(FromRow)]
@@ -236,6 +273,20 @@ fn known_table(name: &str) -> Option<&'static str> {
         .chain(std::iter::once("sync_quarantine"))
         .find(|known| *known == name)
 }
+
+/// Colas que el uso normal reescribe (estado, posición, progreso) y la
+/// columna que identifica su fila. Deshacer solo les devuelve `track_id`.
+fn runtime_key(table: &str) -> Option<&'static str> {
+    match table {
+        "player_queue_entries" => Some("entry_id"),
+        "download_queue" => Some("id"),
+        _ => None,
+    }
+}
+
+/// Contadores de escucha de `tracks`: cambian al reproducir, así que no
+/// impiden deshacer.
+const PLAY_COUNTERS: [&str; 2] = ["play_count", "last_played"];
 
 /// Columnas de una tabla en el orden del esquema vigente.
 async fn columns(conn: &mut SqliteConnection, table: &str) -> Result<Vec<String>, TrackMergeError> {
@@ -521,10 +572,7 @@ pub async fn merge_tracks(
     )
     .await?;
 
-    for table in MOVED_TABLES {
-        move_rows(&mut tx, merge_id, table, source_track_id, target_track_id).await?;
-    }
-    refresh_both(&mut tx, source_track_id, target_track_id).await?;
+    fold(&mut tx, merge_id, source_track_id, target_track_id).await?;
 
     let merge = load_merge(&mut tx, merge_id).await?;
     tx.commit()
@@ -638,18 +686,29 @@ pub async fn merge_identity_groups(
             })
             .to_string();
             let merge_id = insert_merge(&mut tx, source, target, "identity", &evidence).await?;
-            let items = identity::before_move(&mut tx, merge_id, source, target).await?;
-            for table in MOVED_TABLES.iter().chain(identity::IDENTITY_TABLES) {
-                move_rows(&mut tx, merge_id, table, source, target).await?;
-            }
-            identity::after_move(&mut tx, merge_id, source, target, &items).await?;
-            refresh_both(&mut tx, source, target).await?;
+            fold(&mut tx, merge_id, source, target).await?;
         }
     }
     tx.commit()
         .await
         .map_err(db_error("track merge commit failed"))?;
     Ok(folded.len())
+}
+
+/// Lo que mueve, copia y combina toda fusión, manual o propuesta (S-64).
+async fn fold(
+    conn: &mut SqliteConnection,
+    merge_id: i64,
+    source: i64,
+    target: i64,
+) -> Result<(), TrackMergeError> {
+    let items = identity::before_move(conn, merge_id, source, target).await?;
+    carry::carry(conn, merge_id, source, target).await?;
+    for table in MOVED_TABLES.iter().chain(identity::IDENTITY_TABLES) {
+        move_rows(conn, merge_id, table, source, target).await?;
+    }
+    identity::after_move(conn, merge_id, source, target, &items).await?;
+    refresh_both(conn, source, target).await
 }
 
 async fn insert_merge(
@@ -890,7 +949,11 @@ async fn load_merge(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_error("track merge items lookup failed"))?;
+    let source = merge_side(conn, row.source_track_id).await?;
+    let target = merge_side(conn, row.target_track_id).await?;
     Ok(TrackMerge {
+        source,
+        target,
         id: row.id,
         source_track_id: row.source_track_id,
         target_track_id: row.target_track_id,
@@ -950,11 +1013,25 @@ async fn blockers(
             blockers.push(format!("track {track_id} no longer exists"));
         }
     }
+    // Las colas no se comparan: sin esto, una fusión encadenada dejaría sus
+    // filas en la tercera pista.
+    let moved_queues = merge
+        .items
+        .iter()
+        .any(|item| item.action == "moved" && runtime_key(&item.table_name).is_some());
+    if moved_queues {
+        if let Some((_, into)) = applied_merge_of_source(conn, merge.target_track_id).await? {
+            blockers.push(format!(
+                "track {} was merged into track {into} afterwards",
+                merge.target_track_id
+            ));
+        }
+    }
     for item in &merge.items {
         let table = known_table(&item.table_name).ok_or_else(|| {
             TrackMergeError::Database(format!("unknown merge item table {}", item.table_name))
         })?;
-        if item.action == "kept" {
+        if item.action == "kept" || (item.action == "moved" && runtime_key(table).is_some()) {
             continue;
         }
         // Lo retirado se busca como era; lo demás, como lo dejó la fusión.
@@ -967,7 +1044,11 @@ async fn blockers(
                 item.row_id
             )),
             ("moved" | "updated" | "inserted", Some(current), Some(after)) => {
-                if !matches_snapshot(&current, after)? {
+                let mut expected = parse_object(after)?;
+                if table == "tracks" && item.action == "updated" {
+                    expected.retain(|column, _| !PLAY_COUNTERS.contains(&column.as_str()));
+                }
+                if !matches_snapshot(&current, &Value::Object(expected).to_string())? {
                     blockers.push(format!("{table} {} changed after the merge", item.row_id));
                 }
             }
@@ -994,13 +1075,22 @@ pub async fn undo_merge(pool: &SqlitePool, merge_id: i64) -> Result<TrackMerge, 
         return Err(TrackMergeError::Conflict(found));
     }
 
+    let carried = carry::carried(&merge.evidence_json)?;
+    let released = carry::release(&mut tx, &carried, merge.target_track_id).await?;
+
     let mut conflicts = Vec::new();
     for item in merge.items.iter().rev() {
         let table = known_table(&item.table_name).ok_or_else(|| {
             TrackMergeError::Database(format!("unknown merge item table {}", item.table_name))
         })?;
         let outcome = match item.action.as_str() {
-            "moved" => restore_moved(&mut tx, table, item, merge.source_track_id).await,
+            "moved" => match runtime_key(table) {
+                Some(key) => {
+                    let ids = (merge.source_track_id, merge.target_track_id);
+                    restore_queued(&mut tx, table, key, item, ids).await
+                }
+                None => restore_moved(&mut tx, table, item, merge.source_track_id).await,
+            },
             "updated" => restore_updated(&mut tx, table, item).await,
             "inserted" => delete_inserted(&mut tx, table, item).await,
             "absorbed" => reinsert(&mut tx, table, item)
@@ -1016,6 +1106,15 @@ pub async fn undo_merge(pool: &SqlitePool, merge_id: i64) -> Result<TrackMerge, 
         // Sin commit: la transacción se descarta y nada queda a medias.
         return Err(TrackMergeError::Conflict(conflicts));
     }
+
+    carry::restore(
+        &mut tx,
+        &carried,
+        merge.source_track_id,
+        merge.target_track_id,
+        released,
+    )
+    .await?;
 
     for track_id in [merge.source_track_id, merge.target_track_id] {
         refresh_track_library_added_at(&mut *tx, track_id)
@@ -1072,6 +1171,29 @@ async fn restore_moved(
     .await
 }
 
+/// Devuelve al origen una fila de cola que sigue en el destino. Si se retiró
+/// o cambió de pista, no hay nada que devolver.
+async fn restore_queued(
+    conn: &mut SqliteConnection,
+    table: &str,
+    key: &str,
+    item: &TrackMergeItem,
+    (source, target): (i64, i64),
+) -> Result<(), TrackMergeError> {
+    sqlx::query(&format!(
+        "UPDATE {} SET track_id = ?1 WHERE {key} = json_extract(?2, {}) AND track_id = ?3",
+        quote_ident(table),
+        json_path(key)
+    ))
+    .bind(source)
+    .bind(&item.before_json)
+    .bind(target)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_error("track merge queue restore failed"))?;
+    Ok(())
+}
+
 /// Repone las columnas que la fusión cambió en una fila que no se movió.
 async fn restore_updated(
     conn: &mut SqliteConnection,
@@ -1080,7 +1202,39 @@ async fn restore_updated(
 ) -> Result<(), TrackMergeError> {
     let after = item.after_json.as_deref().unwrap_or(&item.before_json);
     let locator = locate(conn, table, item.row_id, after).await?;
-    write_columns(conn, table, &locator, &item.before_json, &["id"]).await
+    if table != "tracks" {
+        return write_columns(conn, table, &locator, &item.before_json, &["id"]).await;
+    }
+    let skip = ["id", PLAY_COUNTERS[0], PLAY_COUNTERS[1]];
+    write_columns(conn, table, &locator, &item.before_json, &skip).await?;
+    restore_play_counters(conn, item, after).await
+}
+
+/// Resta las escuchas que la fusión sumó (o devuelve las que quitó) sin perder
+/// las posteriores; la última escucha solo vuelve si nadie reprodujo después.
+async fn restore_play_counters(
+    conn: &mut SqliteConnection,
+    item: &TrackMergeItem,
+    after: &str,
+) -> Result<(), TrackMergeError> {
+    for sql in [
+        "UPDATE tracks SET play_count = MAX(0, COALESCE(play_count, 0)
+             - COALESCE(json_extract(?2, '$.play_count'), 0)
+             + COALESCE(json_extract(?3, '$.play_count'), 0))
+         WHERE id = ?1 AND json_type(?3, '$.play_count') IS NOT NULL",
+        "UPDATE tracks SET last_played = json_extract(?3, '$.last_played')
+         WHERE id = ?1 AND json_type(?3, '$.last_played') IS NOT NULL
+           AND last_played IS json_extract(?2, '$.last_played')",
+    ] {
+        sqlx::query(sql)
+            .bind(item.row_id)
+            .bind(after)
+            .bind(&item.before_json)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_error("track merge play counter restore failed"))?;
+    }
+    Ok(())
 }
 
 /// Retira una fila que la fusión creó. Si ya no está, no hay nada que hacer.

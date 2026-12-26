@@ -1534,6 +1534,7 @@ fn main() {
             commands::resolve_playlist_conflict_review,
             // #75: casi duplicados de playlist (diff y fusión manual)
             commands::get_playlist_duplicates,
+            commands::get_pending_playlist_duplicates,
             commands::resolve_playlist_duplicate,
             // #447: duplicados de biblioteca por ISRC/huella (grupos, diff,
             // fusión manual y deshacer; la vista vive en /library/duplicates)

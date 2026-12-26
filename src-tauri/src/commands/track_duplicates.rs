@@ -35,7 +35,9 @@ use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::commands::library_query::{DOWNLOAD_QUALITY_SQL, DOWNLOAD_STATUS_SQL};
-use crate::services::identity_duplicates::{find_merge_groups, find_same_song_groups, MergeGroup};
+use crate::services::identity_duplicates::{
+    find_merge_groups, find_same_song_groups, without_identity_overlap, MergeGroup,
+};
 use crate::services::track_duplicates::{
     self, DismissalGroup, DuplicateCluster, TrackDuplicateDismissal, TrackMerge, TrackMergeError,
 };
@@ -412,6 +414,7 @@ pub async fn get_merge_proposals(db: &SqlitePool) -> Result<Vec<MergeProposalVie
         .await
         .map_err(|e| format!("duplicate proposal lookup failed: {e}"))?;
     drop(conn);
+    let same_song = without_identity_overlap(&identity, same_song);
     let groups: Vec<(&'static str, MergeGroup)> = identity
         .into_iter()
         .map(|group| ("identity", group))

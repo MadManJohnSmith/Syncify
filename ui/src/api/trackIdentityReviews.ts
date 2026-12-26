@@ -13,6 +13,7 @@
 
 import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString } from './normalize';
 import { invokeCommand } from './tauri';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
 export type IdentityReviewResolution = 'merged' | 'separate' | 'dismissed';
 
@@ -24,6 +25,8 @@ export interface IdentityReviewCandidate {
     duration_ms: number | null;
     isrc: string | null;
     duration_delta_ms: number | null;
+    /** Live track that Duplicates folded this candidate into, if it did. */
+    merged_into: number | null;
 }
 
 export interface TrackIdentityReview {
@@ -74,6 +77,7 @@ function normalizeCandidate(raw: unknown): IdentityReviewCandidate | null {
         duration_ms: optionalNumber(rec.duration_ms) ?? null,
         isrc: optionalString(rec.isrc),
         duration_delta_ms: optionalNumber(rec.duration_delta_ms) ?? null,
+        merged_into: optionalNumber(rec.merged_into) ?? null,
     };
 }
 
@@ -152,5 +156,7 @@ export async function resolveTrackIdentityReview(
         resolution,
         trackId: trackId ?? null,
     });
+    // S-69: a merge removes a library row; the other two leave it untouched.
+    if (resolution === 'merged') invalidateLibraryPages('library-action');
     return normalizeResolution(raw);
 }

@@ -277,6 +277,33 @@ fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>, apart: &KeptApart) -
         .collect()
 }
 
+/// S-63: quita de los grupos «misma canción» las filas que la regla de
+/// identidad ya usa, para que aplicar todo lo propuesto no se rechace por
+/// solapamiento. Un grupo cuya fila destino se pliega en otra, o que se queda
+/// sin filas, no se propone hasta que la primera fusión esté hecha.
+pub fn without_identity_overlap(
+    identity: &[MergeGroup],
+    same_song: Vec<MergeGroup>,
+) -> Vec<MergeGroup> {
+    let folded: BTreeSet<i64> = identity
+        .iter()
+        .flat_map(|group| group.merge_track_ids.iter().copied())
+        .collect();
+    let used: BTreeSet<i64> = identity
+        .iter()
+        .map(|group| group.keep_track_id)
+        .chain(folded.iter().copied())
+        .collect();
+    same_song
+        .into_iter()
+        .filter_map(|mut group| {
+            group.merge_track_ids.retain(|id| !used.contains(id));
+            (!folded.contains(&group.keep_track_id) && !group.merge_track_ids.is_empty())
+                .then_some(group)
+        })
+        .collect()
+}
+
 /// Parejas candidatas de la regla «misma canción»: dos pistas vivas con ISRC
 /// distinto (en forma canónica), un artista primario común y duración dentro
 /// de la tolerancia. La puerta decide después.
@@ -437,6 +464,25 @@ mod tests {
             .into_iter()
             .map(|g| (g.keep_track_id, g.merge_track_ids))
             .collect()
+    }
+
+    #[test]
+    fn same_song_groups_never_reuse_a_row_of_the_identity_rule() {
+        let group = |keep_track_id, merge_track_ids: &[i64]| MergeGroup {
+            keep_track_id,
+            merge_track_ids: merge_track_ids.to_vec(),
+        };
+        let identity = [group(1, &[2])];
+        let trimmed = without_identity_overlap(
+            &identity,
+            vec![
+                group(2, &[5]),
+                group(3, &[1, 4]),
+                group(1, &[6]),
+                group(7, &[2]),
+            ],
+        );
+        assert_eq!(trimmed, vec![group(3, &[4]), group(1, &[6])]);
     }
 
     #[test]

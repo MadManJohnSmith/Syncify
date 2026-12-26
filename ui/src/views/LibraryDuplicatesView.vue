@@ -14,7 +14,8 @@
  * desde el registro (#516). Deshacer una fusión pregunta primero al backend si algo cambió después; si hay
  * bloqueos los muestra y no fuerza la restauración.
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { duplicatesSnapshot, invalidateDuplicatesSnapshot } from '@/composables/libraryTabCaches'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -103,10 +104,110 @@ const foldedRows = computed(() => proposalConfirmation.value?.reduce(
   (sum, proposal) => sum + proposal.merge.length, 0
 ) ?? 0)
 
-function reasonLabel(reason: string): string {
-  if (reason === 'identity') return 'Same recording'
-  return reason === 'fingerprint' ? 'Acoustic fingerprint' : 'ISRC'
+const REASON_LABEL: Record<string, string> = {
+  identity: 'Same recording',
+  same_song: 'Same song, different ISRC',
+  isrc: 'ISRC',
+  fingerprint: 'Acoustic fingerprint',
+  isrc_fingerprint: 'ISRC and acoustic fingerprint',
 }
+function reasonLabel(reason: string): string {
+  return REASON_LABEL[reason] ?? reason
+}
+
+/** Las dos reglas de propuesta se guardan como `identity`; la regla va en la evidencia. */
+function mergeRule(merge: TrackMerge): string {
+  if (merge.reason !== 'identity') return merge.reason
+  try {
+    const evidence = JSON.parse(merge.evidenceJson) as { rule?: unknown }
+    return evidence.rule === 'same_song' ? 'same_song' : 'identity'
+  } catch {
+    return 'identity'
+  }
+}
+
+const MERGE_STATUS_LABEL = { applied: 'Applied', undone: 'Undone' } as const
+
+const DOWNLOAD_LABEL: Record<string, string> = {
+  not_downloaded: 'Not downloaded',
+  queued: 'Queued',
+  downloading: 'Downloading',
+  downloaded: 'Downloaded',
+  completed: 'Downloaded',
+  failed: 'Failed',
+}
+function downloadLabel(status: string): string {
+  return DOWNLOAD_LABEL[status] ?? status.replace(/_/g, ' ')
+}
+
+/** SQLite guarda UTC sin zona; se muestra en la hora local del usuario. */
+function localTime(value: string): string {
+  const parsed = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`)
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : parsed.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function mergeSideLabel(id: number, side: TrackMerge['source']): string {
+  const named = [side.title, side.artist, side.album].filter(Boolean).join(' · ')
+  return named ? `${named} (#${id})` : `track ${id}`
+}
+
+function shortFingerprint(value: string): string {
+  return value.length > 16 ? `${value.slice(0, 16)}…` : value
+}
+
+/** S-66: dentro de un clúster los títulos suelen coincidir. */
+function pickerLabel(track: DuplicateTrack): string {
+  return [
+    track.title,
+    track.albumName || 'Unknown album',
+    track.audioQuality || 'Unknown quality',
+    downloadLabel(track.downloadStatus),
+    `#${track.id}`,
+  ].join(' · ')
+}
+
+// S-70: listas largas por páginas; «Merge all» sigue enseñando todo al confirmar.
+const PAGE = 50
+const proposalLimit = ref(PAGE)
+const clusterLimit = ref(PAGE)
+const mergeLimit = ref(PAGE)
+const visibleProposals = computed(() => proposals.value.slice(0, proposalLimit.value))
+const visibleClusters = computed(() => clusters.value.slice(0, clusterLimit.value))
+const visibleMerges = computed(() => merges.value.slice(0, mergeLimit.value))
+
+// S-52: la bandeja de revisiones enlaza a un grupo (?cluster) o propuesta (?proposal).
+const route = useRoute()
+const targeted = ref<string | null>(null)
+
+async function focusTarget(): Promise<void> {
+  const cluster = Number(route?.query?.cluster)
+  const proposal = route?.query?.proposal
+  let key: string | null = null
+  if (cluster) {
+    const index = clusters.value.findIndex((entry) => entry.clusterId === cluster)
+    if (index < 0) return
+    clusterLimit.value = Math.max(clusterLimit.value, index + 1)
+    expandedGroups.value = new Set(expandedGroups.value).add(cluster)
+    key = `cluster-${cluster}`
+  } else if (typeof proposal === 'string') {
+    const index = proposals.value.findIndex((entry) => `${entry.rule}-${entry.keep.id}` === proposal)
+    if (index < 0) return
+    proposalLimit.value = Math.max(proposalLimit.value, index + 1)
+    key = `proposal-${proposal}`
+  }
+  if (!key || key === targeted.value) return
+  targeted.value = key
+  await nextTick()
+  const element = document.querySelector<HTMLElement>(`[data-target="${key}"]`)
+  element?.scrollIntoView?.({ block: 'start' })
+  element?.focus({ preventScroll: true })
+}
+
+watch(() => [route?.query?.cluster, route?.query?.proposal, loading.value, clusters.value], () => {
+  if (!loading.value) void focusTarget()
+})
 
 function proposalRows(proposal: MergeProposal): DuplicateTrack[] {
   return [proposal.keep, ...proposal.merge]
@@ -412,7 +513,7 @@ onUnmounted(() => {
 <template>
   <div class="h-full flex flex-col bg-base overflow-hidden">
     <div class="page-top">
-      <PageHeader :icon="ICONS.nav.library" eyebrow="Library" title="Duplicates">
+      <PageHeader :icon="ICONS.nav.library" eyebrow="Collection" title="Duplicates">
         <template #badges>
           <AppBadge tone="accent" data-testid="duplicates-total">{{ totalGroups }} groups</AppBadge>
         </template>
@@ -478,8 +579,11 @@ onUnmounted(() => {
         </header>
         <ul class="divide-y divide-line">
           <li
-            v-for="proposal in proposals"
-            :key="proposal.keep.id"
+            v-for="proposal in visibleProposals"
+            :key="`${proposal.rule}-${proposal.keep.id}`"
+            :data-target="`proposal-${proposal.rule}-${proposal.keep.id}`"
+            :aria-current="targeted === `proposal-${proposal.rule}-${proposal.keep.id}` ? 'true' : undefined"
+            tabindex="-1"
             class="flex flex-wrap items-start justify-between gap-3 px-5 py-3"
             data-testid="merge-proposal"
           >
@@ -512,14 +616,25 @@ onUnmounted(() => {
             >Merge this group…</button>
           </li>
         </ul>
+        <div v-if="proposals.length > visibleProposals.length" class="px-5 py-3 border-t border-line">
+          <button
+            type="button"
+            class="btn btn--secondary btn--compact target-min text-xs font-semibold"
+            data-testid="merge-proposals-more"
+            @click="proposalLimit += PAGE"
+          >Show more ({{ visibleProposals.length }} of {{ proposals.length }})</button>
+        </div>
       </section>
 
       <LibraryCatalogDedup />
       <LibraryDataRepair />
 
       <section
-        v-for="cluster in clusters"
+        v-for="cluster in visibleClusters"
         :key="cluster.clusterId"
+        :data-target="`cluster-${cluster.clusterId}`"
+        :aria-current="targeted === `cluster-${cluster.clusterId}` ? 'true' : undefined"
+        tabindex="-1"
         class="rounded-xl border border-line bg-surface"
         data-testid="duplicate-group"
         :data-cluster-id="cluster.clusterId"
@@ -559,7 +674,8 @@ onUnmounted(() => {
               class="text-xs text-ink-2"
               data-testid="duplicate-key"
             >
-              {{ reasonLabel(key.reason) }} · track {{ key.trackId }} · <code>{{ key.keyValue }}</code>
+              {{ reasonLabel(key.reason) }} · track {{ key.trackId }} ·
+              <code class="break-all" :title="key.keyValue">{{ shortFingerprint(key.keyValue) }}</code>
             </li>
           </ul>
         </div>
@@ -591,7 +707,7 @@ onUnmounted(() => {
                   </div>
                   <div class="mt-1 text-xs text-ink-2">
                     <span v-if="track.isrc">ISRC {{ track.isrc }}</span>
-                    <span v-if="track.acoustidFingerprint" class="ml-2">Fingerprint {{ track.acoustidFingerprint }}</span>
+                    <span v-if="track.acoustidFingerprint" class="ml-2 break-all" :title="track.acoustidFingerprint">Fingerprint {{ shortFingerprint(track.acoustidFingerprint) }}</span>
                   </div>
                 </td>
                 <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-quality">
@@ -611,7 +727,7 @@ onUnmounted(() => {
                   </div>
                 </td>
                 <td class="px-3 py-3 text-xs text-ink-2" data-testid="duplicate-track-download">
-                  {{ track.downloadStatus }}
+                  {{ downloadLabel(track.downloadStatus) }}
                 </td>
               </tr>
             </tbody>
@@ -629,7 +745,7 @@ onUnmounted(() => {
               @change="setSource(cluster, $event)"
             >
               <option v-for="track in cluster.tracks" :key="`source-${track.id}`" :value="track.id">
-                {{ track.title }}
+                {{ pickerLabel(track) }}
               </option>
             </select>
             <span class="text-xs text-ink-2">into</span>
@@ -640,7 +756,7 @@ onUnmounted(() => {
               @change="setTarget(cluster, $event)"
             >
               <option v-for="track in cluster.tracks" :key="`target-${track.id}`" :value="track.id">
-                {{ track.title }}
+                {{ pickerLabel(track) }}
               </option>
             </select>
             <button
@@ -686,8 +802,8 @@ onUnmounted(() => {
                   :class="row.differs ? 'text-warn font-medium' : 'text-ink-2'"
                 >
                   <td class="py-1 pr-3 font-medium">{{ row.label }}</td>
-                  <td class="py-1 pr-3">{{ row.sourceValue ?? '—' }}</td>
-                  <td class="py-1 pr-3">{{ row.targetValue ?? '—' }}</td>
+                  <td class="py-1 pr-3 break-all">{{ row.sourceValue ?? '—' }}</td>
+                  <td class="py-1 pr-3 break-all">{{ row.targetValue ?? '—' }}</td>
                   <td class="py-1">{{ row.differs ? 'Yes' : 'No' }}</td>
                 </tr>
               </tbody>
@@ -696,6 +812,15 @@ onUnmounted(() => {
         </div>
         </div>
       </section>
+
+      <div v-if="clusters.length > visibleClusters.length">
+        <button
+          type="button"
+          class="btn btn--secondary btn--compact target-min text-xs font-semibold"
+          data-testid="duplicate-groups-more"
+          @click="clusterLimit += PAGE"
+        >Show more ({{ visibleClusters.length }} of {{ clusters.length }})</button>
+      </div>
 
       <section
         class="rounded-xl border border-line bg-surface"
@@ -713,7 +838,7 @@ onUnmounted(() => {
         </div>
         <ul v-else class="divide-y divide-line">
           <li
-            v-for="merge in merges"
+            v-for="merge in visibleMerges"
             :key="merge.id"
             class="px-5 py-4 space-y-2"
             data-testid="duplicate-merge"
@@ -722,17 +847,18 @@ onUnmounted(() => {
           >
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-semibold text-ink">#{{ merge.id }}</span>
-              <span class="text-sm text-ink-2">
-                track {{ merge.sourceTrackId }} → track {{ merge.targetTrackId }}
+              <span class="text-sm text-ink-2 break-words min-w-0" data-testid="duplicate-merge-sides">
+                {{ mergeSideLabel(merge.sourceTrackId, merge.source) }} →
+                {{ mergeSideLabel(merge.targetTrackId, merge.target) }}
               </span>
               <AppBadge tone="neutral">
-                {{ merge.status }}
+                {{ MERGE_STATUS_LABEL[merge.status] }}
               </AppBadge>
-              <span class="text-xs text-ink-2">{{ reasonLabel(merge.reason) }}</span>
+              <span class="text-xs text-ink-2">{{ reasonLabel(mergeRule(merge)) }}</span>
             </div>
             <div class="text-xs text-ink-2" data-testid="duplicate-merge-items">
               moved {{ itemActionCount(merge, 'moved') }} · absorbed {{ itemActionCount(merge, 'absorbed') }} ·
-              kept {{ itemActionCount(merge, 'kept') }} · {{ merge.createdAt }}
+              kept {{ itemActionCount(merge, 'kept') }} · {{ localTime(merge.createdAt) }}
             </div>
             <div v-if="merge.status === 'applied'" class="flex flex-wrap items-center gap-2">
               <button
@@ -756,6 +882,14 @@ onUnmounted(() => {
             </div>
           </li>
         </ul>
+        <div v-if="merges.length > visibleMerges.length" class="px-5 py-3 border-t border-line">
+          <button
+            type="button"
+            class="btn btn--secondary btn--compact target-min text-xs font-semibold"
+            data-testid="duplicate-merges-more"
+            @click="mergeLimit += PAGE"
+          >Show more ({{ visibleMerges.length }} of {{ merges.length }})</button>
+        </div>
         <div v-if="dismissals.length" class="border-t border-line" data-testid="duplicate-dismissals">
           <h3 class="px-5 pt-4 text-sm font-semibold text-ink">Marked as not duplicates</h3>
           <ul class="divide-y divide-line">
@@ -769,7 +903,7 @@ onUnmounted(() => {
               <div class="text-xs text-ink-2">
                 {{ dismissedTrackLabel(dismissal.trackId, dismissal.trackTitle, dismissal.trackArtist) }}
                 ↔ {{ dismissedTrackLabel(dismissal.linkedTrackId, dismissal.linkedTrackTitle, dismissal.linkedTrackArtist) }}
-                · {{ reasonLabel(dismissal.reason) }} · {{ dismissal.createdAt }}
+                · {{ reasonLabel(dismissal.reason) }} · {{ localTime(dismissal.createdAt) }}
               </div>
               <button
                 type="button"
@@ -795,7 +929,7 @@ onUnmounted(() => {
     >
       <div class="space-y-4">
         <ul class="space-y-3 text-xs text-ink-2">
-          <li v-for="proposal in proposalConfirmation ?? []" :key="proposal.keep.id" data-testid="merge-proposals-confirm-group">
+          <li v-for="proposal in proposalConfirmation ?? []" :key="`${proposal.rule}-${proposal.keep.id}`" data-testid="merge-proposals-confirm-group">
             <div class="font-semibold text-ink">
               Stays: {{ proposal.keep.title }} (track {{ proposal.keep.id }},
               {{ proposal.keep.albumName || 'Unknown album' }})
@@ -844,9 +978,9 @@ onUnmounted(() => {
           (track {{ mergeConfirmation.target.id }})?
         </p>
         <p class="form-hint">
-          Sources, accounts, playlist entries and the download move to the target; conflicting rows are
-          kept in the merge record. Audio files are never deleted. This can be undone while nothing else
-          changes.
+          Sources, favorites, accounts, playlists, plays, downloads and lyrics end up on the target;
+          conflicting rows are kept in the merge record. Audio files are never deleted. This can be
+          undone while nothing else changes.
         </p>
       </div>
       <template #footer>

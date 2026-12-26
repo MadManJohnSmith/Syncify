@@ -12,7 +12,7 @@ import type { LibraryTrack } from '@/api/types';
 import { capitalizeArtistName, standardizeFeaturing, stripJunkFromTitle } from '@/utils/metadataFixes';
 
 vi.mock('vue-router', () => ({
-    useRouter: () => ({ push: vi.fn() }),
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
     useRoute: () => ({ query: {}, params: {} }),
 }));
 

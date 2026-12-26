@@ -125,9 +125,8 @@
           </button>
           <Transition name="accordion">
             <div v-if="isExpanded('myPlaylists')" class="px-2 space-y-1">
-              <div 
-                v-for="playlist in filteredMyPlaylists" 
-                :key="playlist.id"
+              <template v-for="playlist in filteredMyPlaylists" :key="playlist.id">
+              <div
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
@@ -160,6 +159,14 @@
                   </button>
                 </div>
               </div>
+              <PlaylistMergedSources
+                v-if="playlist.mergedSources.length"
+                :sources="playlist.mergedSources"
+                :selected-id="selectedPlaylist?.id ?? null"
+                @select="selectPlaylist"
+                @menu="openPlaylistMenu"
+              />
+              </template>
             </div>
           </Transition>
         </div>
@@ -179,9 +186,8 @@
           </button>
           <Transition name="accordion">
             <div v-if="isExpanded(service.id)" class="px-2 space-y-1">
+              <template v-for="playlist in service.playlists" :key="playlist.id">
               <div
-                v-for="playlist in service.playlists"
-                :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
@@ -225,6 +231,14 @@
                   </button>
                 </div>
               </div>
+              <PlaylistMergedSources
+                v-if="playlist.mergedSources.length"
+                :sources="playlist.mergedSources"
+                :selected-id="selectedPlaylist?.id ?? null"
+                @select="selectPlaylist"
+                @menu="openPlaylistMenu"
+              />
+              </template>
             </div>
           </Transition>
         </div>
@@ -1104,8 +1118,9 @@
       :open="showConflictReviewsDialog"
       :reviews="pendingConflictReviews"
       :busy="isResolvingConflict"
+      :focus-id="focusedConflictId"
       @resolve="onResolveConflict"
-      @close="showConflictReviewsDialog = false"
+      @close="showConflictReviewsDialog = false; focusedConflictId = null"
     />
   </div>
     <!-- #49: menú contextual central en las pistas de la playlist -->
@@ -1176,6 +1191,7 @@ import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
+import PlaylistMergedSources from '@/components/PlaylistMergedSources.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
 import PlaylistDuplicatesDialog from '@/components/PlaylistDuplicatesDialog.vue'
 import AddTracksDialog from '@/components/playlists/AddTracksDialog.vue'
@@ -1189,6 +1205,7 @@ import {
     type PlaylistMosaicCache,
     type PlaylistCoverTrack,
     type PlaylistPresentation,
+  type PlaylistListItem,
 } from '@/utils/playlistCatalog'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
@@ -1225,6 +1242,7 @@ const showImportModal = ref(false)
 const conflictState = ref<PlaylistConflictState | null>(null)
 const pendingConflictReviews = ref<PlaylistConflictReview[]>([])
 const showConflictReviewsDialog = ref(false)
+const focusedConflictId = ref<number | null>(null)
 const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
@@ -1514,8 +1532,12 @@ function matchesSearch(name: string): boolean {
   return !searchQuery.value || name.toLowerCase().includes(searchQuery.value.toLowerCase())
 }
 
+function entryMatchesSearch(entry: PlaylistListItem): boolean {
+  return matchesSearch(entry.name) || entry.mergedSources.some(source => matchesSearch(source.name))
+}
+
 const filteredMyPlaylists = computed(() =>
-  sortPlaylists(myPlaylists.value.filter(p => matchesSearch(p.name))),
+  sortPlaylists(myPlaylists.value.filter(entryMatchesSearch)),
 )
 
 const filteredSmartPlaylists = computed(() =>
@@ -1526,7 +1548,7 @@ const filteredImportedServices = computed(() =>
   importedServices.value
     .map(service => ({
       ...service,
-      playlists: sortPlaylists(service.playlists.filter(p => matchesSearch(p.name))),
+      playlists: sortPlaylists(service.playlists.filter(entryMatchesSearch)),
     }))
     .filter(service => !searchQuery.value || service.playlists.length > 0),
 )
@@ -1874,6 +1896,38 @@ async function consumePlaylistIdQuery() {
   if (target) await selectPlaylist(target)
 }
 
+// S-52 / P-28: /playlists?playlist=N&conflicts=1 (o &duplicates=1) abre la
+// playlist y su diálogo. Los parámetros se consumen.
+async function consumeReviewQuery() {
+  const id = Number(route?.query?.playlist)
+  const conflicts = route?.query?.conflicts === '1'
+  const duplicates = route?.query?.duplicates === '1'
+  const conflict = Number(route?.query?.conflict) || null
+  if (!Number.isFinite(id) || id <= 0) return
+  const rest: LocationQueryRaw = { ...route.query }
+  delete rest.playlist
+  delete rest.conflicts
+  delete rest.conflict
+  delete rest.duplicates
+  await router.replace({ query: rest })
+  if (playlists.value.length === 0) await loadPlaylists()
+  const target = playlists.value.find(p => p.id === id)
+  if (target) await selectPlaylist(target)
+  if (conflicts) {
+    await loadPendingConflictReviews()
+    focusedConflictId.value = conflict
+    showConflictReviewsDialog.value = pendingConflictReviews.value.length > 0
+  }
+  if (duplicates && target) {
+    await loadPlaylistDuplicates(target.id)
+    showDuplicatesDialog.value = playlistDuplicates.value.length > 0
+  }
+}
+
+watch(() => route?.query?.playlist, (id) => {
+  if (id !== undefined) void consumeReviewQuery()
+})
+
 watch(() => route?.query?.id, (id) => {
   if (id !== undefined) void consumePlaylistIdQuery()
 })
@@ -1881,6 +1935,7 @@ watch(() => route?.query?.id, (id) => {
 onMounted(() => {
   loadPlaylists()
   void consumePlaylistIdQuery()
+  void consumeReviewQuery()
   void loadPendingConflictReviews()
   void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
@@ -1990,6 +2045,8 @@ async function onDecideDuplicate(otherPlaylistId: number, decision: PlaylistDupl
     )
     toast.success(decision === 'merge' ? 'Playlists merged; all sources kept' : 'Marked as not a duplicate')
     if (!playlistDuplicates.value.length) showDuplicatesDialog.value = false
+    // P-29: la lista agrupa o separa las entradas según la decisión.
+    await loadPlaylists()
   } catch (error) {
     toast.error('Failed to update duplicate', String(error))
   } finally {
