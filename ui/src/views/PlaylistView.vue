@@ -116,6 +116,8 @@
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
+            data-testid="playlist-section-local"
+            :data-count="filteredMyPlaylists.length"
             @click="expandedCategories.myPlaylists = !expandedCategories.myPlaylists"
           >
             My Playlists ({{ filteredMyPlaylists.length }})
@@ -232,6 +234,8 @@
           <button
             type="button"
             class="w-full px-4 py-2 flex items-center justify-between text-xs font-semibold text-ink-2 uppercase tracking-wide hover:bg-elevated target-min"
+            data-testid="playlist-section-smart"
+            :data-count="filteredSmartPlaylists.length"
             @click="expandedCategories.smart = !expandedCategories.smart"
           >
             <span class="flex items-center gap-2">
@@ -3030,18 +3034,21 @@ function onSidebarDragOver(event: DragEvent) {
   if (event.dataTransfer?.types.includes('track')) event.preventDefault()
 }
 
+function warnIfStillAdding(): boolean {
+  if (isAddingTracks.value) toast.info('Still adding the previous tracks', 'Drop the track again in a moment.')
+  return isAddingTracks.value
+}
+
 /** Soltar una pista sobre otra playlist del sidebar la añade a esa. */
 async function onSidebarDrop(event: DragEvent, playlist: any) {
   const data = event.dataTransfer?.getData('track')
   if (!data || playlist.id === selectedPlaylist.value?.id) return
   event.preventDefault()
-  if (!acceptsManualTracks(playlist)) return
-  if (isAddingTracks.value) {
-    toast.info('Still adding the previous tracks', 'Drop the track again in a moment.')
-    return
-  }
+  if (!acceptsManualTracks(playlist) || warnIfStillAdding()) return
   const { track } = JSON.parse(data)
   await selectPlaylist(playlist)
+  // Otro drop pudo empezar a añadir mientras cargaba el destino.
+  if (warnIfStillAdding()) return
   await addTracks([track.id], playlist)
 }
 

@@ -4,8 +4,9 @@
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    delete_playlist_core, perform_import_tidal_mix, perform_refresh_playlist,
-    set_playlist_source_push_mode_core, SyncProgressEmitter, SyncProgressEvent, TidalMixImport,
+    delete_playlist_core, perform_import_playlist_url, perform_import_tidal_mix,
+    perform_refresh_playlist, set_playlist_source_push_mode_core, SyncProgressEmitter,
+    SyncProgressEvent, TidalMixImport,
 };
 use syncify_tauri_lib::crypto;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -343,4 +344,43 @@ async fn sin_cuenta_o_con_otra_url_lo_dice_sin_salir_a_la_red() {
         .await
         .expect_err("not a mix");
     assert!(error.contains("not a Tidal mix link"), "{error}");
+}
+
+/// Import URL también recupera una playlist normal de Tidal borrada.
+#[tokio::test]
+async fn importar_por_url_recupera_una_playlist_de_tidal_borrada() {
+    let _env = lock_env();
+    let (pool, _) = setup().await;
+    let mock = spawn_mock().await;
+    let uuid = "1b418bb8-90a7-4f87-901d-707993838346";
+    mock.serve(vec![
+        (
+            "/users/12345/playlists",
+            200,
+            json!({"items": [{"uuid": uuid, "title": "Mine", "numberOfTracks": 1}],
+                   "totalNumberOfItems": 1}),
+        ),
+        (
+            "/playlists/1b418bb8-90a7-4f87-901d-707993838346/items",
+            200,
+            json!({"items": [{"item": full_track(1), "type": "track"}],
+                   "totalNumberOfItems": 1}),
+        ),
+    ]);
+    let url = format!("https://tidal.com/browse/playlist/{uuid}");
+
+    let first = perform_import_playlist_url::<Silent>(&pool, &url, None, None)
+        .await
+        .expect("import by URL");
+    delete_playlist_core(&pool, first.playlist_id)
+        .await
+        .expect("delete");
+    let again = perform_import_playlist_url::<Silent>(&pool, &url, None, None)
+        .await
+        .expect("re-import restores it");
+
+    assert_eq!(
+        (again.playlist_id, again.track_count),
+        (first.playlist_id, 1)
+    );
 }

@@ -5613,6 +5613,10 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                                     pl.name,
                                     e
                                 );
+                                arm.errors.push(format!(
+                                    "Spotify playlist '{}' was not saved: {}",
+                                    pl.name, e
+                                ));
                                 None
                             }
                         };
@@ -6886,6 +6890,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         if !prefs.includes_playlist(&pl.uuid) {
                             continue;
                         }
+                        reopen_requested_playlist(db, &prefs, account_id, &pl.uuid).await?;
                         arm.playlists_total += 1;
                         arm.playlists_seen += 1;
                         emit(SyncProgressEvent::running(
@@ -6931,6 +6936,10 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                     pl.title,
                                     e
                                 );
+                                arm.errors.push(format!(
+                                    "Tidal playlist '{}' was not saved: {}",
+                                    pl.title, e
+                                ));
                                 None
                             }
                         };
@@ -8437,6 +8446,10 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     pl.name,
                                     e
                                 );
+                                arm.errors.push(format!(
+                                    "Qobuz playlist '{}' was not saved: {}",
+                                    pl.name, e
+                                ));
                                 None
                             }
                         };

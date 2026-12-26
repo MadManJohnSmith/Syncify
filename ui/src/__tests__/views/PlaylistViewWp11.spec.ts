@@ -5,6 +5,7 @@ import PlaylistView from '@/views/PlaylistView.vue';
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue';
 import { listPlaylistConflictReviews } from '@/api/playlists';
 import { useDensity, resetDensityForTests } from '@/composables/useDensity';
+import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks } from '../setup';
 
 const RULES = '{"version":2,"match":"all","rules":[{"field":"genre","operator":"contains","value":"rock"}]}';
@@ -172,8 +173,8 @@ describe('PlaylistView WP-11', () => {
 
         expect(wrapper.find('[data-testid="playlist-kind-all"]').text()).toMatch(/\(1\)$/);
         expect(wrapper.find('[data-testid="playlist-kind-smart"]').text()).toMatch(/\(0\)$/);
-        expect(wrapper.text()).toMatch(/My Playlists \(1\)/);
-        expect(wrapper.text()).toMatch(/Smart Playlists \(0\)/);
+        expect(wrapper.find('[data-testid="playlist-section-local"]').attributes('data-count')).toBe('1');
+        expect(wrapper.find('[data-testid="playlist-section-smart"]').attributes('data-count')).toBe('0');
 
         await wrapper.find('input[aria-label="Search playlists by name"]').setValue('zzz');
         expect(wrapper.find('[data-testid="playlists-no-match"]').exists()).toBe(true);
@@ -243,6 +244,40 @@ describe('PlaylistView WP-11', () => {
         expect(calls.filter(call => call.cmd === 'add_to_playlist').map(call => call.args))
             .toEqual([{ playlistId: 1, trackIds: [301] }]);
         expect(wrapper.find('[data-testid="playlist-name-heading"]').text()).toMatch(/Other/);
+        wrapper.unmount();
+    });
+
+    it('a second drop whose target loads during an add is not lost silently', async () => {
+        const releaseTargets: Array<() => void> = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_playlists') {
+                return [...PLAYLISTS.map(playlist => ({ ...playlist })), { id: 3, name: 'Other', track_count: 1 }];
+            }
+            if (cmd === 'add_to_playlist') return new Promise(() => {});
+            if (cmd === 'get_local_playlist_tracks') {
+                const page = { tracks: [TRACK], total: 1, offset: 0, limit: args?.limit ?? 100, has_more: false };
+                if (args?.playlistId === 2 || args?.limit !== 100) return page;
+                return new Promise(resolve => { releaseTargets.push(() => resolve(page)); });
+            }
+            return null;
+        });
+        const wrapper = await open('Rock Rules');
+        const dataTransfer = dragData();
+        const row = (name: string) => wrapper.findAll('.playlist-item').find(item => item.text().includes(name))!;
+
+        await wrapper.find('[data-track-id="301"]').trigger('dragstart', { dataTransfer });
+        await row('Road Trip').trigger('drop', { dataTransfer });
+        await row('Other').trigger('drop', { dataTransfer });
+        await flushPromises();
+        for (const release of releaseTargets) {
+            release();
+            await flushPromises();
+        }
+
+        expect(calls.filter(call => call.cmd === 'add_to_playlist').map(call => call.args))
+            .toEqual([{ playlistId: 1, trackIds: [301] }]);
+        expect(useToast().toasts.value.some(toast => toast.type === 'info')).toBe(true);
         wrapper.unmount();
     });
 
