@@ -57,6 +57,12 @@ export interface SyncProfileUpdate {
     collections: SyncProfileCollections | null;
 }
 
+/** How many accounts finished, and why each of the others failed. */
+export interface SyncAllOutcome {
+    synced: number;
+    failures: string[];
+}
+
 /** Perfil resuelto de la cuenta. */
 export async function getSyncProfile(accountId: number): Promise<SyncProfile> {
     return invokeCommand<SyncProfile>('get_sync_profile', { accountId });
@@ -72,10 +78,10 @@ export async function updateSyncProfile(
 
 /**
  * Syncs the active account of every service that takes part in Sync All (same
- * run as the tray). Returns how many accounts finished without an error.
+ * run as the tray).
  */
-export async function syncAllParticipatingAccounts(): Promise<number> {
-    return invokeCommand<number>('sync_all_participating_accounts');
+export async function syncAllParticipatingAccounts(): Promise<SyncAllOutcome> {
+    return invokeCommand<SyncAllOutcome>('sync_all_participating_accounts');
 }
 
 export const syncProfileApi = {

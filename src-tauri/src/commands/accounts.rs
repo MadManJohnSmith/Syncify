@@ -700,6 +700,35 @@ pub struct AccountSyncResetSummary {
     pub favorites: i64,
 }
 
+async fn cancel_account_work(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    cancellations: &crate::download::CancellationRegistry,
+) -> Result<(), String> {
+    // En vuelo: mismo cese que una desactivación.
+    let in_flight: Vec<(i64,)> = sqlx::query_as(
+        "SELECT id FROM download_queue WHERE resolved_account_id = ? AND status IN ('queued', 'downloading')",
+    )
+    .bind(account_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (queue_id,) in &in_flight {
+        cancellations.cancel(*queue_id);
+    }
+
+    let running_runs: Vec<(i64,)> =
+        sqlx::query_as("SELECT id FROM sync_runs WHERE account_id = ? AND status = 'running'")
+            .bind(account_id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    for (run_id,) in &running_runs {
+        crate::sync::job::request_cancel(*run_id);
+    }
+    Ok(())
+}
+
 /// S-38: borrar o resetear una cuenta mientras el orquestador escribe en ella
 /// dejaría filas huérfanas. Toma el mismo lock de escritor que la sync.
 async fn lock_account_writer(
@@ -2337,6 +2366,18 @@ pub async fn perform_delete_account(
     account_id: i64,
     delete_audio: bool,
 ) -> Result<AccountDeletionSummary, String> {
+    perform_delete_account_cancelling(db, account_id, delete_audio, None).await
+}
+
+/// S-38: como [`perform_delete_account`], cesando antes el trabajo en vuelo de
+/// la cuenta. Solo se cancela con el lock ya tomado: si no se puede borrar, sus
+/// descargas y corridas siguen.
+pub async fn perform_delete_account_cancelling(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    delete_audio: bool,
+    cancellations: Option<&crate::download::CancellationRegistry>,
+) -> Result<AccountDeletionSummary, String> {
     let account: Option<(String,)> = sqlx::query_as(
         "SELECT s.name FROM accounts a JOIN services s ON s.id = a.service_id WHERE a.id = ?",
     )
@@ -2346,6 +2387,9 @@ pub async fn perform_delete_account(
     .map_err(|e| e.to_string())?;
     let (service_name,) = account.ok_or_else(|| format!("Account {} not found", account_id))?;
     let _writer = lock_account_writer(db, &service_name, account_id).await?;
+    if let Some(cancellations) = cancellations {
+        cancel_account_work(db, account_id, cancellations).await?;
+    }
 
     // Audio: la vinculación fichero↔cuenta vive en downloads.account_id
     // (migración 0103); se lee ANTES de borrar la fila porque la FK la pone a
@@ -2575,29 +2619,13 @@ pub async fn delete_account<R: tauri::Runtime>(
     account_id: i64,
     delete_audio: bool,
 ) -> Result<AccountDeletionSummary, String> {
-    // En vuelo: mismo cese que una desactivación antes de borrar filas.
-    let in_flight: Vec<(i64,)> = sqlx::query_as(
-        "SELECT id FROM download_queue WHERE resolved_account_id = ? AND status IN ('queued', 'downloading')",
+    let summary = perform_delete_account_cancelling(
+        &state.db,
+        account_id,
+        delete_audio,
+        Some(state.worker_state.cancellations()),
     )
-    .bind(account_id)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
-    for (queue_id,) in &in_flight {
-        state.worker_state.cancellations().cancel(*queue_id);
-    }
-
-    let running_runs: Vec<(i64,)> =
-        sqlx::query_as("SELECT id FROM sync_runs WHERE account_id = ? AND status = 'running'")
-            .bind(account_id)
-            .fetch_all(&state.db)
-            .await
-            .map_err(|e| e.to_string())?;
-    for (run_id,) in &running_runs {
-        crate::sync::job::request_cancel(*run_id);
-    }
-
-    let summary = perform_delete_account(&state.db, account_id, delete_audio).await?;
+    .await?;
 
     let _ = app.emit(
         "auth-state-updated",

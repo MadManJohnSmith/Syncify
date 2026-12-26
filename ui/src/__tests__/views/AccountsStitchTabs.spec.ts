@@ -11,6 +11,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks } from '../setup'
 import type { Account, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
+import { useToast } from '@/composables/useToast'
 
 const SERVICES: Service[] = [
   { id: 1, name: 'spotify', supports_download: 0, max_quality: 'lossy' },
@@ -53,7 +54,7 @@ function install(enrichment: unknown, calls: string[]) {
     if (command === 'sync_service') calls.push(String((args as { service?: string } | undefined)?.service))
     if (command === 'sync_all_participating_accounts') {
       calls.push('participating')
-      return 1
+      return { synced: 1, failures: [] }
     }
     if (command === 'get_services') return SERVICES
     if (command === 'get_accounts') return [QOBUZ]
@@ -127,6 +128,22 @@ describe('Accounts — pestañas y cabecera (Stitch 08)', () => {
     await wrapper.find('[data-testid="accounts-sync-all"]').trigger('click')
     await flushPromises()
     expect(synced).toEqual(['participating'])
+  })
+
+  it('si todas las cuentas fallan, «Sync all» muestra el motivo real (S-28)', async () => {
+    mockInvoke((command) => {
+      if (command === 'sync_all_participating_accounts') return { synced: 0, failures: ['qobuz: HTTP 503'] }
+      if (command === 'get_services') return SERVICES
+      if (command === 'get_accounts') return [QOBUZ]
+      if (command === 'get_service_statuses') return statuses()
+      if (command === 'get_kv_settings') return {}
+      return []
+    })
+    const { toasts } = useToast()
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="accounts-sync-all"]').trigger('click')
+    await flushPromises()
+    expect(toasts.value.some((t) => t.type === 'error' && /HTTP 503/.test(t.description ?? t.title))).toBe(true)
   })
 
   it('el panel «Selected» aparece al elegir un servicio y sincroniza solo ese', async () => {

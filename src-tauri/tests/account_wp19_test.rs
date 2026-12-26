@@ -8,7 +8,8 @@
 
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::commands::accounts::{
-    perform_delete_account, perform_remove_account, perform_reset_account_sync_data,
+    perform_delete_account, perform_delete_account_cancelling, perform_remove_account,
+    perform_reset_account_sync_data,
 };
 use syncify_tauri_lib::commands::{
     perform_add_library_root, perform_list_library_roots, perform_remove_library_root,
@@ -156,6 +157,51 @@ async fn another_account_keeps_the_favorite_even_when_it_is_not_the_active_one()
 }
 
 #[tokio::test]
+async fn another_services_account_keeps_the_favorite() {
+    let pool = test_migrated_memory_pool().await;
+    let leaving = account(&pool, "qobuz", "a@example.invalid", 1).await;
+    let staying = account(&pool, "tidal", "b@example.invalid", 1).await;
+    let tidal = service_id(&pool, "tidal").await;
+    let entities = favorite_entities(&pool).await;
+    declare(&pool, leaving).await;
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, 'tt')",
+    )
+    .bind(entities.track)
+    .bind(tidal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE albums SET tidal_id = 'tal' WHERE id = ?")
+        .bind(entities.album)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE artists SET tidal_id = 'tar' WHERE id = ?")
+        .bind(entities.artist)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (item_type, item_id) in [("track", "tt"), ("album", "tal"), ("artist", "tar")] {
+        sqlx::query(
+            "INSERT INTO favorites (account_id, service_id, item_type, service_item_id, title) \
+             VALUES (?, ?, ?, ?, 'x')",
+        )
+        .bind(staying)
+        .bind(tidal)
+        .bind(item_type)
+        .bind(item_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    perform_delete_account(&pool, leaving, false).await.unwrap();
+
+    assert_eq!(flags(&pool, &entities).await, [true, true, true]);
+}
+
+#[tokio::test]
 async fn a_local_favorite_survives_the_account() {
     let pool = test_migrated_memory_pool().await;
     let only = account(&pool, "qobuz", "a@example.invalid", 1).await;
@@ -217,6 +263,28 @@ async fn an_account_being_synced_is_not_deleted_nor_reset() {
     let busy = account(&pool, "qobuz", "a@example.invalid", 1).await;
     let guard = SyncWriterLock::acquire(&pool, "qobuz", busy).await.unwrap();
 
+    let cancellations = syncify_tauri_lib::download::CancellationRegistry::new();
+    let job: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Queued') RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let job: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, resolved_account_id) \
+         VALUES (?, 'downloading', ?) RETURNING id",
+    )
+    .bind(job)
+    .bind(busy)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let token = cancellations.register(job);
+
+    assert!(
+        perform_delete_account_cancelling(&pool, busy, false, Some(&cancellations))
+            .await
+            .is_err()
+    );
+    assert!(!token.is_cancelled(), "a refused delete cancels nothing");
     assert!(perform_delete_account(&pool, busy, false).await.is_err());
     assert!(perform_reset_account_sync_data(&pool, busy).await.is_err());
     assert!(perform_remove_account(&pool, busy).await.is_err());
@@ -228,7 +296,10 @@ async fn an_account_being_synced_is_not_deleted_nor_reset() {
     assert_eq!(rows, 1);
 
     drop(guard);
-    perform_delete_account(&pool, busy, false).await.unwrap();
+    perform_delete_account_cancelling(&pool, busy, false, Some(&cancellations))
+        .await
+        .unwrap();
+    assert!(token.is_cancelled());
 }
 
 #[tokio::test]
@@ -275,6 +346,61 @@ async fn account_collections_override_the_service_preferences() {
         ],
         [true, false, false, true]
     );
+}
+
+#[tokio::test]
+async fn saving_other_fields_keeps_collections_and_reset_returns_to_preferences() {
+    let pool = test_migrated_memory_pool().await;
+    let account_id = account(&pool, "qobuz", "a@example.invalid", 1).await;
+    let update = |enabled, collections| SyncProfileUpdate {
+        enabled,
+        mode: None,
+        interval_hours: None,
+        collections,
+    };
+    let playlists_off = SyncCollections {
+        playlists: false,
+        ..SyncCollections::all()
+    };
+    let set_playlists = |value: bool| {
+        sqlx::query(
+            "UPDATE service_sync_settings SET sync_playlists = ? WHERE LOWER(service_name) = 'qobuz'",
+        )
+        .bind(value)
+        .execute(&pool)
+    };
+
+    // Pausar sin tocar colecciones: las preferencias posteriores siguen mandando.
+    set_playlists(true).await.unwrap();
+    save_account_profile(&pool, account_id, &update(false, None))
+        .await
+        .unwrap();
+    assert_eq!(set_playlists(false).await.unwrap().rows_affected(), 1);
+    let profile = save_account_profile(&pool, account_id, &update(true, None))
+        .await
+        .unwrap();
+    assert!(!profile.collections.playlists);
+
+    // Override explícito: sobrevive a otro guardado aunque coincida con el default.
+    set_playlists(true).await.unwrap();
+    save_account_profile(&pool, account_id, &update(true, Some(playlists_off)))
+        .await
+        .unwrap();
+    set_playlists(false).await.unwrap();
+    save_account_profile(&pool, account_id, &update(false, Some(playlists_off)))
+        .await
+        .unwrap();
+    set_playlists(true).await.unwrap();
+    let profile = syncify_tauri_lib::sync::profile::load_sync_profile(&pool, account_id)
+        .await
+        .unwrap();
+    assert!(!profile.collections.playlists);
+
+    // Reset: vuelven las preferencias del servicio.
+    let profile = save_account_profile(&pool, account_id, &update(true, None))
+        .await
+        .unwrap();
+    assert!(profile.collections.playlists);
 }
 
 #[tokio::test]

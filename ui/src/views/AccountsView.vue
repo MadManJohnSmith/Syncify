@@ -3715,8 +3715,10 @@ async function syncAllServices(): Promise<void> {
   if (syncingAllServices.value) return
   syncingAllServices.value = true
   try {
-    const synced = await syncProfileApi.syncAllParticipatingAccounts()
-    if (synced === 0) {
+    const { synced, failures } = await syncProfileApi.syncAllParticipatingAccounts()
+    if (synced === 0 && failures.length > 0) {
+      toast.error('Sync all failed', redactSecrets(failures.join('; ')))
+    } else if (synced === 0) {
       toast.info('No accounts were synced', 'Paused accounts and accounts that need to reconnect are skipped.')
     } else {
       await eventBus.emit('library-updated')

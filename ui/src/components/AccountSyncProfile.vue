@@ -125,8 +125,18 @@
             {{ profile.collections_source === 'account' ? 'Account override' : 'Service default' }}
           </span>
           <span class="block text-ink-2">
-            Applied to automatic syncs and Sync now. When changed, these replace the service's Import Preferences for this account.
+            Used by automatic syncs, Sync all and Sync now. This account follows the service's Import Preferences until you change a box here and save.
           </span>
+          <button
+            v-if="profile.collections_source === 'account'"
+            type="button"
+            class="min-h-8 px-2 py-1 rounded text-ink-2 hover:text-accent disabled:opacity-50"
+            :disabled="saving"
+            :data-testid="`sync-profile-collections-reset-${accountId}`"
+            @click="resetCollections"
+          >
+            Use service default
+          </button>
         </div>
 
         <div class="flex items-center gap-2">
@@ -261,13 +271,43 @@ async function load(): Promise<void> {
 
 async function openPanel(): Promise<void> {
   open.value = true
-  if (!profile.value) await load()
+  // Reload: Import Preferences may have changed since the card was mounted.
+  await load()
 }
 
 function closePanel(): void {
   open.value = false
   error.value = null
   if (profile.value) applyProfile(profile.value)
+}
+
+/** Untouched boxes must not turn the service default into an account override. */
+function collectionsToSave(current: SyncProfile | null): SyncProfileCollections | null {
+  if (!current) return null
+  const edited = collections.some(({ key }) => form.collections[key] !== current.collections[key])
+  return edited || current.collections_source === 'account' ? { ...form.collections } : null
+}
+
+/** Clears only the collections override; other unsaved edits stay in the form. */
+async function resetCollections(): Promise<void> {
+  const current = profile.value
+  if (!current || saving.value) return
+  saving.value = true
+  error.value = null
+  try {
+    const saved = await syncProfileApi.updateSyncProfile(props.accountId, {
+      enabled: current.enabled,
+      mode: current.mode_source === 'account' ? current.mode : null,
+      interval_hours: current.interval_source === 'account' ? current.interval_hours : null,
+      collections: null,
+    })
+    profile.value = saved
+    Object.assign(form.collections, saved.collections)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    saving.value = false
+  }
 }
 
 async function save(): Promise<void> {
@@ -283,7 +323,7 @@ async function save(): Promise<void> {
       enabled: form.enabled,
       mode: form.mode,
       interval_hours: form.intervalHours,
-      collections: { ...form.collections },
+      collections: collectionsToSave(profile.value),
     })
     applyProfile(saved)
   } catch (e) {
