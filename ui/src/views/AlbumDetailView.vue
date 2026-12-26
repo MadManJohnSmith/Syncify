@@ -482,7 +482,7 @@ async function loadFullTracklist(forceRefresh = false) {
   fullError.value = null
   try {
     const list = await getFullAlbumTracklist(albumId, forceRefresh)
-    if (request !== fullRequest || albumId !== albumIdRef.value || !list) return
+    if (request !== fullRequest || albumId !== albumIdRef.value || !Array.isArray(list?.tracks)) return
     fullList.value = list
     fullError.value = list.error
   } catch (e) {
