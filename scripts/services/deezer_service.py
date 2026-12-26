@@ -2,13 +2,13 @@
 Deezer service integration - Phase 1 implementation.
 Based on streamrip and orpheusdl-deezer architecture.
 
-Deezer uses ARL cookie authentication. Conserva auth, búsqueda y metadatos:
-los caminos de descarga (resolución de URL, descifrado Blowfish y volcado a
-disco) se retiraron en D14 (#126). La descarga de Deezer es nativa en Rust.
+Deezer uses ARL cookie authentication. Conserva auth y playlists para el puente
+Python: los caminos de descarga (resolución de URL, descifrado Blowfish y
+volcado a disco) se retiraron en D14 (#126). La descarga de Deezer es nativa en
+Rust.
 """
 
 import aiohttp
-import os
 from typing import List, Optional, Dict, Any
 import logging
 from random import randint
@@ -16,13 +16,11 @@ from random import randint
 try:
     from services.service_base import (
         MusicService, ServiceType, ServiceCredentials, TrackMetadata,
-        AlbumMetadata, PlaylistMetadata, SearchResult,
         DownloadQuality
     )
 except ImportError:
     from .service_base import (
         MusicService, ServiceType, ServiceCredentials, TrackMetadata,
-        AlbumMetadata, PlaylistMetadata, SearchResult,
         DownloadQuality
     )
 
@@ -47,40 +45,9 @@ class DeezerService(MusicService):
     
     # API Configuration
     GW_LIGHT_URL = "https://www.deezer.com/ajax/gw-light.php"
-    # API Credentials and Decryption Key Configuration
+    # API Credentials Configuration
     CLIENT_ID = "447462"
     CLIENT_SECRET = ""
-
-    # Deezer's PUBLIC Blowfish key: it is the decryption key that Deezer itself
-    # uses for its streams and that every open-source client ships
-    # built in. It is NOT anyone's personal secret and must NOT be required
-    # again via environment variable as if it were. The
-    # DEEZER_BLOWFISH_KEY variable (or credentials.extra) exists only to override it.
-    PUBLIC_BLOWFISH_KEY: bytes = b"g4el58wc0zvf9na1"
-
-    @classmethod
-    def resolve_blowfish_key(cls, credentials: Optional[ServiceCredentials] = None) -> bytes:
-        """Resolve the Deezer Blowfish key: env or credentials override, then the public key.
-
-        El descifrado ya no ocurre en Python (D14, #126), pero la resolución se
-        conserva como contrato del puerto nativo (D11): la clave pública nunca
-        debe exigirse por entorno y el override solo puede cambiarla.
-        """
-        raw_key: Any = os.environ.get("DEEZER_BLOWFISH_KEY")
-        if not raw_key and credentials and credentials.extra:
-            raw_key = credentials.extra.get("blowfish_key")
-        if not raw_key:
-            return cls.PUBLIC_BLOWFISH_KEY
-        key = raw_key if isinstance(raw_key, bytes) else str(raw_key).encode("utf-8")
-        if len(key) < 16:
-            raise ValueError("DEEZER_BLOWFISH_KEY must contain at least 16 bytes")
-        return key
-
-    @property
-    def BLOWFISH_SECRET(self) -> bytes:
-        """Dynamic Blowfish secret resolved from environment or credentials."""
-        return self.resolve_blowfish_key(self.credentials)
-    
     
     def __init__(self, credentials: Optional[ServiceCredentials] = None, verbose: bool = False):
         if credentials is None:
@@ -234,230 +201,6 @@ class DeezerService(MusicService):
         """Check if currently authenticated."""
         return self.arl is not None and self.api_token is not None and self.user_id is not None
     
-    async def search(
-        self,
-        query: str,
-        result_type: str = "track",
-        limit: int = 50,
-        offset: int = 0
-    ) -> List[SearchResult]:
-        """
-        Search Deezer catalog.
-        
-        Args:
-            query: Search query string
-            result_type: Type of results ('track', 'album', 'artist', 'playlist')
-            limit: Maximum number of results
-            offset: Offset for pagination
-        
-        Returns:
-            List of SearchResult objects
-        """
-        if not self.is_authenticated():
-            self._log("Not authenticated", "error")
-            return []
-        
-        try:
-            payload = {
-                'query': query,
-                'start': offset,
-                'nb': limit,
-                'filter': 'ALL',
-                'output': result_type.upper()
-            }
-            
-            data = await self._api_call('search.music', payload)
-            
-            results = []
-            for item in data.get('data', []):
-                if result_type == 'track':
-                    # Build full title with version if present
-                    title = item['SNG_TITLE']
-                    if item.get('VERSION'):
-                        title = f"{title} {item['VERSION']}"
-                    
-                    # Extract artist names
-                    artists = [a['ART_NAME'] for a in item.get('ARTISTS', [])]
-                    artist_str = ', '.join(artists) if artists else ''
-                    
-                    # Detect quality
-                    quality = None
-                    if item.get('FILESIZE_FLAC', '0') != '0':
-                        quality = DownloadQuality.LOSSLESS_CD
-                    elif item.get('FILESIZE_MP3_320', '0') != '0':
-                        quality = DownloadQuality.LOSSY_STANDARD
-                    elif item.get('FILESIZE_MP3_128', '0') != '0':
-                        quality = DownloadQuality.LOSSY_LOW
-                    
-                    results.append(SearchResult(
-                        result_type='track',
-                        service_id=item['SNG_ID'],
-                        service_type=ServiceType.DEEZER,
-                        title=title,
-                        artist=artist_str,
-                        album=item.get('ALB_TITLE', ''),
-                        duration_ms=int(item.get('DURATION', 0)) * 1000,
-                        quality=quality
-                    ))
-                
-                elif result_type == 'album':
-                    artists = [a['ART_NAME'] for a in item.get('ARTISTS', [])]
-                    artist_str = ', '.join(artists) if artists else ''
-                    
-                    # Extract year from release date
-                    year = None
-                    if item.get('PHYSICAL_RELEASE_DATE'):
-                        year = int(item['PHYSICAL_RELEASE_DATE'].split('-')[0])
-                    
-                    results.append(SearchResult(
-                        result_type='album',
-                        service_id=item['ALB_ID'],
-                        service_type=ServiceType.DEEZER,
-                        title=item['ALB_TITLE'],
-                        artist=artist_str,
-                        year=year
-                    ))
-            
-            self._log(f"Found {len(results)} {result_type}(s) for '{query}'", "info")
-            return results
-            
-        except Exception as e:
-            self._log(f"Search failed: {e}", "error")
-            return []
-    
-    async def get_track_metadata(self, track_id: str) -> Optional[TrackMetadata]:
-        """
-        Get detailed metadata for a track.
-        
-        Args:
-            track_id: Deezer track ID
-        
-        Returns:
-            TrackMetadata object or None if track not found
-        """
-        if not self.is_authenticated():
-            self._log("Not authenticated", "error")
-            return None
-        
-        try:
-            payload = {'sng_id': track_id}
-            data = await self._api_call('deezer.pageTrack', payload)
-            
-            if not data or 'DATA' not in data:
-                self._log(f"Track {track_id} not found", "error")
-                return None
-            
-            track = data['DATA']
-            
-            # Handle FALLBACK if track not available
-            if 'FALLBACK' in track:
-                track = track['FALLBACK']
-            
-            # Build full title with version
-            title = track['SNG_TITLE']
-            if track.get('VERSION'):
-                title = f"{title} {track['VERSION']}"
-            
-            # Extract artists
-            artists = [a['ART_NAME'] for a in track.get('ARTISTS', [])]
-            
-            # Detect maximum available quality
-            quality = None
-            if track.get('FILESIZE_FLAC', '0') != '0':
-                quality = DownloadQuality.LOSSLESS_CD
-            elif track.get('FILESIZE_MP3_320', '0') != '0':
-                quality = DownloadQuality.LOSSY_STANDARD
-            elif track.get('FILESIZE_MP3_128', '0') != '0':
-                quality = DownloadQuality.LOSSY_LOW
-            
-            # Parse release date
-            year = None
-            release_date = track.get('PHYSICAL_RELEASE_DATE')
-            if release_date:
-                year = int(release_date.split('-')[0])
-            
-            # Build cover URL
-            artwork_url = None
-            if track.get('ALB_PICTURE'):
-                artwork_url = f"https://cdn-images.dzcdn.net/images/cover/{track['ALB_PICTURE']}/1200x0-000000-80-0-0.jpg"
-            
-            return TrackMetadata(
-                service_id=track['SNG_ID'],
-                service_type=ServiceType.DEEZER,
-                title=title,
-                artists=artists,
-                album=track.get('ALB_TITLE', ''),
-                album_artist=track.get('ART_NAME'),
-                track_number=int(track.get('TRACK_NUMBER', 0)) if track.get('TRACK_NUMBER') else None,
-                disc_number=int(track.get('DISK_NUMBER', 1)) if track.get('DISK_NUMBER') else 1,
-                duration_ms=int(track.get('DURATION', 0)) * 1000,
-                release_date=release_date,
-                year=year,
-                label=None,  # Not included in basic track metadata
-                genres=[],   # Not included in basic track metadata
-                quality=quality,
-                sample_rate=44100 if quality == DownloadQuality.LOSSLESS_CD else None,
-                bit_depth=16 if quality == DownloadQuality.LOSSLESS_CD else None,
-                artwork_url=artwork_url,
-                isrc=track.get('ISRC'),  # Critical for cross-service matching
-                custom_tags={
-                    'track_token': track.get('TRACK_TOKEN'),
-                    'track_token_expiry': track.get('TRACK_TOKEN_EXPIRE'),
-                    'md5_origin': track.get('MD5_ORIGIN'),
-                    'media_version': track.get('MEDIA_VERSION'),
-                    'explicit': str(track.get('EXPLICIT_LYRICS') == '1')
-                }
-            )
-            
-        except Exception as e:
-            self._log(f"Failed to get metadata for track {track_id}: {e}", "error")
-            return None
-    
-    async def get_album_metadata(self, album_id: str) -> Optional[AlbumMetadata]:
-        """Retrieve and normalize Deezer album metadata."""
-        if not self.is_authenticated():
-            self._log("Not authenticated", "error")
-            return None
-        try:
-            payload = await self._api_call('deezer.pageAlbum', {'alb_id': album_id, 'lang': 'en'})
-            album = payload.get('DATA', payload)
-            release_date = album.get('PHYSICAL_RELEASE_DATE') or album.get('DIGITAL_RELEASE_DATE')
-            year = int(release_date[:4]) if release_date and release_date[:4].isdigit() else None
-            artist = album.get('ART_NAME', 'Unknown')
-            picture = album.get('ALB_PICTURE')
-            return AlbumMetadata(
-                service_id=str(album.get('ALB_ID', album_id)), service_type=ServiceType.DEEZER,
-                title=album.get('ALB_TITLE', 'Unknown'), artist=artist, artists=[artist],
-                release_date=release_date, year=year, label=album.get('LABEL_NAME'),
-                track_count=int(album.get('NB_SONG', 0)) if album.get('NB_SONG') is not None else None,
-                artwork_url=(f"https://cdn-images.dzcdn.net/images/cover/{picture}/1200x0-000000-80-0-0.jpg" if picture else None),
-                upc=album.get('UPC'),
-            )
-        except Exception as exc:
-            self._log(f"Failed to get album {album_id}: {exc}", "error")
-            return None
-
-    async def get_album_tracks(self, album_id: str) -> List[TrackMetadata]:
-        """Retrieve all Deezer album tracks through the canonical normalizer."""
-        if not self.is_authenticated():
-            self._log("Not authenticated", "error")
-            return []
-        try:
-            payload = await self._api_call('song.getListByAlbum', {'alb_id': album_id, 'nb': 2000})
-            items = payload.get('SONGS', {}).get('data', payload.get('data', []))
-            tracks = []
-            for item in items:
-                track_id = item.get('SNG_ID')
-                if track_id is None:
-                    continue
-                track = await self.get_track_metadata(str(track_id))
-                if track is not None:
-                    tracks.append(track)
-            return tracks
-        except Exception as exc:
-            self._log(f"Failed to get tracks for album {album_id}: {exc}", "error")
-            return []
-    
     async def get_user_playlists(self) -> List[Dict[str, Any]]:
         """
         Get all playlists for the authenticated user.
@@ -494,41 +237,6 @@ class DeezerService(MusicService):
         except Exception as e:
             self._log(f"Failed to get user playlists: {e}", "error")
             return []
-    
-    async def get_playlist_metadata(self, playlist_id: str) -> Optional[PlaylistMetadata]:
-        """
-        Retrieve playlist metadata.
-        
-        Args:
-            playlist_id: Deezer playlist ID
-        
-        Returns:
-            PlaylistMetadata object or None if not found
-        """
-        if not self.is_authenticated():
-            self._log("Not authenticated", "error")
-            return None
-        
-        try:
-            payload = {'playlist_id': playlist_id, 'lang': 'en'}
-            data = await self._api_call('deezer.pagePlaylist', payload)
-            
-            playlist_data = data.get('DATA', {})
-            
-            return PlaylistMetadata(
-                service_id=str(playlist_data.get('PLAYLIST_ID', playlist_id)),
-                service_type=ServiceType.DEEZER,
-                name=playlist_data.get('TITLE', 'Unknown'),
-                description=playlist_data.get('DESCRIPTION', ''),
-                owner=playlist_data.get('PARENT_USERNAME', ''),
-                track_count=int(playlist_data.get('NB_SONG', 0)),
-                duration_ms=int(playlist_data.get('DURATION', 0)) * 1000,
-                is_public=playlist_data.get('STATUS') == '1',
-            )
-            
-        except Exception as e:
-            self._log(f"Failed to get playlist metadata: {e}", "error")
-            return None
     
     async def get_playlist_tracks(self, playlist_id: str) -> List[TrackMetadata]:
         """
@@ -590,15 +298,6 @@ class DeezerService(MusicService):
         except Exception as e:
             self._log(f"Failed to get playlist tracks: {e}", "error")
             return []
-    
-    async def get_available_qualities(self, track_id: str) -> List[DownloadQuality]:
-        """Get available quality options for a track."""
-        # Deezer supports these quality levels depending on subscription
-        return [
-            DownloadQuality.LOSSY_LOW,
-            DownloadQuality.LOSSY_STANDARD,
-            DownloadQuality.LOSSLESS_CD
-        ]
     
     async def close(self):
         """Close the aiohttp session."""
