@@ -253,17 +253,24 @@ where
     let format = canonical_identity(&version.format, "format")?;
     let sync_level = canonical_sync_level(version.sync_level.as_deref())?;
     let hash = content_hash(&version.content);
+    // Volver a guardar un texto propio anterior lo hace otra vez el más
+    // reciente. Con milisegundos: dos guardados seguidos no empatan.
+    let user_save = i64::from(is_user_source(&provider_id));
 
     sqlx::query_as::<_, LyricsVersion>(
         r#"
         INSERT INTO lyrics_versions
             (track_id, provider_id, language, format, sync_level, content,
-             content_hash, embedded_in_file)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             content_hash, embedded_in_file, obtained_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                CASE WHEN ? THEN STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+                     ELSE CURRENT_TIMESTAMP END)
         ON CONFLICT(track_id, provider_id, language, format, content_hash)
         DO UPDATE SET
             sync_level = excluded.sync_level,
-            embedded_in_file = excluded.embedded_in_file
+            embedded_in_file = excluded.embedded_in_file,
+            obtained_at = CASE WHEN ? THEN excluded.obtained_at
+                               ELSE lyrics_versions.obtained_at END
         RETURNING id, track_id, provider_id, language, format, sync_level, content,
                   content_hash, embedded_in_file, obtained_at, pinned_at
         "#,
@@ -276,6 +283,8 @@ where
     .bind(&version.content)
     .bind(&hash)
     .bind(i64::from(version.embedded_in_file))
+    .bind(user_save)
+    .bind(user_save)
     .fetch_one(executor)
     .await
     .map_err(|e| format!("lyrics version write failed: {e}"))
@@ -957,9 +966,25 @@ pub fn active_lyrics_type_sql(track_expr: &str) -> String {
                 ELSE 'none'
             END
             FROM ({candidates}) c
+            -- La fila histórica de una edición que ya tiene versión no cuenta,
+            -- igual que en la unión en Rust: manda la fecha de la versión.
+            WHERE NOT (c.origin = 'legacy'
+                       AND c.provider_id IN ('manual', 'manual_import')
+                       AND EXISTS (SELECT 1 FROM lyrics_versions v
+                                   WHERE v.track_id = c.track_id
+                                     AND v.provider_id = c.provider_id
+                                     AND v.language = c.language
+                                     AND v.format = c.format
+                                     AND v.content = c.content))
             ORDER BY
                 (c.pinned_at IS NOT NULL) DESC,
                 (c.provider_id IN ('manual', 'manual_import')) DESC,
+                -- Entre ediciones del usuario gana la más reciente, sin mirar
+                -- el Nivel (mismo desempate que `compare_candidates`).
+                CASE WHEN c.provider_id IN ('manual', 'manual_import')
+                     THEN c.obtained_at END DESC,
+                CASE WHEN c.provider_id IN ('manual', 'manual_import')
+                     THEN CASE c.origin WHEN 'version' THEN -c.id ELSE c.id END END DESC,
                 CASE c.sync_level
                     WHEN 'syllable' THEN 0
                     WHEN 'word' THEN 1

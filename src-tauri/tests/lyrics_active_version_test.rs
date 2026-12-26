@@ -288,6 +288,16 @@ async fn test_library_type_names_instrumentals_and_prefers_manual_edits() {
     let edited = seed_track(&pool, "Edited").await;
     record(&pool, edited, "lrclib", "en", "lrc", "line", "[00:01.00]a").await;
     record(&pool, edited, "manual", "en", "plain", "none", "my words").await;
+    // Dos ediciones: la sincronizada antigua no tapa a la plana nueva.
+    let twice = seed_track(&pool, "Edited twice").await;
+    record(&pool, twice, "manual", "en", "lrc", "line", "[00:01.00]old").await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    record(&pool, twice, "manual", "en", "plain", "none", "new words").await;
+    let shown = active_version(&pool, twice)
+        .await
+        .expect("activa")
+        .expect("hay");
+    assert_eq!(shown.content, "new words");
 
     let sql = format!(
         "SELECT {} FROM tracks t WHERE t.id = ?",
@@ -297,6 +307,7 @@ async fn test_library_type_names_instrumentals_and_prefers_manual_edits() {
         (instrumental, "instrumental"),
         (marked, "instrumental"),
         (edited, "plain"),
+        (twice, "plain"),
     ] {
         let kind: String = sqlx::query_scalar(&sql)
             .bind(track)
@@ -305,4 +316,26 @@ async fn test_library_type_names_instrumentals_and_prefers_manual_edits() {
             .expect("tipo");
         assert_eq!(kind, expected, "pista {track}");
     }
+}
+
+/// Guardar otra vez un texto propio anterior (deshacer una errata) lo deja como
+/// Versión activa, no la edición que vino después.
+#[tokio::test]
+async fn test_saving_an_earlier_manual_text_again_makes_it_active() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "Undo").await;
+    for content in ["text A", "text B", "text A"] {
+        record(&pool, track, "manual", "en", "plain", "none", content).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let active = active_version(&pool, track)
+        .await
+        .expect("versión activa")
+        .expect("hay versión");
+    assert_eq!(active.content, "text A");
+    let versions = list_unified_versions(&pool, track)
+        .await
+        .expect("historial");
+    assert_eq!(versions.len(), 2, "no se duplica la observación");
 }

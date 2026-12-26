@@ -453,7 +453,7 @@
                 <span class="text-xs font-mono text-ink-2 w-6 text-center">{{ idx + 1 }}</span>
                 <input
                   v-model="line.label"
-                  @change="updateFromVisualLines"
+                  @input="updateFromVisualLines"
                   type="text"
                   placeholder="00:00.00"
                   class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
@@ -1446,7 +1446,8 @@ function formatClock(sec: number): string {
 /** Word timings (`<mm:ss.xx>`) of enhanced LRC. */
 const WORD_TIMESTAMP_RE = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g
 /** LRC header tags (`[ar:…]`, `[offset:…]`): not lyrics, but saving keeps them. */
-const HEADER_TAG_RE = /^\s*\[[a-z#]+:[^\]]*\]\s*$/i
+// Solo las etiquetas conocidas: «[Chorus: All]» es parte de la letra.
+const HEADER_TAG_RE = /^\s*\[(?:ar|ti|al|au|by|offset|length|re|ve|tool|la|#):[^\]]*\]\s*$/i
 
 function stripTimestamps(content: string): string {
   return (content ?? '')
@@ -2355,15 +2356,19 @@ function parseVisualLines(content: string): VisualLine[] {
   for (const row of rows) {
     if (row.trim() === '') { blank = out.length > 0; continue }
     if (HEADER_TAG_RE.test(row)) continue
-    const parsed = timed
+    let parsed = timed
       ? parseLrc(row).map(l => ({ label: l.label, text: l.text }))
       : [{ label: '00:00.00', text: row }]
-    if (parsed.length === 0) continue
+    // PL-40: una línea sin marcar (del editor de sincronía) se conserva.
+    if (parsed.length === 0) parsed = [{ label: '', text: row.trim() }]
     out.push(...parsed.map((line, i) => ({ ...line, blankBefore: blank && i === 0 })))
     blank = false
   }
+  if (!timed) return out
   // Repeated stamps on one row expand into several lines: keep time order.
-  return timed ? out.sort((a, b) => parseTimestampSec(a.label) - parseTimestampSec(b.label)) : out
+  // Unmarked rows stay where they are.
+  const stamped = out.filter(l => l.label).sort((a, b) => parseTimestampSec(a.label) - parseTimestampSec(b.label))
+  return out.map(l => (l.label ? stamped.shift()! : l))
 }
 
 function updateVisualLinesFromText() {
@@ -2374,7 +2379,7 @@ function updateTextFromVisualLines() {
   if (visualLines.value.length === 0) return
   const body = visualLines.value.map(l => {
     const cleanLabel = l.label.replace(/[\[\]]/g, '').trim()
-    return `${l.blankBefore ? '\n' : ''}[${cleanLabel}] ${l.text}`
+    return `${l.blankBefore ? '\n' : ''}${cleanLabel ? `[${cleanLabel}] ` : ''}${l.text}`
   })
   editableLyrics.value = [...visualHeader, ...body].join('\n')
 }
@@ -2420,7 +2425,7 @@ function setVisualLineFromPlayer(idx: number) {
 }
 
 function insertVisualLineAfter(idx: number) {
-  const prevLine = visualLines.value[idx]
+  const prevLine = visualLines.value.slice(0, idx + 1).reverse().find(l => l.label)
   const newTime = prevLine ? parseTimestampSec(prevLine.label) + 2.0 : 0
   visualLines.value.splice(idx + 1, 0, {
     label: formatTimestampSec(newTime),
@@ -2435,7 +2440,7 @@ function deleteVisualLine(idx: number) {
 }
 
 function addVisualLine() {
-  const last = visualLines.value[visualLines.value.length - 1]
+  const last = [...visualLines.value].reverse().find(l => l.label)
   const newTime = last ? parseTimestampSec(last.label) + 3.0 : 0
   visualLines.value.push({
     label: formatTimestampSec(newTime),
@@ -2547,6 +2552,8 @@ function onGlobalKeydown(e: KeyboardEvent): void {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     if (showSyncEditor.value) {
       e.preventDefault()
+      // A time field commits on `change`, which only fires on leaving it.
+      ;(document.activeElement as HTMLElement | null)?.blur()
       void saveSyncEditor()
     } else if (isEditing.value) {
       e.preventDefault()

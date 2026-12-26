@@ -133,6 +133,32 @@ describe('WP-15 Lyrics', () => {
     expect(saves[0].content).toBe('[ar:Someone]\n[00:01.00] Uno\n\n[00:05.00] Two')
   })
 
+  it('PL-39: Ctrl+S saves a time still being typed', async () => {
+    backend()
+    const wrapper = await open()
+    await select(wrapper, 0)
+    await wrapper.find('button[title="Edit"]').trigger('click')
+    const time = wrapper.find('input[placeholder="00:00.00"]')
+    // Solo `input`: el campo sigue con el foco y no hay `change`.
+    ;(time.element as HTMLInputElement).value = '00:09.00'
+    await time.trigger('input')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(saves[0]).toMatchObject({ content: '[00:09.00] Line of 1', source: 'manual' })
+  })
+
+  it('PL-40: a visual edit keeps unmarked lines and section markers', async () => {
+    getLyrics = id => lyrics(id, { content: '[00:01.00]One\n[Chorus: All]\nunmarked words\n[00:05.00]Two' })
+    backend()
+    const wrapper = await open()
+    await select(wrapper, 0)
+    await wrapper.find('button[title="Edit"]').trigger('click')
+    await wrapper.findAll('input[placeholder="Verse text..."]')[0].setValue('Uno')
+    await button(wrapper, 'Save Changes').trigger('click')
+    await flushPromises()
+    expect(saves[0].content).toBe('[00:01.00] Uno\n[Chorus: All]\nunmarked words\n[00:05.00] Two')
+  })
+
   it('PL-40: the sync editor keeps unmarked lines and moves word timings with their line', async () => {
     getLyrics = id => lyrics(id, {
       sync_level: 'word',

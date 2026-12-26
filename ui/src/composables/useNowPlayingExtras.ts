@@ -41,7 +41,9 @@ function sameLyrics(a: Lyrics, b: Lyrics): boolean {
         && a.content === b.content
         && a.format === b.format
         && a.sync_level === b.sync_level
-        && a.source === b.source;
+        && a.source === b.source
+        && a.language === b.language
+        && a.embedded_in_file === b.embedded_in_file;
 }
 
 function storeLookup(key: string, lookup: LyricsLookup): void {
