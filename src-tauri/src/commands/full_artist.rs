@@ -7,8 +7,8 @@ use crate::commands::full_album::{
     base_title, best_edition, normalize, service_id, TtlCache, TRACKLIST_SERVICES,
 };
 use crate::services::catalog_search::{
-    CatalogAlbum, CatalogPageRequest, CatalogSearchGateway, CatalogSearchRequest,
-    MAX_CATALOG_PAGE_SIZE,
+    CatalogAlbum, CatalogPageRequest, CatalogSearchErrorKind, CatalogSearchGateway,
+    CatalogSearchRequest, MAX_CATALOG_PAGE_SIZE,
 };
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -17,7 +17,14 @@ use std::sync::LazyLock;
 const MAX_PAGES: u32 = 3;
 
 /// Lanzamientos del servicio, con el nombre del servicio.
-pub type ArtistCache = TtlCache<Vec<(String, CatalogAlbum)>>;
+#[derive(Debug, Clone, Default)]
+pub struct ArtistReleases {
+    items: Vec<(String, CatalogAlbum)>,
+    /// Algún servicio tiene más álbumes de los que se piden.
+    truncated: bool,
+}
+
+pub type ArtistCache = TtlCache<ArtistReleases>;
 
 static ARTIST_CACHE: LazyLock<ArtistCache> = LazyLock::new(ArtistCache::default);
 
@@ -42,6 +49,8 @@ pub struct ArtistDiscography {
     pub releases: Vec<MissingRelease>,
     /// Motivo por el que no se pudo consultar (sin conexión, sin cuenta…).
     pub error: Option<String>,
+    /// Se llegó al tope de resultados de un servicio: puede faltar algo.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -115,6 +124,7 @@ pub async fn build_artist_discography(
                 artist_id,
                 releases: Vec::new(),
                 error: Some(error),
+                truncated: false,
             })
         }
     };
@@ -122,7 +132,7 @@ pub async fn build_artist_discography(
 
     // Las ediciones de un mismo disco (título base y año) son una sola tarjeta.
     let mut groups: BTreeMap<(String, Option<i64>), Vec<&(String, CatalogAlbum)>> = BTreeMap::new();
-    for release in &releases {
+    for release in &releases.items {
         groups
             .entry((base_title(&release.1.title), release_year(&release.1)))
             .or_default()
@@ -161,6 +171,7 @@ pub async fn build_artist_discography(
         artist_id,
         releases: missing,
         error: None,
+        truncated: releases.truncated,
     })
 }
 
@@ -177,6 +188,7 @@ pub async fn perform_add_missing_artist_album(
         .await?
         .map_err(|error| format!("The discography could not be loaded: {error}"))?;
     let (_, album) = releases
+        .items
         .iter()
         .find(|(name, album)| name == service && album.id == service_album_id)
         .ok_or_else(|| "This release is no longer in the discography".to_string())?;
@@ -236,7 +248,7 @@ async fn remote_releases(
     cache: &ArtistCache,
     artist_id: i64,
     force_refresh: bool,
-) -> Result<Result<Vec<(String, CatalogAlbum)>, String>, String> {
+) -> Result<Result<ArtistReleases, String>, String> {
     let name: String = sqlx::query_scalar("SELECT name FROM artists WHERE id = ?")
         .bind(artist_id)
         .fetch_optional(db)
@@ -250,7 +262,8 @@ async fn remote_releases(
     }
 
     let wanted = normalize(&name);
-    let mut releases = Vec::new();
+    let mut releases = ArtistReleases::default();
+    let mut partial = false;
     let mut errors: Vec<String> = Vec::new();
     let mut answered = false;
     for service in TRACKLIST_SERVICES {
@@ -263,6 +276,12 @@ async fn remote_releases(
                 break;
             };
             let Some(found) = response.albums.page else {
+                // Un servicio sin cuenta no está caído.
+                partial |= response
+                    .albums
+                    .error
+                    .as_ref()
+                    .is_none_or(|failure| failure.kind != CatalogSearchErrorKind::NoAccount);
                 let message = response
                     .albums
                     .error
@@ -273,7 +292,8 @@ async fn remote_releases(
             };
             answered = true;
             let more = found.has_more();
-            releases.extend(
+            releases.truncated |= more && page_index + 1 == MAX_PAGES;
+            releases.items.extend(
                 found
                     .items
                     .into_iter()
@@ -294,7 +314,9 @@ async fn remote_releases(
             errors.join("; ")
         }));
     }
-    cache.put(artist_id, releases.clone());
+    if !partial {
+        cache.put(artist_id, releases.clone());
+    }
     Ok(Ok(releases))
 }
 

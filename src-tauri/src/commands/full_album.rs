@@ -11,7 +11,8 @@
 
 use super::*;
 use crate::services::catalog_search::{
-    CatalogAlbum, CatalogAlbumTrack, CatalogPageRequest, CatalogSearchGateway, CatalogSearchRequest,
+    CatalogAlbum, CatalogAlbumTrack, CatalogPageRequest, CatalogSearchError,
+    CatalogSearchErrorKind, CatalogSearchGateway, CatalogSearchRequest,
 };
 use crate::services::library_membership::{self, MembershipCollection, MembershipWrite};
 use crate::services::track_duplicates::not_merged_sql;
@@ -104,6 +105,8 @@ pub struct FullAlbumTracklist {
     pub service_album_title: Option<String>,
     /// Motivo por el que no se pudo traer la lista (sin conexión, sin cuenta…).
     pub error: Option<String>,
+    /// El servicio solo tiene la edición limpia de un álbum explícito: no se usa.
+    pub clean_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,6 +123,13 @@ pub struct AddTrackFailure {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedTrack {
+    pub service_track_id: String,
+    pub track_id: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AddAlbumTracksReport {
@@ -127,6 +137,8 @@ pub struct AddAlbumTracksReport {
     /// Ya estaban en la biblioteca.
     pub skipped: usize,
     pub failed: Vec<AddTrackFailure>,
+    /// Pista de la biblioteca de cada una que se añadió o ya estaba.
+    pub tracks: Vec<AddedTrack>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,22 +200,46 @@ pub async fn build_full_album_tracklist(
     album_id: i64,
     force_refresh: bool,
 ) -> Result<FullAlbumTracklist, String> {
+    load_tracklist(db, gateway, cache, album_id, force_refresh)
+        .await
+        .map(|(view, _)| view)
+}
+
+/// La vista y, si la hubo, la lista del servicio de la que salió.
+async fn load_tracklist(
+    db: &DbPool,
+    gateway: &CatalogSearchGateway,
+    cache: &AlbumCache,
+    album_id: i64,
+    force_refresh: bool,
+) -> Result<(FullAlbumTracklist, Option<RemoteTracklist>), String> {
     let identity = album_identity(db, album_id).await?;
     let local = local_edition_tracks(db, album_id, &identity).await?;
     let explicit = library_is_explicit(&identity.title, &local);
 
-    let cached = (!force_refresh).then(|| cache.get(album_id)).flatten();
+    // La biblioteca pudo volverse explícita después de guardar la lista.
+    let cached = (!force_refresh)
+        .then(|| cache.get(album_id))
+        .flatten()
+        .filter(|list| !(explicit && is_clean_edition(list)));
     let remote = match cached {
         Some(list) => Ok(list),
         None => fetch_remote(gateway, &identity, explicit)
             .await
-            .inspect(|list| cache.put(album_id, list.clone())),
+            .map(|fetched| {
+                // Con un servicio conectado caído la lista puede no ser la
+                // más completa: no se guarda como tal.
+                if !fetched.partial {
+                    cache.put(album_id, fetched.list.clone());
+                }
+                fetched.list
+            }),
     };
 
     Ok(match remote {
         Ok(list) => {
             let service_id = service_id(db, &list.service).await?;
-            FullAlbumTracklist {
+            let view = FullAlbumTracklist {
                 album_id,
                 tracks: merge_tracklist(
                     album_id,
@@ -211,20 +247,26 @@ pub async fn build_full_album_tracklist(
                     &list.tracks,
                     Some((&list.service, service_id)),
                 ),
-                service: Some(list.service),
-                service_album_id: Some(list.album.id),
-                service_album_title: Some(list.album.title),
+                service: Some(list.service.clone()),
+                service_album_id: Some(list.album.id.clone()),
+                service_album_title: Some(list.album.title.clone()),
                 error: None,
-            }
+                clean_only: false,
+            };
+            (view, Some(list))
         }
-        Err(error) => FullAlbumTracklist {
-            album_id,
-            tracks: merge_tracklist(album_id, &local, &[], None),
-            service: None,
-            service_album_id: None,
-            service_album_title: None,
-            error: Some(error),
-        },
+        Err(error) => {
+            let view = FullAlbumTracklist {
+                album_id,
+                tracks: merge_tracklist(album_id, &local, &[], None),
+                service: None,
+                service_album_id: None,
+                service_album_title: None,
+                clean_only: error == CLEAN_ONLY,
+                error: Some(error),
+            };
+            (view, None)
+        }
     })
 }
 
@@ -237,24 +279,23 @@ pub async fn perform_add_missing_album_tracks(
 ) -> Result<AddAlbumTracksReport, String> {
     // La lista sale de la caché (o del servicio): la vista solo dice qué
     // pistas quiere, nunca con qué metadatos.
-    let list = build_full_album_tracklist(db, gateway, cache, album_id, false).await?;
-    if let Some(error) = list.error {
-        return Err(format!("The album tracklist could not be loaded: {error}"));
-    }
-    let remote = cache
-        .get(album_id)
-        .ok_or_else(|| "The album tracklist expired; try again".to_string())?;
+    let (list, remote) = load_tracklist(db, gateway, cache, album_id, false).await?;
+    let Some(remote) = remote else {
+        return Err(format!(
+            "The album tracklist could not be loaded: {}",
+            list.error.unwrap_or_default()
+        ));
+    };
     let service_id = service_id(db, &remote.service).await?;
     let account_id = gateway
         .resolve_account_id(&remote.service)
         .await
         .map_err(|e| e.to_string())?;
 
-    let owned: HashSet<&str> = list
+    let owned: HashMap<&str, i64> = list
         .tracks
         .iter()
-        .filter(|row| row.library_track_id.is_some())
-        .filter_map(|row| row.service_track_id.as_deref())
+        .filter_map(|row| Some((row.service_track_id.as_deref()?, row.library_track_id?)))
         .collect();
 
     let mut report = AddAlbumTracksReport::default();
@@ -274,13 +315,26 @@ pub async fn perform_add_missing_album_tracks(
             });
             continue;
         };
-        if owned.contains(track.id.as_str()) {
+        if let Some(track_id) = owned.get(track.id.as_str()) {
             report.skipped += 1;
+            report.tracks.push(AddedTrack {
+                service_track_id: track.id.clone(),
+                track_id: *track_id,
+            });
             continue;
         }
         match add_album_track(db, album_id, service_id, account_id, track).await {
-            Ok(true) => report.added += 1,
-            Ok(false) => report.skipped += 1,
+            Ok((track_id, added)) => {
+                if added {
+                    report.added += 1;
+                } else {
+                    report.skipped += 1;
+                }
+                report.tracks.push(AddedTrack {
+                    service_track_id: track.id.clone(),
+                    track_id,
+                });
+            }
             Err(reason) => {
                 tracing::warn!(album_id, track = %track.id, %reason, "could not add album track");
                 report.failed.push(AddTrackFailure {
@@ -296,14 +350,14 @@ pub async fn perform_add_missing_album_tracks(
 /// Trae una pista del servicio a la biblioteca, enlazada a este álbum, en una
 /// transacción. La identidad es la del proveedor o el ISRC (la misma
 /// grabación): nunca se casa por título, así una versión limpia no sustituye a
-/// una explícita. `false`: ya estaba en este álbum.
+/// una explícita. Devuelve la pista y si es nueva en este álbum.
 async fn add_album_track(
     db: &DbPool,
     album_id: i64,
     service_id: i64,
     account_id: Option<i64>,
     remote: &CatalogAlbumTrack,
-) -> Result<bool, String> {
+) -> Result<(i64, bool), String> {
     let db_error = |e: sqlx::Error| format!("Database error: {e}");
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
 
@@ -453,7 +507,7 @@ async fn add_album_track(
         .await
         .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
-    Ok(added)
+    Ok((track_id, added))
 }
 
 /// El artista acreditado; si el servicio manda una lista de créditos en vez de
@@ -643,26 +697,53 @@ fn library_is_explicit(title: &str, local: &[LocalAlbumTrack]) -> bool {
     title_declares_explicit(title) || local.iter().any(|t| t.explicit)
 }
 
+const CLEAN_ONLY: &str = "Only a clean edition of this explicit album is available";
+
+struct FetchedTracklist {
+    list: RemoteTracklist,
+    /// Algún servicio conectado falló.
+    partial: bool,
+}
+
+/// Edición sin nada explícito: así lo dice el servicio del álbum o, si no lo
+/// marca, sus pistas.
+fn is_clean_edition(list: &RemoteTracklist) -> bool {
+    if list.tracks.iter().any(|t| t.explicit == Some(true)) {
+        return false;
+    }
+    match list.album.explicit {
+        Some(explicit) => !explicit,
+        None => list.tracks.iter().any(|t| t.explicit == Some(false)),
+    }
+}
+
 /// Lista de la edición más completa entre Qobuz y Tidal. `Err` con el motivo
-/// si ninguno la tiene o no se pudo consultar.
+/// si ninguno la tiene o no se pudo consultar. Para una biblioteca explícita
+/// las ediciones limpias no cuentan, aunque no haya otra.
 async fn fetch_remote(
     gateway: &CatalogSearchGateway,
     identity: &AlbumIdentity,
     explicit: bool,
-) -> Result<RemoteTracklist, String> {
+) -> Result<FetchedTracklist, String> {
     let mut found: Vec<RemoteTracklist> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+    let mut partial = false;
     for service in TRACKLIST_SERVICES {
         match remote_tracklist(gateway, service, identity, explicit).await {
             Ok(Some(list)) => found.push(list),
             Ok(None) => {}
-            Err(error) => errors.push(format!("{service}: {error}")),
+            Err(failure) => {
+                // Un servicio sin cuenta no está caído.
+                partial |= failure.kind != CatalogSearchErrorKind::NoAccount;
+                errors.push(format!("{service}: {}", failure.message));
+            }
         }
     }
-    // Una biblioteca explícita no pasa a la edición limpia del otro servicio.
-    if explicit && found.iter().any(|l| l.album.explicit == Some(true)) {
-        found.retain(|l| l.album.explicit != Some(false));
+    let total = found.len();
+    if explicit {
+        found.retain(|list| !is_clean_edition(list));
     }
+    let only_clean = found.is_empty() && total > 0;
     let mut best: Option<RemoteTracklist> = None;
     for list in found {
         if best
@@ -672,13 +753,12 @@ async fn fetch_remote(
             best = Some(list);
         }
     }
-    best.ok_or_else(|| {
-        if errors.is_empty() {
-            "No service has this album".to_string()
-        } else {
-            errors.join("; ")
-        }
-    })
+    match best {
+        Some(list) => Ok(FetchedTracklist { list, partial }),
+        None if only_clean => Err(CLEAN_ONLY.to_string()),
+        None if errors.is_empty() => Err("No service has this album".to_string()),
+        None => Err(errors.join("; ")),
+    }
 }
 
 async fn remote_tracklist(
@@ -686,7 +766,7 @@ async fn remote_tracklist(
     service: &str,
     identity: &AlbumIdentity,
     explicit: bool,
-) -> Result<Option<RemoteTracklist>, String> {
+) -> Result<Option<RemoteTracklist>, CatalogSearchError> {
     let title = identity.title.as_str();
     let artist = identity.artist.as_deref();
     let query = match artist.map(str::trim).filter(|a| !a.is_empty()) {
@@ -694,42 +774,44 @@ async fn remote_tracklist(
         None => title.to_string(),
     };
     let request = CatalogSearchRequest::new(query, CatalogPageRequest::new(0, 25))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| CatalogSearchError::permanent(e.to_string()))?;
     let Some(response) = gateway.search_one(service, &request).await else {
         return Ok(None);
     };
     let Some(page) = response.albums.page else {
-        return Err(response
-            .albums
-            .error
-            .map(|failure| failure.message)
-            .unwrap_or_else(|| "search failed".to_string()));
+        return Err(match response.albums.error {
+            Some(failure) => CatalogSearchError::new(failure.kind, failure.message),
+            None => CatalogSearchError::permanent("search failed"),
+        });
     };
     let stored_id = match service {
         "qobuz" => identity.qobuz_id.as_deref(),
         "tidal" => identity.tidal_id.as_deref(),
         _ => None,
     };
-    // Sin resultado en la búsqueda, vale el id que la biblioteca ya guarda.
-    let album = pick_album(&page.items, title, artist, explicit).or_else(|| {
-        stored_id.map(|id| CatalogAlbum {
-            id: id.to_string(),
-            title: title.to_string(),
-            artist: artist.map(str::to_string),
-            track_count: None,
-            released_at: None,
-            cover_url: None,
-            upc: None,
-            explicit: None,
-        })
+    // Sin resultado en la búsqueda, vale el id que la biblioteca ya guarda;
+    // también si lo único encontrado es la edición limpia de un explícito.
+    let stored = stored_id.map(|id| CatalogAlbum {
+        id: id.to_string(),
+        title: title.to_string(),
+        artist: artist.map(str::to_string),
+        track_count: None,
+        released_at: None,
+        cover_url: None,
+        upc: None,
+        explicit: None,
     });
+    let album = match pick_album(&page.items, title, artist, explicit) {
+        Some(clean) if explicit && clean.explicit == Some(false) => {
+            stored.filter(|own| own.id != clean.id).or(Some(clean))
+        }
+        Some(found) => Some(found),
+        None => stored,
+    };
     let Some(album) = album else {
         return Ok(None);
     };
-    let tracks = gateway
-        .album_tracks(service, &album.id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let tracks = gateway.album_tracks(service, &album.id).await?;
     Ok((!tracks.is_empty()).then(|| RemoteTracklist {
         service: service.to_string(),
         album,
@@ -739,13 +821,13 @@ async fn remote_tracklist(
 
 /// Entre ediciones del mismo disco, la más completa (más pistas); a igualdad,
 /// la explícita y luego la de título idéntico. Con biblioteca explícita, una
-/// edición limpia no compite si hay explícita.
+/// edición limpia no compite si hay otra.
 pub(crate) fn best_edition<'a>(
     mut editions: Vec<&'a CatalogAlbum>,
     title: &str,
     library_explicit: bool,
 ) -> Option<&'a CatalogAlbum> {
-    if library_explicit && editions.iter().any(|a| a.explicit == Some(true)) {
+    if library_explicit && editions.iter().any(|a| a.explicit != Some(false)) {
         editions.retain(|a| a.explicit != Some(false));
     }
     editions.into_iter().max_by_key(|album| {
@@ -817,20 +899,25 @@ pub fn merge_tracklist(
             matches[row] = Some((i, "isrc"));
         }
     }
-    for (row, track) in remote.iter().enumerate() {
-        if matches[row].is_some() {
-            continue;
-        }
-        let found = order.iter().copied().find(|&i| {
-            !used[i]
-                && normalize(&local[i].title) == normalize(&track.title)
-                && local[i]
-                    .duration_ms
-                    .is_none_or(|d| (d - track.duration_ms).abs() <= DURATION_TOLERANCE_MS)
-        });
-        if let Some(i) = found {
-            used[i] = true;
-            matches[row] = Some((i, "title"));
+    // Título idéntico y, si no, sin calificadores de edición («2015
+    // Remaster»); «Live» o «Remix» siguen siendo otra pista.
+    for same in [normalize as fn(&str) -> String, base_title] {
+        for (row, track) in remote.iter().enumerate() {
+            if matches[row].is_some() {
+                continue;
+            }
+            let wanted = same(&track.title);
+            let found = order.iter().copied().find(|&i| {
+                !used[i]
+                    && same(&local[i].title) == wanted
+                    && local[i]
+                        .duration_ms
+                        .is_none_or(|d| (d - track.duration_ms).abs() <= DURATION_TOLERANCE_MS)
+            });
+            if let Some(i) = found {
+                used[i] = true;
+                matches[row] = Some((i, "title"));
+            }
         }
     }
 
@@ -912,39 +999,11 @@ pub(crate) fn normalize(text: &str) -> String {
         .join(" ")
 }
 
-/// Título sin el sufijo de edición: «Album (Deluxe Edition)», «Album [Explicit]»
-/// y «Album - Remastered» dan «album».
+/// Título sin los calificadores de edición conocidos: «Album (Deluxe
+/// Edition)», «Album [Explicit]» y «Album - 2015 Remaster» dan «album»;
+/// «Weezer (Blue Album)» conserva lo suyo.
 pub fn base_title(title: &str) -> String {
-    let mut t = title.trim().to_string();
-    loop {
-        let trimmed = t.trim_end();
-        let cut = if trimmed.ends_with(')') {
-            trimmed.rfind('(')
-        } else if trimmed.ends_with(']') {
-            trimmed.rfind('[')
-        } else {
-            None
-        };
-        match cut {
-            Some(i) if i > 0 => t = trimmed[..i].to_string(),
-            _ => break,
-        }
-    }
-    let lower = t.to_lowercase();
-    for marker in [
-        " - deluxe",
-        " - remaster",
-        " - explicit",
-        " - expanded",
-        " - special",
-        " - anniversary",
-    ] {
-        if let Some(i) = lower.find(marker) {
-            t.truncate(i);
-            break;
-        }
-    }
-    normalize(&t)
+    crate::services::library_dedup::release_title_key(title)
 }
 
 #[cfg(test)]
@@ -997,6 +1056,28 @@ mod tests {
             base_title("(What's the Story) Morning Glory?"),
             "whats the story morning glory"
         );
+        for edition in [
+            "Album (Deluxe Edition)",
+            "Album (Super Deluxe)",
+            "Album (2015 Remaster)",
+            "Album (20th Anniversary Edition)",
+            "Album (Collector's Edition)",
+            "Album [Complete Edition]",
+            "Album (Extended)",
+            "Album (Bonus Track Version)",
+            "Album [Clean]",
+            "Album - EP",
+            "Album - Single",
+            "Album (1994)",
+        ] {
+            assert_eq!(base_title(edition), "album", "{edition}");
+        }
+        assert_ne!(
+            base_title("Weezer (Blue Album)"),
+            base_title("Weezer (Green Album)")
+        );
+        assert_ne!(base_title("Weezer (Blue Album)"), base_title("Weezer"));
+        assert_ne!(base_title("Album (Live)"), base_title("Album"));
     }
 
     #[test]

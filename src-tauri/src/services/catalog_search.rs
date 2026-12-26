@@ -1012,10 +1012,30 @@ impl CatalogSearchProvider for QobuzCatalogProvider {
     ) -> CatalogSearchFuture<'a, Vec<CatalogAlbumTrack>> {
         Box::pin(async move {
             let token = self.token_for(account_id).await?;
-            let body = self
-                .fetch_get("album/get", &token, &[("album_id", album_id)])
-                .await?;
-            parse_qobuz_album_tracks(&body)
+            let limit = QOBUZ_ALBUM_PAGE.to_string();
+            let mut tracks = Vec::new();
+            for _ in 0..MAX_ALBUM_TRACK_PAGES {
+                let offset = tracks.len().to_string();
+                let body = self
+                    .fetch_get(
+                        "album/get",
+                        &token,
+                        &[
+                            ("album_id", album_id),
+                            ("limit", &limit),
+                            ("offset", &offset),
+                        ],
+                    )
+                    .await?;
+                let (page, total) = parse_qobuz_album_tracks(&body)?;
+                // Sin total, lo devuelto es el álbum entero.
+                if !append_album_tracks(&mut tracks, page)
+                    || total.is_none_or(|total| tracks.len() >= total)
+                {
+                    break;
+                }
+            }
+            Ok(tracks)
         })
     }
 }
@@ -1913,15 +1933,29 @@ impl CatalogSearchProvider for TidalCatalogProvider {
     ) -> CatalogSearchFuture<'a, Vec<CatalogAlbumTrack>> {
         Box::pin(async move {
             let credentials = self.credentials_for(account_id).await?;
-            let body = self
-                .fetch_get(
-                    &format!("albums/{album_id}/tracks"),
-                    "album tracks",
-                    &credentials,
-                    &[("limit", "100"), ("offset", "0")],
-                )
-                .await?;
-            parse_tidal_album_tracks(&body)
+            let path = format!("albums/{album_id}/tracks");
+            let limit = TIDAL_ALBUM_PAGE.to_string();
+            let mut tracks = Vec::new();
+            for _ in 0..MAX_ALBUM_TRACK_PAGES {
+                let offset = tracks.len().to_string();
+                let body = self
+                    .fetch_get(
+                        &path,
+                        "album tracks",
+                        &credentials,
+                        &[("limit", &limit), ("offset", &offset)],
+                    )
+                    .await?;
+                let (page, total) = parse_tidal_album_tracks(&body)?;
+                let short = page.len() < TIDAL_ALBUM_PAGE;
+                if !append_album_tracks(&mut tracks, page)
+                    || short
+                    || total.is_some_and(|total| tracks.len() >= total)
+                {
+                    break;
+                }
+            }
+            Ok(tracks)
         })
     }
 }
@@ -1981,17 +2015,50 @@ struct TidalArtistSearchEnvelope {
     artists: Option<TidalSearchContainer<TidalArtistSearchItem>>,
 }
 
-fn parse_tidal_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, CatalogSearchError> {
+/// Tamaño de página de las pistas de un álbum y tope de páginas, por si un
+/// servidor ignorara `offset`.
+const TIDAL_ALBUM_PAGE: usize = 100;
+const QOBUZ_ALBUM_PAGE: usize = 500;
+const MAX_ALBUM_TRACK_PAGES: usize = 30;
+
+/// Añade la página sin repetir pistas; `false` si no trajo ninguna nueva.
+fn append_album_tracks(tracks: &mut Vec<CatalogAlbumTrack>, page: Vec<CatalogAlbumTrack>) -> bool {
+    let before = tracks.len();
+    let mut seen: std::collections::HashSet<String> =
+        tracks.iter().map(|track| track.id.clone()).collect();
+    tracks.extend(
+        page.into_iter()
+            .filter(|track| seen.insert(track.id.clone())),
+    );
+    tracks.len() > before
+}
+
+/// El título con su versión («Live», «2015 Remaster») si no la dice ya.
+fn title_with_version(title: String, version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) if !title.to_lowercase().contains(&version.to_lowercase()) => {
+            format!("{title} ({version})")
+        }
+        _ => title,
+    }
+}
+
+type AlbumTrackPage = (Vec<CatalogAlbumTrack>, Option<usize>);
+
+fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
     let container: TidalSearchContainer<TidalTrack> =
         serde_json::from_str(body).map_err(|error| {
             CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
         })?;
-    Ok(container
+    let total = container
+        .total
+        .and_then(|total| usize::try_from(total).ok());
+    let tracks = container
         .items
         .into_iter()
         .map(|track| CatalogAlbumTrack {
             id: track.id.to_string(),
-            title: track.title,
+            title: title_with_version(track.title, track.version.as_deref()),
             artist: track.artist.map(|artist| artist.name).unwrap_or_default(),
             isrc: track
                 .isrc
@@ -2002,7 +2069,8 @@ fn parse_tidal_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, Catalo
             disc_number: track.disc_number,
             explicit: track.explicit,
         })
-        .collect())
+        .collect();
+    Ok((tracks, total))
 }
 
 fn parse_tidal_track_page(
@@ -3880,6 +3948,8 @@ struct QobuzAlbumGetEnvelope {
 struct QobuzAlbumGetTracks {
     #[serde(default)]
     items: Vec<QobuzAlbumGetTrack>,
+    #[serde(default)]
+    total: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3890,13 +3960,12 @@ struct QobuzAlbumGetTrack {
     parental_warning: Option<bool>,
 }
 
-fn parse_qobuz_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, CatalogSearchError> {
+fn parse_qobuz_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
     let envelope: QobuzAlbumGetEnvelope = serde_json::from_str(body).map_err(|error| {
         CatalogSearchError::permanent(format!("Qobuz album payload is invalid: {error}"))
     })?;
-    Ok(envelope
-        .tracks
-        .unwrap_or_default()
+    let container = envelope.tracks.unwrap_or_default();
+    let tracks = container
         .items
         .into_iter()
         .map(
@@ -3910,12 +3979,8 @@ fn parse_qobuz_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, Catalo
                     .and_then(|performer| performer.name.clone())
                     .or_else(|| track.performers.clone())
                     .unwrap_or_default();
-                let title = match track.version.as_deref().map(str::trim) {
-                    Some(version) if !version.is_empty() => {
-                        format!("{} ({version})", track.title.unwrap_or_default())
-                    }
-                    _ => track.title.unwrap_or_default(),
-                };
+                let title =
+                    title_with_version(track.title.unwrap_or_default(), track.version.as_deref());
                 CatalogAlbumTrack {
                     id: track.id.to_string(),
                     title,
@@ -3928,7 +3993,8 @@ fn parse_qobuz_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, Catalo
                 }
             },
         )
-        .collect())
+        .collect();
+    Ok((tracks, container.total))
 }
 
 fn parse_track_page(
@@ -4863,6 +4929,75 @@ mod tests {
             assert!(target.contains("limit=10"), "target: {target}");
             assert!(target.contains("offset=20"), "target: {target}");
         }
+    }
+
+    #[tokio::test]
+    async fn album_tracks_follow_the_pages_past_one_hundred() {
+        fn page(from: usize, to: usize, total: usize) -> String {
+            let items: Vec<String> = (from..to)
+                .map(|n| {
+                    let version = if n == 0 { r#","version":"Live""# } else { "" };
+                    format!(r#"{{"id":{n},"title":"T{n}","duration":200{version}}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{"items":[{}],"totalNumberOfItems":{total}}}"#,
+                items.join(",")
+            )
+        }
+        static FIRST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| page(0, 100, 130));
+        static SECOND: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| page(100, 130, 130));
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("offset=100") {
+                (200, SECOND.as_str())
+            } else {
+                (200, FIRST.as_str())
+            }
+        }))
+        .await;
+        let tracks = fixed_tidal_provider(mock.base.clone())
+            .album_tracks(Some(7), "9")
+            .await
+            .expect("tidal album tracks");
+        assert_eq!(tracks.len(), 130);
+        assert_eq!(tracks[0].title, "T0 (Live)");
+        assert_eq!(tracks[129].id, "129");
+        assert_eq!(mock.targets().len(), 2);
+
+        static QOBUZ_FIRST: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!(r#"{{"tracks":{}}}"#, qobuz_items(0, 50, 120)));
+        static QOBUZ_REST: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!(r#"{{"tracks":{}}}"#, qobuz_items(50, 120, 120)));
+        fn qobuz_items(from: usize, to: usize, total: usize) -> String {
+            let items: Vec<String> = (from..to)
+                .map(|n| format!(r#"{{"id":{n},"title":"T{n}","duration":200}}"#))
+                .collect();
+            format!(r#"{{"items":[{}],"total":{total}}}"#, items.join(","))
+        }
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("offset=50") {
+                (200, QOBUZ_REST.as_str())
+            } else {
+                (200, QOBUZ_FIRST.as_str())
+            }
+        }))
+        .await;
+        let tracks = fixed_token_provider(mock.base.clone())
+            .album_tracks(Some(7), "q")
+            .await
+            .expect("qobuz album tracks");
+        assert_eq!(tracks.len(), 120);
+        assert_eq!(mock.targets().len(), 2);
+    }
+
+    #[test]
+    fn a_version_already_in_the_title_is_not_repeated() {
+        assert_eq!(
+            title_with_version("Song (Live)".into(), Some("Live")),
+            "Song (Live)"
+        );
+        assert_eq!(title_with_version("Song".into(), Some(" ")), "Song");
     }
 
     #[tokio::test]

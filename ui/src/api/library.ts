@@ -1977,6 +1977,8 @@ export interface FullAlbumTracklist {
     serviceAlbumTitle: string | null
     /** Motivo por el que no se pudo traer la lista (sin conexión, sin cuenta…). */
     error: string | null
+    /** El servicio solo tiene la edición limpia de un álbum explícito. */
+    cleanOnly?: boolean
 }
 
 /** Lista completa del álbum; el backend guarda 10 minutos la del servicio. */
@@ -1988,6 +1990,8 @@ export interface AddAlbumTracksReport {
     added: number
     skipped: number
     failed: { title: string; reason: string }[]
+    /** Pista de la biblioteca de cada una añadida o que ya estaba. */
+    tracks: { serviceTrackId: string; trackId: number }[]
 }
 
 /** Añade a la biblioteca pistas que faltan de la lista del álbum. */
@@ -2016,6 +2020,8 @@ export interface ArtistDiscography {
     artistId: number
     releases: MissingRelease[]
     error: string | null
+    /** Un servicio tiene más resultados de los que se piden. */
+    truncated: boolean
 }
 
 export async function getFullArtistDiscography(artistId: number, forceRefresh = false): Promise<ArtistDiscography> {

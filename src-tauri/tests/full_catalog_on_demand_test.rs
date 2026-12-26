@@ -23,15 +23,23 @@ struct FakeState {
     albums: Vec<CatalogAlbum>,
     tracks: Vec<(String, Vec<CatalogAlbumTrack>)>,
     offline: bool,
+    /// Siempre quedan más resultados.
+    endless: bool,
     searches: usize,
 }
 
-#[derive(Clone, Default)]
-struct FakeQobuz(Arc<Mutex<FakeState>>);
+#[derive(Clone)]
+struct FakeQobuz(Arc<Mutex<FakeState>>, &'static str);
+
+impl FakeQobuz {
+    fn named(service: &'static str) -> Self {
+        Self(Arc::default(), service)
+    }
+}
 
 impl CatalogSearchProvider for FakeQobuz {
     fn service_name(&self) -> &'static str {
-        "qobuz"
+        self.1
     }
 
     fn search_tracks<'a>(
@@ -55,7 +63,11 @@ impl CatalogSearchProvider for FakeQobuz {
             if state.offline {
                 return Err(CatalogSearchError::permanent("offline"));
             }
-            Ok(page_of(state.albums.clone(), page))
+            let mut found = page_of(state.albums.clone(), page);
+            if state.endless {
+                found.total = Some(100_000);
+            }
+            Ok(found)
         })
     }
 
@@ -149,7 +161,7 @@ async fn fixture() -> Fixture {
     let album = own_album(&db, artist, "Album", "2001-06-01").await;
     own_track(&db, artist, album, "One", "USAAA0000001").await;
 
-    let provider = FakeQobuz::default();
+    let provider = FakeQobuz::named("qobuz");
     {
         let mut state = provider.0.lock().unwrap();
         state.albums = vec![release("q-album", "Album", 3, false)];
@@ -460,4 +472,85 @@ async fn adding_a_release_creates_one_stub_whose_tracklist_loads() {
     f.album = first.album_id;
     let list = tracklist(&f, false).await;
     assert_eq!(list.tracks[0].title, "Fresh");
+}
+
+#[tokio::test]
+async fn an_explicit_album_never_takes_tracks_from_a_clean_only_edition() {
+    let f = fixture().await;
+    sqlx::query("UPDATE tracks SET explicit = 1")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    f.provider.0.lock().unwrap().tracks = vec![(
+        "q-album".into(),
+        vec![
+            song("q1", "One", "USAAA0000001", 1, false),
+            song("q2", "Two", "USAAA0000002", 2, false),
+        ],
+    )];
+
+    let list = tracklist(&f, false).await;
+    assert!(list.clean_only);
+    assert_eq!(list.tracks.len(), 1);
+    let refused =
+        perform_add_missing_album_tracks(&f.db, &f.gateway, &f.albums, f.album, &[wanted("q2")])
+            .await
+            .unwrap_err();
+    assert!(refused.contains("clean edition"), "{refused}");
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+}
+
+#[tokio::test]
+async fn a_service_version_is_kept_when_shown_and_added() {
+    let f = fixture().await;
+    f.provider.0.lock().unwrap().tracks = vec![(
+        "q-album".into(),
+        vec![song("q2", "Two (Live)", "USAAA0000002", 2, false)],
+    )];
+    let list = tracklist(&f, false).await;
+    assert_eq!(list.tracks[0].title, "Two (Live)");
+    let report =
+        perform_add_missing_album_tracks(&f.db, &f.gateway, &f.albums, f.album, &[wanted("q2")])
+            .await
+            .unwrap();
+    let title: String = sqlx::query_scalar("SELECT title FROM tracks WHERE id = ?")
+        .bind(report.tracks[0].track_id)
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(title, "Two (Live)");
+}
+
+/// Un servicio conectado que falla: la lista parcial no se guarda; uno sin
+/// cuenta no cuenta como fallo.
+#[tokio::test]
+async fn a_partial_answer_is_not_cached() {
+    let mut f = fixture().await;
+    let broken = FakeQobuz::named("tidal");
+    broken.0.lock().unwrap().offline = true;
+    f.gateway.register_provider(Arc::new(broken));
+    sqlx::query(
+        "INSERT INTO accounts (id, service_id, display_name, email, is_active, state) \
+         SELECT 2, id, 't', 't@test.invalid', 1, 'enabled' FROM services WHERE name = 'tidal'",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+
+    tracklist(&f, false).await;
+    tracklist(&f, false).await;
+    assert_eq!(f.provider.0.lock().unwrap().searches, 2);
+}
+
+#[tokio::test]
+async fn the_discography_says_when_the_result_cap_was_hit() {
+    let f = fixture().await;
+    let load = || build_artist_discography(&f.db, &f.gateway, &f.artists, f.artist, true);
+    assert!(!load().await.unwrap().truncated);
+    f.provider.0.lock().unwrap().endless = true;
+    assert!(load().await.unwrap().truncated);
 }

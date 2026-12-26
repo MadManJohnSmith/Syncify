@@ -297,19 +297,23 @@ Hecho (`src-tauri/src/commands/full_album.rs` y `full_artist.rs`; vistas `AlbumD
 y `ArtistDetailView.vue`):
 - La lista completa se pide sola a Qobuz y Tidal al abrir o cambiar de álbum; se elige la
   edición más completa del mismo título base y artista, y con biblioteca explícita no se pasa a
-  una edición limpia. La lista del servicio se guarda 10 minutos en memoria; «Refresh Album» la
-  vuelve a pedir. Lo propio se relee en cada consulta.
+  una edición limpia: si solo existe la limpia, no se muestra ni se añade nada de ella y el aviso lo
+  dice. La lista del servicio se guarda 10 minutos en memoria (no si un servicio conectado falló);
+  «Refresh Album» la vuelve a pedir. Lo propio se relee en cada consulta. «Mismo título base»
+  ignora solo calificadores de edición conocidos (Deluxe, Remaster, Explicit, EP…), no cualquier
+  paréntesis.
 - Pistas propias al instante; las que faltan llegan después, atenuadas y con su servicio.
 - Pistas propias reconocidas por ISRC y luego por título y duración (±3 s), también desde
   otra edición del álbum, con una etiqueta que dice de cuál.
 - Sin conexión: solo las propias y un aviso pequeño con Retry.
 - En cada pista que falta: Play (desde el servicio, sin importarla), Add (la enlaza a este
-  álbum) y el corazón (favorita en su servicio y sincroniza favoritas).
+  álbum) y el corazón (la añade y la marca favorita; avisa si el servicio no la aceptó).
 - «Add all missing (N)» añade las que faltan y dice cuántas entraron, cuántas ya estaban y
   cuáles fallaron con su motivo.
 - «Play Album» reproduce solo las propias.
 - La ficha del artista muestra, atenuados, los lanzamientos que faltan (casados por UPC, id del
-  proveedor o título base y año), con «Add» y «Add & open».
+  proveedor o título base y año), con «Add» y «Add & open». Se miran como mucho 300 resultados por
+  servicio y la vista avisa si quedaron más.
 
 Falta (ediciones mezcladas): cambiar de versión por pista, elección por álbum guardada,
 exportación junta con vista previa y deshacer, huella de audio y dudas a Reviews.

@@ -157,7 +157,7 @@
             data-testid="album-full-notice"
           >
             <AppIcon :name="ICONS.status.info" size="md" />
-            <p class="flex-1">Showing only your tracks. The rest of the album could not be loaded from Qobuz or Tidal right now.</p>
+            <p class="flex-1">{{ fullList?.cleanOnly ? 'Showing only your tracks. Only a clean edition of this explicit album is available, so nothing from it is shown or added.' : 'Showing only your tracks. The rest of the album could not be loaded from Qobuz or Tidal right now.' }}</p>
             <button type="button" class="btn btn--ghost btn--compact target-min" data-testid="album-full-retry" @click="loadFullTracklist(true)">Retry</button>
           </div>
 
@@ -325,9 +325,7 @@ import {
   getFullAlbumTracklist,
   getTrackMetadata,
   hydrateStubAlbum,
-  pushFavoriteToService,
   setFavorite,
-  syncFavorites,
   type FullAlbumTracklist,
 } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -565,22 +563,40 @@ async function addAllMissing() {
 }
 
 /**
- * El corazón en una pista atenuada la marca como favorita en su servicio y
- * la trae a la biblioteca.
+ * El corazón en una pista atenuada la trae a la biblioteca y la marca como
+ * favorita; el aviso dice lo que de verdad pasó con el servicio.
  */
 async function favoriteMissingTrack(row: AlbumRow) {
   if (!row.service || !row.serviceTrackId || row.adding) return
   const albumId = albumIdRef.value
   markAdding([row.key], true)
   try {
-    await pushFavoriteToService(row.service, 'track', row.serviceTrackId, true)
-    toast.success('Added to your library', `${row.title} is a favorite on ${formatServiceName(row.service)}.`)
-    await syncFavorites(row.service, 'tracks').catch(() => null)
-    if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
+    const report = await addMissingAlbumTracks(albumId, [{ service: row.service, serviceTrackId: row.serviceTrackId }])
+    const trackId = report.tracks?.find((t) => t.serviceTrackId === row.serviceTrackId)?.trackId
+    if (!trackId) {
+      toast.error('Could not add the track', report.failed[0]?.reason ?? row.title)
+      return
+    }
+    try {
+      const favorite = await setFavorite('track', trackId, true)
+      if (favorite.failed.length > 0) {
+        toast.warning(
+          'Added, but not favorited on every service',
+          favorite.failed.map((f) => `${formatServiceName(f.service)}: ${f.message}`).join('\n'),
+        )
+      } else if (favorite.localOnly) {
+        toast.warning('Added as Local favorite', `No service accepted ${row.title}.`)
+      } else {
+        toast.success('Added to your library', `${row.title} is a favorite on ${formatServiceName(row.service)}.`)
+      }
+    } catch (e) {
+      toast.warning('Added, but not marked as favorite', e instanceof Error ? e.message : String(e))
+    }
   } catch (e) {
     toast.error('Could not add the track', e instanceof Error ? e.message : String(e))
   } finally {
     markAdding([row.key], false)
+    if (albumId === albumIdRef.value) await loadAlbum({ silent: true })
   }
 }
 

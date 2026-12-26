@@ -194,6 +194,9 @@
             <p class="flex-1">Showing only your albums. The rest of the discography could not be loaded from Qobuz or Tidal right now.</p>
             <button type="button" class="btn btn--ghost btn--compact target-min" data-testid="artist-discography-retry" @click="loadDiscography(true)">Retry</button>
           </div>
+          <p v-if="discographyTruncated && !discographyLoading" class="mt-4 text-sm text-ink-muted" data-testid="artist-discography-truncated">
+            Only the first 300 results from each service were checked, so some releases may not be listed.
+          </p>
           <template v-if="missingReleases.length > 0">
             <h3 class="mt-6 mb-3 text-lg font-semibold text-ink">Not in your library ({{ missingReleases.length }})</h3>
             <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
@@ -760,6 +763,7 @@ function navigateToAlbum(albumId: number, event?: Event) {
 const missingReleases = ref<MissingRelease[]>([])
 const discographyLoading = ref(false)
 const discographyError = ref<string | null>(null)
+const discographyTruncated = ref(false)
 const addingReleases = ref(new Set<string>())
 /** Solo la última petición pinta: cambiar de artista descarta las anteriores. */
 let artistRequest = 0
@@ -770,6 +774,7 @@ function resetDiscography() {
   missingReleases.value = []
   discographyLoading.value = false
   discographyError.value = null
+  discographyTruncated.value = false
   addingReleases.value = new Set()
 }
 
@@ -783,6 +788,7 @@ async function loadDiscography(forceRefresh = false) {
     if (request !== discographyRequest || id !== artistId.value || !result) return
     missingReleases.value = result.releases ?? []
     discographyError.value = result.error ?? null
+    discographyTruncated.value = result.truncated === true
   } catch (e) {
     if (request !== discographyRequest || id !== artistId.value) return
     discographyError.value = e instanceof Error ? e.message : String(e)

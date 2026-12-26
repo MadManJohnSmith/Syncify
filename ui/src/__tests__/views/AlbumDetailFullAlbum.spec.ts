@@ -255,16 +255,46 @@ describe('AlbumDetailView — full album on demand', () => {
         expect(wrapper.findAll('[data-testid="album-missing-row"]')).toHaveLength(1);
     });
 
-    it('the heart on a missing track favorites it on its service and reloads the album', async () => {
-        const calls = backend(() => null);
+    const added = () => ({ added: 1, skipped: 0, failed: [], tracks: [{ serviceTrackId: 'q4', trackId: 704 }] });
+    const favorite = (over: Record<string, unknown> = {}) => ({
+        entityType: 'track', entityId: 704, isFavorite: true, localOnly: false,
+        pushed: ['qobuz'], failed: [], unsupported: [], ...over,
+    });
+
+    /** Pulsa el corazón con `set_favorite` respondiendo lo que se le diga. */
+    async function heart(answer: () => unknown) {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args: any) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_album') return album;
+            if (cmd === 'get_full_album_tracklist') return fullList;
+            if (cmd === 'add_missing_album_tracks') return added();
+            if (cmd === 'set_favorite') return answer();
+            return null;
+        });
         const wrapper = mount(AlbumDetailView);
         await flushPromises();
         calls.length = 0;
         await wrapper.find('[data-testid="album-missing-favorite"]').trigger('click');
         await flushPromises();
-        const push = calls.find((c) => c.cmd === 'push_favorite_to_service');
-        expect(push?.args).toEqual({ service: 'qobuz', itemType: 'track', serviceItemId: 'q4', isFavorite: true });
-        expect(calls.some((c) => c.cmd === 'sync_favorites' && c.args.service === 'qobuz')).toBe(true);
+        return calls;
+    }
+
+    it('the heart on a missing track adds it, favorites it and reloads the album', async () => {
+        const calls = await heart(() => favorite());
+        expect(calls.map((c) => c.cmd).slice(0, 2)).toEqual(['add_missing_album_tracks', 'set_favorite']);
+        expect(calls[1].args).toEqual({ entityType: 'track', entityId: 704, isFavorite: true });
         expect(calls.some((c) => c.cmd === 'get_full_album_tracklist')).toBe(true);
+        expect(toast.success).toHaveBeenCalled();
+    });
+
+    it.each([
+        ['a service rejects it', () => favorite({ localOnly: true, pushed: [], failed: [{ service: 'qobuz', message: 'expired' }] })],
+        ['no service takes it', () => favorite({ localOnly: true, pushed: [] })],
+        ['the call fails', () => { throw new Error('offline'); }],
+    ])('the heart warns instead of claiming success when %s', async (_case, answer) => {
+        await heart(answer);
+        expect(toast.warning).toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
     });
 });
