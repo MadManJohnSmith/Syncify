@@ -9,6 +9,10 @@
       <div
         v-if="isFullscreenOpen"
         ref="overlayRef"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Now playing"
+        data-playback-shortcuts="allow"
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
         :data-hero-in-dock="heroInDock"

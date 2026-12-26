@@ -466,14 +466,22 @@
   <!-- App Tour Overlay: teleported so it can spotlight the real app UI after the wizard closes -->
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="showTourOverlay" class="app-tour fixed inset-0 z-[300]">
+      <div
+        v-if="showTourOverlay"
+        ref="tourOverlayRef"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="app-tour-title"
+        tabindex="-1"
+        class="app-tour fixed inset-0 z-[300]"
+      >
 
         <!-- Spotlight Effect (its box-shadow dims everything outside the target) -->
         <div class="spotlight-effect" :style="spotlightStyle"></div>
 
         <!-- Tour Tooltip -->
         <div class="tour-tooltip absolute bg-surface border border-line rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
-          <p class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
+          <p id="app-tour-title" class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
           <p class="text-sm text-ink-2 mb-4">{{ tourSteps[tourIndex].description }}</p>
           <div class="flex items-center justify-between">
             <span class="text-xs text-ink-2">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
@@ -504,6 +512,7 @@ import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSe
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import type { ImportPreferences } from '@/api/types'
@@ -530,6 +539,7 @@ const downloadSettings = useDownloadSettings()
 // Wizard State
 const isVisible = ref(true)
 const dialogEl = ref<HTMLElement | null>(null)
+useFocusTrap(dialogEl, isVisible)
 const currentStep = ref(0)
 
 // Step 1: Download Location
@@ -612,6 +622,8 @@ const setupSaveErrors = ref<string[]>([])
 
 // Tour State — targets are real shell elements marked with data-tour
 const showTourOverlay = ref(false)
+const tourOverlayRef = ref<HTMLElement | null>(null)
+useFocusTrap(tourOverlayRef, showTourOverlay)
 const tourIndex = ref(0)
 const tourSteps = ref([
   { title: 'Library Tab', description: 'This is your unified music collection from all connected services.', target: '[data-tour="library"]' },

@@ -393,9 +393,10 @@ export const PLAYBACK_VOLUME_STEP = 0.05
 export const PLAYBACK_SHORTCUTS_BLOCK_SELECTOR = '[data-playback-shortcuts="off"]'
 
 export function isPlaybackShortcutsBlocked(): boolean {
-    // X-32: an open modal dialog owns the keyboard too.
+    // X-32: an open modal dialog owns the keyboard too, except the fullscreen
+    // player itself (which carries data-playback-shortcuts="allow").
     return typeof document !== 'undefined'
-        && document.querySelector(`${PLAYBACK_SHORTCUTS_BLOCK_SELECTOR}, [aria-modal="true"]`) !== null
+        && document.querySelector(`${PLAYBACK_SHORTCUTS_BLOCK_SELECTOR}, [aria-modal="true"]:not([data-playback-shortcuts="allow"])`) !== null
 }
 
 interface PlaybackShortcutDef {
