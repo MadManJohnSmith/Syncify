@@ -27,11 +27,16 @@ name: E2E
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   changed:
     name: Detectar cambios de app/e2e
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     # Deteccion y fallback viven en scripts/ci/e2e_scope.py (con su test):
     # dorny emite los strings "true"/"false" y en las expresiones de GitHub
     # cualquier string no vacio (incluido "false") es truthy. Aqui solo viajan

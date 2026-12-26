@@ -13,6 +13,8 @@ name: Docs check
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   docs:
     name: Docs (consistencia · claims · README)

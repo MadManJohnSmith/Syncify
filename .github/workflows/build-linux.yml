@@ -15,7 +15,7 @@ on:
         default: 'v0.1.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # No se compila ni se publica nada hasta confirmar que este commit tiene
@@ -56,6 +56,11 @@ jobs:
     name: Compilar Syncify para Linux
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    # Nota: build-linux todavía ejecuta pasos de compilación y empaquetado de
+    # terceros con el token `contents: write` a nivel de job hasta que la
+    # publicación de la release se separe en un job dedicado.
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout del repositorio
