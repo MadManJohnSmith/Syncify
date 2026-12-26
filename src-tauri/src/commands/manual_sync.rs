@@ -176,7 +176,8 @@ pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     {
         return Ok(None);
     }
-    let prefs = perform_get_service_import_preferences(db, &service).await?;
+    let mut prefs = perform_get_service_import_preferences(db, &service).await?;
+    crate::sync::profile::apply_account_collections(db, account_id, &mut prefs).await?;
     if !(prefs.favorite_tracks
         || prefs.favorite_albums
         || prefs.favorite_artists
@@ -215,7 +216,10 @@ pub async fn perform_sync_account_scope<E: SyncProgressEmitter>(
             ));
         }
     }
-    let base = perform_get_service_import_preferences(db, &service).await?;
+    let mut base = perform_get_service_import_preferences(db, &service).await?;
+    if scope == ManualSyncScope::Account {
+        crate::sync::profile::apply_account_collections(db, account_id, &mut base).await?;
+    }
     let prefs = scoped_preferences(base, scope);
     let mut result = run_or_queue(db, &service, account_id, prefs, emitter).await?;
     result.scope = Some(scope.as_str().to_string());

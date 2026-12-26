@@ -9061,7 +9061,13 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
     // 3. Resolve import preferences (persisted or passed explicitly)
     let prefs = match preferences_opt {
         Some(p) => p,
-        None => match perform_get_service_import_preferences(db, &service_normalized).await {
+        None => match async {
+            let mut p = perform_get_service_import_preferences(db, &service_normalized).await?;
+            crate::sync::profile::apply_account_collections(db, account_id, &mut p).await?;
+            Ok::<_, String>(p)
+        }
+        .await
+        {
             Ok(p) => p,
             Err(e) => {
                 let err_msg = format!("Failed to get preferences for {}: {}", service_name, e);

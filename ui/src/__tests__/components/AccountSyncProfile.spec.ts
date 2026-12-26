@@ -53,12 +53,12 @@ describe('account_sync_profile', () => {
         }
 
         expect(
-            wrapper.get('[data-testid="sync-profile-unavailable-42-bidirectional"]').text()
-        ).toContain('write_back_not_available');
+            wrapper.get('[data-testid="sync-profile-unavailable-42-bidirectional"]').attributes('data-reason')
+        ).toBe('write_back_not_available');
         for (const value of ['mirror_quarantine', 'strict_mirror']) {
             expect(
-                wrapper.get(`[data-testid="sync-profile-unavailable-42-${value}"]`).text()
-            ).toContain('mirror_engine_not_available');
+                wrapper.get(`[data-testid="sync-profile-unavailable-42-${value}"]`).attributes('data-reason')
+            ).toBe('mirror_engine_not_available');
         }
     });
 

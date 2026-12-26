@@ -357,6 +357,25 @@ pub async fn is_account_participating(
         .unwrap_or(true))
 }
 
+/// S-34: las colecciones que la cuenta sobrescribió ganan a las «Import
+/// Preferences» del servicio. Sin override, las preferencias quedan igual.
+pub async fn apply_account_collections(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    prefs: &mut crate::commands::ImportPreferences,
+) -> Result<(), String> {
+    if let Some(collections) = load_account_override(db, account_id)
+        .await?
+        .and_then(|account| account.collections)
+    {
+        prefs.favorite_tracks = collections.favorites;
+        prefs.playlists = collections.playlists;
+        prefs.favorite_albums = collections.albums;
+        prefs.favorite_artists = collections.artists;
+    }
+    Ok(())
+}
+
 /// Cuentas activas que participan, con su servicio. Es el universo de
 /// «sincronizar todo» y del auto-sync; un «sync ahora» no pasa por aquí.
 ///

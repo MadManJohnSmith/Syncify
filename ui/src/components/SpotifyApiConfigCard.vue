@@ -249,7 +249,7 @@ import {
   SPOTIFY_DEFAULT_REDIRECT_URI,
   type SpotifyApiConfig,
 } from '@/api/accounts'
-import { useToast } from '@/composables/useToast'
+import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import { copyText } from '@/utils/clipboard'
 
 const emit = defineEmits<{
@@ -365,6 +365,11 @@ async function save() {
 
 async function clearCredentials() {
   if (saving.value) return
+  const ok = await askConfirm(
+    'Clear the stored Spotify credentials? Spotify cannot connect or sync until you enter them again.',
+    { title: 'Clear credentials', confirmLabel: 'Clear', variant: 'danger' },
+  )
+  if (!ok) return
   saving.value = true
   error.value = ''
   try {

@@ -70,7 +70,7 @@
                 :value="option.value"
                 :disabled="!option.enabled"
               >
-                {{ modeLabel(option.value) }}{{ option.enabled ? '' : ' — not available before beta' }}
+                {{ modeLabel(option.value) }}{{ option.enabled ? '' : ' — not available yet' }}
               </option>
             </select>
             <span class="text-ink-2">
@@ -99,8 +99,9 @@
           :key="option.value"
           class="text-ink-2"
           :data-testid="`sync-profile-unavailable-${accountId}-${option.value}`"
+          :data-reason="option.reason"
         >
-          {{ modeLabel(option.value) }}: not available before beta ({{ option.reason }}).
+          {{ modeLabel(option.value) }} is not available yet.
         </p>
 
         <div class="space-y-1">
@@ -123,10 +124,8 @@
           <span class="text-ink-2">
             {{ profile.collections_source === 'account' ? 'Account override' : 'Service default' }}
           </span>
-          <!-- Honestidad de alcance: el motor de este corte importa favoritos;
-               el resto de colecciones se aplica cuando llega su cobertura (T07). -->
-          <span class="text-ink-2">
-            Applied as coverage arrives (T07); today the run imports Favorites only.
+          <span class="block text-ink-2">
+            Applied to automatic syncs and Sync now. When changed, these replace the service's Import Preferences for this account.
           </span>
         </div>
 

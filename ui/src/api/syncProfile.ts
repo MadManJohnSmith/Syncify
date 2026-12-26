@@ -70,7 +70,16 @@ export async function updateSyncProfile(
     return invokeCommand<SyncProfile>('update_sync_profile', { accountId, profile });
 }
 
+/**
+ * Syncs the active account of every service that takes part in Sync All (same
+ * run as the tray). Returns how many accounts finished without an error.
+ */
+export async function syncAllParticipatingAccounts(): Promise<number> {
+    return invokeCommand<number>('sync_all_participating_accounts');
+}
+
 export const syncProfileApi = {
     getSyncProfile,
     updateSyncProfile,
+    syncAllParticipatingAccounts,
 };

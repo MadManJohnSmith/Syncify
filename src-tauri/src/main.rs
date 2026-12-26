@@ -1310,6 +1310,7 @@ fn main() {
             commands::import_tidal_mix,
             commands::get_sync_profile,
             commands::update_sync_profile,
+            commands::sync_all_participating_accounts,
             // Scheduler de auto-sync (#464): estado, pausa y reanudación.
             commands::get_sync_scheduler_state,
             commands::pause_auto_sync,
@@ -1516,6 +1517,9 @@ fn main() {
             commands::scan_local_library_with_progress,
             // FE-6: detiene el watcher de auto-rescan de una ruta de biblioteca
             commands::stop_library_watcher_command,
+            commands::list_library_roots,
+            commands::add_library_root,
+            commands::remove_library_root,
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
