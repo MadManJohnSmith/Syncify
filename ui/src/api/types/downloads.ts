@@ -61,6 +61,10 @@ export interface QueueItem {
     /** Reintento automático programado. */
     next_attempt_at?: string | null;
     album?: string | null;
+    /** D-29: el fichero entregado ya no está en disco. */
+    missing_since?: string | null;
+    /** D-04: por qué el worker no puede reclamar la fila. */
+    blocked_reason?: 'auth' | 'provider_down' | null;
 }
 
 export interface QueueStats {
@@ -75,13 +79,12 @@ export interface QueueStats {
     active?: number;
     skipped?: number;
     deduplicated?: number;
+    /** D-03: fallidas con reintento automático pendiente. */
+    retry_scheduled?: number;
+    missing_sources?: number;
     physical_files?: number;
     downloads_count?: number;
     success_rate?: number;
-    audio_count?: number;
-    lrc_count?: number;
-    cover_count?: number;
-    booklet_count?: number;
     /** Filas `failed` por `failure_class` (`unknown` las no clasificadas). */
     failure_classes?: Record<string, number>;
 }

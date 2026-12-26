@@ -1,16 +1,15 @@
 /**
  * #609: revisión de la paginación del historial introducida en #601.
  *
- * A1: el orden de página y el cursor `after_id` deben compartir clave (id),
- *     o «Show More» se salta filas.
+ * A1: el historial se lee de lo más nuevo a lo más viejo (D-02) y el cursor
+ *     `beforeId` comparte esa clave (id).
  * A2: el cursor se guarda de la página realmente cargada, no del máximo id de
  *     lo que la vista tiene (una activa que termina lo adelantaría).
  * A3: una respuesta de «Show More» que llega tras Clear All no se añade.
  * A4: el progreso de una fila desconocida por debajo del watermark (o un
  *     reintento) recarga el conjunto de trabajo, no solo ids mayores.
- * A5: con búsqueda activa, las páginas restantes del historial se cargan una
- *     vez para que la búsqueda no diga «No completed downloads yet» sobre lo
- *     no cargado.
+ * A5: con búsqueda activa se pregunta al backend (D-31) para no decir que no
+ *     hay nada sobre filas no cargadas.
  */
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -46,8 +45,9 @@ function historyRow(id: number): Record<string, unknown> {
     }
 }
 
-function completedRows(from: number, count: number) {
-    return Array.from({ length: count }, (_, i) => historyRow(from + i))
+/** Una página como la da el backend: de `top` hacia abajo. */
+function newestRows(top: number, count: number) {
+    return Array.from({ length: count }, (_, i) => historyRow(top - i))
 }
 
 const stats = { total: 300, queued: 0, downloading: 0, completed: 300, failed: 0, paused: 0 }
@@ -56,13 +56,13 @@ const worker = { running: true, paused: false, active_downloads: 0, max_concurre
 interface QueueCall {
     statusFilter: string | undefined
     limit: number | undefined
-    afterId: number | undefined
-    orderById: boolean | undefined
+    beforeId: number | undefined
+    history: { beforeId?: number; search?: string } | undefined
 }
 
 /**
  * Backend con historial paginado. `completePages` responde por llamada:
- * primera página (sin afterId) y páginas siguientes (con afterId).
+ * primera página (sin beforeId) y páginas siguientes (con beforeId).
  */
 function installBackend(handlers: {
     active?: unknown[]
@@ -70,6 +70,7 @@ function installBackend(handlers: {
     completePage?: (call: QueueCall, index: number) => unknown[] | Promise<unknown[]>
     failedPage?: (call: QueueCall, index: number) => unknown[] | Promise<unknown[]>
     stats?: Record<string, number>
+    searchRows?: unknown[]
     jobs?: unknown[]
 }) {
     const calls: QueueCall[] = []
@@ -80,15 +81,17 @@ function installBackend(handlers: {
             const call: QueueCall = {
                 statusFilter: a.statusFilter as string | undefined,
                 limit: a.limit as number | undefined,
-                afterId: a.afterId as number | undefined,
-                orderById: a.orderById as boolean | undefined,
+                beforeId: (a.history as { beforeId?: number } | undefined)?.beforeId,
+                history: a.history as QueueCall['history'],
             }
             calls.push(call)
             if (call.statusFilter === 'downloading') return handlers.active ?? []
             if (call.statusFilter === 'queued') return handlers.queued ?? []
+            if (call.history?.search) return handlers.searchRows ?? []
+            if (call.statusFilter === 'retry_scheduled' || call.statusFilter === 'cancelled') return []
             const page = (call.statusFilter === 'complete' ? handlers.completePage : handlers.failedPage)
                 ?? (() => [] as unknown[])
-            const key = `${call.statusFilter}:${call.afterId ?? 'first'}`
+            const key = `${call.statusFilter}:${call.beforeId ?? 'first'}`
             const index = completePageIndex.get(key) ?? 0
             completePageIndex.set(key, index + 1)
             return page(call, index)
@@ -107,7 +110,7 @@ function installBackend(handlers: {
 
 const historyBackend = () =>
     installBackend({
-        completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
+        completePage: (call) => (call.beforeId === undefined ? newestRows(350, 250) : []),
     })
 
 function findShowMore(wrapper: ReturnType<typeof mount>) {
@@ -137,21 +140,19 @@ afterEach(() => {
 })
 
 describe('DownloadsView — historial paginado (#609)', () => {
-    it('A1: las lecturas del historial piden orden por id, la clave del cursor', async () => {
+    it('A1: las lecturas del historial piden de lo más nuevo a lo más viejo', async () => {
         const calls = historyBackend()
         const wrapper = mount(DownloadsView)
         await flushPromises()
 
-        const historyCalls = calls.filter(
-            (c) => c.statusFilter === 'complete' || c.statusFilter === 'failed',
-        )
-        expect(historyCalls.length).toBeGreaterThan(0)
-        expect(historyCalls.every((c) => c.orderById === true)).toBe(true)
+        const historyCalls = calls.filter((c) => ['complete', 'failed', 'cancelled'].includes(c.statusFilter ?? ''))
+        expect(historyCalls.map((c) => c.statusFilter).sort()).toEqual(['cancelled', 'complete', 'failed'])
+        expect(historyCalls.every((c) => c.history !== undefined && c.beforeId === undefined)).toBe(true)
         wrapper.unmount()
     })
 
     const activeRow = () => ({
-        id: 1000,
+        id: 50,
         track_id: 2000,
         status: 'downloading',
         target_title: 'Live Track',
@@ -171,17 +172,17 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 const calls = installBackend({
                     active: [activeRow()],
                     completePage: (call) =>
-                        call.afterId === undefined
-                            ? completedRows(101, 250)
-                            : completedRows(call.afterId as number + 1, 50),
+                        call.beforeId === undefined
+                            ? newestRows(600, 250)
+                            : newestRows(call.beforeId - 1, 50),
                 })
                 const wrapper = mount(DownloadsView)
                 await flushPromises()
 
-                // La activa id 1000 termina en vivo: entra en completadas con un id muy
-                // por encima del watermark real (350). El cursor no debe moverse.
+                // La activa id 50 termina en vivo: entra en completadas con un id muy
+                // por debajo del cursor real (351). El cursor no debe moverse.
                 emitMockEvent('syncify:download_progress', {
-                    queue_id: 1000,
+                    queue_id: 50,
                     status: 'completed',
                     percent: 100,
                     terminal: true,
@@ -193,15 +194,15 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 await showMore!.trigger('click')
                 await flushPromises()
 
-                const pageCall = calls.find((c) => c.statusFilter === 'complete' && c.afterId !== undefined)
-                expect(pageCall?.afterId).toBe(350)
+                const pageCall = calls.find((c) => c.statusFilter === 'complete' && c.beforeId !== undefined)
+                expect(pageCall?.beforeId).toBe(351)
                 // La fila completada en vivo sigue en la lista…
                 expect(wrapper.text()).toContain('Live Track')
                 // …y la página pedida aterrizó, sin quedar nada más que pedir.
                 await scrollToRow(wrapper, 251)
-                expect(wrapper.text()).toContain('History 351')
+                expect(wrapper.text()).toContain('History 350')
                 expect(findShowMore(wrapper)).toBeUndefined()
-                expect(calls.filter((c) => c.afterId !== undefined).length).toBe(1)
+                expect(calls.filter((c) => c.beforeId !== undefined).length).toBe(1)
                 wrapper.unmount()
             },
         },
@@ -211,10 +212,10 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 const calls = installBackend({
                     active: [activeRow()],
                     completePage: (call) =>
-                        call.afterId === undefined
-                            ? completedRows(101, 250)
-                            : (call.afterId as number) < 600
-                                ? completedRows((call.afterId as number) + 1, 250)
+                        call.beforeId === undefined
+                            ? newestRows(600, 250)
+                            : call.beforeId > 101
+                                ? newestRows(call.beforeId - 1, 250)
                                 : [],
                     stats: { ...stats, completed: 600, total: 600 },
                 })
@@ -222,26 +223,26 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 await flushPromises()
 
                 emitMockEvent('syncify:download_progress', {
-                    queue_id: 1000,
+                    queue_id: 50,
                     status: 'completed',
                     percent: 100,
                     terminal: true,
                 })
                 await flushPromises()
 
-                // Click 1 trae la página real (ids 351-600) y deja el cursor en 600;
+                // Click 1 trae la página real (ids 101-350) y deja el cursor en 101;
                 // click 2 pide la siguiente y recibe una página vacía: agotado, no error.
                 const showMore = findShowMore(wrapper)
                 await showMore!.trigger('click')
                 await flushPromises()
-                const afterFirst = calls.filter((c) => c.afterId !== undefined).length
+                const afterFirst = calls.filter((c) => c.beforeId !== undefined).length
                 expect(afterFirst).toBe(1)
 
                 await findShowMore(wrapper)!.trigger('click')
                 await flushPromises()
-                const pageCalls = calls.filter((c) => c.afterId !== undefined)
+                const pageCalls = calls.filter((c) => c.beforeId !== undefined)
                 expect(pageCalls.length).toBe(2)
-                expect(pageCalls[1]?.afterId).toBe(600)
+                expect(pageCalls[1]?.beforeId).toBe(101)
 
                 // La página vacía marca el historial agotado: no hay más que pedir.
                 expect(findShowMore(wrapper)).toBeUndefined()
@@ -259,8 +260,8 @@ describe('DownloadsView — historial paginado (#609)', () => {
         let releasePage2: ((rows: unknown[]) => void) | null = null
         const calls = installBackend({
             completePage: (call) => {
-                if (call.afterId === undefined) {
-                    return cleared ? [] : completedRows(101, 250)
+                if (call.beforeId === undefined) {
+                    return cleared ? [] : newestRows(600, 250)
                 }
                 return new Promise((resolve) => {
                     releasePage2 = resolve
@@ -282,13 +283,13 @@ describe('DownloadsView — historial paginado (#609)', () => {
         // de generación, las filas obsoletas entran en lo filtrado y se pintan
         // (la porción sin filtro no llega tan lejos y el fallo sería mudo).
         const searchInput = wrapper.find('input[placeholder*="Filter queue"]')
-        await searchInput.setValue('History 35')
+        await searchInput.setValue('History 34')
         await flushPromises()
 
-        releasePage2!(completedRows(351, 50))
+        releasePage2!(newestRows(350, 50))
         await flushPromises()
 
-        expect(wrapper.text()).not.toContain('History 351')
+        expect(wrapper.text()).not.toContain('History 349')
         wrapper.unmount()
     })
 
@@ -299,7 +300,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 const workingSet: unknown[] = []
                 const calls = installBackend({
                     active: workingSet,
-                    completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
+                    completePage: (call) => (call.beforeId === undefined ? newestRows(350, 250) : []),
                 })
                 const wrapper = mount(DownloadsView)
                 await flushPromises()
@@ -331,7 +332,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
                 expect(wrapper.find('[data-testid="active-download-5"]').exists()).toBe(true)
                 const workReads = calls.filter(
-                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
+                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.beforeId === undefined && c.limit === undefined,
                 )
                 expect(workReads.length).toBeGreaterThan(2) // 2 de la carga inicial + releído
                 wrapper.unmount()
@@ -358,7 +359,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 }
                 const calls = installBackend({
                     active: workingSet,
-                    completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
+                    completePage: (call) => (call.beforeId === undefined ? newestRows(350, 250) : []),
                     jobs: [job],
                     stats: { ...stats },
                 })
@@ -386,7 +387,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
                 expect(wrapper.text()).toContain('Retried Track')
                 const workReads = calls.filter(
-                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
+                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.beforeId === undefined && c.limit === undefined,
                 )
                 expect(workReads.length).toBeGreaterThan(2)
                 wrapper.unmount()
@@ -398,36 +399,29 @@ describe('DownloadsView — historial paginado (#609)', () => {
         await scenario()
     })
 
-    it('A5: con búsqueda activa carga las páginas restantes del historial (una vez)', async () => {
+    it('A5/D-31: una búsqueda pregunta una vez al backend, sin releer el historial', async () => {
         const calls = installBackend({
-            completePage: (call) =>
-                call.afterId === undefined
-                    ? completedRows(101, 250)
-                    : (call.afterId as number) < 600
-                        ? completedRows(call.afterId as number + 1, 250)
-                        : [],
+            completePage: (call) => (call.beforeId === undefined ? newestRows(600, 250) : []),
+            searchRows: [historyRow(99)],
             stats: { ...stats, completed: 600, total: 600 },
         })
         const wrapper = mount(DownloadsView)
         await flushPromises()
 
-        const before = calls.filter((c) => c.afterId !== undefined).length
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const searchInput = wrapper.find('input[placeholder*="Filter queue"]')
-        await searchInput.setValue('History 599')
+        await searchInput.setValue('History 9')
+        await searchInput.setValue('History 99')
+        // X-57: mientras se busca no se afirma que no haya coincidencias.
+        expect(wrapper.find('[data-testid="downloads-empty-title"]').text()).toBe('Searching…')
+        await vi.runAllTimersAsync()
         await flushPromises()
 
-        // La fila 599 vive más allá de la primera página: la búsqueda la encuentra.
-        expect(wrapper.text()).toContain('History 599')
-        const pages = calls.filter((c) => c.afterId !== undefined)
-        expect(pages.length).toBeGreaterThan(before)
-        // Y las páginas trajeron el cursor correcto, no el máximo de la vista.
-        expect(pages[0]?.afterId).toBe(350)
-
-        // «Una vez»: otra pulsación de teclado no relanza la carga.
-        const afterFirst = pages.length
-        await searchInput.setValue('History 599!')
-        await flushPromises()
-        expect(calls.filter((c) => c.afterId !== undefined).length).toBe(afterFirst)
+        expect(wrapper.text()).toContain('History 99')
+        const searches = calls.filter((c) => c.history?.search !== undefined)
+        expect(searches.map((c) => c.history?.search)).toEqual(['History 99'])
+        expect(searches[0]?.limit).toBe(2000)
+        expect(calls.filter((c) => c.beforeId !== undefined)).toHaveLength(0)
         wrapper.unmount()
     })
 })

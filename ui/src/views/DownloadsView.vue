@@ -33,7 +33,7 @@
               Download Favorites
             </QualitySplitButton>
 
-            <div class="relative" @keydown.esc="showSecondaryMenu = false">
+            <div ref="moreMenuRef" class="relative" @keydown.esc="showSecondaryMenu = false">
               <button type="button" :class="compactSecondaryButton" title="More actions" aria-haspopup="menu" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
                 More
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span>
@@ -44,13 +44,16 @@
                 class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-line bg-surface py-1 text-xs font-semibold shadow-lg"
                 @click="showSecondaryMenu = false"
               >
-                <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="openSettings('general')">Download folder settings</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="open-settings-concurrency" @click="openSettings('sync')">Parallel download settings</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="open-settings-quality" @click="openSettings('quality')">Quality settings</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="open-settings-naming" @click="openSettings('folders')">Naming and sidecar settings</button>
                 <button type="button" role="menuitem" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
-                <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
+                <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="toggleQueueReport">{{ showQueueReport ? 'Hide queue report' : 'Queue report' }}</button>
                 <button type="button" role="menuitem" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
                 <div class="my-1 border-t border-line" role="separator"></div>
                 <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
-                <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
+                <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || allFailedCount === 0" @click="clearFailed">Clear failed</button>
               </div>
             </div>
           </div>
@@ -100,7 +103,7 @@
     <MissingDownloadsNotice class="page-body shrink-0" @changed="fetchData" />
 
     <!-- Stitch 06 KPI & Parallel Workers Strip -->
-    <section class="page-body shrink-0 grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 fluid-gap" aria-label="Queue metrics">
+    <section class="page-body shrink-0 grid grid-cols-2 xl:grid-cols-4 fluid-gap" aria-label="Queue metrics">
       <div class="rounded-xl border border-line bg-surface fluid-card-pad flex flex-col justify-center gap-1 min-w-0">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Throughput</div>
         <div
@@ -126,7 +129,7 @@
       <div class="rounded-xl border border-line bg-surface fluid-card-pad">
         <div class="text-label-sm uppercase tracking-wider text-ink-2">Failed Transfers</div>
         <div class="flex items-baseline gap-2 mt-1">
-          <span :class="['text-lg font-bold tabular-nums', totalFailedCount > 0 ? 'text-error' : 'text-ink-2']">{{ totalFailedCount.toLocaleString() }}</span>
+          <button type="button" data-testid="kpi-failed" title="Show failed downloads" :class="['text-lg font-bold tabular-nums hover:underline', totalFailedCount > 0 ? 'text-error' : 'text-ink-2']" @click="viewFilter = 'failed'">{{ totalFailedCount.toLocaleString() }}</button>
           <span class="text-label-sm text-ink-2 tabular-nums">{{ queuedTotal.toLocaleString() }} queued</span>
         </div>
       </div>
@@ -136,13 +139,13 @@
           <div class="text-label-sm uppercase tracking-wider text-ink-2">Parallel Workers</div>
           <div class="text-lg font-bold text-accent-ink tabular-nums mt-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</div>
         </div>
-        <div class="flex items-center gap-1" title="Parallel downloads (1-10)">
+        <div class="flex items-center gap-1" :title="`Parallel downloads (${DOWNLOAD_CONCURRENCY.min}-${DOWNLOAD_CONCURRENCY.max})`">
           <button
             type="button"
             data-testid="concurrency-less"
             aria-label="Fewer parallel downloads"
             class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            :disabled="currentConcurrency <= 1"
+            :disabled="currentConcurrency <= DOWNLOAD_CONCURRENCY.min"
             @click="setConcurrency(currentConcurrency - 1)"
           >−</button>
           <button
@@ -150,7 +153,7 @@
             data-testid="concurrency-more"
             aria-label="More parallel downloads"
             class="h-8 w-8 rounded-lg bg-lowest border border-line text-sm font-semibold text-ink hover:bg-elevated hover:border-line-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            :disabled="currentConcurrency >= 10"
+            :disabled="currentConcurrency >= DOWNLOAD_CONCURRENCY.max"
             @click="setConcurrency(currentConcurrency + 1)"
           >+</button>
         </div>
@@ -170,18 +173,17 @@
 
     <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-line bg-lowest/40 page-gutter py-2 text-label-sm text-ink-2" data-testid="queue-report">
       <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
-      <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
-      <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
+      <span>Missing sources <b>{{ queueStats?.missing_sources ?? 0 }}</b></span>
       <span>Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
       <span>Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
-      <span>Physical files <b>{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? totalCompletedCount }}</b></span>
+      <span>Physical files <b>{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? '—' }}</b></span>
       <span>Success rate <b>{{ successRate }}%</b></span>
-      <span>Source locked <b>{{ auditReport?.source_locked_count ?? 0 }}</b></span>
-      <span>Stale / 404 <b>{{ auditReport?.stale_source_count ?? 0 }}</b></span>
-      <span>Audio <b>{{ artifactCounters.audio }}</b></span>
-      <span>LRC <b>{{ artifactCounters.lrc }}</b></span>
-      <span>Covers <b>{{ artifactCounters.covers }}</b></span>
-      <span>Booklets <b>{{ artifactCounters.booklets }}</b></span>
+      <span>Source locked <b>{{ auditReport?.source_locked_count ?? '—' }}</b></span>
+      <span>Stale / 404 <b>{{ auditReport?.stale_source_count ?? '—' }}</b></span>
+      <span>Audio <b>{{ auditReport?.audio_files ?? '—' }}</b></span>
+      <span>LRC <b>{{ auditReport?.lrc_files ?? '—' }}</b></span>
+      <span>Covers <b>{{ auditReport?.cover_files ?? '—' }}</b></span>
+      <span>Booklets <b>{{ auditReport?.booklet_files ?? '—' }}</b></span>
     </div>
 
     <DownloadJobPanel
@@ -200,10 +202,10 @@
       @select="toggleJobFilter"
     />
 
-    <div class="flex min-h-0 flex-1 border-t border-line">
-      <div class="flex min-w-0 flex-1 flex-col">
+    <div class="queue-split relative flex min-h-0 flex-1 border-t border-line">
+      <div class="queue-list-column flex min-w-0 flex-1 flex-col">
         <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-2" aria-hidden="true">
-          <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
+          <span>Status</span><span>Track</span><span class="col-album">Album</span><span>Service</span><span class="col-requested">Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
@@ -219,6 +221,9 @@
         </div>
 
         <div ref="listRef" class="download-list relative min-h-0 flex-1 overflow-y-auto" data-testid="download-list" @scroll="onListScroll">
+          <p v-if="searchCapped" class="page-gutter py-1 text-label-sm text-ink-2" role="status">
+            Showing the newest {{ SEARCH_LIMIT.toLocaleString() }} matches. Type more to narrow the search.
+          </p>
           <DownloadsEmptyState
             v-if="!loadError && listItems.length === 0"
             :variant="emptyVariant"
@@ -249,12 +254,12 @@
                 @dragover.prevent
                 @drop="onDrop(row)"
               >
-                <span :class="['flex items-center gap-2 font-semibold', STATUS_CLASS[row.status]]">
-                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ STATUS_ICON[row.status] }}</span>
+                <span :class="['flex items-center gap-2 font-semibold', row.missing ? 'text-warn' : STATUS_CLASS[row.status]]">
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ row.missing ? 'warning' : STATUS_ICON[row.status] }}</span>
                   {{ row.statusLabel }}
                 </span>
                 <span class="truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-ink-2">· {{ row.artist }}</span></span>
-                <span class="truncate text-ink-2" :title="row.album">{{ row.album }}</span>
+                <span class="col-album truncate text-ink-2" :title="row.album">{{ row.album }}</span>
                 <span class="flex min-w-0 items-center gap-2" :title="row.serviceLabel">
                   <span
                     v-if="row.serviceLabel !== 'Auto' && hasServiceLogo(row.serviceLabel)"
@@ -268,7 +273,7 @@
                   >{{ getServiceIcon(row.serviceLabel) }}</span>
                   <span class="truncate">{{ row.serviceLabel }}</span>
                 </span>
-                <span class="truncate">{{ row.requestedLabel }}</span>
+                <span class="col-requested truncate">{{ row.requestedLabel }}</span>
                 <span class="flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
                   <span
                     v-if="row.deliveredLabel"
@@ -296,11 +301,17 @@
                   <button v-if="row.failure" type="button" :class="rowActionClass" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
                     {{ actionLabel(row.failure.actions[0], row) }}
                   </button>
+                  <button v-if="row.blocked === 'auth'" type="button" :class="rowActionClass" data-testid="row-reconnect" @click.stop="runAction('accounts', row)">
+                    {{ actionLabel('accounts', row) }}
+                  </button>
+                  <button v-if="row.status === 'cancelled'" type="button" :class="rowActionClass" data-testid="row-requeue" @click.stop="requeueCancelled(row.id)">
+                    Queue again
+                  </button>
                   <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
                     <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
                       <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
-                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
+                    <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId || row.missing" @click.stop="showInFolder(row.trackId)">
                       <span class="material-symbols-outlined text-[18px]">folder_open</span>
                     </button>
                     <button type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
@@ -335,95 +346,12 @@
         @action="runAction($event, selected.row)"
         @remove="removeQueueItem(selected.row.id)"
         @cancel="cancelActiveItem(selected.row.id)"
+        @requeue="requeueCancelled(selected.row.id)"
         @folder="showInFolder(selected.row.trackId)"
         @copy="copyReport"
         @close="selectedId = null"
       />
     </div>
-
-    <!-- Download Settings Panel (BaseModal right drawer) -->
-    <BaseModal
-      v-model:open="showSettingsPanel"
-      title="Download Settings"
-      :icon="ICONS.nav.downloads"
-      placement="right"
-      card-class="download-settings-panel"
-      close-label="Close"
-    >
-      <!-- Download Behavior Section -->
-      <div class="panel-section mb-8">
-        <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wider mb-4">Download Behavior</h3>
-
-        <div class="space-y-4">
-          <!-- Concurrent Downloads -->
-          <div class="flex items-center justify-between">
-            <label class="text-sm text-ink-2">Concurrent downloads</label>
-            <select
-              :value="currentConcurrency"
-              @change="setConcurrency(parseInt(($event.target as HTMLSelectElement).value))"
-              class="min-h-8 px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              <option value="1">1 Thread</option>
-              <option value="2">2 Threads</option>
-              <option value="3">3 Threads</option>
-              <option value="4">4 Threads</option>
-              <option value="5">5 Threads</option>
-            </select>
-          </div>
-          <!-- #197 (SB02): «Auto-download new favorites» oculto — el
-               disparador no existe (PLAN A-04); reapertura al cablearlo. -->
-        </div>
-      </div>
-
-      <!-- Storage Section -->
-      <div class="panel-section mb-8">
-        <div class="flex items-center justify-between mb-4">
-          <h3 class="text-sm font-semibold text-ink-2 uppercase tracking-wider">Storage</h3>
-          <span :class="['text-xs flex items-center gap-1 font-medium', pathStatusBadgeClass]">
-            <span class="material-symbols-outlined text-[14px]">{{ pathStatusIcon }}</span>
-            {{ pathStatusLabel }}
-          </span>
-        </div>
-
-        <div class="space-y-4">
-          <!-- Download Location -->
-          <div>
-            <label class="text-sm text-ink-2 mb-2 block">Download location</label>
-            <div class="flex items-center gap-2">
-              <input
-                type="text"
-                :value="downloadSettings.downloadDto.library_root"
-                @input="handleInputDownloadPath(($event.target as HTMLInputElement).value)"
-                placeholder="Select download directory..."
-                class="flex-1 min-h-8 px-3 py-2.5 bg-elevated border border-line rounded-lg text-sm text-ink font-mono placeholder:text-ink-3 focus:ring-2 focus:ring-accent focus:border-accent outline-none transition-all"
-              />
-              <button
-                type="button"
-                @click="browseDownloadFolder"
-                class="px-4 py-2.5 bg-surface border border-line hover:bg-elevated text-ink-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shrink-0"
-              >
-                <span class="material-symbols-outlined text-[18px]">folder_open</span>
-                <span>Browse...</span>
-              </button>
-            </div>
-            <div class="mt-2 text-xs text-ink-2 font-mono flex items-center justify-between">
-              <span>Staging: {{ downloadSettings.downloadDto.staging_root || '.staging' }}</span>
-              <span v-if="downloadSettings.downloadDto.free_space_bytes">Free: {{ formattedFreeSpace }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <button type="button" @click="showSettingsPanel = false" :disabled="isProcessing" :class="secondaryButton">
-          Close
-        </button>
-        <button type="button" @click="saveSettings" :disabled="isProcessing" :class="primaryButton">
-          <span v-if="isProcessing">Saving...</span>
-          <span v-else>Save Preferences</span>
-        </button>
-      </template>
-    </BaseModal>
 
     <BulkDownloadDialog
       v-model="bulkDownloadOpen"
@@ -453,7 +381,9 @@ import { confirm } from '@/composables/useToast'
 import { queueApi } from '@/api/queue'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { settingsApi } from '@/api/settings'
-import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useDownloadSettings, DOWNLOAD_CONCURRENCY } from '@/composables/useDownloadSettings'
+import { openSearch } from '@/utils/searchEvents'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -469,7 +399,6 @@ import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
 import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
-import BaseModal from '@/components/ui/BaseModal.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
@@ -480,7 +409,6 @@ import {
   compactPrimaryButton,
   compactSecondaryButton,
   primaryButton,
-  secondaryButton,
 } from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -557,6 +485,11 @@ const PROGRESS_THROTTLE_MS = 250 // Max 4 IPC updates/sec per track
 // filas) costaba ~3 s de IPC por apertura y cada reactivación de KeepAlive
 // repetía la lectura; los contadores reales vienen de get_queue_stats.
 const HISTORY_PAGE = 250
+/** D-31: cuántas coincidencias trae una búsqueda en el backend. */
+const SEARCH_LIMIT = 2000
+const SEARCH_DEBOUNCE_MS = 300
+/** Tope de `get_queue` sin límite: por encima, la cola no está entera. */
+type HistoryStatus = 'complete' | 'failed' | 'cancelled'
 
 const ROW_CLASS: Record<RowStatus, string> = {
   downloading: 'download-item',
@@ -801,7 +734,7 @@ async function handleFavoritesEnqueued(res: { message: string }) {
 }
 
 // Toolbar state
-type ViewFilter = 'all' | 'active' | 'queued' | 'completed' | 'failed'
+type ViewFilter = 'all' | 'active' | 'queued' | 'completed' | 'failed' | 'cancelled'
 const viewFilter = ref<ViewFilter>('all')
 const searchQuery = ref('')
 const jobFilter = ref<number | null>(null)
@@ -820,15 +753,18 @@ const showSecondaryMenu = ref(false)
 /** El historial cargado agotó lo que el backend tiene de ese estado. */
 const completedExhausted = ref(false)
 const failedExhausted = ref(false)
+const cancelledExhausted = ref(false)
+/** X-57: una búsqueda o un relleno de historial aún en vuelo. */
+const searching = ref(false)
+const searchCapped = ref(false)
+const backfilling = ref(0)
 /**
- * #609-A2: cursor del historial por estado — el id máximo de la ÚLTIMA PÁGINA
- * REALMENTE CARGADA, no el máximo id de lo que la vista tiene. Una descarga
- * activa con id alto que termina en vivo entraría en completadas y adelantaría
- * el cursor, saltándose las filas intermedias; y una respuesta vacía derivada
- * de ese cursor falso marcaría el historial agotado por error.
+ * D-02: cursor del historial por estado — el id MÍNIMO de la última página
+ * realmente cargada (las páginas van de la más nueva a la más vieja), no de lo
+ * que la vista tiene: una fila suelta llegada por evento o por búsqueda no debe
+ * moverlo (#609-A2).
  */
-let completedHistoryCursor = 0
-let failedHistoryCursor = 0
+const historyCursor: Partial<Record<HistoryStatus, number>> = {}
 /**
  * #609-A3: generación del historial. Se incrementa cuando el historial se
  * limpia o se reemplaza; una respuesta de «Show More» en vuelo que capturó una
@@ -838,9 +774,6 @@ let historyGeneration = 0
 function bumpHistoryGeneration() {
   historyGeneration += 1
 }
-
-// Settings panel state
-const showSettingsPanel = ref(false)
 
 // Backend data
 const queueStats = ref<ExtendedQueueStats>({ total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 })
@@ -866,17 +799,17 @@ const currentConcurrency = computed(() => {
 })
 
 async function setConcurrency(threads: number) {
-  const clamped = Math.max(1, Math.min(10, threads))
+  const clamped = Math.max(DOWNLOAD_CONCURRENCY.min, Math.min(DOWNLOAD_CONCURRENCY.max, threads))
+  // D-25: se pinta antes de esperar, para que dos clics seguidos sumen dos.
+  const previous = workerStatus.value.max_concurrent
+  workerStatus.value.max_concurrent = clamped
   try {
     await queueApi.setMaxConcurrent(clamped)
-    if (workerStatus.value) {
-      workerStatus.value.max_concurrent = clamped
-    }
     settings.concurrentDownloads = String(clamped)
     toast.success('Concurrency Updated', `Worker set to ${clamped} concurrent thread${clamped > 1 ? 's' : ''}`)
   } catch (err) {
-    console.error('Failed to set concurrency:', err)
-    toast.error('Error', 'Failed to update concurrent worker threads')
+    workerStatus.value.max_concurrent = previous
+    toast.error('Failed to update concurrent worker threads', String(err))
   }
 }
 
@@ -929,7 +862,20 @@ const activeDownloads = itemsWithStatus('downloading')
 const queuedItemsRaw = itemsWithStatus('queued')
 const completedItemsRaw = itemsWithStatus('complete')
 const failedItemsRaw = itemsWithStatus('failed')
-const queuedCount = computed(() => queuedItemsRaw.value.length)
+const cancelledItemsRaw = computed(() =>
+  currentQueueItems().filter(item => {
+    const status = rowStatus(item)
+    return status === 'cancelled' || status === 'skipped'
+  }),
+)
+const retryScheduledCount = computed(() => queueStats.value?.retry_scheduled ?? 0)
+/**
+ * Píldora y pestaña comparten número (D-17). La cola y sus reintentos se leen
+ * enteros; el recuento del backend manda mientras la lectura va detrás.
+ */
+const queuedCount = computed(() =>
+  Math.max((queueStats.value?.queued ?? 0) + retryScheduledCount.value, queuedItemsRaw.value.length)
+)
 
 // #601: con el historial en ventana, los contadores visibles son los reales
 // (get_queue_stats); lo cargado solo puede superarlos durante los ~400 ms que
@@ -938,20 +884,30 @@ const totalCompletedCount = computed(() =>
   Math.max(queueStats.value?.completed ?? 0, completedItemsRaw.value.length)
 )
 const totalFailedCount = computed(() =>
-  Math.max(queueStats.value?.failed ?? 0, failedItemsRaw.value.length)
+  Math.max((queueStats.value?.failed ?? 0) - retryScheduledCount.value, failedItemsRaw.value.length)
+)
+/** Lo que «Clear failed» borra: también las que esperan un reintento (D-03). */
+const allFailedCount = computed(() =>
+  Math.max(queueStats.value?.failed ?? 0, totalFailedCount.value)
+)
+const totalCancelledCount = computed(() =>
+  Math.max(queueStats.value?.cancelled ?? 0, cancelledItemsRaw.value.length)
 )
 const totalItemCount = computed(() => currentQueueItems().length)
 const statsTotalCount = computed(() => queueStats.value?.total ?? totalItemCount.value)
-const activeCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? activeDownloads.value.length)
-const queuedTotal = computed(() => queueStats.value?.queued ?? queuedCount.value)
+const activeCount = computed(() =>
+  Math.max(queueStats.value?.active ?? queueStats.value?.downloading ?? 0, activeDownloads.value.length)
+)
+const queuedTotal = queuedCount
 
 // Same order, names and icons as the 06 · Downloads filter card.
 const filterTabs = computed<FilterOption[]>(() => [
   { value: 'all', label: 'All Queue', icon: ICONS.system.batches, count: statsTotalCount.value, testid: 'tab-all' },
-  { value: 'active', label: 'Active', icon: ICONS.sync.downloading, count: activeDownloads.value.length, testid: 'tab-active' },
+  { value: 'active', label: 'Active', icon: ICONS.sync.downloading, count: activeCount.value, testid: 'tab-active' },
   { value: 'queued', label: 'Queued', icon: ICONS.status.scheduled, count: queuedCount.value, testid: 'tab-queued' },
   { value: 'completed', label: 'Completed', icon: ICONS.status.success, count: totalCompletedCount.value, testid: 'tab-completed' },
   { value: 'failed', label: 'Failed', icon: ICONS.status.warningOutline, count: totalFailedCount.value, testid: 'tab-failed' },
+  { value: 'cancelled', label: 'Cancelled', icon: ICONS.status.blocked, count: totalCancelledCount.value, testid: 'tab-cancelled' },
 ])
 
 const serviceOptions = computed(() =>
@@ -984,6 +940,7 @@ const listItems = computed(() => {
     case 'queued': return groups.queued
     case 'failed': return groups.failed
     case 'completed': return groups.complete
+    case 'cancelled': return [...groups.cancelled, ...groups.skipped]
     default:
       // Historial plegado: solo lo que pide atención (activas, fallos, cola).
       if (historyCollapsed.value) return [...groups.downloading, ...groups.failed, ...groups.queued]
@@ -1012,16 +969,8 @@ function toggleHistory() {
   }
   resetScroll()
 }
-/** Lo que plegar oculta: lo terminado y lo omitido o cancelado (cargado). */
-const historyCount = computed(() =>
-  Math.max(
-    totalCompletedCount.value,
-    currentQueueItems().filter(item => {
-      const status = rowStatus(item)
-      return status === 'complete' || status === 'skipped' || status === 'cancelled'
-    }).length,
-  ),
-)
+/** Lo que plegar oculta: lo terminado y lo omitido o cancelado. */
+const historyCount = computed(() => totalCompletedCount.value + totalCancelledCount.value)
 
 const hasActiveFilters = computed(() =>
   Boolean(searchQuery.value.trim()) || jobFilter.value !== null || Boolean(serviceFilter.value) || causeFilter.value !== null,
@@ -1034,9 +983,11 @@ function clearAllFilters() {
   causeFilter.value = null
 }
 
+const isReading = computed(() => loading.value || searching.value || backfilling.value > 0)
+
 type EmptyVariant = 'loading' | 'filtered' | 'empty' | 'tab'
 const emptyVariant = computed<EmptyVariant>(() => {
-  if (loading.value && totalItemCount.value === 0) return 'loading'
+  if (isReading.value) return 'loading'
   if (hasActiveFilters.value) return 'filtered'
   return viewFilter.value === 'all' ? 'empty' : 'tab'
 })
@@ -1053,12 +1004,13 @@ const emptyDescription = computed(() => {
         queued: 'Tracks you queue wait here until a slot is free.',
         failed: 'Nothing failed. Problems would be grouped by reason here.',
         completed: 'Finished downloads appear here.',
+        cancelled: 'Downloads you cancel, and tracks no service offers, appear here.',
       }[viewFilter.value]
   }
 })
 
 const emptyText = computed(() => {
-  if (loading.value && totalItemCount.value === 0) return 'Loading the queue…'
+  if (isReading.value) return searching.value ? 'Searching…' : 'Loading the queue…'
   if (searchQuery.value.trim() || jobFilter.value !== null || serviceFilter.value || causeFilter.value) {
     return 'No tracks match these filters'
   }
@@ -1068,6 +1020,7 @@ const emptyText = computed(() => {
     queued: 'No tracks queued',
     failed: 'No failed downloads',
     completed: 'No completed downloads yet',
+    cancelled: 'No cancelled downloads',
   }[viewFilter.value]
 })
 
@@ -1102,9 +1055,10 @@ const historyFooter = computed(() => {
   const sections = [
     { status: 'failed' as const, label: 'failed', views: ['all', 'failed'], total: totalFailedCount.value, loaded: failedItemsRaw.value.length, exhausted: failedExhausted.value },
     { status: 'complete' as const, label: 'done', views: ['all', 'completed'], total: totalCompletedCount.value, loaded: completedItemsRaw.value.length, exhausted: completedExhausted.value },
+    { status: 'cancelled' as const, label: 'cancelled', views: ['all', 'cancelled'], total: totalCancelledCount.value, loaded: cancelledItemsRaw.value.length, exhausted: cancelledExhausted.value },
   ]
   return sections
-    .filter(s => !(historyCollapsed.value && viewFilter.value === 'all' && s.status === 'complete'))
+    .filter(s => !(historyCollapsed.value && viewFilter.value === 'all' && s.status !== 'failed'))
     .filter(s => s.views.includes(viewFilter.value) && !s.exhausted && s.total > s.loaded)
     .map(s => ({ status: s.status, label: s.label, remaining: s.total - s.loaded }))
 })
@@ -1113,12 +1067,6 @@ const historyFooter = computed(() => {
 // LIVE TELEMETRY & ARTIFACT METRICS
 // ==============================================
 const throughputKbps = ref<number>(0)
-const artifactCounters = ref<{ audio: number; lrc: number; covers: number; booklets: number }>({
-  audio: 0,
-  lrc: 0,
-  covers: 0,
-  booklets: 0,
-})
 const progressSamples: { time: number; bytes: number }[] = []
 const prevItemProgress = new Map<number | string, number>()
 
@@ -1142,7 +1090,8 @@ const formattedThroughput = computed<string>(() => {
 
 const etaSeconds = computed<number | null>(() => {
   const activeCount = activeDownloads.value.length
-  const pendingCount = queuedCount.value
+  // D-04: lo bloqueado no avanza y no entra en la estimación.
+  const pendingCount = queuedItemsRaw.value.filter(item => !item.blocked_reason).length
   if (activeCount === 0 && pendingCount === 0) return 0
   if (isPaused.value) return null
 
@@ -1236,46 +1185,81 @@ const selected = computed(() => {
   return { item: copy, row: toDownloadRow(copy, status, rowContext()), jobLabel: jobName(item.job_id) }
 })
 
+function openSettings(tab: 'general' | 'sync' | 'quality' | 'folders') {
+  void router.push({ path: '/settings', query: { tab } })
+}
+
+function openAccounts(serviceId: string) {
+  void router.push(serviceId ? { path: '/accounts', query: { service: serviceId } } : '/accounts')
+}
+
+/** D-27: cada acción aterriza donde se resuelve. */
 function runAction(action: FailureAction, row: DownloadRow) {
   switch (action) {
     case 'retry':
       void retryItem(row.id)
       break
     case 'accounts':
-      void router.push('/accounts')
+      openAccounts(row.serviceId)
       break
     case 'search':
-      void router.push({ path: '/library', query: { q: row.title } })
+      openSearch({ query: `${row.title} ${row.artist}`, tab: 'providers' })
       break
     case 'settings':
-      showSettingsPanel.value = true
+      openSettings(row.failure?.cause === 'quality' ? 'quality' : 'general')
       break
-    case 'review':
-      void router.push('/reviews')
+    case 'review': {
+      const item = rawQueueItems.value.find(candidate => candidate.id === row.id)
+      openReviews(item?.failure_class === 'needs_review')
       break
+    }
   }
+}
+
+function openReviews(downloads: boolean) {
+  void router.push({ path: '/reviews', query: { tab: downloads ? 'download' : 'identity' } })
 }
 
 /** Acciones de un grupo de fallos (no necesitan una fila concreta). */
 function runGroupAction(action: FailureAction, cause: FailureCause) {
+  const group = failedItemsRaw.value.filter(item => causeOfClass(item.failure_class) === cause)
+  const first = group[0]
   switch (action) {
     case 'accounts':
-      void router.push('/accounts')
+      openAccounts(first ? itemService(first).toLowerCase() : '')
       break
     case 'settings':
-      showSettingsPanel.value = true
+      openSettings(cause === 'quality' ? 'quality' : 'general')
       break
     case 'review':
-      void router.push('/reviews')
+      openReviews(group.some(item => item.failure_class === 'needs_review'))
       break
-    case 'search': {
-      // Sin una fila concreta, la biblioteca con el primer título del grupo.
-      const first = failedItemsRaw.value.find(item => causeOfClass(item.failure_class) === cause)
-      void router.push(first ? { path: '/library', query: { q: itemTitle(first) } } : '/library')
+    case 'search':
+      openSearch({ query: first ? `${itemTitle(first)} ${itemArtist(first)}` : '', tab: 'providers' })
       break
-    }
     case 'retry':
       break
+  }
+}
+
+/** D-09: una cancelada se vuelve a encolar como fila nueva; la vieja queda de historial. */
+async function requeueCancelled(id: number) {
+  const item = rawQueueItems.value.find(candidate => candidate.id === id)
+  if (!item) return
+  try {
+    const result = await enqueueDownloads({
+      target: 'tracks',
+      trackIds: [item.track_id],
+      qualityPreference: item.requested_quality || item.quality_preference || undefined,
+      serviceName: item.service_name || undefined,
+      jobKind: 'single',
+    })
+    const refusal = enqueueRefusal(result)
+    if (refusal) toast.info('Not queued', refusal)
+    else toast.success('Queued again')
+    await fetchData()
+  } catch (e) {
+    toast.error('Could not queue this track again', String(e))
   }
 }
 
@@ -1382,20 +1366,12 @@ async function onDrop(target: DownloadRow) {
     await fetchData()
     toast.success('Queue order updated')
   } catch (e) {
-    console.error('Failed to reorder queue:', e)
+    toast.error('Could not reorder the queue', String(e))
   }
 }
 
 function applyQueueStats(stats: ExtendedQueueStats | null | undefined) {
-  if (!stats) return
-  queueStats.value = stats
-  if (typeof stats.audio_count === 'number') artifactCounters.value.audio = stats.audio_count
-  else if (typeof stats.completed === 'number') artifactCounters.value.audio = stats.completed
-  if (typeof stats.lrc_count === 'number') artifactCounters.value.lrc = stats.lrc_count
-  else if (typeof stats.completed === 'number') artifactCounters.value.lrc = stats.completed
-  if (typeof stats.cover_count === 'number') artifactCounters.value.covers = stats.cover_count
-  else if (typeof stats.completed === 'number') artifactCounters.value.covers = stats.completed
-  if (typeof stats.booklet_count === 'number') artifactCounters.value.booklets = stats.booklet_count
+  if (stats) queueStats.value = stats
 }
 
 /** Tarjetas y estado del worker sin releer la cola entera. */
@@ -1487,6 +1463,11 @@ async function runPendingRefresh() {
   else if (kind === 'stats') await refreshStats()
 }
 
+function isHistoryRow(item: EnrichedQueueItem): boolean {
+  const status = rowStatus(item)
+  return status !== 'downloading' && status !== 'queued'
+}
+
 /**
  * Filas que la vista aún no tiene, más tarjetas y jobs.
  *
@@ -1516,7 +1497,9 @@ async function fetchNewRows(includeWorkingSet = false) {
       rawQueueItems.value = applyTerminalSeen(mergeQueueRows(known, ...working, fresh))
       progressTick.value += 1
     } else if (fresh.length > 0) {
-      rawQueueItems.value = [...known, ...fresh]
+      // D-02: el historial nuevo va delante, como en las páginas (nuevo → viejo).
+      const finished = fresh.filter(item => isHistoryRow(item)).sort((a, b) => b.id - a.id)
+      rawQueueItems.value = [...finished, ...known, ...fresh.filter(item => !isHistoryRow(item))]
       progressTick.value += 1
     }
   } catch (e) {
@@ -1546,10 +1529,24 @@ function mergeQueueRows(...groups: EnrichedQueueItem[][]): EnrichedQueueItem[] {
 
 // Fetch data
 // #601: activos y en cola se leen completos (el conjunto de trabajo real);
-// el historial completado/fallido llega en ventana de HISTORY_PAGE filas por
-// estado: la vista pinta 50 por sección y los contadores reales están en
+// el historial llega en ventana de HISTORY_PAGE filas por estado, de lo más
+// nuevo a lo más viejo (D-02), y los contadores reales están en
 // get_queue_stats. Leer la cola entera costaba ~3 s de IPC con una cola de
 // 38.000 filas y se repetía en cada reactivación de KeepAlive.
+function readHistoryPage(status: HistoryStatus, beforeId?: number) {
+  return queueApi.getQueue(status, HISTORY_PAGE, undefined, false, { beforeId })
+}
+
+const exhaustedByStatus = {
+  complete: completedExhausted,
+  failed: failedExhausted,
+  cancelled: cancelledExhausted,
+}
+
+function oldestId(rows: EnrichedQueueItem[]): number | undefined {
+  return rows.reduce<number | undefined>((min, item) => (min === undefined || item.id < min ? item.id : min), undefined)
+}
+
 async function fetchData() {
   loading.value = true
   loadError.value = null
@@ -1557,27 +1554,28 @@ async function fetchData() {
   // More» en vuelo que llegue después ya no pertenece.
   bumpHistoryGeneration()
   try {
-    const [active, queued, failed, completed, stats, worker, audit] = await Promise.all([
+    const [active, queued, scheduled, failed, completed, cancelled, stats, worker] = await Promise.all([
       queueApi.getQueue('downloading'),
       queueApi.getQueue('queued'),
-      queueApi.getQueue('failed', HISTORY_PAGE, undefined, true),
-      queueApi.getQueue('complete', HISTORY_PAGE, undefined, true),
+      queueApi.getQueue('retry_scheduled'),
+      readHistoryPage('failed'),
+      readHistoryPage('complete'),
+      readHistoryPage('cancelled'),
       queueApi.getQueueStats(),
       queueApi.getWorkerStatus(),
-      auditDownloadQueue().catch(() => null),
     ])
 
-    rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, failed, completed))
-    completedExhausted.value = completed.length < HISTORY_PAGE
-    failedExhausted.value = failed.length < HISTORY_PAGE
-    // #609-A2: el cursor nace de la página cargada, no de la vista completa.
-    completedHistoryCursor = completed.reduce((max, item) => (item.id > max ? item.id : max), 0)
-    failedHistoryCursor = failed.reduce((max, item) => (item.id > max ? item.id : max), 0)
+    rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, scheduled, failed, completed, cancelled))
+    const pages = { complete: completed, failed, cancelled }
+    for (const status of ['complete', 'failed', 'cancelled'] as const) {
+      exhaustedByStatus[status].value = pages[status].length < HISTORY_PAGE
+      // #609-A2: el cursor nace de la página cargada, no de la vista completa.
+      historyCursor[status] = oldestId(pages[status])
+    }
     applyQueueStats(stats)
     workerStatus.value = worker
-    if (audit) {
-      auditReport.value = audit
-    }
+    if (showQueueReport.value) void loadAudit()
+    if (searchQuery.value.trim()) void searchHistory(searchQuery.value.trim())
     await loadJobs()
   } catch (e) {
     // Without flagging it, zero counters read as "no downloads".
@@ -1588,17 +1586,31 @@ async function fetchData() {
   }
 }
 
+/** D-07: los números del informe salen de la base y del disco; solo al mirarlo. */
+async function loadAudit() {
+  try {
+    auditReport.value = (await auditDownloadQueue()) ?? null
+  } catch (e) {
+    toast.error('Could not build the queue report', String(e))
+  }
+}
+
+function toggleQueueReport() {
+  showQueueReport.value = !showQueueReport.value
+  if (showQueueReport.value) void loadAudit()
+}
+
 /** #601: pide la página siguiente de un estado del historial. */
-async function showMoreHistory(status: 'complete' | 'failed') {
+async function showMoreHistory(status: HistoryStatus) {
   await fetchNextHistoryPage(status)
 }
 
 /** Una petición de página del historial por estado en vuelo: dos «Show More»
  * concurrentes (o un «Show More» y el relleno de búsqueda) comparten la misma
  * promesa y el cursor avanza una sola vez, sin saltarse páginas. */
-const historyPageInFlight: Partial<Record<'complete' | 'failed', Promise<boolean>>> = {}
+const historyPageInFlight: Partial<Record<HistoryStatus, Promise<boolean>>> = {}
 
-function fetchNextHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
+function fetchNextHistoryPage(status: HistoryStatus): Promise<boolean> {
   const inFlight = historyPageInFlight[status]
   if (inFlight) return inFlight
   const job = doFetchHistoryPage(status).finally(() => {
@@ -1608,32 +1620,31 @@ function fetchNextHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
   return job
 }
 
+/** Añade las filas que la vista aún no tiene. */
+function appendUnknownRows(rows: EnrichedQueueItem[]) {
+  const known = new Set(currentQueueItems().map(item => item.id))
+  const add = rows.filter(item => !known.has(item.id))
+  if (add.length === 0) return
+  rawQueueItems.value = [...rawQueueItems.value, ...add]
+  progressTick.value += 1
+}
+
 /**
  * Trae la página siguiente de un estado del historial con el cursor guardado
  * de la última página cargada (#609-A2). Devuelve true si trajo filas; una
  * página corta marca el historial agotado para ese estado.
  */
-async function doFetchHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
-  const isCompleted = status === 'complete'
-  const exhausted = isCompleted ? completedExhausted : failedExhausted
-  const cursor = () => (isCompleted ? completedHistoryCursor : failedHistoryCursor)
+async function doFetchHistoryPage(status: HistoryStatus): Promise<boolean> {
   // #609-A3: si el historial se limpia o se reemplaza mientras la página vuela,
   // la respuesta ya no pertenece y se descarta entera.
   const generation = historyGeneration
   try {
-    const fresh = applyTerminalSeen(await queueApi.getQueue(status, HISTORY_PAGE, cursor(), true))
+    const fresh = applyTerminalSeen(await readHistoryPage(status, historyCursor[status]))
     if (generation !== historyGeneration) return false
-    if (fresh.length < HISTORY_PAGE) exhausted.value = true
+    if (fresh.length < HISTORY_PAGE) exhaustedByStatus[status].value = true
     if (fresh.length > 0) {
-      const maxId = fresh.reduce((max, item) => (item.id > max ? item.id : max), 0)
-      if (isCompleted) completedHistoryCursor = Math.max(completedHistoryCursor, maxId)
-      else failedHistoryCursor = Math.max(failedHistoryCursor, maxId)
-      const known = new Set(currentQueueItems().map(item => item.id))
-      const add = fresh.filter(item => !known.has(item.id))
-      if (add.length > 0) {
-        rawQueueItems.value = [...rawQueueItems.value, ...add]
-        progressTick.value += 1
-      }
+      historyCursor[status] = oldestId(fresh)
+      appendUnknownRows(fresh)
     }
     return fresh.length > 0
   } catch (e) {
@@ -1647,25 +1658,65 @@ async function doFetchHistoryPage(status: 'complete' | 'failed'): Promise<boolea
  * dijera «no hay» sobre filas que simplemente no están cargadas. Se cargan las
  * páginas restantes, una sola vez y con el mismo cursor.
  */
-const historyBackfill: Partial<Record<'complete' | 'failed', Promise<void>>> = {}
+const historyBackfill: Partial<Record<HistoryStatus, Promise<void>>> = {}
 
-function backfillHistory(statuses: Array<'complete' | 'failed'>) {
+function backfillHistory(statuses: HistoryStatus[]) {
   const generation = historyGeneration
   for (const status of statuses) {
-    historyBackfill[status] ??= (async () => {
-      const exhausted = status === 'complete' ? completedExhausted : failedExhausted
-      while (!exhausted.value) {
+    if (historyBackfill[status]) continue
+    backfilling.value += 1
+    historyBackfill[status] = (async () => {
+      while (!exhaustedByStatus[status].value) {
         if (generation !== historyGeneration) return
         if (!(await fetchNextHistoryPage(status))) break
       }
     })().finally(() => {
       delete historyBackfill[status]
+      backfilling.value -= 1
     })
   }
 }
 
-watch([searchQuery, jobFilter, serviceFilter], ([query, job, service]) => {
-  if (query.trim() || job !== null || service) backfillHistory(['complete', 'failed'])
+// D-31: el texto se busca en el backend; antes la primera tecla releía el
+// historial entero de 250 en 250.
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let searchRequest = 0
+
+function cancelScheduledSearch() {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+}
+
+async function searchHistory(query: string) {
+  const request = ++searchRequest
+  try {
+    const rows = applyTerminalSeen(
+      await queueApi.getQueue(undefined, SEARCH_LIMIT, undefined, false, { search: query }),
+    )
+    if (request !== searchRequest) return
+    searchCapped.value = rows.length >= SEARCH_LIMIT
+    appendUnknownRows(rows)
+  } catch (e) {
+    if (request === searchRequest) toast.error('Could not search the queue', String(e))
+  } finally {
+    if (request === searchRequest) searching.value = false
+  }
+}
+
+watch(searchQuery, (query) => {
+  cancelScheduledSearch()
+  searchRequest += 1
+  searchCapped.value = false
+  const needle = query.trim()
+  // Con todo el historial ya cargado, el filtro local basta.
+  searching.value = needle !== '' && !Object.values(exhaustedByStatus).every(flag => flag.value)
+  if (searching.value) searchTimer = setTimeout(() => void searchHistory(needle), SEARCH_DEBOUNCE_MS)
+})
+
+watch([jobFilter, serviceFilter], ([job, service]) => {
+  if (job !== null || service) backfillHistory(['complete', 'failed', 'cancelled'])
 })
 
 watch(causeFilter, (cause) => {
@@ -1687,7 +1738,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   const percent = event.total_bytes === null && (event.percent === null || event.percent === undefined) ? null : (typeof rawPercent === 'number' ? rawPercent : null)
 
   const status = event.status || (event.phase && ['complete', 'failed', 'cancelled', 'downloading', 'started'].includes(event.phase) ? event.phase : 'downloading')
-  const isTerminal = event.terminal === true || status === 'completed' || status === 'complete' || status === 'failed' || status === 'cancelled' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || status === 'skipped' || (percent !== null && percent >= 100)
+  const isTerminal = event.terminal === true || status === 'completed' || status === 'complete' || status === 'failed' || status === 'cancelled' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || status === 'skipped'
   const isInitial = status === 'started' || (percent !== null && percent === 0)
 
   const now = Date.now()
@@ -1732,7 +1783,9 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   }
 
   if (isTerminal) {
-    const final = status === 'completed' || status === 'complete' || (percent !== null && percent >= 100 && status !== 'failed')
+    // D-32: el 100 % es el fin de la transferencia, no de la entrega: aún
+    // faltan validar, etiquetar y la puerta de entrega.
+    const final = status === 'completed' || status === 'complete'
       ? 'complete'
       : status === 'cancelled' || status === 'skipped' ? 'cancelled' : 'failed'
     terminalSeen.set(queueId, {
@@ -1821,12 +1874,6 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       item.completed_at = new Date().toISOString()
       // #736/#737: el evento no trae calidad ni fuente; salen de la fila.
       rowsToReload.add(queueId)
-      artifactCounters.value.audio += 1
-      artifactCounters.value.lrc += 1
-      artifactCounters.value.covers += 1
-      if (item.target_album && item.target_album.includes('Edition')) {
-        artifactCounters.value.booklets += 1
-      }
     } else if (status === 'skipped') {
       // Omitida por falta de fuente: no es un fallo de descarga.
       item.status = 'cancelled'
@@ -1921,19 +1968,20 @@ async function clearCompleted() {
 async function clearPendingQueue() {
   const count = queuedCount.value
   if (count === 0) return
-  const confirmed = await confirm(`Are you sure you want to clear all ${count.toLocaleString()} pending downloads?`, {
-    title: 'Clear Pending Downloads',
-    variant: 'warning'
+  const confirmed = await confirm(`Cancel ${count.toLocaleString()} queued download${count === 1 ? '' : 's'}? They move to Cancelled, where you can queue them again.`, {
+    title: 'Cancel Queued Downloads',
+    variant: 'warning',
+    confirmLabel: 'Cancel downloads',
   })
   if (confirmed !== true) return
   
   isProcessing.value = true
   try {
-    await queueApi.clearQueue('queued')
+    const cancelled = await queueApi.clearQueue('queued')
     await fetchData()
-    toast.success(`Cleared ${count.toLocaleString()} queued items`)
+    toast.success(`Cancelled ${cancelled.toLocaleString()} queued download${cancelled === 1 ? '' : 's'}`)
   } catch (e) {
-    toast.error('Could not clear the pending downloads', String(e))
+    toast.error('Could not cancel the queued downloads', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -2059,10 +2107,10 @@ async function cleanMissingDownloadRows() {
 // the dialog are the total failed downloads, not the subset that passes the search filter.
 async function clearFailed() {
   if (isProcessing.value) return
-  const count = totalFailedCount.value
+  const count = allFailedCount.value
   if (count === 0) return
   // D-03: los que tienen un reintento automático programado se nombran: borrarlos lo cancela.
-  const scheduled = failedItemsRaw.value.filter(item => scheduledRetryAt(item)).length
+  const scheduled = Math.max(retryScheduledCount.value, queuedItemsRaw.value.filter(item => scheduledRetryAt(item)).length)
   const scheduledNote = scheduled > 0
     ? ` ${scheduled.toLocaleString()} of them have an automatic retry scheduled; clearing them cancels it.`
     : ''
@@ -2120,54 +2168,7 @@ async function retryItem(id: number) {
 
 // Settings
 const downloadSettings = useDownloadSettings()
-const folderSettings = downloadSettings.folderSettings
 const settings = downloadSettings.generalSettings
-const saveFolderSettings = downloadSettings.saveFolderSettings
-const saveGeneralSettings = downloadSettings.saveGeneralSettings
-
-const pathStatusIcon = computed(() => {
-  switch (downloadSettings.downloadDto.path_status) {
-    case 'valid': return 'check_circle'
-    case 'missing': return 'folder_off'
-    case 'not_writable': return 'lock'
-    case 'unavailable': return 'disc_full'
-    default: return 'help'
-  }
-})
-
-const pathStatusLabel = computed(() => {
-  switch (downloadSettings.downloadDto.path_status) {
-    case 'valid': return 'Valid'
-    case 'missing': return 'Missing'
-    case 'not_writable': return 'Read-Only'
-    case 'unavailable': return 'Unavailable'
-    default: return 'Unknown'
-  }
-})
-
-const pathStatusBadgeClass = computed(() => {
-  switch (downloadSettings.downloadDto.path_status) {
-    case 'valid': return 'text-ok'
-    case 'missing': return 'text-warn'
-    case 'not_writable': return 'text-error'
-    case 'unavailable': return 'text-error'
-    default: return 'text-ink-2'
-  }
-})
-
-const formattedFreeSpace = computed(() => {
-  const bytes = downloadSettings.downloadDto.free_space_bytes
-  if (!bytes || bytes <= 0) return null
-  const gb = bytes / (1024 * 1024 * 1024)
-  if (gb >= 1000) {
-    return `${(gb / 1024).toFixed(1)} TB`
-  }
-  return `${gb.toFixed(1)} GB`
-})
-
-function handleInputDownloadPath(val: string) {
-  downloadSettings.downloadDto.library_root = val
-}
 
 const loadDownloadSettings = async () => {
   try {
@@ -2177,27 +2178,17 @@ const loadDownloadSettings = async () => {
   }
 }
 
-async function browseDownloadFolder() {
-  const chosen = await downloadSettings.browseDownloadDirectory()
-  if (chosen) {
-    downloadSettings.downloadDto.library_root = chosen
-  }
+// D-23: el menú «More» se cierra al pulsar fuera.
+const moreMenuRef = ref<HTMLElement | null>(null)
+
+function closeMoreMenuOnOutsideClick(event: Event) {
+  if (!moreMenuRef.value?.contains(event.target as Node)) showSecondaryMenu.value = false
 }
 
-async function saveSettings() {
-  isProcessing.value = true
-  try {
-    folderSettings.base_folder = downloadSettings.downloadDto.library_root
-    await saveFolderSettings()
-    await saveGeneralSettings()
-    showSettingsPanel.value = false
-    toast.success('Settings saved', 'Download preferences updated')
-  } catch (e) {
-    toast.error('Failed to save settings', String(e))
-  } finally {
-    isProcessing.value = false
-  }
-}
+watch(showSecondaryMenu, (open) => {
+  if (open) document.addEventListener('pointerdown', closeMoreMenuOnOutsideClick)
+  else document.removeEventListener('pointerdown', closeMoreMenuOnOutsideClick)
+})
 
 let unlistenProgress: (() => void) | null = null
 let unlistenJobProgress: (() => void) | null = null
@@ -2243,6 +2234,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   viewActive = false
+  showSecondaryMenu.value = false
   cancelScheduledRefresh()
   cancelProgressFlush()
   // La siguiente activación relee todo; nada pendiente que conservar.
@@ -2250,6 +2242,8 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   viewActive = false
+  document.removeEventListener('pointerdown', closeMoreMenuOnOutsideClick)
+  cancelScheduledSearch()
   cancelScheduledRefresh()
   cancelProgressFlush()
   if (unlistenProgress) {
@@ -2308,27 +2302,28 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-/* Slide-right transition for settings panel */
-.slide-right-enter-active,
-.slide-right-leave-active {
-  transition: transform 0.3s ease;
-}
-.slide-right-enter-from,
-.slide-right-leave-to {
-  transform: translateX(100%);
-}
-.slide-right-enter-to,
-.slide-right-leave-from {
-  transform: translateX(0);
+/* D-18: a 1280 px las columnas fijas y el panel dejaban ~100 px para pista y álbum. */
+.queue-list-column {
+  container-type: inline-size;
 }
 
-/* Fade transition for overlay and modals */
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.2s ease;
+@container (max-width: 1100px) {
+  .queue-grid {
+    grid-template-columns: 112px minmax(0, 1.8fr) 104px 128px minmax(0, 1.5fr);
+  }
+
+  .col-album,
+  .col-requested {
+    display: none;
+  }
 }
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
+
+@media (max-width: 1439px) {
+  .queue-split :deep(.download-detail) {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 20;
+    box-shadow: var(--shadow-pop);
+  }
 }
 </style>

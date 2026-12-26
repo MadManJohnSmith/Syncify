@@ -66,6 +66,13 @@ pub struct QueueItem {
     pub next_attempt_at: Option<String>,
     /// Álbum pedido o, en filas de job (sin `target_album`), el de la pista.
     pub album: Option<String>,
+    /// D-29: el fichero entregado ya no está (`downloads.missing_since`).
+    #[sqlx(default)]
+    pub missing_since: Option<String>,
+    /// D-04: por qué el worker no puede reclamar la fila (`auth` o
+    /// `provider_down`). No sale de la BD: se calcula al leer.
+    #[sqlx(default)]
+    pub blocked_reason: Option<String>,
 }
 
 /// Canonical normalization for download_queue quality_preference CHECK constraint
@@ -2679,19 +2686,63 @@ pub async fn get_queue(
     after_id: Option<i64>,
     order_by_id: Option<bool>,
     ids: Option<Vec<i64>>,
+    history: Option<HistoryQuery>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueueItem>, String> {
-    perform_get_queue_filtered(&state.db, status_filter, limit, after_id, order_by_id, ids).await
+    let mut items = perform_get_queue_page(
+        &state.db,
+        QueuePage {
+            status_filter,
+            limit,
+            after_id,
+            order_by_id: order_by_id.unwrap_or(false),
+            ids,
+            newest_first: history.is_some(),
+            before_id: history.as_ref().and_then(|h| h.before_id),
+            search: history.and_then(|h| h.search),
+        },
+    )
+    .await?;
+    annotate_blocked_rows(&state.db, &mut items, &state.worker_state.open_providers()).await?;
+    Ok(items)
 }
+
+/// D-02/D-31: lectura del historial, de la fila más nueva a la más vieja.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryQuery {
+    pub before_id: Option<i64>,
+    pub search: Option<String>,
+}
+
+/// Qué parte de la cola leer.
+#[derive(Debug, Default)]
+pub struct QueuePage {
+    /// Un estado de la fila, o [`RETRY_SCHEDULED`].
+    pub status_filter: Option<String>,
+    pub limit: Option<i64>,
+    pub after_id: Option<i64>,
+    pub order_by_id: bool,
+    pub ids: Option<Vec<i64>>,
+    /// Cursor del historial: solo ids menores.
+    pub before_id: Option<i64>,
+    /// D-02: el historial se lee de la fila más nueva a la más vieja.
+    pub newest_first: bool,
+    /// D-31: texto buscado en título, artista, álbum, servicio y error.
+    pub search: Option<String>,
+}
+
+/// Seudoestado: fallidas con un reintento automático aún por llegar (D-03).
+pub const RETRY_SCHEDULED: &str = "retry_scheduled";
 
 /// Filas de la cola. `after_id` limita a las posteriores a ese id (los ids son
 /// crecientes): Downloads lo usa para traer solo las filas que no conoce en vez
 /// de releer la cola entera.
 ///
-/// `order_by_id` ordena por `id` ascendente (#609): «Show More» pagina el
-/// historial con un cursor `id > ?`, y el orden de página y el cursor deben
-/// compartir clave o una página salta filas. Sin él se conserva el orden de
-/// cola (priority/position) que pintan activos y en cola.
+/// `order_by_id` ordena por `id` ascendente (#609) y `newest_first` descendente:
+/// el historial pagina con un cursor sobre `id`, y el orden de página y el
+/// cursor deben compartir clave o una página salta filas. Sin ellos se conserva
+/// el orden de cola (priority/position) que pintan activos y en cola.
 pub async fn perform_get_queue(
     db: &crate::DbPool,
     status_filter: Option<String>,
@@ -2711,137 +2762,196 @@ pub async fn perform_get_queue_filtered(
     order_by_id: Option<bool>,
     ids: Option<Vec<i64>>,
 ) -> Result<Vec<QueueItem>, String> {
-    let ids = ids.map(|ids| serde_json::json!(ids).to_string());
-    let limit = match limit {
+    perform_get_queue_page(
+        db,
+        QueuePage {
+            status_filter,
+            limit,
+            after_id,
+            order_by_id: order_by_id.unwrap_or(false),
+            ids,
+            ..QueuePage::default()
+        },
+    )
+    .await
+}
+
+pub async fn perform_get_queue_page(
+    db: &crate::DbPool,
+    page: QueuePage,
+) -> Result<Vec<QueueItem>, String> {
+    let limit = match page.limit {
         Some(0) | None => 50000,
         Some(l) => l,
     };
-    let order_clause = if order_by_id.unwrap_or(false) {
-        "ORDER BY dq.id ASC"
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
+                  dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
+                  COALESCE(dq.target_title, t.title) as title,
+                  COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
+                   JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)) as artist,
+                  NULLIF(al.cover_art_url, '') as cover_art_url,
+                  dq.status, dq.priority, dq.progress_percent, dq.bytes_downloaded,
+                  dq.total_bytes, dq.error_message, dq.last_error, dq.retry_count,
+                  dq.position, dq.resumable, dq.staging_path,
+                  dq.created_at, dq.started_at, dq.completed_at,
+                  dq.requested_quality, dq.effective_quality, dq.requested_format, dq.effective_format,
+                  dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason,
+                  COALESCE(dq.effective_service,
+                           CASE WHEN dq.status = 'complete' THEN
+                               COALESCE(d.effective_service, ds.name) END) as effective_service,
+                  COALESCE(dq.origin_service, dq.service_name) as original_service,
+                  CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
+                  CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
+                  CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
+                  CASE WHEN dq.status = 'complete' THEN d.missing_since END as missing_since,
+                  dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                  COALESCE(dq.target_album, al.title) as album
+           FROM download_queue dq
+           LEFT JOIN tracks t ON t.id = dq.track_id
+           LEFT JOIN albums al ON al.id = t.album_id
+           LEFT JOIN downloads d ON d.track_id = dq.track_id
+           LEFT JOIN services ds ON ds.id = d.source_service_id
+           WHERE 1 = 1"#,
+    );
+    match page.status_filter.as_deref() {
+        Some(RETRY_SCHEDULED) => {
+            query.push(" AND dq.status = 'failed' AND dq.next_attempt_at > datetime('now')");
+        }
+        Some(status) => {
+            query
+                .push(" AND dq.status = ")
+                .push_bind(status.to_string());
+        }
+        None => {}
+    }
+    if let Some(after_id) = page.after_id {
+        query.push(" AND dq.id > ").push_bind(after_id);
+    }
+    if let Some(before_id) = page.before_id {
+        query.push(" AND dq.id < ").push_bind(before_id);
+    }
+    if let Some(ids) = page.ids {
+        query
+            .push(" AND dq.id IN (SELECT value FROM json_each(")
+            .push_bind(serde_json::json!(ids).to_string())
+            .push("))");
+    }
+    if let Some(needle) = page
+        .search
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        query
+            .push(
+                " AND instr(LOWER(COALESCE(dq.target_title, t.title, '') || char(10) || \
+                 COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta \
+                 JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id), '') || char(10) || \
+                 COALESCE(dq.target_album, al.title, '') || char(10) || \
+                 COALESCE(dq.effective_service, dq.service_name, '') || char(10) || \
+                 COALESCE(dq.error_message, '')), LOWER(",
+            )
+            .push_bind(needle)
+            .push(")) > 0");
+    }
+    query.push(if page.newest_first {
+        " ORDER BY dq.id DESC"
+    } else if page.order_by_id {
+        " ORDER BY dq.id ASC"
+    } else if page.status_filter.is_some() {
+        " ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC"
     } else {
-        "ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC"
-    };
-    // Rama sin estado: además ordena por estado para que activos y en cola
-    // agrupen arriba; con `order_by_id` también pasa a orden de id.
-    let order_clause_any_status = if order_by_id.unwrap_or(false) {
-        "ORDER BY dq.id ASC".to_string()
-    } else {
-        "ORDER BY
-                   CASE dq.status
-                       WHEN 'downloading' THEN 1
-                       WHEN 'queued' THEN 2
-                       WHEN 'failed' THEN 3
-                       ELSE 4
-                   END,
-                   dq.priority DESC, dq.position ASC, dq.created_at ASC"
-            .to_string()
-    };
+        // Sin estado: activos y en cola agrupan arriba.
+        " ORDER BY CASE dq.status WHEN 'downloading' THEN 1 WHEN 'queued' THEN 2 \
+         WHEN 'failed' THEN 3 ELSE 4 END, dq.priority DESC, dq.position ASC, dq.created_at ASC"
+    });
+    query.push(" LIMIT ").push_bind(limit);
 
-    let items: Vec<QueueItem> = if let Some(status) = status_filter {
-        let query = format!(
-            r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
-                      dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
-                      COALESCE(dq.target_title, t.title) as title,
-                      COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
-                       JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)) as artist,
-                      NULLIF(al.cover_art_url, '') as cover_art_url,
-                      dq.status, dq.priority, dq.progress_percent, dq.bytes_downloaded,
-                      dq.total_bytes, dq.error_message, dq.last_error, dq.retry_count,
-                      dq.position, dq.resumable, dq.staging_path,
-                      dq.created_at, dq.started_at, dq.completed_at,
-                      dq.requested_quality, dq.effective_quality, dq.requested_format, dq.effective_format,
-                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason,
-                      COALESCE(dq.effective_service,
-                               CASE WHEN dq.status = 'complete' THEN
-                                   COALESCE(d.effective_service, ds.name) END) as effective_service,
-                      COALESCE(dq.origin_service, dq.service_name) as original_service,
-                      CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
-                      CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
-                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
-                      COALESCE(dq.target_album, al.title) as album
-               FROM download_queue dq
-               LEFT JOIN tracks t ON t.id = dq.track_id
-               LEFT JOIN albums al ON al.id = t.album_id
-               LEFT JOIN downloads d ON d.track_id = dq.track_id
-               LEFT JOIN services ds ON ds.id = d.source_service_id
-               WHERE dq.status = ? AND (? IS NULL OR dq.id > ?)
-                 AND (? IS NULL OR dq.id IN (SELECT value FROM json_each(?)))
-               {order_clause}
-               LIMIT ?"#,
-        );
-        sqlx::query_as(&query)
-            .bind(status)
-            .bind(after_id)
-            .bind(after_id)
-            .bind(ids.as_deref())
-            .bind(ids.as_deref())
-            .bind(limit)
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?
-    } else {
-        let query = format!(
-            r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
-                      dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
-                      COALESCE(dq.target_title, t.title) as title,
-                      COALESCE(dq.target_artist, (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta
-                       JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id)) as artist,
-                      NULLIF(al.cover_art_url, '') as cover_art_url,
-                      dq.status, dq.priority, dq.progress_percent, dq.bytes_downloaded,
-                      dq.total_bytes, dq.error_message, dq.last_error, dq.retry_count,
-                      dq.position, dq.resumable, dq.staging_path,
-                      dq.created_at, dq.started_at, dq.completed_at,
-                      dq.requested_quality, dq.effective_quality, dq.requested_format, dq.effective_format,
-                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason,
-                      COALESCE(dq.effective_service,
-                               CASE WHEN dq.status = 'complete' THEN
-                                   COALESCE(d.effective_service, ds.name) END) as effective_service,
-                      COALESCE(dq.origin_service, dq.service_name) as original_service,
-                      CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
-                      CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
-                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
-                      COALESCE(dq.target_album, al.title) as album
-               FROM download_queue dq
-               LEFT JOIN tracks t ON t.id = dq.track_id
-               LEFT JOIN albums al ON al.id = t.album_id
-               LEFT JOIN downloads d ON d.track_id = dq.track_id
-               LEFT JOIN services ds ON ds.id = d.source_service_id
-               WHERE (? IS NULL OR dq.id > ?)
-                 AND (? IS NULL OR dq.id IN (SELECT value FROM json_each(?)))
-               {order_clause_any_status}
-               LIMIT ?"#,
-        );
-        sqlx::query_as(&query)
-            .bind(after_id)
-            .bind(after_id)
-            .bind(ids.as_deref())
-            .bind(ids.as_deref())
-            .bind(limit)
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?
-    };
+    query
+        .build_query_as()
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+}
 
-    Ok(items)
+/// D-04: marca las filas en espera que el claim del worker está saltando, con
+/// la misma regla que `DownloadWorker::claim_next_item`.
+pub async fn annotate_blocked_rows(
+    db: &crate::DbPool,
+    items: &mut [QueueItem],
+    open_providers: &[String],
+) -> Result<(), String> {
+    let waiting = |item: &QueueItem| {
+        item.status == "queued" || (item.status == "failed" && item.next_attempt_at.is_some())
+    };
+    if !items.iter().any(waiting) {
+        return Ok(());
+    }
+    let auth_paused: Vec<String> = sqlx::query_scalar(
+        "SELECT LOWER(s.name) FROM services s \
+         WHERE EXISTS (SELECT 1 FROM accounts a WHERE a.service_id = s.id AND a.state = 'enabled') \
+           AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.service_id = s.id \
+                 AND a.state = 'enabled' AND IFNULL(a.credentials_invalid, 0) = 0)",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for item in items.iter_mut().filter(|item| waiting(item)) {
+        let service = item.service_name.as_deref().unwrap_or("").to_lowercase();
+        item.blocked_reason = if auth_paused.contains(&service) {
+            Some("auth".to_string())
+        } else if open_providers.contains(&service) {
+            Some("provider_down".to_string())
+        } else {
+            None
+        };
+    }
+    Ok(())
 }
 
 /// Reorder download queue (manual drag-and-drop ordering)
 #[tauri::command]
 pub async fn reorder_queue(queue_ids: Vec<i64>, state: State<'_, AppState>) -> Result<(), String> {
-    let mut tx = state
-        .db
+    perform_reorder_download_queue(&state.db, &queue_ids).await
+}
+
+/// D-13: el worker y la vista ordenan por `priority` antes que por `position`,
+/// así que escribir solo la posición devolvía la fila a su sitio. Las
+/// prioridades que ya había se reparten en el orden nuevo (la fila que sube
+/// toma la de su vecina) y la posición desempata.
+pub async fn perform_reorder_download_queue(
+    db: &crate::DbPool,
+    queue_ids: &[i64],
+) -> Result<(), String> {
+    let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
-    for (pos, id) in queue_ids.into_iter().enumerate() {
-        sqlx::query("UPDATE download_queue SET position = ? WHERE id = ?")
-            .bind(pos as i64)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+    let mut priorities: Vec<i64> = sqlx::query_scalar(
+        "SELECT priority FROM download_queue WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(queue_ids).to_string())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    priorities.sort_unstable_by(|a, b| b.cmp(a));
+
+    let mut priorities = priorities.into_iter();
+    let mut priority = priorities.next().unwrap_or(0);
+    for (pos, id) in queue_ids.iter().enumerate() {
+        let updated =
+            sqlx::query("UPDATE download_queue SET position = ?, priority = ? WHERE id = ?")
+                .bind(pos as i64)
+                .bind(priority)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        // Un id que ya no existe no consume la prioridad de otra fila.
+        if updated.rows_affected() > 0 {
+            priority = priorities.next().unwrap_or(priority);
+        }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
@@ -2850,6 +2960,10 @@ pub async fn reorder_queue(queue_ids: Vec<i64>, state: State<'_, AppState>) -> R
 /// Get queue statistics with full count reconciliation
 #[tauri::command]
 pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    perform_get_queue_stats(&state.db).await
+}
+
+pub async fn perform_get_queue_stats(db: &crate::DbPool) -> Result<serde_json::Value, String> {
     let stats: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         r#"SELECT
             (SELECT COUNT(*) FROM download_queue WHERE status = 'queued') as queued,
@@ -2859,7 +2973,7 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
             (SELECT COUNT(*) FROM download_queue WHERE status = 'cancelled') as cancelled,
             (SELECT COALESCE(SUM(total_bytes), 0) FROM download_queue WHERE status = 'complete') as total_bytes_completed"#,
     )
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -2873,7 +2987,7 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
 
     // Physical files / downloads table count
     let physical_files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&state.db)
+        .fetch_one(db)
         .await
         .unwrap_or(0);
 
@@ -2884,13 +2998,13 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
             (SELECT COUNT(*) FROM download_queue WHERE status = 'failed' AND error_message LIKE '%AmbiguousSource%'),
             (SELECT COUNT(*) FROM download_queue WHERE status = 'failed' AND error_message LIKE '%SourceIdentityMissing%')"#
     )
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
     .unwrap_or((0, 0, 0));
 
     let skipped = stale_count + ambiguous_count + missing_count;
 
-    let failure_classes = perform_count_failure_classes(&state.db).await?;
+    let failure_classes = perform_count_failure_classes(db).await?;
 
     let total_finished = complete + failed;
     let success_rate = if total_finished > 0 {
@@ -2899,28 +3013,32 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
         100.0
     };
 
-    // Artifact / Sidecars counts
-    let audio_count: i64 = complete;
-    // LY08b (#411): la unión de ambos almacenes, no solo las filas históricas.
-    let lrc_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
-        " WHERE c.format = 'lrc' OR c.content IS NOT NULL",
-    );
-    let lrc_count: i64 = sqlx::query_scalar(&lrc_sql)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(complete);
-    let cover_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE id IN (SELECT track_id FROM download_queue WHERE status = 'complete')"
+    // D-03: fallidas que el worker reintentará solo; la vista las lista en cola.
+    let retry_scheduled: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM download_queue WHERE status = 'failed' AND next_attempt_at > datetime('now')",
     )
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
-    .unwrap_or(complete);
-    let booklet_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM download_queue WHERE status = 'complete' AND target_album LIKE '%Edition%'"
+    .map_err(|e| e.to_string())?;
+
+    // D-07: lo que el encolado de cada job descartó por estar ya en cola.
+    let deduplicated: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(COALESCE(json_extract(skip_breakdown_json, '$.already_queued'), 0) \
+             + COALESCE(json_extract(skip_breakdown_json, '$.duplicate_input'), 0)), 0) \
+         FROM download_jobs WHERE json_valid(skip_breakdown_json)",
     )
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await
-    .unwrap_or(0);
+    .map_err(|e| e.to_string())?;
+
+    let missing_sources: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM download_queue WHERE \
+         (status = 'cancelled' AND failure_class = 'no_provider') \
+         OR (status = 'failed' AND failure_class IN ('no_downloadable_source', 'unavailable_from_provider'))",
+    )
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({
         "submitted": total,
@@ -2931,16 +3049,14 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
         "failed": failed,
         "cancelled": cancelled,
         "skipped": skipped,
-        "deduplicated": 0,
+        "deduplicated": deduplicated,
+        "retry_scheduled": retry_scheduled,
+        "missing_sources": missing_sources,
         "physical_files": physical_files,
         "downloads_count": physical_files,
         "total": total,
         "total_bytes_completed": total_bytes_completed,
         "success_rate": success_rate,
-        "audio_count": audio_count,
-        "lrc_count": lrc_count,
-        "cover_count": cover_count,
-        "booklet_count": booklet_count,
         "failure_classes": failure_classes,
     }))
 }
@@ -2955,7 +3071,8 @@ pub async fn perform_count_failure_classes(
 ) -> Result<std::collections::BTreeMap<String, i64>, String> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT COALESCE(failure_class, ?) AS class, COUNT(*) FROM download_queue \
-         WHERE status = 'failed' GROUP BY class",
+         WHERE status = 'failed' AND (next_attempt_at IS NULL OR next_attempt_at <= datetime('now')) \
+         GROUP BY class",
     )
     .bind(UNCLASSIFIED_FAILURE)
     .fetch_all(db)
@@ -3266,21 +3383,70 @@ pub async fn clear_queue(
     status: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<i64, String> {
-    let result = if let Some(s) = status {
-        sqlx::query("DELETE FROM download_queue WHERE status = ?")
-            .bind(s)
-            .execute(&state.db)
-            .await
-            .map_err(|e| e.to_string())?
-    } else {
+    perform_clear_download_queue(&state.db, status).await
+}
+
+/// `Some("queued")` cancela lo pendiente sin borrarlo (D-09); el resto son
+/// limpiezas del historial y sí borran filas.
+pub async fn perform_clear_download_queue(
+    db: &crate::DbPool,
+    status: Option<String>,
+) -> Result<i64, String> {
+    let result = match status.as_deref() {
+        Some("queued") => return cancel_queued_rows(db).await,
+        Some(s) => {
+            sqlx::query("DELETE FROM download_queue WHERE status = ?")
+                .bind(s)
+                .execute(db)
+                .await
+        }
         // Clear completed and cancelled by default
-        sqlx::query("DELETE FROM download_queue WHERE status IN ('complete', 'cancelled')")
-            .execute(&state.db)
-            .await
-            .map_err(|e| e.to_string())?
+        None => {
+            sqlx::query("DELETE FROM download_queue WHERE status IN ('complete', 'cancelled')")
+                .execute(db)
+                .await
+        }
     };
 
-    Ok(result.rows_affected() as i64)
+    Ok(result.map_err(|e| e.to_string())?.rows_affected() as i64)
+}
+
+/// Lo que la vista llama «en cola»: filas `queued` y fallidas con reintento
+/// programado. Quedan `cancelled`, como al cancelar un job, y los jobs
+/// afectados recalculan su estado.
+async fn cancel_queued_rows(db: &crate::DbPool) -> Result<i64, String> {
+    let scheduled = sqlx::query(
+        "UPDATE download_queue SET status = 'cancelled', failure_class = NULL, next_attempt_at = NULL \
+         WHERE status = 'failed' AND next_attempt_at > datetime('now')",
+    )
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected() as i64;
+
+    let jobs: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT job_id FROM download_queue WHERE status = 'queued' AND job_id IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut cancelled = scheduled;
+    for job_id in jobs {
+        if let Some(outcome) = crate::download::jobs::cancel_job(db, job_id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            cancelled += outcome.cancelled_rows;
+        }
+    }
+    let loose =
+        sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE status = 'queued'")
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected() as i64;
+
+    Ok(cancelled + loose)
 }
 
 /// Remove a specific item from queue
@@ -3693,6 +3859,61 @@ pub struct QueueAuditReport {
     pub completed_count: i64,
     pub failed_count: i64,
     pub downloading_count: i64,
+    /// D-07: ficheros que hoy existen en disco para las filas completadas.
+    pub audio_files: i64,
+    pub lrc_files: i64,
+    pub cover_files: i64,
+    pub booklet_files: i64,
+}
+
+/// Cuenta el audio y sus sidecars de las filas completadas. Portadas y libretos
+/// se cuentan una vez por carpeta de álbum.
+fn count_delivered_files(paths: Vec<String>) -> (i64, i64, i64, i64) {
+    let mut audio = 0;
+    let mut lrc = 0;
+    let mut folders = std::collections::BTreeSet::new();
+    for path in paths {
+        let path = std::path::PathBuf::from(path);
+        if !path.is_file() {
+            continue;
+        }
+        audio += 1;
+        if crate::download::sidecars::is_non_empty_file(&path.with_extension("lrc")) {
+            lrc += 1;
+        }
+        if let Some(folder) = path.parent() {
+            let album = crate::download::sidecars::album_root_of_disc(folder).unwrap_or(folder);
+            folders.insert(album.to_path_buf());
+        }
+    }
+    let covers = folders
+        .iter()
+        .filter(|folder| {
+            [
+                "cover.jpg",
+                "cover.png",
+                "folder.jpg",
+                "folder.webp",
+                "cover.webp",
+            ]
+            .iter()
+            .any(|name| folder.join(name).is_file())
+        })
+        .count() as i64;
+    let booklets = folders
+        .iter()
+        .filter(|folder| {
+            std::fs::read_dir(folder).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                })
+            })
+        })
+        .count() as i64;
+    (audio, lrc, covers, booklets)
 }
 
 /// Perform read-only audit analyzing the current download queue state and identity compliance
@@ -3752,7 +3973,24 @@ pub async fn perform_audit_download_queue(db: &crate::DbPool) -> Result<QueueAud
         }
     }
 
+    let paths: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d.file_path FROM download_queue dq \
+         JOIN downloads d ON d.track_id = dq.track_id \
+         WHERE dq.status = 'complete' AND d.file_path IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to audit delivered files: {}", e))?;
+    let (audio_files, lrc_files, cover_files, booklet_files) =
+        tokio::task::spawn_blocking(move || count_delivered_files(paths))
+            .await
+            .map_err(|e| format!("Failed to audit delivered files: {}", e))?;
+
     Ok(QueueAuditReport {
+        audio_files,
+        lrc_files,
+        cover_files,
+        booklet_files,
         total_items,
         ready_count,
         source_locked_count,

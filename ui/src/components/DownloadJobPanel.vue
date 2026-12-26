@@ -5,7 +5,7 @@
     data-testid="download-jobs-panel"
     aria-label="Download jobs"
   >
-    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 px-8 py-2 text-warn" data-testid="queue-paused-banner" role="status">
+    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 page-gutter py-2 text-warn" data-testid="queue-paused-banner" role="status">
       <span class="material-symbols-outlined text-[16px]">pause</span>
       <span class="font-semibold">The queue is paused. Nothing new downloads until you resume.</span>
       <button type="button" data-testid="queue-resume" :disabled="busy" class="min-h-8 rounded-lg border border-warn/40 px-3 py-1 text-xs font-semibold hover:bg-warn/10 disabled:opacity-50" @click="$emit('resume')">
@@ -14,7 +14,7 @@
     </div>
 
     <template v-if="jobs.length > 0">
-      <div class="flex items-center gap-2 px-8 py-2 text-[11px] text-ink-2">
+      <div class="flex items-center gap-2 page-gutter py-2 text-[11px] text-ink-2">
         <span class="font-bold uppercase tracking-wider">Jobs</span>
         <span>{{ jobs.length }}</span>
         <span v-if="terminalCount > 0">· {{ terminalCount }} finished</span>
@@ -36,7 +36,7 @@
           :key="job.id"
           data-testid="download-job-row"
           :data-job-id="job.id"
-          :class="['download-job-row flex h-9 items-center gap-3 whitespace-nowrap px-8 hover:bg-elevated/50', selectedJobId === job.id ? 'bg-elevated' : '']"
+          :class="['download-job-row flex h-9 items-center gap-3 whitespace-nowrap page-gutter hover:bg-elevated/50', selectedJobId === job.id ? 'bg-elevated' : '']"
         >
           <button
             type="button"

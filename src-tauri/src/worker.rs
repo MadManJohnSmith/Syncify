@@ -717,6 +717,8 @@ pub struct DownloadWorkerState {
     slot_available_notify: Arc<Notify>,
     /// Tokens de cancelación de los jobs reclamados (ADR-0022).
     cancellations: crate::download::CancellationRegistry,
+    /// Q4: compartido con el worker; `get_queue` explica con él la espera (D-04).
+    breaker: crate::download::breaker::ProviderBreaker,
 }
 
 impl Default for DownloadWorkerState {
@@ -730,6 +732,7 @@ impl Default for DownloadWorkerState {
             unpause_notify: Arc::new(Notify::new()),
             slot_available_notify: Arc::new(Notify::new()),
             cancellations: crate::download::CancellationRegistry::new(),
+            breaker: Default::default(),
         }
     }
 }
@@ -742,6 +745,11 @@ impl DownloadWorkerState {
     }
 
     /// Registro compartido con el comando de cancelación.
+    /// Proveedores que el claim está saltando ahora mismo.
+    pub fn open_providers(&self) -> Vec<String> {
+        self.breaker.open_services(std::time::Instant::now())
+    }
+
     pub fn cancellations(&self) -> &crate::download::CancellationRegistry {
         &self.cancellations
     }
@@ -966,11 +974,12 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 impl DownloadWorker {
     pub fn new(db: SqlitePool, state: DownloadWorkerState) -> Self {
+        let breaker = state.breaker.clone();
         Self {
             db,
             state,
             app_handle: None,
-            breaker: Default::default(),
+            breaker,
             previous: None,
             manifests: Default::default(),
         }

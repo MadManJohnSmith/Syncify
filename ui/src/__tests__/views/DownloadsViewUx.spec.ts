@@ -116,7 +116,7 @@ describe('DownloadsView — coherencia y mejoras (#795)', () => {
       expect(wrapper.find('[data-testid="cause-what"]').text()).toContain('edition could not be confirmed')
 
       await wrapper.find('[data-testid="cause-action-review"]').trigger('click')
-      expect(pushMock).toHaveBeenCalledWith('/reviews')
+      expect(pushMock).toHaveBeenCalledWith({ path: '/reviews', query: { tab: 'identity' } })
       wrapper.unmount()
     })
 
@@ -132,16 +132,16 @@ describe('DownloadsView — coherencia y mejoras (#795)', () => {
       wrapper.unmount()
     })
 
-    it('la fila de un conflicto de identidad conserva «Search library» como primera acción y ofrece revisar en el panel', async () => {
+    it('la fila de un conflicto de identidad conserva «Search catalog» como primera acción y ofrece revisar en el panel', async () => {
       install({ rows, stats })
       const wrapper = await mountView()
 
       const failed = wrapper.find('[data-testid="download-row-1"]')
-      expect(failed.find('[data-testid="row-action"]').text()).toBe('Search library')
+      expect(failed.find('[data-testid="row-action"]').text()).toBe('Search catalog')
       await failed.trigger('click')
       await flushPromises()
       await wrapper.find('[data-testid="detail-action-review"]').trigger('click')
-      expect(pushMock).toHaveBeenCalledWith('/reviews')
+      expect(pushMock).toHaveBeenCalledWith({ path: '/reviews', query: { tab: 'identity' } })
       wrapper.unmount()
     })
   })

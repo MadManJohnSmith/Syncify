@@ -26,6 +26,9 @@ import type {
     PlayerEqSettings,
 } from '@/api/types'
 
+/** D-25: el único rango de descargas en paralelo de la app. */
+export const DOWNLOAD_CONCURRENCY = { min: 1, max: 10 } as const
+
 // Singleton reactive state
 const isLoading = ref(true)
 const error = ref<string | null>(null)
@@ -377,9 +380,9 @@ async function saveGeneralSettings() {
     }
 }
 
-// Set max concurrency (1 to 10 threads — S203) and persist
+// Set max concurrency (S203) and persist
 async function setMaxConcurrent(max: number) {
-    const clamped = Math.max(1, Math.min(10, max))
+    const clamped = Math.max(DOWNLOAD_CONCURRENCY.min, Math.min(DOWNLOAD_CONCURRENCY.max, max))
     generalSettings.concurrentDownloads = clamped.toString()
     try {
         await settingsApi.setMaxConcurrentDownloads(clamped)

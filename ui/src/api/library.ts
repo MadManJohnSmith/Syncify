@@ -956,6 +956,11 @@ export interface QueueAuditReport {
     completed_count: number;
     failed_count: number;
     downloading_count: number;
+    /** Ficheros que existen en disco para las filas completadas. */
+    audio_files: number;
+    lrc_files: number;
+    cover_files: number;
+    booklet_files: number;
 }
 
 export async function auditDownloadQueue(): Promise<QueueAuditReport> {
@@ -971,6 +976,10 @@ export async function auditDownloadQueue(): Promise<QueueAuditReport> {
         completed_count: pickNumber(raw, ['completed_count', 'completedCount']),
         failed_count: pickNumber(raw, ['failed_count', 'failedCount']),
         downloading_count: pickNumber(raw, ['downloading_count', 'downloadingCount']),
+        audio_files: pickNumber(raw, ['audio_files', 'audioFiles']),
+        lrc_files: pickNumber(raw, ['lrc_files', 'lrcFiles']),
+        cover_files: pickNumber(raw, ['cover_files', 'coverFiles']),
+        booklet_files: pickNumber(raw, ['booklet_files', 'bookletFiles']),
     };
 }
 
