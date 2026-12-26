@@ -1013,19 +1013,13 @@ async fn blockers(
             blockers.push(format!("track {track_id} no longer exists"));
         }
     }
-    // Las colas no se comparan: sin esto, una fusión encadenada dejaría sus
-    // filas en la tercera pista.
-    let moved_queues = merge
-        .items
-        .iter()
-        .any(|item| item.action == "moved" && runtime_key(&item.table_name).is_some());
-    if moved_queues {
-        if let Some((_, into)) = applied_merge_of_source(conn, merge.target_track_id).await? {
-            blockers.push(format!(
-                "track {} was merged into track {into} afterwards",
-                merge.target_track_id
-            ));
-        }
+    // Una fusión posterior del destino puede haber movido colas, contadores o
+    // estado en `evidence_json.carried` que el bucle de filas no compara.
+    if let Some((_, into)) = applied_merge_of_source(conn, merge.target_track_id).await? {
+        blockers.push(format!(
+            "track {} was merged into track {into} afterwards",
+            merge.target_track_id
+        ));
     }
     for item in &merge.items {
         let table = known_table(&item.table_name).ok_or_else(|| {

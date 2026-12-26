@@ -639,11 +639,23 @@ async fn una_fusion_encadenada_bloquea_deshacer_la_anterior_hasta_deshacerla() {
     let first = merge_tracks(&pool, a, b).await.unwrap();
     let second = merge_tracks(&pool, b, c).await.unwrap();
 
-    // Lo que movió la primera lo volvió a mover la segunda.
+    // La segunda fusión plegó el destino y volvió a mover las filas de la primera.
     let err = undo_merge(&pool, first.id).await.unwrap_err();
+    let TrackMergeError::Conflict(reasons) = &err else {
+        panic!("se esperaba conflicto: {err:?}");
+    };
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert_eq!(
+        reasons[0],
+        format!("track {b} was merged into track {c} afterwards")
+    );
     assert!(
-        matches!(&err, TrackMergeError::Conflict(r) if r.len() == 2),
-        "{err:?}"
+        reasons.iter().any(|r| r.starts_with("track_sources ")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.starts_with("library_entries ")),
+        "{reasons:?}"
     );
 
     undo_merge(&pool, second.id).await.unwrap();
@@ -1671,4 +1683,115 @@ async fn la_revision_de_descarga_sigue_a_la_pista_y_vuelve_al_deshacer() {
 
     undo_merge(&pool, merge.id).await.unwrap();
     assert_eq!(count(&pool, reviews, source).await, 1);
+}
+
+#[tokio::test]
+async fn una_fusion_encadenada_con_reproducciones_bloquea_deshacer_la_anterior() {
+    let pool = migrated_pool().await;
+    let a = seed_track(&pool, "A", "X", None, Some("fp")).await;
+    let b = seed_track(&pool, "B", "X", None, Some("fp")).await;
+    let c = seed_track(&pool, "C", "X", None, Some("fp")).await;
+    exec(
+        &pool,
+        format!(
+            "UPDATE tracks SET play_count = 3, last_played = '2024-06-01 00:00:00' WHERE id = {a}"
+        ),
+    )
+    .await;
+    exec(
+        &pool,
+        format!(
+            "UPDATE tracks SET play_count = 2, last_played = '2024-01-01 00:00:00' WHERE id = {b}"
+        ),
+    )
+    .await;
+    exec(
+        &pool,
+        format!(
+            "UPDATE tracks SET play_count = 1, last_played = '2024-03-01 00:00:00' WHERE id = {c}"
+        ),
+    )
+    .await;
+
+    let first = merge_tracks(&pool, a, b).await.unwrap();
+    let second = merge_tracks(&pool, b, c).await.unwrap();
+
+    let expected = vec![format!("track {b} was merged into track {c} afterwards")];
+    assert_eq!(undo_blockers(&pool, first.id).await.unwrap(), expected);
+    let err = undo_merge(&pool, first.id).await.unwrap_err();
+    assert!(
+        matches!(&err, TrackMergeError::Conflict(reasons) if reasons == &expected),
+        "{err:?}"
+    );
+
+    let plays = |id: i64| {
+        format!("SELECT play_count || '|' || ifnull(last_played, '') FROM tracks WHERE id = {id}")
+    };
+    assert_eq!(text(&pool, plays(a)).await, "0|2024-06-01 00:00:00");
+    assert_eq!(text(&pool, plays(b)).await, "0|2024-06-01 00:00:00");
+    assert_eq!(text(&pool, plays(c)).await, "6|2024-06-01 00:00:00");
+
+    undo_merge(&pool, second.id).await.unwrap();
+    undo_merge(&pool, first.id).await.unwrap();
+    assert_eq!(text(&pool, plays(a)).await, "3|2024-06-01 00:00:00");
+    assert_eq!(text(&pool, plays(b)).await, "2|2024-01-01 00:00:00");
+    assert_eq!(text(&pool, plays(c)).await, "1|2024-03-01 00:00:00");
+}
+
+#[tokio::test]
+async fn una_fusion_encadenada_con_estado_arrastrado_bloquea_deshacer_la_anterior() {
+    let pool = migrated_pool().await;
+    let a = seed_track(&pool, "A", "X", None, Some("fp")).await;
+    let b = seed_track(&pool, "B", "X", None, Some("fp")).await;
+    let c = seed_track(&pool, "C", "X", None, Some("fp")).await;
+    seed_choice(&pool, a, 1, "2025-01-01 00:00:00").await;
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO download_reviews (queue_id, track_id, kind, title, artist, evidence,
+                 quarantined_path, destination_path, download_result)
+             VALUES (1, {a}, 'edition_variant', 'A', 'X', 'e', '/q', '/d', '{{}}')"
+        ),
+    )
+    .await;
+    exec(
+        &pool,
+        format!("UPDATE tracks SET is_favorite = 1 WHERE id = {b}"),
+    )
+    .await;
+
+    let first = merge_tracks(&pool, a, b).await.unwrap();
+    let second = merge_tracks(&pool, b, c).await.unwrap();
+
+    let expected = vec![format!("track {b} was merged into track {c} afterwards")];
+    assert_eq!(undo_blockers(&pool, first.id).await.unwrap(), expected);
+    let err = undo_merge(&pool, first.id).await.unwrap_err();
+    assert!(
+        matches!(&err, TrackMergeError::Conflict(reasons) if reasons == &expected),
+        "{err:?}"
+    );
+
+    let reviews = "SELECT COUNT(*) FROM download_reviews WHERE track_id = ?";
+    assert_eq!(favorite_state(&pool, a).await, "0:-");
+    assert_eq!(favorite_state(&pool, b).await, "0:-");
+    assert_eq!(favorite_state(&pool, c).await, "1:1/1@2025-01-01 00:00:00");
+    assert_eq!(count(&pool, reviews, a).await, 0);
+    assert_eq!(count(&pool, reviews, b).await, 0);
+    assert_eq!(count(&pool, reviews, c).await, 1);
+
+    undo_merge(&pool, second.id).await.unwrap();
+    undo_merge(&pool, first.id).await.unwrap();
+    assert_eq!(favorite_state(&pool, a).await, "1:1/1@2025-01-01 00:00:00");
+    assert_eq!(favorite_state(&pool, b).await, "1:-");
+    assert_eq!(favorite_state(&pool, c).await, "0:-");
+    assert_eq!(count(&pool, reviews, a).await, 1);
+    assert_eq!(count(&pool, reviews, b).await, 0);
+    assert_eq!(count(&pool, reviews, c).await, 0);
+    let overrides: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM favorite_local_overrides WHERE entity_type = 'track'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(overrides, 1);
 }
