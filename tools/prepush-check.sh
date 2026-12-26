@@ -5,7 +5,7 @@
 #   tools/prepush-check.sh --with-tests  añade la suite completa con nextest y los doctests
 #   tools/prepush-check.sh --force       no salta cargo aunque el diff sea solo docs
 #
-# Si el diff contra el upstream (o contra origin/dev si la rama no tiene
+# Si el diff contra el upstream (o contra origin/main si la rama no tiene
 # upstream) solo toca *.md, docs/**, AGENTS.md o GLOSSARY.md, se saltan fmt,
 # clippy y la suite: se ejecutan las tres puertas de docs y se dice qué se
 # saltó. --force anula el salto para el caso raro.
@@ -60,7 +60,7 @@ run_docs_gates() {
 }
 
 upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
-base="${upstream:-origin/dev}"
+base="${upstream:-origin/main}"
 docs_only=0
 if git rev-parse --verify --quiet "$base" >/dev/null; then
     changed="$(git diff --name-only "$base...HEAD" 2>/dev/null || true)"
