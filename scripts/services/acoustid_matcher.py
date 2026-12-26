@@ -10,7 +10,6 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List, Dict, Tuple
 
 try:
     import acoustid  # noqa: F401 -- sondea que pyacoustid esta instalado (ACOUSTID_AVAILABLE)
@@ -41,15 +40,15 @@ class AcoustIDResult:
     """Result from AcoustID lookup."""
     acoustid: str
     score: float
-    recording_id: Optional[str] = None
-    title: Optional[str] = None
-    artist: Optional[str] = None
+    recording_id: str | None = None
+    title: str | None = None
+    artist: str | None = None
     # MusicBrainz Artist ID (MBID) of the matched artist. The AcoustID web service
     # returns artist objects whose `id` IS the MusicBrainz artist MBID; it is what
     # Syncify writes into MUSICBRAINZ_ARTISTID for discography navigation / radio.
-    artist_mbid: Optional[str] = None
-    album: Optional[str] = None
-    duration: Optional[int] = None
+    artist_mbid: str | None = None
+    album: str | None = None
+    duration: int | None = None
 
 
 class AcoustIDMatcher:
@@ -57,8 +56,8 @@ class AcoustIDMatcher:
     
     def __init__(
         self,
-        api_key: Optional[str] = None,
-        fpcalc_path: Optional[str] = None,
+        api_key: str | None = None,
+        fpcalc_path: str | None = None,
         verbose: bool = False
     ):
         """Initialize the matcher.
@@ -83,7 +82,7 @@ class AcoustIDMatcher:
             # output).
             print(f"[AcoustID] {message}", file=sys.stderr, flush=True)
     
-    def _get_api_key(self) -> Optional[str]:
+    def _get_api_key(self) -> str | None:
         """Get API key from environment variable ACOUSTID_API_KEY or None."""
         key = os.getenv("ACOUSTID_API_KEY")
         if key and key.strip():
@@ -127,7 +126,7 @@ class AcoustIDMatcher:
         except:
             return False
     
-    def get_fingerprint(self, audio_path: Path) -> Optional[Tuple[int, str]]:
+    def get_fingerprint(self, audio_path: Path) -> tuple[int, str] | None:
         """Generate fingerprint for an audio file.
         
         Returns:
@@ -171,7 +170,7 @@ class AcoustIDMatcher:
             self._log(f"Error: {e}")
             return None
     
-    def identify(self, audio_path: Path) -> List[AcoustIDResult]:
+    def identify(self, audio_path: Path) -> list[AcoustIDResult]:
         """Identify a track using its audio fingerprint.
 
         Fingerprints the file with fpcalc and delegates to
@@ -205,7 +204,7 @@ class AcoustIDMatcher:
         self,
         duration: int,
         fingerprint: str
-    ) -> List[AcoustIDResult]:
+    ) -> list[AcoustIDResult]:
         """Identify using pre-computed fingerprint."""
         if not ACOUSTID_AVAILABLE:
             return []
@@ -263,12 +262,12 @@ class AcoustIDMatcher:
             self._log(f"Error: {e}")
             return []
     
-    def find_duplicates(self, audio_paths: List[Path]) -> Dict[str, List[Path]]:
+    def find_duplicates(self, audio_paths: list[Path]) -> dict[str, list[Path]]:
         """Find duplicate audio files based on fingerprints.
         
         Returns dict mapping fingerprint to list of files with that fingerprint.
         """
-        fingerprints: Dict[str, List[Path]] = {}
+        fingerprints: dict[str, list[Path]] = {}
         
         for path in audio_paths:
             result = self.get_fingerprint(path)

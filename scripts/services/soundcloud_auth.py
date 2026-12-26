@@ -9,7 +9,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
+from typing import Any
 
 
 class SoundCloudAuth:
@@ -22,7 +22,7 @@ class SoundCloudAuth:
     
     SOUNDCLOUD_URL = "https://soundcloud.com/signin"
     
-    def __init__(self, credentials_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
         self.credentials_file = credentials_file or Path(__file__).parent.parent / ".gui_credentials_cache.json"
         self.verbose = verbose
     
@@ -30,18 +30,18 @@ class SoundCloudAuth:
         if self.verbose:
             print(f"[SoundCloud Auth] {message}", flush=True)
     
-    def _write_cache(self, cache: Dict[str, Any]) -> None:
+    def _write_cache(self, cache: dict[str, Any]) -> None:
         """Escribe la caché solo legible por su dueño (0600), también si ya existía."""
         fd = os.open(self.credentials_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.chmod(self.credentials_file, 0o600)
         with os.fdopen(fd, 'w') as f:
             json.dump(cache, f, indent=2)
 
-    def get_stored_token(self) -> Optional[str]:
+    def get_stored_token(self) -> str | None:
         """Get stored OAuth token from credentials cache."""
         try:
             if self.credentials_file.exists():
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                     sc_data = cache.get("soundcloud", {})
                     return sc_data.get("token") or sc_data.get("oauth_token")
@@ -54,7 +54,7 @@ class SoundCloudAuth:
         try:
             cache = {}
             if self.credentials_file.exists():
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
             
             cache["soundcloud"] = {"token": token, "remember": "true"}
@@ -71,7 +71,7 @@ class SoundCloudAuth:
         """Clear stored OAuth token (logout)."""
         try:
             if self.credentials_file.exists():
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
                 if "soundcloud" in cache:
@@ -85,7 +85,7 @@ class SoundCloudAuth:
             self._log(f"Error clearing token: {e}")
             return False
     
-    async def login_with_browser(self, timeout_seconds: int = 300) -> Tuple[bool, str]:
+    async def login_with_browser(self, timeout_seconds: int = 300) -> tuple[bool, str]:
         """
         Open browser for user to log in and capture the OAuth token via network interception.
         """
@@ -98,7 +98,7 @@ class SoundCloudAuth:
         
         self._log("Starting browser login flow (network interception method)...")
         
-        captured_token: Optional[str] = None
+        captured_token: str | None = None
         
         async with async_playwright() as p:
             self._log("Launching browser...")
@@ -215,7 +215,7 @@ class SoundCloudAuth:
         
         return False, "Unknown error"
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get current SoundCloud connection status."""
         token = self.get_stored_token()
         
@@ -239,9 +239,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "login":
         print("Starting SoundCloud login...")
         auth = SoundCloudAuth(verbose=True)
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        success, result = loop.run_until_complete(auth.login_with_browser())
+        success, result = asyncio.run(auth.login_with_browser())
         print(f"Result: {success}, {result}")
     else:
         print("Checking SoundCloud status...")

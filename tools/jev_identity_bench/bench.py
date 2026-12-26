@@ -21,9 +21,9 @@ import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from . import stats
 from .pairs import Pair, load_pairs
@@ -206,7 +206,7 @@ def is_needs_review(answer: dict | None, spec: dict) -> bool:
 
 
 def _clock() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,

@@ -11,7 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
+from typing import Any
 
 import aiohttp
 
@@ -91,23 +91,23 @@ class TidalAuth:
         """Tidal OAuth client secret resolved from the environment."""
         return resolve_tidal_client_secret()
 
-    def __init__(self, credentials_file: Optional[Path] = None, verbose: bool = False):
+    def __init__(self, credentials_file: Path | None = None, verbose: bool = False):
         self.credentials_file = credentials_file
         self.verbose = verbose
-        self.session: Optional[aiohttp.ClientSession] = None
-        self._stored_tokens: Optional[Dict[str, Any]] = None
+        self.session: aiohttp.ClientSession | None = None
+        self._stored_tokens: dict[str, Any] | None = None
     
     def _log(self, message: str):
         if self.verbose:
             print(f"[Tidal Auth] {message}", flush=True)
     
-    def get_stored_tokens(self) -> Optional[Dict[str, Any]]:
+    def get_stored_tokens(self) -> dict[str, Any] | None:
         """Get stored tokens from memory or credentials cache file."""
         if self._stored_tokens and self._stored_tokens.get("access_token"):
             return self._stored_tokens
         try:
             if self.credentials_file and self.credentials_file.exists():
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                     tidal_data = cache.get("tidal", {})
                     if tidal_data.get("access_token"):
@@ -116,14 +116,14 @@ class TidalAuth:
             self._log(f"Error reading credentials: {e}")
         return None
     
-    def save_tokens(self, tokens: Dict[str, Any]) -> bool:
+    def save_tokens(self, tokens: dict[str, Any]) -> bool:
         """Save tokens in memory (and to credentials cache only if explicitly configured)."""
         self._stored_tokens = tokens
         if self.credentials_file:
             try:
                 cache = {}
                 if self.credentials_file.exists():
-                    with open(self.credentials_file, 'r') as f:
+                    with open(self.credentials_file) as f:
                         cache = json.load(f)
                 
                 cache["tidal"] = tokens
@@ -143,7 +143,7 @@ class TidalAuth:
         self._stored_tokens = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file, 'r') as f:
+                with open(self.credentials_file) as f:
                     cache = json.load(f)
                 
                 if "tidal" in cache:
@@ -159,7 +159,7 @@ class TidalAuth:
                 return False
         return True
     
-    async def refresh_access_token(self) -> Tuple[bool, str]:
+    async def refresh_access_token(self) -> tuple[bool, str]:
         """Refresh the access token using stored refresh_token."""
         tokens = self.get_stored_tokens()
         if not tokens or not tokens.get("refresh_token"):
@@ -197,12 +197,12 @@ class TidalAuth:
             self._log(f"Refresh error: {e}")
             return False, str(e)
     
-    async def _api_post(self, url: str, data: dict, auth: Optional[aiohttp.BasicAuth] = None) -> dict:
+    async def _api_post(self, url: str, data: dict, auth: aiohttp.BasicAuth | None = None) -> dict:
         """Post to the Tidal API."""
         async with self.session.post(url, data=data, auth=auth) as resp:
             return await resp.json()
     
-    async def _get_device_code(self) -> Tuple[str, str]:
+    async def _get_device_code(self) -> tuple[str, str]:
         """Get the device code and verification URL."""
         data = {
             "client_id": self.client_id,
@@ -220,7 +220,7 @@ class TidalAuth:
         
         return resp["deviceCode"], verification_url
     
-    async def _get_auth_status(self, device_code: str) -> Tuple[int, Dict[str, Any]]:
+    async def _get_auth_status(self, device_code: str) -> tuple[int, dict[str, Any]]:
         """
         Check if the user has logged in.
         
@@ -261,7 +261,7 @@ class TidalAuth:
         }
         return 0, ret
     
-    async def login_with_device_code(self, timeout_seconds: int = 300) -> Tuple[bool, str, Dict[str, Any]]:
+    async def login_with_device_code(self, timeout_seconds: int = 300) -> tuple[bool, str, dict[str, Any]]:
         """
         Authenticate using OAuth device code flow.
         
@@ -341,7 +341,7 @@ class TidalAuth:
                 await self.session.close()
             return False, f"Error: {str(e)}", {}
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         """Get current Tidal connection status."""
         tokens = self.get_stored_tokens()
         
@@ -372,7 +372,7 @@ class TidalAuth:
 
 
 # Convenience functions for GUI bridge
-async def _async_tidal_login_start(auth: Optional[TidalAuth] = None) -> dict:
+async def _async_tidal_login_start(auth: TidalAuth | None = None) -> dict:
     """Start of the device code flow WITHOUT opening any browser.
 
     In-app webview login (issue #84): returns the device code and the FULL
@@ -404,7 +404,7 @@ async def _async_tidal_login_start(auth: Optional[TidalAuth] = None) -> dict:
         return {"status": "error", "message": f"Error: {str(e)}"}
 
 
-async def _async_tidal_login_poll(device_code: str, auth: Optional[TidalAuth] = None,
+async def _async_tidal_login_poll(device_code: str, auth: TidalAuth | None = None,
                                   timeout_seconds: int = 300) -> dict:
     """Poll for authorization of a device code started with login_start.
 
@@ -443,28 +443,18 @@ async def _async_tidal_login_poll(device_code: str, auth: Optional[TidalAuth] = 
             auth.session = None
 
 
-def tidal_login_start(auth: Optional[TidalAuth] = None) -> dict:
+def tidal_login_start(auth: TidalAuth | None = None) -> dict:
     """Start device code login WITHOUT opening a browser (in-app webview login)."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(_async_tidal_login_start(auth))
-    finally:
-        loop.close()
+    return asyncio.run(_async_tidal_login_start(auth))
 
 
-def tidal_login_poll(device_code: str, auth: Optional[TidalAuth] = None,
+def tidal_login_poll(device_code: str, auth: TidalAuth | None = None,
                      timeout_seconds: int = 300) -> dict:
     """Poll device code authorization WITHOUT opening a browser (in-app webview login)."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(_async_tidal_login_poll(device_code, auth, timeout_seconds))
-    finally:
-        loop.close()
+    return asyncio.run(_async_tidal_login_poll(device_code, auth, timeout_seconds))
 
 
-async def _async_tidal_login(auth: Optional[TidalAuth] = None) -> dict:
+async def _async_tidal_login(auth: TidalAuth | None = None) -> dict:
     """Async login helper."""
     if auth is None:
         auth = TidalAuth(verbose=True)
@@ -480,14 +470,9 @@ async def _async_tidal_login(auth: Optional[TidalAuth] = None) -> dict:
     }
 
 
-def tidal_login(auth: Optional[TidalAuth] = None) -> dict:
+def tidal_login(auth: TidalAuth | None = None) -> dict:
     """Start Tidal device code login flow."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(_async_tidal_login(auth))
-    finally:
-        loop.close()
+    return asyncio.run(_async_tidal_login(auth))
 
 
 def tidal_status() -> dict:
@@ -508,17 +493,12 @@ def tidal_logout() -> dict:
 
 def tidal_refresh() -> dict:
     """Refresh Tidal access token."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        auth = TidalAuth(verbose=True)
-        success, message = loop.run_until_complete(auth.refresh_access_token())
-        return {
-            "status": "success" if success else "error",
-            "message": message
-        }
-    finally:
-        loop.close()
+    auth = TidalAuth(verbose=True)
+    success, message = asyncio.run(auth.refresh_access_token())
+    return {
+        "status": "success" if success else "error",
+        "message": message
+    }
 
 if __name__ == "__main__":
     import sys
