@@ -66,7 +66,7 @@ const props = withDefaults(
 )
 
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; dismissAttempt: [] }>()
 
 const card = ref<HTMLElement | null>(null)
 useFocusTrap(card, toRef(() => open.value))
@@ -93,11 +93,21 @@ function close() {
 }
 
 function onBackdrop() {
-  if (!props.persistent && !props.staticBackdrop) close()
+  if (props.staticBackdrop) return
+  if (props.persistent) {
+    emit('dismissAttempt')
+    return
+  }
+  close()
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !props.persistent) {
+  if (event.key === 'Escape') {
+    if (props.persistent) {
+      event.stopPropagation()
+      emit('dismissAttempt')
+      return
+    }
     event.stopPropagation()
     close()
   }

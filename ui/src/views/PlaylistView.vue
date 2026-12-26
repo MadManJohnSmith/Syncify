@@ -885,8 +885,9 @@
       subtitle="Groups combine with AND/OR. The preview evaluates exactly the rules that get saved."
       size="xl"
       close-label="Close"
-      :persistent="isSavingSmartPlaylist"
+      :persistent="isSavingSmartPlaylist || isSmartPlaylistDirty"
       @close="closeSmartBuilder"
+      @dismiss-attempt="closeSmartBuilder"
     >
       <div class="space-y-4">
         <div>
@@ -905,6 +906,14 @@
         <SmartPlaylistBuilder v-model="smartRulesDocument" />
       </div>
       <template #footer>
+        <span
+          v-if="isSmartPlaylistDirty"
+          data-testid="smart-playlist-unsaved-indicator"
+          class="inline-flex items-center gap-2 text-xs font-medium text-warn mr-auto"
+        >
+          <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+          Unsaved changes
+        </span>
         <button type="button" class="btn btn--secondary" @click="closeSmartBuilder">Cancel</button>
         <button
           type="button"
@@ -1138,6 +1147,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
+import { normalizeText, useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
@@ -1284,7 +1294,19 @@ const newPlaylist = ref({
 const smartEditingPlaylist = ref<Playlist | null>(null)
 const smartPlaylistName = ref('')
 const smartRulesDocument = ref<SmartPlaylistRulesDocument>(emptySmartPlaylistRules())
+const smartBaselineName = ref('')
+const smartBaselineRulesJson = ref('')
 const isSavingSmartPlaylist = ref(false)
+
+const isSmartPlaylistDirty = computed(() => {
+  if (!showSmartModal.value) return false
+  if (normalizeText(smartPlaylistName.value) !== normalizeText(smartBaselineName.value)) {
+    return true
+  }
+  return serializeSmartPlaylistRules(smartRulesDocument.value) !== smartBaselineRulesJson.value
+})
+
+const { confirmDiscard: confirmSmartDiscard } = useUnsavedChangesGuard(isSmartPlaylistDirty)
 
 // Import
 const importUrl = ref('')
@@ -2446,11 +2468,17 @@ function openSmartBuilder(playlist?: Playlist | null) {
   smartEditingPlaylist.value = target ?? null
   smartPlaylistName.value = target?.name ?? ''
   smartRulesDocument.value = parseSmartPlaylistRules(target?.rules_json ?? null)
+  smartBaselineName.value = smartPlaylistName.value
+  smartBaselineRulesJson.value = serializeSmartPlaylistRules(smartRulesDocument.value)
   showSmartModal.value = true
 }
 
-function closeSmartBuilder() {
+async function closeSmartBuilder() {
   if (isSavingSmartPlaylist.value) return
+  if (isSmartPlaylistDirty.value) {
+    const confirmed = await confirmSmartDiscard()
+    if (!confirmed) return
+  }
   showSmartModal.value = false
 }
 

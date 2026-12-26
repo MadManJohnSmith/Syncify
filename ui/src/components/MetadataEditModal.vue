@@ -5,8 +5,9 @@
     subtitle="Update track details manually."
     :icon="ICONS.library.tag"
     size="lg"
-    :persistent="isSaving"
+    :persistent="isSaving || isDirty"
     @close="handleClose"
+    @dismiss-attempt="handleClose"
   >
     <div class="space-y-4">
       <ErrorMessage
@@ -117,6 +118,14 @@
       </form>
     </div>
     <template #footer>
+      <span
+        v-if="isDirty"
+        data-testid="metadata-modal-unsaved-indicator"
+        class="inline-flex items-center gap-2 text-xs font-medium text-warn mr-auto"
+      >
+        <span class="w-1.5 h-1.5 rounded-full bg-warn" aria-hidden="true"></span>
+        Unsaved changes
+      </span>
       <button 
         @click="handleClose"
         :disabled="isSaving"
@@ -143,10 +152,15 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import ErrorMessage from '@/components/ui/ErrorMessage.vue';
 import { ICONS } from '@/design/icons';
 import EdicionesDePista from './EdicionesDePista.vue'
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { metadataApi } from '@/api/metadata';
 import { libraryApi } from '@/api/library';
 import type { LibraryTrack } from '@/api/types';
+import {
+  normalizeNumber,
+  normalizeText,
+  useUnsavedChangesGuard,
+} from '@/composables/useUnsavedChangesGuard';
 
 // Define a more flexible track input type that works with both LibraryTrack and MetadataTrack
 interface TrackInput {
@@ -197,7 +211,26 @@ const form = ref({
 });
 
 // What the form was filled with: only fields that differ from it are saved.
-let initial = { ...form.value };
+const initial = ref({ ...form.value });
+
+const isDirty = computed(() => {
+  if (!props.modelValue || !props.track) return false;
+  const current = form.value;
+  const base = initial.value;
+  return (
+    normalizeText(current.title) !== normalizeText(base.title)
+    || normalizeText(current.artist) !== normalizeText(base.artist)
+    || normalizeText(current.album) !== normalizeText(base.album)
+    || normalizeNumber(current.year) !== normalizeNumber(base.year)
+    || normalizeText(current.genre) !== normalizeText(base.genre)
+    || normalizeText(current.isrc) !== normalizeText(base.isrc)
+    || normalizeNumber(current.bpm) !== normalizeNumber(base.bpm)
+    || normalizeText(current.musicalKey) !== normalizeText(base.musicalKey)
+    || Boolean(current.explicit) !== Boolean(base.explicit)
+  );
+});
+
+const { confirmDiscard } = useUnsavedChangesGuard(isDirty);
 
 // Filled when the modal opens or the track changes, not when a background
 // refresh replaces the same row and would wipe what is being typed (PL-11).
@@ -215,16 +248,19 @@ watch([() => props.modelValue, () => props.track?.id], () => {
       musicalKey: track.musical_key || track.musicalKey || '',
       explicit: track.explicit || false,
     };
-    initial = { ...form.value };
+    initial.value = { ...form.value };
   }
 }, { immediate: true });
 
 // Close handler
-function handleClose() {
-  if (!isSaving.value) {
-    emit('update:modelValue', false);
-    error.value = null;
+async function handleClose() {
+  if (isSaving.value) return;
+  if (isDirty.value) {
+    const confirmed = await confirmDiscard();
+    if (!confirmed) return;
   }
+  emit('update:modelValue', false);
+  error.value = null;
 }
 
 // Save handler
@@ -240,24 +276,27 @@ async function saveMetadata() {
     // tonalidad o devolvía valores que un refresco ya había actualizado.
     const t = props.track
     const next = form.value
+    const base = initial.value
     const text = (value: string, prev: string) =>
       value.trim() !== '' && value.trim() !== prev.trim() ? value : undefined
     const updatedTrack = await metadataApi.updateTrackMetadata(t.id, {
-      title: text(next.title, initial.title),
-      artistName: text(next.artist, initial.artist),
-      albumName: text(next.album, initial.album),
-      year: next.year && next.year !== initial.year ? next.year : undefined,
-      genre: text(next.genre, initial.genre),
-      isrc: text(next.isrc, initial.isrc),
-      bpm: next.bpm && next.bpm !== initial.bpm ? next.bpm : undefined,
-      musicalKey: text(next.musicalKey, initial.musicalKey),
-      explicit: next.explicit !== initial.explicit ? next.explicit : undefined,
+      title: text(next.title, base.title),
+      artistName: text(next.artist, base.artist),
+      albumName: text(next.album, base.album),
+      year: next.year && next.year !== base.year ? next.year : undefined,
+      genre: text(next.genre, base.genre),
+      isrc: text(next.isrc, base.isrc),
+      bpm: next.bpm && next.bpm !== base.bpm ? next.bpm : undefined,
+      musicalKey: text(next.musicalKey, base.musicalKey),
+      explicit: next.explicit !== base.explicit ? next.explicit : undefined,
     });
     // PL-10: la respuesta no trae archivo ni descarga; se relee la fila canónica.
     const fresh = await libraryApi.getTrackDetail(t.id).then(d => d.track as unknown as LibraryTrack).catch(() => null);
 
+    initial.value = { ...form.value };
     emit('saved', fresh ?? updatedTrack);
-    handleClose();
+    emit('update:modelValue', false);
+    error.value = null;
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to save metadata';
   } finally {

@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import LyricsView from '@/views/LyricsView.vue'
+import { useDialog } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack, Lyrics } from '@/api/types'
 
@@ -226,5 +227,88 @@ describe('WP-15 Lyrics', () => {
     await select(wrapper, 0)
     expect(wrapper.find('[data-testid="lyrics-instrumental"] h3').text()).toBe('Instrumental')
     expect(wrapper.find('[data-testid="active-lyrics-type"]').attributes('data-lyrics-type')).toBe('instrumental')
+  })
+
+  it('guards dirty lyrics edits on track switch and cancel, ignores active-row re-click, and resets on save', async () => {
+    const { activeDialog, dialogQueue, resolveDialog } = useDialog()
+    backend()
+    const wrapper = await open()
+    await select(wrapper, 0)
+    await wrapper.find('button[title="Edit"]').trigger('click')
+    await button(wrapper, 'LRC Text').trigger('click')
+    expect(wrapper.find('[data-testid="lyrics-unsaved-indicator"]').exists()).toBe(false)
+
+    await wrapper.find('textarea').setValue('[00:01.00]Edited line')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="lyrics-unsaved-indicator"]').exists()).toBe(true)
+
+    // Clicking the already selected track while editing is ignored without wiping edits
+    await select(wrapper, 0)
+    expect(dialogQueue.value).toHaveLength(0)
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('[00:01.00]Edited line')
+
+    // Clicking another track prompts; keeping editing preserves edits on Track 1
+    await select(wrapper, 1)
+    expect(activeDialog.value?.confirmLabel).toBe('Discard changes')
+    resolveDialog(null)
+    await flushPromises()
+    expect(wrapper.find('.viewer-header h2').text()).toBe('Track 1')
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('[00:01.00]Edited line')
+
+    // Cancel button prompts when dirty; keeping editing stays in editor
+    await button(wrapper, 'Cancel').trigger('click')
+    await flushPromises()
+    expect(activeDialog.value?.confirmLabel).toBe('Discard changes')
+    resolveDialog(null)
+    await flushPromises()
+    expect(wrapper.find('textarea').exists()).toBe(true)
+
+    // Saving resets dirty state so switching tracks afterwards proceeds without a prompt
+    await button(wrapper, 'Save Changes').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="lyrics-unsaved-indicator"]').exists()).toBe(false)
+
+    await select(wrapper, 1)
+    expect(dialogQueue.value).toHaveLength(0)
+    expect(wrapper.find('.viewer-header h2').text()).toBe('Track 2')
+  })
+
+  it('guards Advanced Sync Editor Cancel when timestamps changed', async () => {
+    const { activeDialog, dialogQueue, resolveDialog } = useDialog()
+    getLyrics = id => lyrics(id, { content: '[00:01.00]First line' })
+    backend()
+    const wrapper = await open()
+    await select(wrapper, 0)
+    await wrapper.find('button[title="Edit"]').trigger('click')
+    await button(wrapper, 'Sync Timestamps').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.sync-editor').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sync-unsaved-indicator"]').exists()).toBe(false)
+
+    // Modify timestamp in the sync editor
+    const timeInput = wrapper.find('.sync-editor .timestamp-editor input[type="text"]')
+    await timeInput.setValue('00:05.50')
+    await timeInput.trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sync-unsaved-indicator"]').exists()).toBe(true)
+
+    // Clicking Cancel prompts; keeping editing keeps sync editor open
+    const syncCancel = wrapper.findAll('.sync-editor button').find(b => b.text().trim() === 'Cancel')!
+    await syncCancel.trigger('click')
+    await flushPromises()
+    expect(activeDialog.value?.confirmLabel).toBe('Discard changes')
+    resolveDialog(null)
+    await flushPromises()
+    expect(wrapper.find('.sync-editor').exists()).toBe(true)
+
+    // Confirming discard closes sync editor
+    await syncCancel.trigger('click')
+    await flushPromises()
+    expect(activeDialog.value?.confirmLabel).toBe('Discard changes')
+    resolveDialog('confirm')
+    await flushPromises()
+    expect(wrapper.find('.sync-editor').exists()).toBe(false)
+    expect(dialogQueue.value).toHaveLength(0)
   })
 })
