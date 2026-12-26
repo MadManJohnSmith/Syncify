@@ -286,11 +286,15 @@ function handleOutsideClick(e: MouseEvent) {
   }
 }
 
-// X-68: Escape closes the notifications panel and returns focus to the bell.
+// X-68: Escape closes the notifications panel. Focus goes back to the bell only
+// if closing would drop it; a keyboard user who moved elsewhere stays there.
 const notificationTrigger = ref<HTMLButtonElement | null>(null)
 useEscapeLayer(() => showNotifications.value, () => {
+  const focused = document.activeElement
   showNotifications.value = false
-  notificationTrigger.value?.focus()
+  if (focused === document.body || focused?.closest('.notification-dropdown')) {
+    notificationTrigger.value?.focus()
+  }
 })
 
 onMounted(() => {

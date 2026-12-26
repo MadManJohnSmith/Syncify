@@ -1028,6 +1028,12 @@ function handleOutsideClick(e: MouseEvent) {
 useEscapeLayer(
   () => showSyncPopover.value || showNetworkPopover.value || showStoragePopover.value,
   () => {
+    // Focus inside the panel would be lost with it: hand it back to the trigger.
+    if (document.activeElement?.closest('.status-popover')) {
+      const trigger = showSyncPopover.value ? '.sync-status'
+        : showNetworkPopover.value ? '.network-status' : '.storage-info'
+      statusBarEl.value?.querySelector<HTMLElement>(trigger)?.focus()
+    }
     showSyncPopover.value = false
     showNetworkPopover.value = false
     showStoragePopover.value = false

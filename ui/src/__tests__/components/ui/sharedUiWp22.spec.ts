@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppHeader from '@/components/shell/AppHeader.vue'
+import StatusBar from '@/components/StatusBar.vue'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 
 let mounted: VueWrapper<any> | null = null
@@ -90,6 +91,7 @@ describe('Escape ownership', () => {
         await filters.trigger('click')
         await bell.trigger('click')
         await nextTick()
+        header.find<HTMLButtonElement>('.notification-dropdown button').element.focus()
 
         await escape()
         expect(bell.attributes('aria-expanded')).toBe('false')
@@ -100,6 +102,18 @@ describe('Escape ownership', () => {
         expect(filters.attributes('aria-expanded')).toBe('false')
         header.unmount()
     })
+
+    it.each(['.sync-status', '.network-status', '.storage-info'])(
+        'returns focus from inside the %s panel to its trigger',
+        async (selector) => {
+            mounted = mount(StatusBar, { attachTo: document.body })
+            const trigger = mounted.find(selector)
+            await trigger.trigger('click')
+            mounted.find<HTMLButtonElement>('.status-popover button').element.focus()
+            await escape()
+            expect(document.activeElement).toBe(trigger.element)
+        },
+    )
 })
 
 describe('Filters popover near a window edge', () => {
