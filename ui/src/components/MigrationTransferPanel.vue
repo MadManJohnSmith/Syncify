@@ -35,17 +35,13 @@
       <!-- Large Progress Bar -->
       <div class="mb-6">
         <div class="flex items-center justify-between mb-2">
-          <span class="text-sm font-medium text-ink-2">{{ progress.current }} / {{ progress.total }} tracks</span>
+          <span class="text-sm font-medium text-ink-2">{{ progress.current }} / {{ progress.total }} items</span>
           <span class="text-sm font-bold text-accent">{{ progress.percent }}%</span>
         </div>
-        <div class="h-4 bg-elevated rounded-full overflow-hidden">
-          <div class="h-full bg-gradient-to-r from-accent to-info rounded-full transition-all duration-300 relative" :style="{ width: progress.percent + '%' }">
-            <div class="absolute inset-0 animate-shine"></div>
-          </div>
-        </div>
+        <ProgressBar :value="progress.percent" label="Transfer progress" />
         <div class="flex items-center justify-between mt-2 text-xs text-ink-2">
-          <span>~{{ progress.eta }} remaining</span>
-          <span>{{ progress.speed }} tracks/min</span>
+          <span data-testid="transfer-eta">{{ etaText }}</span>
+          <span>{{ progress.speed }} items/min</span>
         </div>
       </div>
 
@@ -53,7 +49,7 @@
       <div class="flex items-center gap-3 mb-6 px-4 py-3 bg-accent-soft border border-accent/20 rounded-lg">
         <span class="material-symbols-outlined text-accent animate-spin text-xl">sync</span>
         <span class="text-sm text-ink-2">
-          <span v-if="progress.currentKind === 'album' || progress.currentKind === 'artist'" class="mr-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent" data-testid="current-kind-badge">{{ progress.currentKind }}</span>
+          <span v-if="progress.currentKind === 'album' || progress.currentKind === 'artist'" class="mr-1 px-2 py-0.5 rounded-full text-label-sm font-bold bg-accent-soft text-accent" data-testid="current-kind-badge">{{ progress.currentKind }}</span>
           {{ progress.currentAction }}
         </span>
       </div>
@@ -93,7 +89,7 @@
 
       <!-- Cancel Button -->
       <div class="text-center">
-        <button @click="$emit('cancel')" class="min-h-8 px-5 py-2.5 bg-error/10 border border-error/30 hover:bg-error/20 text-error rounded-lg text-sm font-medium transition-colors">
+        <button @click="$emit('cancel')" class="btn btn--danger">
           Cancel Transfer
         </button>
       </div>
@@ -101,49 +97,47 @@
 
     <!-- Transfer Complete -->
     <div v-else class="transfer-complete text-center py-8 relative" data-testid="transfer-complete">
-      <!-- Confetti Container -->
-      <div class="confetti-container absolute inset-0 pointer-events-none overflow-hidden">
+      <!-- M-19: celebration only when everything that had to move did. -->
+      <div v-if="outcome.tone === 'success'" data-testid="transfer-confetti" class="confetti-container absolute inset-0 pointer-events-none overflow-hidden">
         <div v-for="i in 20" :key="i" :class="['confetti', `confetti-${i}`]"></div>
       </div>
 
-      <div class="w-24 h-24 mx-auto rounded-full bg-ok/10 flex items-center justify-center mb-6 relative">
-        <span class="material-symbols-outlined text-5xl text-ok">celebration</span>
+      <div class="w-24 h-24 mx-auto rounded-full flex items-center justify-center mb-6 relative" :class="TONE_CLASSES[outcome.tone]">
+        <span class="material-symbols-outlined text-5xl">{{ outcome.icon }}</span>
       </div>
-      <h2 class="text-2xl font-bold text-ink mb-2">Transfer complete!</h2>
-      <p class="text-ink-2 mb-8">{{ progress.failed > 0 ? 'The migration finished, but some tracks could not be transferred' : 'Your music has been migrated successfully' }}</p>
+      <h2 class="text-2xl font-bold text-ink mb-2" data-testid="transfer-outcome-title">{{ outcome.title }}</h2>
+      <p class="text-ink-2 mb-8">{{ outcome.text }}</p>
 
       <!-- Summary (real final counts) -->
       <div class="bg-elevated rounded-xl p-6 mb-8 text-left max-w-md mx-auto">
         <div class="flex items-center justify-between py-2 border-b border-line">
           <span class="text-sm text-ink-2">Added</span>
-          <span class="text-sm font-bold text-ok" data-testid="complete-transferred">{{ progress.transferred }} tracks</span>
+          <span class="text-sm font-bold text-ok" data-testid="complete-transferred">{{ progress.transferred }} items</span>
         </div>
         <!-- M-16: lo que ya estaba en el destino no cuenta como transferido. -->
         <div class="flex items-center justify-between py-2 border-b border-line">
           <span class="text-sm text-ink-2">Already there</span>
-          <span class="text-sm font-bold text-ink-2" data-testid="complete-preexisting">{{ progress.preexisting ?? 0 }} tracks</span>
+          <span class="text-sm font-bold text-ink-2" data-testid="complete-preexisting">{{ progress.preexisting ?? 0 }} items</span>
         </div>
         <div class="flex items-center justify-between py-2 border-b border-line">
           <span class="text-sm text-ink-2">Failed</span>
-          <button v-if="progress.failed > 0" @click="$emit('view-details', true)" data-testid="view-failed-details" class="inline-flex min-h-8 items-center text-sm font-bold text-error hover:underline">{{ progress.failed }} tracks (view details)</button>
-          <span v-else class="text-sm font-bold text-ok">0 tracks</span>
+          <button v-if="progress.failed > 0" @click="$emit('view-details', true)" data-testid="view-failed-details" class="inline-flex min-h-8 items-center text-sm font-bold text-error hover:underline">{{ progress.failed }} items (view details)</button>
+          <span v-else class="text-sm font-bold text-ink-2">0 items</span>
         </div>
         <div class="flex items-center justify-between py-2">
           <span class="text-sm text-ink-2">Skipped</span>
-          <span class="text-sm font-bold text-ink-3">{{ progress.skipped }} tracks</span>
+          <span class="text-sm font-bold text-ink-3">{{ progress.skipped }} items</span>
         </div>
+        <p v-if="breakdownText" class="pt-3 mt-1 border-t border-line text-xs text-ink-2" data-testid="complete-breakdown">Added: {{ breakdownText }}</p>
       </div>
 
       <!-- Action Buttons -->
       <div class="flex items-center justify-center gap-4">
-        <button @click="$emit('view-details', false)" class="min-h-8 px-5 py-2.5 bg-surface border border-line hover:bg-elevated text-ink-2 hover:text-ink rounded-lg text-sm font-medium transition-colors">
-          View Failed Tracks
+        <button @click="$emit('view-details', progress.failed > 0)" data-testid="view-job-details" class="btn btn--secondary">
+          {{ progress.failed > 0 ? 'View failed items' : 'View details' }}
         </button>
-        <button @click="$emit('reset')" class="min-h-8 px-5 py-2.5 bg-surface border border-line hover:bg-elevated text-ink-2 hover:text-ink rounded-lg text-sm font-medium transition-colors">
+        <button @click="$emit('reset')" class="btn btn--primary">
           New Migration
-        </button>
-        <button @click="$emit('reset')" class="min-h-8 px-5 py-2.5 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium transition-colors">
-          Done
         </button>
       </div>
     </div>
@@ -156,7 +150,8 @@
  * and the service → service mode render the same real progress, activity log
  * and completion summary, driven entirely by migration-progress events.
  */
-import type { PropType } from 'vue'
+import { computed, type PropType } from 'vue'
+import ProgressBar from './ui/ProgressBar.vue'
 
 /** One activity-log row derived from a migration-progress event. */
 export interface MigrationActivityEntry {
@@ -181,9 +176,11 @@ export interface MigrationProgressDisplay {
   currentKind: string
   eta: string
   speed: string
+  /** Terminal status of the job, as the engine reported it. */
+  status?: string
 }
 
-defineProps({
+const props = defineProps({
   started: { type: Boolean, required: true },
   complete: { type: Boolean, required: true },
   starting: { type: Boolean, required: true },
@@ -196,7 +193,51 @@ defineProps({
   startDisabledReason: { type: String, default: '' },
   progress: { type: Object as PropType<MigrationProgressDisplay>, required: true },
   activityLog: { type: Array as PropType<MigrationActivityEntry[]>, required: true },
+  /** Items added per collection kind, read from the finished job. */
+  breakdown: { type: Object as PropType<Record<string, number>>, default: () => ({}) },
 })
+
+const TONE_CLASSES = {
+  success: 'bg-ok/10 text-ok',
+  warning: 'bg-warn/10 text-warn',
+  error: 'bg-error/10 text-error',
+  neutral: 'bg-elevated text-ink-2',
+} as const
+
+const outcome = computed<{ tone: keyof typeof TONE_CLASSES; icon: string; title: string; text: string }>(() => {
+  const { status, failed, transferred, skipped, preexisting = 0 } = props.progress
+  if (status === 'cancelled') {
+    return { tone: 'neutral', icon: 'cancel', title: 'Transfer cancelled', text: 'The migration stopped before finishing.' }
+  }
+  if (status === 'failed' || (failed > 0 && transferred === 0 && preexisting === 0)) {
+    return { tone: 'error', icon: 'error', title: 'Transfer failed', text: 'The migration did not finish successfully. Check the details for the reason.' }
+  }
+  if (failed > 0) {
+    return { tone: 'warning', icon: 'warning', title: 'Transfer finished with errors', text: 'Some items could not be transferred.' }
+  }
+  if (transferred === 0 && preexisting === 0) {
+    return {
+      tone: 'neutral',
+      icon: 'info',
+      title: 'Nothing was transferred',
+      text: skipped > 0 ? 'Every item was skipped.' : 'There was nothing to transfer.',
+    }
+  }
+  return { tone: 'success', icon: 'celebration', title: 'Transfer complete!', text: 'Your music has been migrated successfully.' }
+})
+
+const etaText = computed(() => {
+  const eta = props.progress.eta
+  return !eta || eta === 'calculating...' ? 'Estimating time left…' : `~${eta} remaining`
+})
+
+const KIND_LABELS: Record<string, string> = { track: 'tracks', album: 'albums', artist: 'artists', playlist: 'playlist entries' }
+const breakdownText = computed(() =>
+  Object.entries(props.breakdown)
+    .filter(([, count]) => count > 0)
+    .map(([kind, count]) => `${count} ${KIND_LABELS[kind] ?? kind}`)
+    .join(' · ')
+)
 
 defineEmits<{
   (e: 'start'): void
@@ -223,17 +264,6 @@ defineEmits<{
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.5);
-}
-
-/* Shine animation for progress bar */
-@keyframes shine {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(200%); }
-}
-
-.animate-shine {
-  animation: shine 2s ease-in-out infinite;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
 }
 
 /* Confetti animation */

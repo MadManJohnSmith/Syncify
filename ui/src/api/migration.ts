@@ -35,8 +35,8 @@ import type {
 // MIGRATION HISTORY
 // ==============================================
 
-export async function getMigrationHistory(limit?: number): Promise<MigrationJob[]> {
-    const raw = await invoke<unknown>('get_migration_history', { limit });
+export async function getMigrationHistory(limit?: number, offset?: number): Promise<MigrationJob[]> {
+    const raw = await invoke<unknown>('get_migration_history', { limit, offset });
     return asArray<MigrationJob>(raw);
 }
 
@@ -107,7 +107,8 @@ export async function previewMigration(
     options?: MigrationOptions,
     sourceAccountId?: number | null,
     destinationAccountId?: number | null,
-    collections?: string[]
+    collections?: string[],
+    previewId?: string
 ): Promise<MigrationPreviewResult> {
     validateMigrationAccounts(sourceService, destinationService, sourceAccountId, destinationAccountId);
     return invoke('preview_migration', {
@@ -117,6 +118,7 @@ export async function previewMigration(
         sourceAccountId: sourceAccountId ?? null,
         destinationAccountId: destinationAccountId ?? null,
         collections,
+        previewId,
         options: options || {
             match_threshold: 0.80,
             skip_unmatched: true,

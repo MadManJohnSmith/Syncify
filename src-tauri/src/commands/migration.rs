@@ -135,14 +135,18 @@ pub async fn run_migration_audit(state: State<'_, AppState>) -> Result<Migration
 pub async fn get_migration_history(
     state: State<'_, AppState>,
     limit: Option<i64>,
+    // M-28: older jobs are read page by page.
+    offset: Option<i64>,
 ) -> Result<Vec<MigrationJob>, String> {
     let limit = limit.unwrap_or(50);
+    let offset = offset.unwrap_or(0).max(0);
     sqlx::query_as::<_, MigrationJob>(
         r#"SELECT id, source_service, destination_service, source_playlist_ids, collections, options, status,
             total_items, completed_items, failed_items, skipped_items, started_at, completed_at,
-            error_message, created_at, source_account_id, destination_account_id FROM migration_jobs ORDER BY created_at DESC LIMIT ?"#,
+            error_message, created_at, source_account_id, destination_account_id FROM migration_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"#,
     )
     .bind(limit)
+    .bind(offset)
     .fetch_all(&state.db)
     .await
     .map_err(|e| format!("Failed to get migration history: {}", e))
@@ -285,7 +289,11 @@ pub async fn preview_migration<R: tauri::Runtime>(
     // keeps reading tracks when None; an explicit selection without `tracks`
     // previews no track matches, mirroring what the job would transfer.
     collections: Option<Vec<String>>,
+    // M-15: lets `cancel_migration_preview` stop this dry run between tracks.
+    preview_id: Option<String>,
 ) -> Result<MigrationPreviewResult, String> {
+    // Registered before the first await so an early cancel is never lost.
+    let registration = preview_id.map(PreviewRegistration::new);
     validate_migration_account_pair(
         &source_service,
         &destination_service,
@@ -358,6 +366,9 @@ pub async fn preview_migration<R: tauri::Runtime>(
     );
 
     for (index, track) in tracks.iter().enumerate() {
+        if registration.as_ref().is_some_and(|r| r.cancelled()) {
+            return Err(PREVIEW_CANCELLED.to_string());
+        }
         let (match_confidence, _method, dest_track_id, _error) =
             if review_skips.contains(&track.external_id) {
                 (0.0, "skipped", None, None)
@@ -367,11 +378,17 @@ pub async fn preview_migration<R: tauri::Runtime>(
                 (1.0, "isrc", Some(dest_id.clone()), None)
             } else {
                 let isrc = isrc_map.get(&track.external_id).map(|s| s.as_str());
-                let res = clients
-                    .search_match(isrc, &track.title, &track.artist)
-                    .await;
-                tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-                res
+                match clients.remembered_match(isrc, &track.title, &track.artist) {
+                    Some(known) => known,
+                    None => {
+                        let res = clients
+                            .search_match(isrc, &track.title, &track.artist)
+                            .await;
+                        // Pace only real provider requests.
+                        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+                        res
+                    }
+                }
             };
         let is_match = match_confidence >= options.match_threshold && dest_track_id.is_some();
         if is_match {
@@ -446,6 +463,34 @@ fn preview_cancel_token(preview_id: &str) -> std::sync::Arc<std::sync::atomic::A
         .entry(preview_id.to_string())
         .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
         .clone()
+}
+
+/// Error a cancelled dry run resolves with.
+pub const PREVIEW_CANCELLED: &str = "Preview cancelled";
+
+/// Registry entry of one dry run; dropping it (any exit path) frees the slot.
+struct PreviewRegistration {
+    id: String,
+    token: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PreviewRegistration {
+    fn new(id: String) -> Self {
+        let token = preview_cancel_token(&id);
+        Self { id, token }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.token.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for PreviewRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut tokens) = PREVIEW_CANCEL_TOKENS.lock() {
+            tokens.remove(&self.id);
+        }
+    }
 }
 
 /// Preflight antes de arrancar (M03a): esquema de migración, credenciales
@@ -660,6 +705,11 @@ fn format_eta(seconds: f64) -> String {
     }
 }
 
+/// Items each resumed job had already processed before this run.
+static RESUMED_BASELINES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, i64>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// Build the `migration-progress` payload, deriving `percent`, `speed` and `eta`
 /// from the items processed so far and the time elapsed since the job started.
 fn build_migration_progress(
@@ -682,8 +732,14 @@ fn build_migration_progress(
         0.0
     };
 
+    // M-18: a resumed job only times what this run processed.
+    let timed = RESUMED_BASELINES
+        .lock()
+        .ok()
+        .and_then(|baselines| baselines.get(job_id).copied())
+        .map_or(processed, |baseline| (processed - baseline).max(0));
     let speed = if elapsed_secs > 0.0 {
-        ((processed as f64 / elapsed_secs) * 60.0 * 10.0).round() / 10.0
+        ((timed as f64 / elapsed_secs) * 60.0 * 10.0).round() / 10.0
     } else {
         0.0
     };
@@ -1506,6 +1562,23 @@ fn verified_isrc_hit(
     }
 }
 
+/// `(confidence, method, destination_track_id, error)` of one match search.
+pub(crate) type TrackMatch = (f64, &'static str, Option<String>, Option<String>);
+/// Destination account, ISRC, title and artist.
+type MatchKey = (i64, Option<String>, String, String);
+const MATCH_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const MATCH_CACHE_LIMIT: usize = 100_000;
+static MATCH_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<MatchKey, (std::time::Instant, TrackMatch)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// An explicit retry searches the provider again.
+fn forget_matches(account_id: Option<i64>) {
+    if let Ok(mut cache) = MATCH_CACHE.lock() {
+        cache.retain(|key, _| Some(key.0) != account_id);
+    }
+}
+
 /// Destination clients used by the migration engine to match and transfer
 /// tracks. Every field stays `None` unless the destination service maps to it
 /// and a usable account exists; `for_destination` mirrors exactly what
@@ -1774,18 +1847,61 @@ impl DestinationClients {
         }
     }
 
+    fn match_key(&self, isrc: Option<&str>, title: &str, artist: &str) -> Option<MatchKey> {
+        Some((
+            self.account_id?,
+            isrc.map(str::to_owned),
+            title.to_string(),
+            artist.to_string(),
+        ))
+    }
+
+    /// M-15: the answer an earlier pass (dry run, review queue) already got
+    /// from this destination account, so the job does not search again.
+    pub(crate) fn remembered_match(
+        &self,
+        isrc: Option<&str>,
+        title: &str,
+        artist: &str,
+    ) -> Option<TrackMatch> {
+        let key = self.match_key(isrc, title, artist)?;
+        let cache = MATCH_CACHE.lock().ok()?;
+        let (stored_at, found) = cache.get(&key)?;
+        (stored_at.elapsed() < MATCH_CACHE_TTL).then(|| found.clone())
+    }
+
+    /// [`Self::search_remote`] behind the per-account match memory. Failed
+    /// searches are never remembered.
+    pub(crate) async fn search_match(
+        &self,
+        isrc: Option<&str>,
+        title: &str,
+        artist: &str,
+    ) -> TrackMatch {
+        if let Some(known) = self.remembered_match(isrc, title, artist) {
+            return known;
+        }
+        let found = self.search_remote(isrc, title, artist).await;
+        if found.3.is_none() {
+            if let (Some(key), Ok(mut cache)) =
+                (self.match_key(isrc, title, artist), MATCH_CACHE.lock())
+            {
+                if cache.len() >= MATCH_CACHE_LIMIT {
+                    cache.clear();
+                }
+                cache.insert(key, (std::time::Instant::now(), found.clone()));
+            }
+        }
+        found
+    }
+
     /// Search one source track on the destination service with the engine's
     /// ISRC-first / metadata-fallback strategy. No side effects: nothing is
     /// written to the destination, so the preview can count real matches.
     ///
     /// Returns `(confidence, method, destination_track_id, error)` exactly as
     /// the matching arms of start_migration used to produce them.
-    pub(crate) async fn search_match(
-        &self,
-        isrc: Option<&str>,
-        title: &str,
-        artist: &str,
-    ) -> (f64, &'static str, Option<String>, Option<String>) {
+    async fn search_remote(&self, isrc: Option<&str>, title: &str, artist: &str) -> TrackMatch {
         if let Some(ref client) = self.qobuz {
             // Real Qobuz matching
             if let Some(track_isrc) = isrc {
@@ -5470,6 +5586,9 @@ async fn resume_migration_job_locked<
     gateway: &G,
 ) -> Result<(), String> {
     let result = resume_migration_job_inner(db, app, job_id, gateway).await;
+    if let Ok(mut baselines) = RESUMED_BASELINES.lock() {
+        baselines.remove(job_id);
+    }
     if let Err(error) = &result {
         fail_migration_job(db, job_id, error).await;
         // M-08: sin un evento terminal la interfaz se quedaba en «Transferring…».
@@ -5575,6 +5694,12 @@ async fn resume_migration_job_inner<
     }
 
     let mut counters = migration_status_counters(&items)?;
+    if let Ok(mut baselines) = RESUMED_BASELINES.lock() {
+        baselines.insert(
+            job_id.to_string(),
+            counters.completed + counters.failed + counters.skipped,
+        );
+    }
     let started_at = std::time::Instant::now();
     let mut cancelled = false;
     if !tracks.is_empty() {
@@ -5732,6 +5857,7 @@ pub async fn retry_failed_items<R: tauri::Runtime>(
     .await
     .map_err(|e| format!("Failed to load migration destination: {}", e))?
     .ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    forget_matches(job.1);
     let clients = DestinationClients::for_destination(&state.db, &job.0, job.1).await;
     retry_failed_items_with_gateway(&app, &state.db, &job_id, &clients).await
 }
@@ -6004,6 +6130,8 @@ pub async fn search_destination_track(
     query: String,
     account_id: Option<i64>,
 ) -> Result<Vec<DestinationTrackMatch>, String> {
+    // X-14: kept so a failed provider search is never reported as "no results".
+    let mut provider_failure: Option<String> = None;
     // If destination is Qobuz, try real API search first
     if service.to_lowercase() == "qobuz" {
         // Get Qobuz credentials from database
@@ -6069,6 +6197,7 @@ pub async fn search_destination_track(
                         }
                         Err(e) => {
                             tracing::warn!("Qobuz search failed, falling back to local: {}", e);
+                            provider_failure = Some(format!("Qobuz search failed: {}", e));
                         }
                     }
                 }
@@ -6094,7 +6223,11 @@ pub async fn search_destination_track(
         .bind(format!("%{}%", query))
         .fetch_all(&state.db)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Failed to search the local library: {}", e))?;
+
+    if let Some(failure) = provider_failure.filter(|_| results.is_empty()) {
+        return Err(failure);
+    }
 
     Ok(results
         .into_iter()
@@ -6119,7 +6252,7 @@ pub async fn manual_match_item(
     item_id: i64,
     destination_track_id: String,
 ) -> Result<String, String> {
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE migration_items SET destination_track_id = ?, dest_track_id = ?, match_method = 'manual', match_confidence = 1.0, status = 'matched' WHERE id = ?"
     )
     .bind(&destination_track_id)
@@ -6128,6 +6261,9 @@ pub async fn manual_match_item(
     .execute(&state.db)
     .await
     .map_err(|e| format!("Failed to match item: {}", e))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!("Migration item {} no longer exists", item_id));
+    }
     Ok("Item matched".to_string())
 }
 
@@ -6378,6 +6514,74 @@ mod migration_tests {
 
         assert_eq!((confidence, method), (1.0, "isrc"));
         assert_eq!(dest.as_deref(), Some("111"));
+    }
+
+    // ===== M-15: one search per track across preview, review and job =====
+
+    #[tokio::test]
+    async fn search_match_asks_the_provider_once_per_track_and_account_until_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                seen.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"items":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let mut clients = tidal_destination(base);
+        clients.account_id = Some(915_001);
+
+        let first = clients.search_match(None, "Once Only", "M15").await;
+        let after_first = requests.load(Ordering::SeqCst);
+        assert!(after_first > 0, "the first pass really searches");
+        assert_eq!(clients.search_match(None, "Once Only", "M15").await, first);
+        assert_eq!(requests.load(Ordering::SeqCst), after_first);
+
+        forget_matches(Some(915_001));
+        clients.search_match(None, "Once Only", "M15").await;
+        assert!(requests.load(Ordering::SeqCst) > after_first);
+    }
+
+    // ===== M-18: speed after a resume =====
+
+    #[test]
+    fn resumed_job_speed_ignores_items_processed_before_the_restart() {
+        RESUMED_BASELINES
+            .lock()
+            .unwrap()
+            .insert("job-resumed-speed".to_string(), 90);
+        let progress = build_migration_progress(
+            60.0,
+            "job-resumed-speed",
+            100,
+            110,
+            String::new(),
+            String::new(),
+            "running",
+            100,
+            0,
+            0,
+        );
+        RESUMED_BASELINES
+            .lock()
+            .unwrap()
+            .remove("job-resumed-speed");
+        assert_eq!(progress.speed, 10.0);
+        assert_eq!(progress.eta, "1 min 0 s");
     }
 
     // ===== M00: capability matrix and gating =====

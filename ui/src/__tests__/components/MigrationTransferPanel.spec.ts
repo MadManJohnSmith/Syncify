@@ -16,7 +16,32 @@ describe('MigrationTransferPanel', () => {
     const wrapper = mount(MigrationTransferPanel, {
       props: { started: true, complete: true, starting: false, error: null, progress, activityLog: [], readyDescription: '' },
     })
-    expect(wrapper.find('[data-testid="complete-transferred"]').text()).toBe('2 tracks')
-    expect(wrapper.find('[data-testid="complete-preexisting"]').text()).toBe('3 tracks')
+    expect(wrapper.find('[data-testid="complete-transferred"]').text()).toBe('2 items')
+    expect(wrapper.find('[data-testid="complete-preexisting"]').text()).toBe('3 items')
+  })
+
+  const complete = (overrides: Record<string, unknown>) =>
+    mount(MigrationTransferPanel, {
+      props: { started: true, complete: true, starting: false, progress: { ...progress, ...overrides }, activityLog: [], readyDescription: '' },
+    })
+
+  it.each([
+    ['all failed', { transferred: 0, preexisting: 0, failed: 6 }, 'Transfer failed'],
+    ['job failed', { failed: 0, status: 'failed' }, 'Transfer failed'],
+    ['cancelled', { failed: 0, status: 'cancelled' }, 'Transfer cancelled'],
+    ['some failed', {}, 'Transfer finished with errors'],
+    ['all skipped', { transferred: 0, preexisting: 0, failed: 0, skipped: 6 }, 'Nothing was transferred'],
+  ])('M-19: %s is not celebrated', (_name, overrides, title) => {
+    const wrapper = complete(overrides)
+    expect(wrapper.find('[data-testid="transfer-outcome-title"]').text()).toBe(title)
+    expect(wrapper.find('[data-testid="transfer-confetti"]').exists()).toBe(false)
+  })
+
+  it('M-19: a clean run is celebrated and opens details without a failed list', async () => {
+    const wrapper = complete({ failed: 0 })
+    expect(wrapper.find('[data-testid="transfer-outcome-title"]').text()).toBe('Transfer complete!')
+    expect(wrapper.find('[data-testid="transfer-confetti"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="view-job-details"]').trigger('click')
+    expect(wrapper.emitted('view-details')).toEqual([[false]])
   })
 })

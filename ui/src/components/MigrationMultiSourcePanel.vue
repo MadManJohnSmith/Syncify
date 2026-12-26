@@ -1,7 +1,6 @@
 <script setup lang="ts">
 /**
- * MigrationMultiSourcePanel — «Stage 1 · Multi-Source Selection & Route»
- * (Stitch 07).
+ * MigrationMultiSourcePanel — multi-source selection and route (Stitch 07).
  *
  * Elige varias cuentas de origen y un destino. El motor sigue migrando UN par
  * origen→destino por trabajo (con su propia vista previa, diario y deshacer),
@@ -314,7 +313,7 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
   <div class="multi-source" data-testid="migration-multi-source">
     <header class="mb-4 flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 class="text-2xl font-bold text-ink">Stage 1 · Multi-Source Selection &amp; Route</h2>
+        <h2 class="text-2xl font-bold text-ink">Multi-source selection and route</h2>
         <p class="text-ink-2">Combine several accounts, choose their content, then pick one destination account.</p>
       </div>
       <p class="text-xs text-ink-2" data-testid="multi-route">Route: <span class="font-medium text-ink">{{ routeLabel }}</span></p>

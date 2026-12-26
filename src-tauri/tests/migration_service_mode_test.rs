@@ -21,7 +21,8 @@ use sqlx::SqlitePool;
 use std::sync::Arc;
 
 use syncify_tauri_lib::commands::migration::{
-    cancel_migration, find_manual_match, preview_migration, start_migration,
+    cancel_migration, cancel_migration_preview, find_manual_match, preview_migration,
+    start_migration,
 };
 use syncify_tauri_lib::models::MigrationOptions;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -172,6 +173,7 @@ async fn test_preview_migration_refuses_without_destination_account_instead_of_e
         None,
         None,
         None,
+        None,
     )
     .await;
 
@@ -223,6 +225,7 @@ async fn test_preview_migration_reports_real_totals_from_the_source_library() {
         "qobuz".to_string(),
         None,
         options(),
+        None,
         None,
         None,
         None,
@@ -575,6 +578,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
             source,
             destination,
             None,
+            None,
         )
         .await;
         assert!(
@@ -594,6 +598,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         None,
         Some(b),
         None,
+        None,
     )
     .await;
     assert!(case_variant
@@ -608,6 +613,7 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         options(),
         Some(a),
         Some(b),
+        None,
         None,
     )
     .await;
@@ -708,6 +714,7 @@ async fn historical_job_accounts_are_nullable_and_detach_on_account_removal() {
     let history = syncify_tauri_lib::commands::migration::get_migration_history(
         app.state::<AppState>(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -733,4 +740,120 @@ async fn historical_job_accounts_are_nullable_and_detach_on_account_removal() {
         job.destination_account_id, None,
         "ON DELETE SET NULL preserves history"
     );
+}
+
+// ============================================================================
+// M-15 / M-28 / M-21 / X-14 (QA WP-13)
+// ============================================================================
+
+#[tokio::test]
+async fn test_preview_migration_stops_when_it_is_cancelled() {
+    let pool = setup_test_db().await;
+    seed_source_fixture(&pool).await;
+    let app = test_app(pool.clone());
+    sqlx::query(
+        "INSERT INTO accounts (service_id, email, credentials_json, is_active) VALUES (2, 'qobuz@test.dev', '{\"user_auth_token\":\"invalid-token\"}', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // `join!` polls the preview first (it registers its id) and then cancels
+    // it, before the first track is searched.
+    let (preview, cancelled) = tokio::join!(
+        preview_migration(
+            app.handle().clone(),
+            app.state::<AppState>(),
+            "spotify".to_string(),
+            "qobuz".to_string(),
+            None,
+            options(),
+            None,
+            None,
+            None,
+            Some("preview-to-cancel".to_string()),
+        ),
+        cancel_migration_preview("preview-to-cancel".to_string()),
+    );
+
+    assert_eq!(cancelled, Ok(true), "the dry run in flight is addressable");
+    assert_eq!(
+        preview.map(|p| p.total_tracks),
+        Err("Preview cancelled".into())
+    );
+    assert_eq!(
+        cancel_migration_preview("preview-to-cancel".to_string()).await,
+        Ok(false),
+        "a finished dry run leaves no registration behind"
+    );
+}
+
+#[tokio::test]
+async fn test_history_pages_reach_jobs_older_than_the_first_page() {
+    let pool = setup_test_db().await;
+    for n in 0..3 {
+        sqlx::query(
+            "INSERT INTO migration_jobs (id, source_service, destination_service, options, status, created_at)
+             VALUES (?, 'spotify', 'qobuz', '{}', 'completed', ?)",
+        )
+        .bind(format!("job-{n}"))
+        .bind(format!("2026-01-0{} 00:00:00", n + 1))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let app = test_app(pool);
+
+    let older = syncify_tauri_lib::commands::migration::get_migration_history(
+        app.state::<AppState>(),
+        Some(2),
+        Some(2),
+    )
+    .await
+    .unwrap();
+
+    let ids: Vec<&str> = older.iter().map(|job| job.id.as_str()).collect();
+    assert_eq!(ids, ["job-0"]);
+}
+
+#[tokio::test]
+async fn test_manual_match_on_a_missing_item_is_an_error() {
+    let app = test_app(setup_test_db().await);
+
+    let result = syncify_tauri_lib::commands::migration::manual_match_item(
+        app.state::<AppState>(),
+        4_040,
+        "qb-1".to_string(),
+    )
+    .await;
+
+    assert!(result.is_err(), "nothing was matched: {result:?}");
+}
+
+#[tokio::test]
+async fn test_failed_destination_search_is_not_reported_as_no_results() {
+    let pool = setup_test_db().await;
+    let app = test_app(pool.clone());
+    let base = spawn_immediate_error_server().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &base,
+    );
+    sqlx::query(
+        "INSERT INTO accounts (service_id, email, credentials_json, is_active) VALUES (2, 'qobuz@test.dev', '{\"user_auth_token\":\"invalid-token\"}', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let result = syncify_tauri_lib::commands::migration::search_destination_track(
+        app.state::<AppState>(),
+        "qobuz".to_string(),
+        "anything".to_string(),
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("the provider refused the search");
+    assert!(error.starts_with("Qobuz search failed"), "{error}");
 }
