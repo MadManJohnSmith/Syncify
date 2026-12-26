@@ -23,10 +23,10 @@
 //!     origen y destino estén en el mismo clúster en ese momento.
 //!   * **Una fila sin ISRC se empareja por la puerta de identidad** (#779,
 //!     `services::identity_duplicates`). Esos grupos solo se pliegan si
-//!     siguen siendo los que la puerta propone al aplicar, y traspasan además
-//!     escuchas, letras, cola y metadatos (`track_duplicates_identity.rs`).
-//!   * **Fusionar no borra nada que no quede en el registro.** Se mueven
-//!     fuentes, entradas y pertenencias de biblioteca, filas de playlist y la
+//!     siguen siendo los que la puerta propone al aplicar.
+//!   * **Fusionar no borra nada que no quede en el registro.** Toda fusión,
+//!     manual o propuesta, mueve y combina lo mismo
+//!     (`track_duplicates_identity.rs`): fuentes, entradas y pertenencias de biblioteca, filas de playlist y la
 //!     descarga. La fila que no puede coexistir con una del destino por una
 //!     clave única se retira con su foto entera (`absorbed`); la descarga que
 //!     no cabe se queda en el origen (`kept`). La pista origen no se borra y
@@ -121,7 +121,38 @@ pub struct TrackMerge {
     pub status: String,
     pub created_at: String,
     pub undone_at: Option<String>,
+    /// Título, artista y álbum de cada lado, si las pistas siguen existiendo.
+    pub source: MergeSide,
+    pub target: MergeSide,
     pub items: Vec<TrackMergeItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromRow)]
+pub struct MergeSide {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+async fn merge_side(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+) -> Result<MergeSide, TrackMergeError> {
+    sqlx::query_as(
+        "SELECT t.title,
+                (SELECT ar.name FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+                 WHERE ta.track_id = t.id
+                 ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, ar.name LIMIT 1)
+                    AS artist,
+                al.title AS album
+         FROM tracks t LEFT JOIN albums al ON al.id = t.album_id
+         WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map(Option::unwrap_or_default)
+    .map_err(db_error("track merge side lookup failed"))
 }
 
 #[derive(FromRow)]
@@ -521,10 +552,7 @@ pub async fn merge_tracks(
     )
     .await?;
 
-    for table in MOVED_TABLES {
-        move_rows(&mut tx, merge_id, table, source_track_id, target_track_id).await?;
-    }
-    refresh_both(&mut tx, source_track_id, target_track_id).await?;
+    fold(&mut tx, merge_id, source_track_id, target_track_id).await?;
 
     let merge = load_merge(&mut tx, merge_id).await?;
     tx.commit()
@@ -638,18 +666,28 @@ pub async fn merge_identity_groups(
             })
             .to_string();
             let merge_id = insert_merge(&mut tx, source, target, "identity", &evidence).await?;
-            let items = identity::before_move(&mut tx, merge_id, source, target).await?;
-            for table in MOVED_TABLES.iter().chain(identity::IDENTITY_TABLES) {
-                move_rows(&mut tx, merge_id, table, source, target).await?;
-            }
-            identity::after_move(&mut tx, merge_id, source, target, &items).await?;
-            refresh_both(&mut tx, source, target).await?;
+            fold(&mut tx, merge_id, source, target).await?;
         }
     }
     tx.commit()
         .await
         .map_err(db_error("track merge commit failed"))?;
     Ok(folded.len())
+}
+
+/// Lo que mueve, copia y combina toda fusión, manual o propuesta (S-64).
+async fn fold(
+    conn: &mut SqliteConnection,
+    merge_id: i64,
+    source: i64,
+    target: i64,
+) -> Result<(), TrackMergeError> {
+    let items = identity::before_move(conn, merge_id, source, target).await?;
+    for table in MOVED_TABLES.iter().chain(identity::IDENTITY_TABLES) {
+        move_rows(conn, merge_id, table, source, target).await?;
+    }
+    identity::after_move(conn, merge_id, source, target, &items).await?;
+    refresh_both(conn, source, target).await
 }
 
 async fn insert_merge(
@@ -890,7 +928,11 @@ async fn load_merge(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_error("track merge items lookup failed"))?;
+    let source = merge_side(conn, row.source_track_id).await?;
+    let target = merge_side(conn, row.target_track_id).await?;
     Ok(TrackMerge {
+        source,
+        target,
         id: row.id,
         source_track_id: row.source_track_id,
         target_track_id: row.target_track_id,

@@ -1364,13 +1364,16 @@
           :key="review.id"
           data-testid="metadata-review"
           :data-review-id="review.id"
+          tabindex="-1"
           class="rounded-xl border border-line bg-elevated p-4"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="material-symbols-outlined text-[18px] text-warn">rule</span>
               <span class="text-sm font-semibold text-ink">{{ metadataFieldLabel(review.field) }}</span>
-              <span class="text-xs text-ink-2">Track #{{ review.track_id }}</span>
+              <span class="text-xs text-ink-2 truncate">
+                {{ [review.track_title, review.track_artist].filter(Boolean).join(' — ') || `Track #${review.track_id}` }}
+              </span>
             </div>
             <span
               :class="['px-2 py-0.5 rounded-full text-label-sm font-medium', review.status === 'pending' ? 'bg-warn/10 text-warn' : 'bg-elevated text-ink-2']"
@@ -1468,7 +1471,7 @@ import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composab
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
@@ -1498,6 +1501,7 @@ import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
 import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const showTidalRepairModal = ref(false)
 const showRepairHistoryModal = ref(false)
@@ -1987,6 +1991,29 @@ function openMetadataReviews() {
   void loadMetadataReviews()
 }
 
+// S-52: la bandeja de revisiones abre el modal en la fila pedida
+// (/metadata?reviews=pending&review=N). Los parámetros se consumen.
+async function consumeReviewsQuery() {
+  if (route?.query?.reviews !== 'pending') return
+  const id = Number(route.query.review)
+  const rest: LocationQueryRaw = { ...route.query }
+  delete rest.reviews
+  delete rest.review
+  await router.replace({ query: rest })
+  showMetadataReviews.value = true
+  metadataReviewFilter.value = 'pending'
+  metadataReviewNotice.value = null
+  await loadMetadataReviews()
+  await nextTick()
+  const row = document.querySelector<HTMLElement>(`[data-review-id="${id}"]`)
+  row?.scrollIntoView?.({ block: 'center' })
+  row?.focus({ preventScroll: true })
+}
+
+watch(() => route?.query?.reviews, (value) => {
+  if (value !== undefined) void consumeReviewsQuery()
+})
+
 function closeMetadataReviews() {
   showMetadataReviews.value = false
 }
@@ -2122,6 +2149,7 @@ onMounted(async () => {
 
   void loadLastfmKeyStatus()
   void refreshPendingMetadataReviewCount()
+  void consumeReviewsQuery()
 
   if (trackContainerRef.value && trackContainerRef.value.clientHeight > 0) {
     trackViewportHeight.value = trackContainerRef.value.clientHeight

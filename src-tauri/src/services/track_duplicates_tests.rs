@@ -340,6 +340,8 @@ async fn fusionar_mueve_fuentes_pertenencias_playlist_y_descarga_al_destino() {
             ("library_memberships", "moved"),
             ("playlist_tracks", "moved"),
             ("downloads", "moved"),
+            ("edition_provider_items", "inserted"),
+            ("edition_item_tracks", "inserted"),
         ]
         .map(|(t, a)| (t.to_string(), a.to_string()))
     );
@@ -413,11 +415,15 @@ async fn lo_que_no_puede_coexistir_queda_en_el_registro_y_el_audio_no_se_toca() 
     assert_eq!(
         actions(&merge),
         [
+            ("library_memberships", "updated"),
+            ("library_entries", "updated"),
             ("track_sources", "absorbed"),
             ("library_entries", "absorbed"),
             ("sync_quarantine", "absorbed"),
             ("library_memberships", "absorbed"),
             ("downloads", "kept"),
+            ("edition_provider_items", "inserted"),
+            ("edition_item_tracks", "inserted"),
         ]
         .map(|(t, a)| (t.to_string(), a.to_string()))
     );
@@ -425,7 +431,7 @@ async fn lo_que_no_puede_coexistir_queda_en_el_registro_y_el_audio_no_se_toca() 
         merge
             .items
             .iter()
-            .find(|item| item.table_name == table)
+            .find(|item| item.table_name == table && item.action != "updated")
             .unwrap()
             .clone()
     };
@@ -462,14 +468,14 @@ async fn lo_que_no_puede_coexistir_queda_en_el_registro_y_el_audio_no_se_toca() 
             (kept_download, source, "/fixtures/source.flac".to_string()),
         ]
     );
-    // El destino no se reescribe.
+    // S-64: el destino combina lo favorable de la fila retirada.
     let target_entry_row: (i64, i64) =
         sqlx::query_as("SELECT track_id, is_purchased FROM library_entries WHERE id = ?")
             .bind(target_entry)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(target_entry_row, (target, 0));
+    assert_eq!(target_entry_row, (target, 1));
 }
 
 #[tokio::test]
@@ -1192,7 +1198,54 @@ async fn un_fallo_o_una_propuesta_caducada_no_dejan_la_bd_a_medias() {
 async fn upgrade_a_0148_conserva_las_fusiones_registradas() {
     let pool = pool_through(Some(147)).await;
     let (source, target) = seed_mixed(&pool).await;
-    let merge = merge_tracks(&pool, source, target).await.unwrap();
+    // La fusión tal como la escribió la versión anterior: el código de hoy no
+    // corre nunca contra un esquema sin 0148.
+    let moved: i64 = sqlx::query_scalar(
+        "SELECT ts.id FROM track_sources ts JOIN services s ON s.id = ts.service_id
+         WHERE ts.track_id = ? AND s.name = 'qobuz'",
+    )
+    .bind(source)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let snapshot = format!(
+        "SELECT json_object('id', id, 'track_id', track_id, 'service_track_id', service_track_id)
+         FROM track_sources WHERE id = {moved}"
+    );
+    let before: String = sqlx::query_scalar(&snapshot)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    exec(
+        &pool,
+        format!("UPDATE track_sources SET track_id = {target} WHERE id = {moved}"),
+    )
+    .await;
+    let after: String = sqlx::query_scalar(&snapshot)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let merge_id: i64 = sqlx::query_scalar(
+        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
+         VALUES (?, ?, 'fingerprint', '{}') RETURNING id",
+    )
+    .bind(source)
+    .bind(target)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json, after_json)
+         VALUES (?, 'track_sources', ?, 'moved', ?, ?)",
+    )
+    .bind(merge_id)
+    .bind(moved)
+    .bind(&before)
+    .bind(&after)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let merge = list_merges(&pool).await.unwrap().remove(0);
 
     run_migrations(&pool, None).await;
 
@@ -1357,4 +1410,50 @@ async fn un_grupo_misma_cancion_inventado_o_caducado_se_rechaza_entero() {
         .await
         .unwrap();
     assert_eq!(folded, 0);
+}
+
+/// S-64: la fusión manual arrastra lo mismo que una propuesta, y se deshace.
+#[tokio::test]
+async fn la_fusion_manual_mueve_escuchas_y_cola_de_descarga() {
+    let pool = migrated_pool().await;
+    let source = seed_track(&pool, "Marea", "Los Inventados", Some("XXAAA0000009"), None).await;
+    let target = seed_track(
+        &pool,
+        "Marea",
+        "Los Inventados",
+        Some("XX-AAA-00-00009"),
+        None,
+    )
+    .await;
+    exec(
+        &pool,
+        format!(
+            "INSERT INTO playback_listens (listen_session_id, track_id) VALUES ('s-1', {source})"
+        ),
+    )
+    .await;
+    exec(
+        &pool,
+        format!("INSERT INTO download_queue (track_id, status) VALUES ({source}, 'queued')"),
+    )
+    .await;
+    exec(
+        &pool,
+        format!("UPDATE tracks SET play_count = 3 WHERE id = {source}"),
+    )
+    .await;
+
+    let merge = merge_tracks(&pool, source, target).await.unwrap();
+
+    let moved = "SELECT COUNT(*) FROM playback_listens WHERE track_id = ?";
+    let queued = "SELECT COUNT(*) FROM download_queue WHERE track_id = ?";
+    let plays = "SELECT play_count FROM tracks WHERE id = ?";
+    assert_eq!(count(&pool, moved, target).await, 1);
+    assert_eq!(count(&pool, queued, target).await, 1);
+    assert_eq!(count(&pool, plays, target).await, 3);
+
+    undo_merge(&pool, merge.id).await.unwrap();
+    assert_eq!(count(&pool, moved, source).await, 1);
+    assert_eq!(count(&pool, queued, source).await, 1);
+    assert_eq!(count(&pool, plays, source).await, 3);
 }

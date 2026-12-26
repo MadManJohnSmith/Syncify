@@ -401,6 +401,53 @@ pub async fn list_playlist_duplicates_in_conn(
     Ok(candidates)
 }
 
+/// Un par pendiente de decidir, para la bandeja de revisiones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct PendingPlaylistDuplicate {
+    pub review_id: i64,
+    pub playlist_id: i64,
+    pub playlist_name: String,
+    pub other_playlist_id: i64,
+    pub other_playlist_name: String,
+    pub shared_tracks: i64,
+    pub union_tracks: i64,
+}
+
+/// Pares `possible_duplicate` que siguen vigentes. Solo lee.
+pub async fn list_pending_playlist_duplicates(
+    db: &SqlitePool,
+) -> Result<Vec<PendingPlaylistDuplicate>, String> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to start playlist duplicate read: {e}"))?;
+    let rows: Vec<PendingPlaylistDuplicate> = sqlx::query_as(
+        "SELECT r.id AS review_id,
+                low.id AS playlist_id, low.name AS playlist_name,
+                high.id AS other_playlist_id, high.name AS other_playlist_name,
+                r.shared_tracks, r.union_tracks
+         FROM playlist_duplicate_reviews r
+         JOIN playlists low ON low.id = r.playlist_low_id AND low.deleted_at IS NULL
+         JOIN playlists high ON high.id = r.playlist_high_id AND high.deleted_at IS NULL
+         WHERE r.status = ?
+         ORDER BY r.id",
+    )
+    .bind(DUPLICATE_STATUS_POSSIBLE)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to list pending playlist duplicates: {e}"))?;
+    let mut current = Vec::with_capacity(rows.len());
+    for row in rows {
+        if pair_is_current(&mut tx, row.playlist_id, row.other_playlist_id).await? {
+            current.push(row);
+        }
+    }
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playlist duplicate read: {e}"))?;
+    Ok(current)
+}
+
 /// Aplica la decisión del usuario sobre el par (`merge` o `dismiss`) y
 /// recanonicaliza en la misma transacción. Solo acepta un par que, con los
 /// datos actuales, sigue siendo casi duplicado. `dismiss` sobre un par
