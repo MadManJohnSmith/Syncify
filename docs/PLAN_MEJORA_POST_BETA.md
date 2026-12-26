@@ -180,7 +180,9 @@ _A-09 · `idea` · **Reproductor sobre el catálogo completo y playlists semanal
 que Alan describió en llamada el 2026-12-25 (anotada por el asistente de voz, no es cita
 textual): un reproductor sobre todo el catálogo, no solo lo importado, que combine lo
 mejor de cada servicio, con auto-descarga (A-04 a A-06) y playlists semanales
-personalizadas al estilo «For You». Sin diseño todavía; solo plan, sin issue.
+personalizadas al estilo «For You». Alan eligió el 2026-12-26 tres playlists semanales:
+novedades de los artistas que sigue, una mezcla diaria y favoritas olvidadas (dependen del
+historial de B-07). Sin diseño todavía; solo plan, sin issue.
 
 _A-08 · `parcial` · **Registro de capacidades por proveedor.** El botón "Sincronizar"
 miente en los proveedores que no permiten escritura o carecen del concepto: Qobuz y
@@ -399,6 +401,11 @@ _E-02 · `registrado` · **Windows: target de compilación y D-Bus/MPRIS en máq
 Hoy bloqueado en esta máquina (`docs/historico/HANDOFF-2026-10-11.md:6`). Es prerrequisito de B-02
 y de cualquier promesa de release multiplataforma.
 
+Estado al 2026-12-26: en main ya están el instalador de Windows
+(`.github/workflows/build-windows.yml`), las pruebas de Rust y de la UI en `windows-latest`
+(`ci.yml`) y el E2E con WebView2 (`e2e.yml`). Solo falta probarlo en una PC real con
+Windows; Alan dijo que el instalador lo generará él después.
+
 _E-03 · `resuelto` · **Commitear el árbol de trabajo.** 21 entradas sin commitear
 (16 modificadas, 5 nuevas), incluyendo el importador de dumps de MusicBrainz
 (`src-tauri/src/services/mb_dump_import.rs`, 374 líneas) que está registrado en
@@ -427,6 +434,9 @@ _F-01 · `registrado` · **Fase 1 — puerto de decisiones y primeras familias.*
 (puerto, motor local, endpoint en la red del usuario, modo sombra) y las familias
 `DT-00` (duplicados en zona gris), `DT-01` (ordenar colas de revisión) y `DT-02`
 (artistas homónimos). Prerrequisito: las decisiones humanas conservadas por `DT-C`.
+Aceptado por Alan el 2026-12-26 («Sí»): empezar en **modo sombra**. El modelo local sugiere
+sin cambiar nada y se compara con lo que Alan decide, para duplicados, artistas que se
+llaman igual y el orden de Reviews.
 
 _F-02 · `registrado` · **Fase 2 — motor alojado y familias de catálogo.** `DT-P2`
 (API key en keyring, consentimiento por familia, estimación y tope de coste,
