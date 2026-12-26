@@ -74,6 +74,24 @@
       </div>
 
       <template v-else>
+        <!-- L-19: primer arranque, sin cuentas ni pistas. -->
+        <section v-if="showSetupChecklist" class="tp-card" aria-labelledby="setup-checklist-title" data-testid="setup-checklist">
+          <h2 id="setup-checklist-title" class="text-sm font-semibold text-ink">Set up your library</h2>
+          <ol class="mt-3 grid grid-cols-1 md:grid-cols-3 gap-(--tp-gutter)">
+            <li v-for="(step, index) in SETUP_STEPS" :key="step.id">
+              <button
+                type="button"
+                class="w-full h-full text-left p-3 rounded-lg border border-line hover:border-line-strong transition-colors"
+                :data-testid="`setup-${step.id}`"
+                @click="router.push(step.to)"
+              >
+                <span class="block text-sm font-medium text-ink">{{ index + 1 }}. {{ step.title }}</span>
+                <span class="block text-xs text-ink-2 mt-1">{{ step.hint }}</span>
+              </button>
+            </li>
+          </ol>
+        </section>
+
         <!-- KPI strip -->
         <section aria-label="Library statistics" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-(--tp-gutter)">
           <!-- Tracks -->
@@ -719,6 +737,7 @@ const conflictReviewCount = ref(0)
 const listening = ref<ListeningOverview | null>(null)
 const listeningError = ref<string | null>(null)
 const accounts = ref<Account[]>([])
+const accountsLoaded = ref(false)
 const services = ref<Service[]>([])
 const libraryCounts = ref<LibraryQueryCounts | null>(null)
 const providersError = ref<string | null>(null)
@@ -799,6 +818,15 @@ const trackDelta = computed<number | null>(() => {
   const oldest = [...withTracks].sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date))[0]
   return libraryStats.value.total_tracks - oldest.total_tracks
 })
+
+const SETUP_STEPS = [
+  { id: 'service', title: 'Connect a service', hint: 'Bring in your favorites and playlists.', to: '/accounts' },
+  { id: 'folder', title: 'Add a music folder', hint: 'Scan files you already have, under Accounts → Local Library.', to: '/accounts' },
+  { id: 'location', title: 'Choose a download location', hint: 'Decide where new downloads are saved.', to: '/settings?tab=general' },
+]
+// Solo con lecturas buenas: un fallo al leer las cuentas no es «no hay cuentas».
+const showSetupChecklist = computed(() =>
+  accountsLoaded.value && accounts.value.length === 0 && stats.value.totalTracks === 0)
 
 const identifiedCount = computed(() => metadataStats.value?.with_musicbrainz_id ?? 0)
 const identifiedPercent = computed(() => {
@@ -1186,6 +1214,7 @@ async function loadProviders() {
       accountsApi.getServices(),
     ])
     accounts.value = accountList
+    accountsLoaded.value = true
     services.value = serviceList
     const fresh = await counts
     if (fresh) libraryCounts.value = fresh
@@ -1460,6 +1489,8 @@ onMounted(async () => {
   void eventBus.on(TauriEvents.LIBRARY_UPDATED, markDashboardStale)
   void eventBus.on(TauriEvents.SYNC_COMPLETE, markDashboardStale)
   void eventBus.on(TauriEvents.IMPORT_COMPLETE, markDashboardStale)
+  // Cuentas añadidas o borradas: el checklist y Providers dependen de ellas.
+  void eventBus.on(TauriEvents.AUTH_STATE_UPDATED, markDashboardStale)
   void eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, markDashboardStale)
 
   // FE-PERF-04 (#51): `get_dashboard_snapshot` escribe el snapshot del día

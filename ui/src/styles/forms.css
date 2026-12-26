@@ -10,6 +10,17 @@
    .notice-banner  one-line notice at the top of a modal or form
                    (.is-info, .is-warn, .is-error, .is-ok carry the tone)
    ========================================================================== */
+/* A field's outline is often its only visible edge. Whatever draws it with
+   --border (.form-field, `border-line`, scoped styles) gets 3:1. */
+@layer base {
+  input:not([type="range"]),
+  select,
+  textarea {
+    --border: var(--border-field);
+    --border-hover: var(--text-2);
+  }
+}
+
 @layer components {
   .form-label {
     display: block;

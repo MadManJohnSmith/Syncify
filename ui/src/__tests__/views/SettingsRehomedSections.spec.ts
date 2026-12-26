@@ -86,7 +86,7 @@ describe('Sync & Scheduling tab', () => {
     await flushPromises()
 
     const threadButtons = wrapper.findAll('button[title*="concurrent download thread"]')
-    expect(threadButtons.length).toBe(8) // 1,2,3,4,5,6,8,10
+    expect(threadButtons.length).toBe(10) // un solo rango: 1-10 (D-25)
     await threadButtons[threadButtons.length - 1].trigger('click')
     await flushPromises()
 

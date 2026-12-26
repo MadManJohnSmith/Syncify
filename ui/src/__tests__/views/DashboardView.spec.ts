@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DashboardView from '@/views/DashboardView.vue'
-import { mockInvoke, resetMocks } from '../setup'
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { useDialog } from '@/composables/useToast'
 
 const mockPush = vi.fn()
@@ -189,6 +189,36 @@ describe('DashboardView.vue — empty library', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/accounts')
   })
 
+  it('L-19: offers a three-step setup checklist while there are no accounts or tracks', async () => {
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const checklist = wrapper.get('[data-testid="setup-checklist"]')
+    expect(checklist.findAll('li')).toHaveLength(3)
+    await checklist.get('[data-testid="setup-location"]').trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
+  })
+
+  it('L-19: shows the checklist again after the last account is deleted', async () => {
+    vi.useFakeTimers()
+    try {
+      mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+
+      mockInvoke(baseHandler())
+      emitMockEvent('auth-state-updated', {})
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('routes the primary action to Accounts, where each account is synced', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
@@ -289,6 +319,13 @@ describe('DashboardView.vue — KPIs from real aggregates', () => {
     expect(mockPush).toHaveBeenLastCalledWith('/reviews')
     await wrapper.get('[data-testid="kpi-queue"]').trigger('click')
     expect(mockPush).toHaveBeenLastCalledWith('/downloads?filter=failed')
+  })
+
+  it('L-19: hides the setup checklist once the library has content', async () => {
+    mockInvoke(populated())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
   })
 
   it('C-15: opens the Reviews inbox on the Duplicates tab when only duplicates are pending', async () => {

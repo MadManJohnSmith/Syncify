@@ -120,6 +120,21 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         vi.restoreAllMocks()
     })
 
+    it('D-07: los contadores de la cola salen de los jobs y no quedan en negativo', async () => {
+        // Cola ya limpiada y tres duplicados antiguos: la resta vieja daba -3.
+        const { wrapper } = await mountLibrary([createTrack(1)], (cmd) => {
+            if (cmd === 'get_queue_stats') {
+                return { total: 0, submitted: 0, skipped: 0, deduplicated: 3, job_selected: 5, job_eligible: 2 }
+            }
+            return undefined
+        })
+        await settle(wrapper)
+
+        const strip = wrapper.find('.reconciliation-strip').text().replace(/\s+/g, ' ')
+        expect(strip).toMatch(/Selected: 5 ?Eligible: 2 ?Excluded Preflight: 3/)
+        wrapper.unmount()
+    })
+
     it('encola por la cola existente y re-descarga por la ruta existente', async () => {
         const tracks = [
             createTrack(1, { title: 'Idle', download_status: 'not_downloaded' }),

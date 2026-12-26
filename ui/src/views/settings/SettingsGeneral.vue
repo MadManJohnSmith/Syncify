@@ -47,6 +47,10 @@
          @change="handleDownloadDirChange"
          @reset="handleDownloadDirReset"
        />
+       <p class="text-xs text-ink-2" data-testid="download-dir-status" role="status">
+         Folder status: <strong :class="folderStatus.tone">{{ folderStatus.label }}</strong>
+         <span v-if="freeSpace"> · Free space: {{ freeSpace }}</span>
+       </p>
        <PathSelector 
          label="Temporary files location" 
          :modelValue="derivedStagingPath" 
@@ -128,6 +132,23 @@ function applyPopupPreferences(settings: TraySettings) {
     notify_errors: settings.notifyErrors,
   })
 }
+
+/** Lo que antes solo enseñaba el panel de Descargas (D-12). */
+const FOLDER_STATUS: Record<string, { label: string; tone: string }> = {
+  valid: { label: 'Valid', tone: 'text-ok' },
+  missing: { label: 'Missing', tone: 'text-warn' },
+  not_writable: { label: 'Read-only', tone: 'text-error' },
+  unavailable: { label: 'Unavailable', tone: 'text-error' },
+}
+const folderStatus = computed(
+  () => FOLDER_STATUS[downloadSettings.downloadDto.path_status] ?? { label: 'Unknown', tone: 'text-ink-2' },
+)
+const freeSpace = computed(() => {
+  const bytes = downloadSettings.downloadDto.free_space_bytes
+  if (!bytes || bytes <= 0) return null
+  const gb = bytes / (1024 * 1024 * 1024)
+  return gb >= 1000 ? `${(gb / 1024).toFixed(1)} TB` : `${gb.toFixed(1)} GB`
+})
 
 const derivedStagingPath = computed(() => {
   const root = generalSettings.settings.download_dir || downloadSettings.downloadDto.library_root

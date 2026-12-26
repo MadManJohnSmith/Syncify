@@ -7,8 +7,9 @@ import * as libraryApi from '@/api/library'
 const push = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 const play = vi.fn().mockResolvedValue(undefined)
+const closeFullscreen = vi.fn()
 vi.mock('@/composables/usePlayer', () => ({
-  usePlayer: () => ({ play, closeFullscreen: vi.fn() }),
+  usePlayer: () => ({ play, closeFullscreen }),
 }))
 vi.mock('@/api/library', () => ({ searchTracks: vi.fn() }))
 
@@ -75,4 +76,41 @@ describe('CommandPalette search', () => {
     expect(play).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
+
+  it('never plays the previous query while the new one is pending', async () => {
+    const wrapper = await openPalette()
+    const input = await type('hop')
+
+    let resolve!: (value: any) => void
+    vi.mocked(libraryApi.searchTracks).mockReturnValueOnce(new Promise(r => { resolve = r }) as any)
+    input.value = 'muse'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+
+    // Enter inside the debounce searches now; a second one waits for it.
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    enter()
+    enter()
+    await flushPromises()
+    expect(libraryApi.searchTracks).toHaveBeenLastCalledWith('muse')
+    expect(play).not.toHaveBeenCalled()
+
+    resolve({ tracks: [{ id: 8, title: 'Uprising', artist_name: 'Muse' }], total: 1 })
+    await flushPromises()
+    enter()
+    await flushPromises()
+    expect(play).toHaveBeenCalledWith(expect.objectContaining({ id: 8 }))
+    wrapper.unmount()
+  })
+
+  it('leaves the full player when a navigation result is chosen', async () => {
+    const wrapper = await openPalette()
+    await type('Go to Queue')
+    document.body.querySelector<HTMLElement>('.result-nav')?.click()
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/queue')
+    expect(closeFullscreen).toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
+

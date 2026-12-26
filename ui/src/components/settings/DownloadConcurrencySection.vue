@@ -3,7 +3,7 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
       <div>
         <h4 class="font-medium text-ink">Download concurrency</h4>
-        <p class="text-xs text-ink-2 mt-0.5">Parallel tracks downloading at once (1 - 10). Current: {{ currentThreads }}</p>
+        <p class="text-xs text-ink-2 mt-0.5">Parallel tracks downloading at once ({{ DOWNLOAD_CONCURRENCY.min }} - {{ DOWNLOAD_CONCURRENCY.max }}). Current: {{ currentThreads }}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2 p-1 bg-elevated rounded-lg border border-line">
         <button
@@ -28,9 +28,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { useDownloadSettings, DOWNLOAD_CONCURRENCY } from '@/composables/useDownloadSettings'
 
-const THREAD_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10]
+const THREAD_OPTIONS = Array.from(
+  { length: DOWNLOAD_CONCURRENCY.max - DOWNLOAD_CONCURRENCY.min + 1 },
+  (_, index) => DOWNLOAD_CONCURRENCY.min + index,
+)
 
 const downloadSettings = useDownloadSettings()
 const currentThreads = computed(() =>

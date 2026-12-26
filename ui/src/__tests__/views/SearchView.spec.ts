@@ -160,4 +160,23 @@ describe('SearchView', () => {
         expect(modal().querySelectorAll('[data-testid="search-result-row"]')).toHaveLength(1);
         wrapper.unmount();
     });
+
+    it('does not scroll the list on a background refresh, only on keyboard moves', async () => {
+        const scrollIntoView = vi.fn();
+        const original = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = scrollIntoView;
+        mockInvoke((cmd) => (cmd === 'search_tracks' ? twoResults : null));
+        const wrapper = await openWithQuery('Hit');
+
+        invalidateLibraryPages('download');
+        await flushPromises();
+        expect(scrollIntoView).not.toHaveBeenCalled();
+
+        press('ArrowDown');
+        await flushPromises();
+        expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+        Element.prototype.scrollIntoView = original;
+        wrapper.unmount();
+    });
 });

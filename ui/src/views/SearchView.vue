@@ -303,6 +303,9 @@ import type {
 } from '@/api/types/catalogSearch'
 import type { Account, LibraryTrack } from '@/api/types'
 
+/** D-27: consulta con la que se abre el buscador. */
+const props = defineProps<{ initialQuery?: string; initialTab?: 'library' | 'providers' }>()
+
 const emit = defineEmits<{ close: [] }>()
 
 const router = useRouter()
@@ -870,8 +873,10 @@ const resultsQuery = ref('')
 const tracksTotal = ref(0)
 const isLoadingMore = ref(false)
 
-async function performSearch(query: string) {
-  if (!query.trim()) return
+async function performSearch(rawQuery: string) {
+  // Results are tagged with the trimmed query, which is what Enter compares.
+  const query = rawQuery.trim()
+  if (!query) return
   const requestId = ++libraryRequestId
   isLoading.value = true
   searchError.value = null
@@ -953,8 +958,13 @@ function goToAlbum(track: LibraryTrack) {
 // X-05: the selection moves with the arrows while the focus stays in the box.
 const selectedIndex = ref(0)
 
-function select(index: number) {
+function clampSelection(index: number) {
   selectedIndex.value = Math.max(0, Math.min(index, tracks.value.length - 1))
+}
+
+/** Keyboard moves only: the one case where the list follows the selection. */
+function select(index: number) {
+  clampSelection(index)
   void nextTick(() => {
     document
       .querySelectorAll('[data-testid="search-result-row"]')
@@ -1010,7 +1020,8 @@ async function refreshResults() {
     tracks.value = result?.tracks ?? []
     tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
     const kept = tracks.value.findIndex(t => t.id === selectedId)
-    select(kept >= 0 ? kept : selectedIndex.value)
+    // A background re-read must not move what the user is looking at.
+    clampSelection(kept >= 0 ? kept : selectedIndex.value)
   } catch (error) {
     // The list on screen is still usable; the next search reports a failure.
     console.error('Search refresh failed:', error)
@@ -1031,6 +1042,13 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(async () => {
   document.addEventListener('keydown', onKeydown)
+  const query = props.initialQuery?.trim()
+  if (query) {
+    searchQuery.value = query
+    activeTab.value = props.initialTab ?? 'library'
+    if (activeTab.value === 'providers') void performCatalogSearch(query)
+    else void performSearch(query)
+  }
   await nextTick()
   searchInput.value?.focus()
 })

@@ -161,7 +161,7 @@ describe('DownloadsView — historial en ventana (#601)', () => {
                 calls.push(a);
                 const status = a.statusFilter as string;
                 if (status === 'downloading' || status === 'queued') return [];
-                if (a.afterId) return secondPage;
+                if ((a.history as { beforeId?: number } | undefined)?.beforeId) return secondPage;
                 const limit = (a.limit as number) ?? 0;
                 if (status === 'failed') return completedRows(1, Math.min(limit, 0));
                 return completedRows(101, Math.min(limit, 250));
@@ -180,19 +180,19 @@ describe('DownloadsView — historial en ventana (#601)', () => {
         await flushPromises();
 
         const reads = calls.filter((a) => a.statusFilter !== undefined);
-        expect(reads.map((a) => a.statusFilter)).toEqual(['downloading', 'queued', 'failed', 'complete']);
+        expect(reads.map((a) => a.statusFilter)).toEqual(['downloading', 'queued', 'retry_scheduled', 'failed', 'complete', 'cancelled']);
         // El conjunto de trabajo va completo; el historial, en ventana.
         expect(reads[0]?.limit).toBeUndefined();
         expect(reads[1]?.limit).toBeUndefined();
-        expect(reads[2]?.limit).toBe(250);
-        expect(reads[3]?.limit).toBe(250);
+        expect(reads[2]?.limit).toBeUndefined();
+        expect(reads.slice(3).map((a) => a.limit)).toEqual([250, 250, 250]);
         // El contador visible de Completed es el real (stats), no lo cargado.
         expect(wrapper.text()).toContain('300');
         wrapper.unmount();
     });
 
-    it('Show More pide la página siguiente del historial con afterId', async () => {
-        const secondPage = completedRows(351, 50);
+    it('Show More pide la página siguiente del historial con beforeId', async () => {
+        const secondPage = completedRows(51, 50);
         const calls = installWindowedBackend(secondPage);
         const wrapper = mount(DownloadsView);
         await flushPromises();
@@ -206,8 +206,10 @@ describe('DownloadsView — historial en ventana (#601)', () => {
         await showMore.trigger('click');
         await flushPromises();
 
-        const pageCall = calls.find((a) => a.statusFilter === 'complete' && a.afterId);
-        expect(pageCall?.afterId).toBe(350);
+        const pageCall = calls.find(
+            (a) => a.statusFilter === 'complete' && (a.history as { beforeId?: number }).beforeId,
+        );
+        expect((pageCall?.history as { beforeId?: number }).beforeId).toBe(101);
         expect(pageCall?.limit).toBe(250);
         // Con la segunda página ya agotada no queda nada que pedir.
         expect(wrapper.find('[data-testid="show-more-complete"]').exists()).toBe(false);

@@ -317,9 +317,23 @@ const placeholder = computed(() => {
 })
 
 // Search tracks from database with debounce
+// The rows belong to `tracksQuery`. While it differs from what is typed (the
+// debounce or the request is pending) none of them can be played or opened.
+const tracksQuery = ref('')
+
+function setTracks(rows: LibraryTrack[], forQuery: string) {
+  tracks.value = rows
+  tracksQuery.value = forQuery
+}
+
+function tracksArePending(): boolean {
+  const typed = query.value
+  return !!typed.trim() && !typed.startsWith('/') && !typed.startsWith('>') && typed !== tracksQuery.value
+}
+
 async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
   if (!searchQuery.trim() || searchQuery.startsWith('/') || searchQuery.startsWith('>')) {
-    if (searchId === latestSearchId) tracks.value = []
+    if (searchId === latestSearchId) setTracks([], searchQuery)
     return
   }
 
@@ -330,18 +344,18 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
   const text = (scope ? searchQuery.slice(1) : searchQuery).trim()
 
   if (!text) {
-    if (searchId === latestSearchId) tracks.value = []
+    if (searchId === latestSearchId) setTracks([], searchQuery)
     return
   }
 
   if (searchId === latestSearchId) isSearching.value = true
   try {
     const results = scope ? await searchTracks(text, undefined, undefined, scope) : await searchTracks(text)
-    if (searchId === latestSearchId) tracks.value = results.tracks
+    if (searchId === latestSearchId) setTracks(results.tracks, searchQuery)
   } catch (error) {
     if (searchId === latestSearchId) {
       console.error('Search failed:', error)
-      tracks.value = []
+      setTracks([], searchQuery)
     }
   } finally {
     if (searchId === latestSearchId) isSearching.value = false
@@ -533,6 +547,16 @@ function executeSelected(showTrackInLibrary = false) {
     return
   }
   
+  // Enter on a list from an earlier query searches now instead of using it.
+  if (tracksArePending()) {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer)
+      searchDebounceTimer = null
+      void performSearch(query.value)
+    }
+    return
+  }
+
   let idx = selectedIndex.value
 
   // Tracks
@@ -569,6 +593,7 @@ function executeSelected(showTrackInLibrary = false) {
 // C-45b: the same primary action as the search modal (play), with
 // «Show in Library» as the secondary one.
 async function selectTrack(track: any) {
+  if (tracksArePending()) return
   addToRecent(track.title)
   close()
   try {
@@ -587,6 +612,7 @@ async function selectTrack(track: any) {
 }
 
 function showInLibrary(track: any) {
+  if (tracksArePending()) return
   addToRecent(track.title)
   close()
   player.closeFullscreen()
@@ -694,11 +720,13 @@ function openSetting(setting: any) {
   close()
   // Item 47: navigate to the specific sub-tab via the query; SettingsView
   // reads `tab` on mount and with a watcher while it is open.
+  player.closeFullscreen()
   router.push({ path: '/settings', query: { tab: setting.tab || 'general' } })
 }
 
 function navigate(nav: any) {
   close()
+  player.closeFullscreen()
   router.push(nav.route)
 }
 
@@ -766,6 +794,7 @@ watch(query, (newQuery) => {
     clearTimeout(searchDebounceTimer)
   }
   searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null
     performSearch(newQuery, searchId)
   }, 200) // 200ms debounce
 })
