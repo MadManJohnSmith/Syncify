@@ -56,6 +56,8 @@ pub enum EnqueueDownloadsRequest {
     },
     /// A pasted streaming URL.
     Url { url: String },
+    /// A cancelled queue row again, with everything it was asked with.
+    Requeue { queue_id: i64 },
 }
 
 /// The response shape follows the target; `ui/src/api/downloadEnqueue.ts`
@@ -151,8 +153,87 @@ pub async fn enqueue_downloads(
         EnqueueDownloadsRequest::Url { url } => {
             serde_json::to_value(import_from_url(url, state).await?)
         }
+        EnqueueDownloadsRequest::Requeue { queue_id } => {
+            let job_id = perform_requeue_cancelled(&state.db, queue_id).await?;
+            job_events::spawn_job_watch(app, state.db.clone(), job_id);
+            state.worker_state.notify_available();
+            Ok(serde_json::json!({ "jobId": job_id }))
+        }
     };
     response.map_err(|e| format!("enqueue_downloads: {e}"))
+}
+
+/// Testable core of the `requeue` target. ADR-0022 keeps a cancelled row
+/// terminal, so this inserts a new row and job copying the edition, quality,
+/// fallback, priority and playlist of the cancelled one. Returns the job id.
+pub async fn perform_requeue_cancelled(db: &crate::DbPool, queue_id: i64) -> Result<i64, String> {
+    let error = |e: sqlx::Error| format!("Failed to queue the track again: {e}");
+    let mut tx = db.begin().await.map_err(error)?;
+
+    // La primera sentencia escribe: toma el turno antes de comprobar la cola,
+    // así un doble clic no crea dos filas.
+    let job_id: i64 = sqlx::query_scalar(
+        "INSERT INTO download_jobs (kind, label, status, source_service, destination_service, \
+             preferred_account_id, quality_preference, allow_fallback, filter_json, \
+             requested_count, estimated_count, created_at, updated_at) \
+         SELECT COALESCE(j.kind, 'single'), j.label, 'running', j.source_service, \
+             j.destination_service, j.preferred_account_id, dq.quality_preference, \
+             dq.allow_fallback, COALESCE(j.filter_json, '{}'), 1, 1, \
+             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP \
+         FROM download_queue dq LEFT JOIN download_jobs j ON j.id = dq.job_id \
+         WHERE dq.id = ? AND dq.status = 'cancelled' \
+         RETURNING id",
+    )
+    .bind(queue_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(error)?
+    .ok_or_else(|| "Only a cancelled download can be queued again".to_string())?;
+
+    let (live, downloaded_since): (bool, bool) = sqlx::query_as(
+        "SELECT \
+           EXISTS(SELECT 1 FROM download_queue q WHERE q.track_id = dq.track_id \
+                  AND q.status IN ('queued', 'downloading')), \
+           EXISTS(SELECT 1 FROM downloads d WHERE d.track_id = dq.track_id \
+                  AND d.missing_since IS NULL AND d.downloaded_at > dq.created_at) \
+         FROM download_queue dq WHERE dq.id = ?",
+    )
+    .bind(queue_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(error)?;
+    // Un fichero anterior a la fila es el que una re-descarga forzada iba a
+    // reemplazar; uno posterior ya entregó lo que la fila pedía.
+    if live {
+        return Err("AlreadyQueued: this track is already in the queue".to_string());
+    }
+    if downloaded_since {
+        return Err(
+            "AlreadyDownloaded: this track was downloaded after it was cancelled".to_string(),
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO download_queue (track_id, priority, quality_preference, requested_quality, \
+             status, progress_percent, retry_count, position, resumable, service_id, service_name, \
+             service_track_id, service_album_id, target_title, target_artist, target_album, \
+             target_isrc, smart_studio_origin, allow_fallback, origin_service, \
+             origin_service_track_id, job_id, created_at) \
+         SELECT track_id, priority, quality_preference, requested_quality, 'queued', 0.0, 0, \
+             (SELECT COALESCE(MAX(position), 0) + 1 FROM download_queue), resumable, service_id, \
+             service_name, service_track_id, service_album_id, target_title, target_artist, \
+             target_album, target_isrc, smart_studio_origin, allow_fallback, origin_service, \
+             origin_service_track_id, ?, CURRENT_TIMESTAMP \
+         FROM download_queue WHERE id = ?",
+    )
+    .bind(job_id)
+    .bind(queue_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(error)?;
+
+    tx.commit().await.map_err(error)?;
+    Ok(job_id)
 }
 
 /// Testable core of the `tracks` target: one job, preflight per track, and a

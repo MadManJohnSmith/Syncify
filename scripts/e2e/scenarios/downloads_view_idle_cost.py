@@ -105,15 +105,15 @@ def run(session, app):
     metrics["library_idle_max_frame_gap_ms"] = app.eval(FRAME_GAPS)
     app.goto("/downloads")
 
-    # Una tecla de búsqueda recorre la cola cargada (activos/en cola completos
-    # e historial en ventana): «Track 00123» está dentro de la ventana inicial.
+    # «Track 31877» está dentro de la ventana inicial (las 250 completadas más
+    # recientes): el presupuesto mide la búsqueda dentro de lo cargado.
     metrics["downloads_search_ms"] = app.measure(
         "const i = document.querySelector('input[placeholder^=\"Filter queue\"]');"
         " const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
-        " set.call(i, 'Track 00123'); i.dispatchEvent(new Event('input', {bubbles: true}));",
+        " set.call(i, 'Track 31877'); i.dispatchEvent(new Event('input', {bubbles: true}));",
         f"const rows = [...document.querySelectorAll('{COMPLETED_ROW}')];"
         " return rows.length > 0 && rows.length <= 3"
-        " && rows.every(r => r.innerText.includes('Track 00123'))",
+        " && rows.every(r => r.innerText.includes('Track 31877'))",
     )
 
     # Volver al estado sin filtro antes de medir pestaña y scroll.
@@ -125,7 +125,15 @@ def run(session, app):
         "document.querySelector('[data-testid=\\\"tab-completed\\\"]').click()",
         "return !document.querySelector('.failed-item') && !!document.querySelector('.completed-item')",
     )
-    app.wait_text("Track 00001", timeout=30)
+    # D-02: de lo más nuevo a lo más viejo (`ORDER BY dq.id DESC`). Las
+    # completadas se insertan en orden de pista: la primera fila es la última.
+    app.wait_for(
+        f"const rows = [...document.querySelectorAll('{COMPLETED_ROW}')];"
+        f" return rows.length > 1 && rows[0].innerText.includes('Track {COMPLETED:05d}')"
+        f" && rows[1].innerText.includes('Track {COMPLETED - 1:05d}')",
+        what="la completada más reciente arriba",
+        timeout=30,
+    )
 
     # Scroll de la lista hasta el final.
     metrics["downloads_completed_scroll_ms"] = app.measure(

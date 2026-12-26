@@ -1,7 +1,7 @@
 <template>
   <section
     v-if="groups.length > 0"
-    class="download-failure-groups px-8 py-3 shrink-0 border-t border-line"
+    class="download-failure-groups page-gutter py-3 shrink-0 border-t border-line"
     data-testid="failure-causes"
     aria-label="Failed downloads by reason"
   >

@@ -47,9 +47,10 @@ function installBackend() {
 
 const count = (command: string) => calls.filter((c) => c === command).length
 
-// #601: cada lectura completa de la cola son cuatro llamadas por estado
-// (downloading y queued completos; failed y complete en ventana).
-const FULL_READ_CALLS = 4
+// #601: cada lectura completa de la cola son seis llamadas por estado
+// (downloading, queued y reintentos completos; failed, complete y cancelled en
+// ventana).
+const FULL_READ_CALLS = 6
 
 const Other = defineComponent({ name: 'OtherView', render: () => h('div', 'other') })
 
@@ -103,7 +104,8 @@ describe('DownloadsView freshness', () => {
       },
       checkExtra: () => {
         // Dos filas desconocidas en ráfaga: una sola petición, y solo de filas nuevas.
-        expect(count('audit_download_queue')).toBe(1)
+        // El informe de la cola solo se calcula cuando se mira (D-07).
+        expect(count('audit_download_queue')).toBe(0)
       },
     },
     {

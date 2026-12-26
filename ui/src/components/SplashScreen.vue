@@ -43,13 +43,14 @@
     </div>
 
     <!-- Version -->
-    <p class="absolute bottom-6 text-xs text-ink-3">v2.1.0</p>
+    <p v-if="version" class="absolute bottom-6 text-xs text-ink-2" data-testid="splash-version">v{{ version }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import BrandMark from '@/components/ui/BrandMark.vue'
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { getVersion } from '@tauri-apps/api/app'
 
 const props = withDefaults(defineProps<{
   error?: string | null
@@ -76,6 +77,15 @@ const displayProgress = computed(() => {
 
 const displayStatusText = computed(() => {
   return props.statusText || 'Loading...'
+})
+
+const version = ref('')
+onMounted(async () => {
+  try {
+    version.value = await getVersion()
+  } catch {
+    // Outside the app shell there is no version to show.
+  }
 })
 
 function hide() {

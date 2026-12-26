@@ -49,6 +49,8 @@
   --logo-bone: var(--text-1);
   --border: oklch(0.33 calc(0.045 * var(--tint-k)) var(--tint-h) / 55%);
   --border-strong: oklch(0.4 calc(0.05 * var(--tint-k)) var(--tint-h) / 80%);
+  /* Outline of inputs (forms.css): 3:1 on every surface (WCAG 1.4.11). */
+  --border-field: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
   --text-1: oklch(0.95 0.012 var(--tint-h));
   --text-2: oklch(0.72 0.03 var(--tint-h));
   --text-3: oklch(0.5 0.025 var(--tint-h));
@@ -74,9 +76,9 @@
 
 /* ---------- Syncify (default): slate surfaces, violet accent ----------
    The palette of the final Stitch screens (project "Syncify"). Values come
-   from the design system (tinta-DESIGN.md, theme "Syncify"). Accent and the
-   raised surface are nudged from the Stitch hexes (#8069bf, #334155) so that
-   controls keep 3:1 and text 4.5:1 on every surface. Mirror in
+   from the design system (tinta-DESIGN.md, theme "Syncify"). Accent and
+   secondary text are nudged from the Stitch hexes so that controls keep 3:1
+   and text 4.5:1 on every surface, the highest included. Mirror in
    utils/dynamicAccent.ts. */
 [data-theme="syncify"] {
   color-scheme: dark;
@@ -90,25 +92,26 @@
   --border-hover: #64748b;
   --border-strong: #7d8ba1;
   --text-1: #f8fafc;
-  --text-2: #94a3b8;
+  --text-2: #a6b4c9;
   --text-3: #7d8ba1;
-  --accent: #8b74cf;
-  --accent-hover: #9a83e0;
+  --accent: #9781d9;
+  --accent-hover: #a691e8;
   --accent-soft: rgba(128, 105, 191, 0.16);
   --accent-ink: #cdc0e8;
   --accent-tint: rgba(55, 30, 114, 0.6);
   --on-accent: #000000;
-  --ok: #10b981;
+  --ok: #34d399;
   --warn: #fbbf24;
-  --error: #f87171;
+  --error: #fca5a5;
   --info: #38bdf8;
   --heart: #cdc0e8;
   --aura: linear-gradient(90deg, #8069bf, #cdc0e8);
   --glow: 0 -20px 50px rgba(128, 105, 191, 0.1);
-  --prog: #8b74cf;
+  --prog: #9781d9;
   --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
+  --border-field: #8e9cb2;
 }
 
 /* ---------- Tinta: graphite ink, cool slate accent ----------
@@ -143,6 +146,7 @@
   --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
   --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 12px 28px rgba(0, 0, 0, 0.48);
+  --border-field: #7d7d87;
 }
 
 /* ---------- Consola: amber over neutral charcoal ---------- */
@@ -174,6 +178,7 @@
   --font-display: "Geist", "Inter", ui-sans-serif, system-ui, sans-serif;
   --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55);
+  --border-field: #76767f;
 }
 
 /* ---------- Riso: warm paper, two inks (cobalt blue / now-playing pink) ---------- */
@@ -193,13 +198,13 @@
   --accent-ink: #244ae0;
   --accent-soft: rgba(47, 91, 255, 0.10);
   --on-accent: #fffaf0;
-  --ok: #0a7f4f;
+  --ok: #08703f;
   --warn: #b43b0b;
   --error: #c81e1e;
   --info: #244ae0;
   --quality-gold: #875000;
   --quality-silver: #334155;
-  --heart: #ff4f8b;
+  --heart: #d61f66;
   --aura: linear-gradient(90deg, #2f5bff, #ff4f8b);
   --glow: none;
   --prog: #ff4f8b;
@@ -207,16 +212,21 @@
   --logo-facet-b: #0284c7;
   --shadow-card: 0 2px 0 rgba(63, 48, 24, 0.10);
   --shadow-pop: 0 16px 40px rgba(63, 48, 24, 0.18);
+  --border-field: #6e7688;
 }
 
-/* Service palettes: their own surface, ink and accent, without silently
-   inheriting chameleon (which uses a dynamic cover-art hue). */
+/* Service palettes: their own surface, ink, accent, status colors and heart,
+   without silently inheriting chameleon (which uses a dynamic cover-art hue). */
 [data-theme="spotify"] {
   --bg-base: #101713; --bg-shell: #0b110e; --surface-1: #19241c;
   --surface-2: #263b2b; --border: #395440; --border-strong: #598466;
   --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #829d89;
   --accent: #1ed760; --accent-hover: #53ef85; --accent-soft: #1ed76025;
   --on-accent: #06120a; --prog: #1ed760;
+  --border-field: #76a886;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 [data-theme="apple_music"] {
   --bg-base: #171014; --bg-shell: #110d11; --surface-1: #261a22;
@@ -224,6 +234,10 @@
   --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #a0788c;
   --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
   --on-accent: #23070d; --prog: #ff5574;
+  --border-field: #a87890;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 [data-theme="tidal"] {
   --bg-base: #071619; --bg-shell: #061012; --surface-1: #10272b;
@@ -231,6 +245,10 @@
   --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #739fa5;
   --accent: #4bdbe6; --accent-hover: #83f0f3; --accent-soft: #4bdbe626;
   --on-accent: #042124; --prog: #4bdbe6;
+  --border-field: #5f9ca4;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 [data-theme="qobuz"] {
   --bg-base: #0c1427; --bg-shell: #090f20; --surface-1: #172542;
@@ -238,6 +256,10 @@
   --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8194b8;
   --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
   --on-accent: #081736; --prog: #79a7ff;
+  --border-field: #7390c6;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 [data-theme="deezer"] {
   --bg-base: #181022; --bg-shell: #120c1b; --surface-1: #271a38;
@@ -245,6 +267,10 @@
   --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a087b1;
   --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
   --on-accent: #220d32; --prog: #c488f7;
+  --border-field: #9d7ebb;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 [data-theme="soundcloud"] {
   --bg-base: #20140e; --bg-shell: #180f0b; --surface-1: #302017;
@@ -252,6 +278,10 @@
   --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #aa8971;
   --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
   --on-accent: #2c1105; --prog: #ff8a3d;
+  --border-field: #b3836a;
+  --ok: #34d399; --warn: #fbbf24; --error: #fca5a5; --info: #38bdf8;
+  --heart: var(--accent); --aura: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  --glow: 0 -20px 50px var(--accent-soft);
 }
 
 /* ---------- puente Tailwind: utilidades de color → variables ---------- */
@@ -265,6 +295,7 @@
   --color-line-hover: var(--border-hover);
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
+  --color-line-field: var(--border-field);
   --color-ink: var(--text-1);
   --color-ink-2: var(--text-2);
   --color-ink-3: var(--text-3);

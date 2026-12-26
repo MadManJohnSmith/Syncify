@@ -95,16 +95,30 @@ export async function preflightDownloadBatch(params: {
     };
 }
 
+/** D-02/D-31: lectura de la fila más nueva a la más vieja. */
+export interface QueueHistoryQuery {
+    /** Solo filas con id menor: la página siguiente. */
+    beforeId?: number;
+    /** Texto buscado en título, artista, álbum, servicio y error. */
+    search?: string;
+}
+
 /**
  * Get all items in the queue
  */
-export async function getQueue(statuses?: string[] | string, limit?: number, afterId?: number, orderById?: boolean): Promise<QueueItem[]> {
+export async function getQueue(
+    statuses?: string[] | string,
+    limit?: number,
+    afterId?: number,
+    orderById?: boolean,
+    history?: QueueHistoryQuery,
+): Promise<QueueItem[]> {
     const statusFilter = Array.isArray(statuses) ? (statuses.length > 0 ? statuses[0] : undefined) : statuses;
     // `afterId`: solo filas con id mayor (los ids de la cola son crecientes).
     // `orderById` (#609): orden por id ascendente; el historial pagina con un
     // cursor `id > ?` y el orden de página y el cursor deben compartir clave,
     // o una página se salta filas.
-    const raw = await invokeCommand<unknown>('get_queue', { statusFilter, statuses, limit, afterId, orderById });
+    const raw = await invokeCommand<unknown>('get_queue', { statusFilter, statuses, limit, afterId, orderById, history });
     // Array identity is preserved intentionally: consumers mutate fetched queue
     // items (live progress updates) across polling refreshes.
     return asArray<QueueItem>(raw);
@@ -138,13 +152,13 @@ function normalizeQueueStats(raw: unknown): QueueStats {
         active: optionalNumber(pick(raw, ['active'])),
         skipped: optionalNumber(pick(raw, ['skipped'])),
         deduplicated: optionalNumber(pick(raw, ['deduplicated'])),
+        job_selected: optionalNumber(pick(raw, ['job_selected', 'jobSelected'])),
+        job_eligible: optionalNumber(pick(raw, ['job_eligible', 'jobEligible'])),
+        retry_scheduled: optionalNumber(pick(raw, ['retry_scheduled', 'retryScheduled'])),
+        missing_sources: optionalNumber(pick(raw, ['missing_sources', 'missingSources'])),
         physical_files: optionalNumber(pick(raw, ['physical_files', 'physicalFiles'])),
         downloads_count: optionalNumber(pick(raw, ['downloads_count', 'downloadsCount'])),
         success_rate: optionalNumber(pick(raw, ['success_rate', 'successRate'])),
-        audio_count: optionalNumber(pick(raw, ['audio_count', 'audioCount'])),
-        lrc_count: optionalNumber(pick(raw, ['lrc_count', 'lrcCount'])),
-        cover_count: optionalNumber(pick(raw, ['cover_count', 'coverCount'])),
-        booklet_count: optionalNumber(pick(raw, ['booklet_count', 'bookletCount'])),
         failure_classes: normalizeFailureClasses(pick(raw, ['failure_classes', 'failureClasses'])),
     };
 }
