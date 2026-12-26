@@ -21,7 +21,7 @@ use crate::services::enrichment::{
 use anyhow::{anyhow, Result};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::quality::QualityPolicy;
@@ -3836,9 +3836,7 @@ impl Default for DownloadOrchestrator {
 }
 
 // Global orchestrator instance
-lazy_static::lazy_static! {
-    pub static ref ORCHESTRATOR: DownloadOrchestrator = DownloadOrchestrator::new();
-}
+pub static ORCHESTRATOR: LazyLock<DownloadOrchestrator> = LazyLock::new(DownloadOrchestrator::new);
 
 #[cfg(test)]
 mod tests {

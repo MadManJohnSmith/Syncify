@@ -6,6 +6,7 @@ use rand::Rng;
 use reqwest::{header, Client, ClientBuilder, Response, StatusCode};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
@@ -45,9 +46,8 @@ pub fn get_user_agent() -> &'static str {
 }
 
 // Centralized Global HTTP Client Singleton
-lazy_static::lazy_static! {
-    pub static ref SHARED_HTTP_CLIENT: Client = build_central_http_client(DEFAULT_TIMEOUT);
-}
+pub static SHARED_HTTP_CLIENT: LazyLock<Client> =
+    LazyLock::new(|| build_central_http_client(DEFAULT_TIMEOUT));
 
 /// Helper to build a centralized `reqwest::Client` with HTTP/2 keep-alive, TCP keepalive (30s),
 /// and optimized per-host connection pooling.
@@ -436,13 +436,16 @@ impl RateLimiter {
 }
 
 // Default rate limiters for each service
-lazy_static::lazy_static! {
-    pub static ref QOBUZ_LIMITER: RateLimiter = RateLimiter::with_service_name("qobuz");
-    pub static ref TIDAL_LIMITER: RateLimiter = RateLimiter::with_service_name("tidal");
-    pub static ref AMAZON_LIMITER: RateLimiter = RateLimiter::with_service_name("amazon");
-    pub static ref SONGLINK_LIMITER: RateLimiter = RateLimiter::with_service_name("songlink");
-    pub static ref LRCLIB_LIMITER: RateLimiter = RateLimiter::with_service_name("lrclib");
-}
+pub static QOBUZ_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("qobuz"));
+pub static TIDAL_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("tidal"));
+pub static AMAZON_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("amazon"));
+pub static SONGLINK_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("songlink"));
+pub static LRCLIB_LIMITER: LazyLock<RateLimiter> =
+    LazyLock::new(|| RateLimiter::with_service_name("lrclib"));
 
 #[cfg(test)]
 mod tests {
