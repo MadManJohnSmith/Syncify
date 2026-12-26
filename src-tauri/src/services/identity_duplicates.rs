@@ -41,7 +41,7 @@ use crate::download::identity::{
     release_title_is_live, same_recording_by_metadata, same_recording_within, same_release_title,
     IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS, SAME_SONG_DURATION_TOLERANCE_MS,
 };
-use crate::services::track_duplicates::not_merged_sql;
+use crate::services::track_duplicates::{kept_apart, not_merged_sql, KeptApart};
 
 /// Grupo propuesto: `merge_track_ids` se pliegan en `keep_track_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,17 +202,18 @@ pub async fn find_merge_groups(
     }
     let ids = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
     let facts = facts(conn, &ids).await?;
-    Ok(group(&pairs, &facts))
+    Ok(group(&pairs, &facts, &kept_apart(conn).await?))
 }
 
-fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
+fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>, apart: &KeptApart) -> Vec<MergeGroup> {
     // Parejas que pasan la puerta, en los dos sentidos.
     let mut links: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     for (a, b) in pairs {
         let (Some(first), Some(second)) = (facts.get(a), facts.get(b)) else {
             continue;
         };
-        if first.other_position_of_same_album(second)
+        if apart.separates(*a, *b)
+            || first.other_position_of_same_album(second)
             || first.release_rules_keep_apart(second)
             || !same_recording_by_metadata(&first.candidate(), &second.candidate())
         {
@@ -239,9 +240,10 @@ fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
             .filter(|other| other.has_isrc || groups.contains_key(&other.id))
             .filter(|other| {
                 groups.get(&other.id).is_none_or(|members| {
-                    members
-                        .iter()
-                        .all(|id| !row.other_position_of_same_album(&facts[id]))
+                    members.iter().all(|id| {
+                        !row.other_position_of_same_album(&facts[id])
+                            && !apart.separates(row.id, *id)
+                    })
                 })
             })
             .max_by_key(|other| {
@@ -320,16 +322,21 @@ pub async fn find_same_song_groups(
     }
     let ids = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
     let facts = facts(conn, &ids).await?;
-    Ok(group_same_song(&pairs, &facts))
+    Ok(group_same_song(&pairs, &facts, &kept_apart(conn).await?))
 }
 
-fn group_same_song(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
+fn group_same_song(
+    pairs: &[(i64, i64)],
+    facts: &HashMap<i64, Facts>,
+    apart: &KeptApart,
+) -> Vec<MergeGroup> {
     let mut links: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     for (a, b) in pairs {
         let (Some(first), Some(second)) = (facts.get(a), facts.get(b)) else {
             continue;
         };
-        if first.release_rules_keep_apart(second)
+        if apart.separates(*a, *b)
+            || first.release_rules_keep_apart(second)
             || first.other_position_of_same_album(second)
             || !same_recording_within(
                 &first.candidate(),
@@ -358,9 +365,10 @@ fn group_same_song(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<Mer
                 continue;
             };
             if taken.contains(other_id)
-                || members
-                    .iter()
-                    .any(|member| other.other_position_of_same_album(&facts[member]))
+                || members.iter().any(|member| {
+                    other.other_position_of_same_album(&facts[member])
+                        || apart.separates(*other_id, *member)
+                })
             {
                 continue;
             }
@@ -425,7 +433,7 @@ mod tests {
         for a in facts.values().filter(|row| !row.has_isrc) {
             pairs.extend(facts.keys().filter(|b| **b != a.id).map(|b| (a.id, *b)));
         }
-        group(&pairs, &facts)
+        group(&pairs, &facts, &KeptApart::default())
             .into_iter()
             .map(|g| (g.keep_track_id, g.merge_track_ids))
             .collect()
@@ -571,7 +579,7 @@ mod tests {
         for a in &ids {
             pairs.extend(ids.iter().filter(|b| *b > a).map(|b| (*a, *b)));
         }
-        group_same_song(&pairs, &facts)
+        group_same_song(&pairs, &facts, &KeptApart::default())
             .into_iter()
             .map(|g| (g.keep_track_id, g.merge_track_ids))
             .collect()

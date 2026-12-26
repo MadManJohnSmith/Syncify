@@ -12,6 +12,8 @@ mod backup_restore_e2e_test;
 mod dashboard_health_e2e_test;
 #[path = "../dashboard_unified_snapshot_contract_test.rs"]
 mod dashboard_unified_snapshot_contract_test;
+#[path = "../decision_retention_test.rs"]
+mod decision_retention_test;
 #[path = "../duplicate_resolution_safety_test.rs"]
 mod duplicate_resolution_safety_test;
 #[path = "../duplicates_fuzzy_pairs_scale_test.rs"]
