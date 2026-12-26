@@ -1386,6 +1386,10 @@ fn main() {
             // Catalog search (P10b, #409): gateway de #402, fichas y acciones.
             commands::catalog_search,
             commands::catalog_album_tracks,
+            commands::get_full_album_tracklist,
+            commands::add_missing_album_tracks,
+            commands::get_full_artist_discography,
+            commands::add_missing_artist_album,
             commands::catalog_artist_albums,
             // P17 (#148): descarga de un resultado de catálogo como job D07.
             // Tidal
@@ -1731,6 +1735,7 @@ fn main() {
             commands::get_top_artists,
             commands::get_top_genres,
             commands::get_listening_overview,
+            commands::get_similar_tracks,
             commands::get_local_playlist_tracks,
             // S201: playlist download mode A (verify + M3U export)
             commands::export_playlist_m3u,

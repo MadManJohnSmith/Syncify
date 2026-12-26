@@ -127,6 +127,9 @@ pub struct StreamSession {
     /// La re-resolución única por fallo de catálogo (401/403/410,
     /// ADR-0010.enm.4) ya se consumió en esta sesión.
     catalog_retried: AtomicBool,
+    /// Etiquetas ReplayGain de la pista, para la carga en el motor al primar
+    /// (vacías en una entrada de proveedor).
+    pub replaygain: std::sync::OnceLock<syncify_player::gain::ReplayGain>,
 }
 
 impl StreamSession {
@@ -169,6 +172,7 @@ impl StreamSession {
             refill_attempted: AtomicBool::new(false),
             segments_done: AtomicU32::new(0),
             catalog_retried: AtomicBool::new(false),
+            replaygain: std::sync::OnceLock::new(),
         })
     }
 

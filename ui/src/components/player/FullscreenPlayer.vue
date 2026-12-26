@@ -474,6 +474,17 @@
               </div>
               <div class="flex items-center gap-1 shrink-0">
                 <button
+                  type="button"
+                  class="btn btn--compact target-min text-xs"
+                  :class="autoplayOn ? 'btn--secondary' : 'btn--ghost'"
+                  data-testid="queue-autoplay"
+                  :aria-pressed="autoplayOn"
+                  title="When the queue ends, keep playing similar tracks from your library"
+                  @click="toggleAutoplay"
+                >
+                  Autoplay {{ autoplayOn ? 'on' : 'off' }}
+                </button>
+                <button
                   v-if="queue.length > 0"
                   type="button"
                   class="btn btn--ghost btn--compact target-min text-xs"
@@ -970,6 +981,8 @@ const cycleRepeat = player.cycleRepeat ?? (() => {})
 const removeEntry = player.removeEntry ?? (() => {})
 const moveEntry = player.moveEntry ?? (() => {})
 const clearQueue = player.clearQueue ?? (() => {})
+const autoplayOn = computed(() => player.autoplay?.value === true)
+const toggleAutoplay = () => player.setAutoplay?.(!autoplayOn.value)
 
 // #57: cola interactiva. Cada cambio pasa por usePlayer (removeEntry,
 // moveEntry, clearQueue), que también lo escribe en la copia del motor.

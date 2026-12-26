@@ -81,6 +81,10 @@ pub use library_signals::*;
 pub mod listening;
 pub use listening::*;
 
+/// Pistas parecidas (autoplay y radio de canción).
+pub mod similar;
+pub use similar::*;
+
 pub mod logging;
 pub use logging::*;
 
@@ -160,6 +164,10 @@ pub use search::*;
 /// P10b (#409): comandos de la búsqueda de catálogo sobre el gateway de #402.
 pub mod catalog_search_commands;
 pub use catalog_search_commands::*;
+pub mod full_album;
+pub use full_album::*;
+pub mod full_artist;
+pub use full_artist::*;
 
 /// P17 (#148): encolar la descarga de un resultado de catálogo. Materializa la
 /// identidad del proveedor en una pista con `track_source` y crea un job D07.

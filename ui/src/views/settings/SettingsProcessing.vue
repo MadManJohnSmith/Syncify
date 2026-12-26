@@ -202,6 +202,46 @@
             </div>
           </div>
 
+          <div class="space-y-3">
+            <label class="flex items-center gap-2 text-xs font-medium text-ink">
+              <span>10-band preset</span>
+              <select
+                data-testid="eq-preset"
+                :value="eqPreset"
+                class="px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink"
+                @change="applyEqPreset(getEventValue($event))"
+              >
+                <option v-for="preset in EQ_PRESETS" :key="preset.id" :value="preset.id">{{ preset.label }}</option>
+                <option value="custom" disabled>Custom</option>
+              </select>
+            </label>
+
+            <div v-if="eqGraphicGains" data-testid="eq-graphic" class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+              <label
+                v-for="(frequency, index) in GRAPHIC_EQ_FREQUENCIES"
+                :key="frequency"
+                class="flex items-center gap-2 text-[11px] text-ink-2"
+              >
+                <span class="w-12 text-right">{{ frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz` }}</span>
+                <input
+                  type="range"
+                  :min="-GRAPHIC_EQ_MAX_GAIN_DB"
+                  :max="GRAPHIC_EQ_MAX_GAIN_DB"
+                  step="0.5"
+                  :value="eqGraphicGains[index]"
+                  :aria-label="`${frequency} Hz gain`"
+                  :data-testid="`eq-graphic-${index}`"
+                  class="flex-1 h-2 bg-elevated rounded-lg appearance-none cursor-pointer accent-accent"
+                  @change="setEqGraphicGain(index, $event)"
+                >
+                <span class="w-12 text-ink">{{ eqGraphicGains[index] }} dB</span>
+              </label>
+            </div>
+            <p v-else data-testid="eq-graphic-custom" class="text-[11px] text-ink-2">
+              You have a custom parametric curve. Picking a preset replaces it with the 10-band one.
+            </p>
+          </div>
+
           <p v-if="eqBands.length === 0" data-testid="eq-flat" class="text-xs text-ink-2 py-2">
             Flat response: no band is filtering the audio.
           </p>
@@ -345,6 +385,14 @@ import {
   isPlaybackGainMode,
   normalizePlayerEqBand,
 } from '@/api/settings'
+import {
+  EQ_PRESETS,
+  GRAPHIC_EQ_FREQUENCIES,
+  GRAPHIC_EQ_MAX_GAIN_DB,
+  graphicBands,
+  graphicGains,
+  matchingPreset,
+} from '@/utils/eqPresets'
 import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
@@ -422,6 +470,22 @@ function setEqBandNumber(index: number, field: 'frequency_hz' | 'q' | 'gain_db',
     position === index ? normalizePlayerEqBand({ ...band, [field]: value }) : { ...band }
   )
   void saveEqBands(bands)
+}
+
+const eqGraphicGains = computed(() => graphicGains(eqBands.value))
+const eqPreset = computed(() => matchingPreset(eqGraphicGains.value))
+
+function applyEqPreset(id: string) {
+  const preset = EQ_PRESETS.find(p => p.id === id)
+  if (!preset) return
+  void saveEqBands(preset.gains.every(g => g === 0) ? [] : graphicBands(preset.gains))
+}
+
+function setEqGraphicGain(index: number, event: Event) {
+  const gains = eqGraphicGains.value
+  if (!gains) return
+  const value = Number((event.target as HTMLInputElement).value)
+  void saveEqBands(graphicBands(gains.map((gain, i) => (i === index ? value : gain))))
 }
 
 function addEqBand() {

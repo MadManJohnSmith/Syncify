@@ -371,6 +371,8 @@ mod tests {
             track_count: Some(14),
             released_at: None,
             cover_url: None,
+            upc: None,
+            explicit: None,
         }
     }
 }

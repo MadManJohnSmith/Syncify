@@ -1956,3 +1956,97 @@ export async function restoreTrackFromQuarantine(
 
 
 
+
+/** Pista de la lista completa de un álbum (álbum completo bajo pedido, 2026-12-25). */
+export interface FullAlbumTrack {
+    title: string
+    artist: string | null
+    durationMs: number | null
+    trackNumber: number | null
+    discNumber: number | null
+    /** Pista propia; `null` si falta. */
+    libraryTrackId: number | null
+    /** Álbum (edición) de la biblioteca donde vive la pista propia. */
+    libraryAlbumId: number | null
+    libraryAlbumTitle: string | null
+    matchedBy: 'isrc' | 'title' | null
+    service: string | null
+    /** Id del servicio, para la reproducción efímera. */
+    serviceId: number | null
+    serviceTrackId: string | null
+    isrc: string | null
+    explicit: boolean | null
+}
+
+export interface FullAlbumTracklist {
+    albumId: number
+    tracks: FullAlbumTrack[]
+    service: string | null
+    serviceAlbumId: string | null
+    serviceAlbumTitle: string | null
+    /** Motivo por el que no se pudo traer la lista (sin conexión, sin cuenta…). */
+    error: string | null
+    /** El servicio solo tiene la edición limpia de un álbum explícito. */
+    cleanOnly?: boolean
+}
+
+/** Lista completa del álbum; el backend guarda 10 minutos la del servicio. */
+export async function getFullAlbumTracklist(albumId: number, forceRefresh = false): Promise<FullAlbumTracklist> {
+    return invokeCommand<FullAlbumTracklist>('get_full_album_tracklist', { albumId, forceRefresh })
+}
+
+export interface AddAlbumTracksReport {
+    added: number
+    skipped: number
+    failed: { title: string; reason: string }[]
+    /** Pista de la biblioteca de cada una añadida o que ya estaba. */
+    tracks: { serviceTrackId: string; trackId: number }[]
+}
+
+/** Añade a la biblioteca pistas que faltan de la lista del álbum. */
+export async function addMissingAlbumTracks(
+    albumId: number,
+    tracks: { service: string; serviceTrackId: string }[],
+): Promise<AddAlbumTracksReport> {
+    const report = await invokeCommand<AddAlbumTracksReport>('add_missing_album_tracks', { albumId, tracks })
+    invalidateLibraryPages('library-action')
+    return report
+}
+
+/** Lanzamiento del artista que el servicio tiene y la biblioteca no. */
+export interface MissingRelease {
+    title: string
+    releaseYear: number | null
+    trackCount: number | null
+    coverUrl: string | null
+    upc: string | null
+    explicit: boolean | null
+    service: string
+    serviceAlbumId: string
+}
+
+export interface ArtistDiscography {
+    artistId: number
+    releases: MissingRelease[]
+    error: string | null
+    /** Un servicio tiene más resultados de los que se piden. */
+    truncated: boolean
+}
+
+export async function getFullArtistDiscography(artistId: number, forceRefresh = false): Promise<ArtistDiscography> {
+    return invokeCommand<ArtistDiscography>('get_full_artist_discography', { artistId, forceRefresh })
+}
+
+export async function addMissingArtistAlbum(
+    artistId: number,
+    service: string,
+    serviceAlbumId: string,
+): Promise<{ albumId: number; created: boolean }> {
+    const report = await invokeCommand<{ albumId: number; created: boolean }>('add_missing_artist_album', {
+        artistId,
+        service,
+        serviceAlbumId,
+    })
+    invalidateLibraryPages('library-action')
+    return report
+}

@@ -34,3 +34,5 @@ mod player_queue_load_guard_test;
 mod player_queue_promotion_test;
 #[path = "../rhythm_key_metadata_test.rs"]
 mod rhythm_key_metadata_test;
+#[path = "../similar_tracks_test.rs"]
+mod similar_tracks_test;
