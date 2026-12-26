@@ -1528,6 +1528,25 @@ pub async fn sync_favorites(
         }),
     );
 
+    // «Download new favorites automatically» (apagada al inicio): tras una
+    // sync que trajo algo, se bajan las canciones favoritas que falten. Si ya
+    // está todo en cola, no se crea nada.
+    if result.imported > 0
+        && crate::commands::download_jobs::auto_download_new_favorites_enabled(&state.db).await
+    {
+        let request = crate::commands::download_jobs::missing_favorite_tracks_request();
+        if let Err(error) = crate::commands::download_jobs::start_download_job(
+            tauri::Manager::app_handle(&window).clone(),
+            state.db.clone(),
+            state.worker_state.clone(),
+            request,
+        )
+        .await
+        {
+            tracing::info!("[sync_favorites] auto-download of new favorites skipped: {error}");
+        }
+    }
+
     Ok(result)
 }
 

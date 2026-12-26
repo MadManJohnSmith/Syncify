@@ -2,6 +2,11 @@
   <div class="space-y-8 animate-in fade-in duration-300">
     
     <!-- Output flags are persisted as dl_generate_* settings used by the download worker. -->
+    <section class="space-y-4" data-testid="auto-download-settings">
+      <h3 class="text-lg font-semibold text-ink">Favorites</h3>
+      <AutoDownloadNewFavoritesToggle />
+    </section>
+
     <section class="space-y-4" data-testid="sidecar-settings">
       <h3 class="text-lg font-semibold text-ink">Download sidecars</h3>
       <p class="text-xs text-ink-2">Controls new output only; disabling a sidecar does not delete existing files. Animated artwork is saved as a sidecar by default; embedding it as the FLAC front cover is opt-in and limited to 8 MB.</p>
@@ -197,6 +202,7 @@ import { reportSaveError } from '@/api/saveStatus'
 import { useToast } from '@/composables/useToast'
 import { copyText } from '@/utils/clipboard'
 import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSection.vue'
+import AutoDownloadNewFavoritesToggle from '@/components/settings/AutoDownloadNewFavoritesToggle.vue'
 
 const downloadSettings = useDownloadSettings()
 const toast = useToast()

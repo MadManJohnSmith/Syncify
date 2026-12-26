@@ -174,7 +174,8 @@ describe('LibraryView — barra Tinta', () => {
         expect(panel.isVisible()).toBe(true);
         expect(panel.find('button[title="Enrich metadata using MusicBrainz"]').exists()).toBe(true);
         expect(panel.find('button[title="Import a local MusicBrainz mbdump catalog"]').exists()).toBe(true);
-        expect(panel.find('button[title="Batch download favorite tracks, albums, and artists"]').exists()).toBe(true);
+        expect(panel.find('[data-testid="library-download-favorites"]').exists()).toBe(true);
+        expect(panel.find('[data-testid="library-download-all"]').exists()).toBe(true);
         expect(panel.find('button[title="Reset Columns Order"]').exists()).toBe(true);
 
         await panel.trigger('keydown', { key: 'Escape' });

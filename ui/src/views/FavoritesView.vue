@@ -33,6 +33,7 @@ import { getFavoritesAlbums, getFavoritesArtists, getFavoritesTracks, getAlbum, 
 import type { FavoriteAlbumItem, FavoriteArtistItem, FavoriteTrackItem } from '@/api/library'
 import { getAccounts, getServices } from '@/api/accounts'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
+import BulkDownloadDialog from '@/components/BulkDownloadDialog.vue'
 import { downloadQualityLabelForCaps, getGlobalMaxQuality } from '@/api/settings'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { Service } from '@/api/types'
@@ -364,10 +365,12 @@ function formatFavoritedAt(value?: string | null): string {
 const syncingFavorites = ref(false)
 const downloadModalOpen = ref(false)
 const downloadModalQuality = ref<JobQuality | undefined>(undefined)
+/** Descarga de favoritas de verdad (2026-12-25); el formulario técnico queda en «Advanced job…». */
+const bulkDownloadOpen = ref(false)
 
 function openDownloadFavorites(quality?: JobQuality): void {
   downloadModalQuality.value = quality
-  downloadModalOpen.value = true
+  bulkDownloadOpen.value = true
 }
 
 /** Servicios con sync de favoritos en `sync_favorites` (favorites.rs). */
@@ -1049,6 +1052,12 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
         </template>
       </section>
     </main>
+    <BulkDownloadDialog
+      v-model="bulkDownloadOpen"
+      scope="favorites"
+      :initial-quality="downloadModalQuality"
+      @advanced="downloadModalOpen = true"
+    />
     <DownloadFavoritesModal
       v-model="downloadModalOpen"
       :initial-quality="downloadModalQuality"

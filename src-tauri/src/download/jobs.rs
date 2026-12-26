@@ -29,6 +29,16 @@ pub const SIZE_LOSSLESS_MB: i64 = 35;
 pub const SIZE_HIGH_MB: i64 = 10;
 pub const SIZE_LOSSY_MB: i64 = 5;
 
+/// Megabytes por minuto de audio según la calidad que se bajará (FLAC 24/96
+/// ronda 3,2 Mbps; FLAC 16/44,1, 0,9 Mbps; 320 kbps, 2,4 MB/min). Sustituyen
+/// al tamaño fijo por pista, que contaba un Hi-Res como 35 MB y se quedaba
+/// corto. Una pista sin duración cuenta como 4 minutos.
+pub const MB_PER_MIN_HIRES: f64 = 24.0;
+pub const MB_PER_MIN_LOSSLESS: f64 = 6.6;
+pub const MB_PER_MIN_HIGH: f64 = 2.4;
+pub const MB_PER_MIN_LOSSY: f64 = 1.2;
+const DEFAULT_TRACK_MINUTES: f64 = 4.0;
+
 /// Kinds válidos de `download_jobs`. `url` se crea desde `enqueue_downloads` (`target: "url"`),
 /// no desde el `target: "job"`.
 pub const JOB_KINDS: [&str; 7] = [
@@ -84,6 +94,28 @@ pub struct DownloadJobFilter {
     pub track_id: Option<i64>,
     /// Solo para `kind = favorites`: `tracks` | `albums` | `artists` | `all`.
     pub item_type: Option<String>,
+    /// Solo para `kind = selection`: `library` pide toda la biblioteca en
+    /// lugar de una lista de ids (descarga de la biblioteca completa).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Deja fuera las pistas que ya tienen archivo descargado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_downloaded: Option<bool>,
+}
+
+/// `true` cuando el request pide la biblioteca completa.
+fn is_library_scope(req: &DownloadJobRequest) -> bool {
+    req.kind == "selection" && req.filter.scope.as_deref() == Some("library")
+}
+
+/// Condición extra de candidatos: sin archivo descargado, si se pidió. Es la
+/// misma marca que pinta «downloaded» en Library (`downloads.file_path`).
+fn skip_downloaded_clause(req: &DownloadJobRequest) -> &'static str {
+    if req.filter.skip_downloaded == Some(true) {
+        " AND NOT EXISTS (SELECT 1 FROM downloads d_s WHERE d_s.track_id = t.id AND d_s.file_path IS NOT NULL)"
+    } else {
+        ""
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -216,6 +248,13 @@ fn valid_sql_identifier(value: &str) -> bool {
 
 fn validate_request(req: &DownloadJobRequest) -> Result<Option<String>, JobError> {
     validate_kind(&req.kind)?;
+    if let Some(scope) = req.filter.scope.as_deref() {
+        if scope != "library" || req.kind != "selection" {
+            return Err(JobError::Invalid(format!(
+                "scope '{scope}' is only valid as 'library' on a selection job"
+            )));
+        }
+    }
     let quality = normalize_job_quality(req.quality_preference.as_deref());
     if let Some(service) = req.source_service.as_deref() {
         let service =
@@ -266,6 +305,7 @@ fn validate_request(req: &DownloadJobRequest) -> Result<Option<String>, JobError
         "playlist" if req.filter.playlist_id.is_none() => Err(JobError::Invalid(
             "playlist_id is required for kind=playlist".into(),
         )),
+        "selection" if is_library_scope(req) => Ok(quality),
         "selection" => match &req.filter.track_ids {
             Some(ids) if !ids.is_empty() => Ok(quality),
             _ => Err(JobError::Invalid(
@@ -334,7 +374,7 @@ fn uses_explicit_track_ids(req: &DownloadJobRequest) -> bool {
         .as_ref()
         .is_some_and(|ids| !ids.is_empty());
     match req.kind.as_str() {
-        "selection" => true,
+        "selection" => !is_library_scope(req),
         "album" => req.filter.album_id.is_none() && has_ids,
         "artist" => req.filter.artist_id.is_none() && has_ids,
         "playlist" => req.filter.playlist_id.is_none() && has_ids,
@@ -365,7 +405,7 @@ fn provider_favorite_sql(item_type: &str, alias: &str) -> String {
 fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
     validate_kind(&req.kind)?;
     let source = source_service_filter(req);
-    let source_clause = source_clause(source);
+    let source_clause = format!("{}{}", source_clause(source), skip_downloaded_clause(req));
 
     let kind = if uses_explicit_track_ids(req) {
         "selection"
@@ -455,6 +495,9 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                  WHERE pt.playlist_id = {playlist_id}{source_clause}"
             )
         }
+        "selection" if is_library_scope(req) => {
+            format!("SELECT t.id AS track_id FROM tracks t WHERE 1 = 1{source_clause}")
+        }
         "selection" => {
             let ids: Vec<String> = req
                 .filter
@@ -489,13 +532,96 @@ fn limit_clause(limit: Option<i64>) -> String {
     }
 }
 
+/// Una playlist que contiene al menos una canción favorita: la ofrece la
+/// descarga de favoritas para bajarla completa, si el usuario la elige.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoritePlaylistOption {
+    pub playlist_id: i64,
+    pub name: String,
+    pub service_name: Option<String>,
+    pub track_count: i64,
+    pub favorite_tracks: i64,
+    /// Pistas de la playlist sin archivo descargado (lo que bajaría).
+    pub missing_tracks: i64,
+}
+
+/// Playlists (no borradas) con alguna canción favorita, más favoritas primero.
+/// «Favorita» es el mismo conjunto que baja `kind = favorites` con pistas.
+pub async fn favorite_track_playlists(
+    db: &SqlitePool,
+) -> Result<Vec<FavoritePlaylistOption>, JobError> {
+    let live = crate::services::track_duplicates::not_merged_sql("t");
+    let sql = format!(
+        "WITH fav AS ( \
+           SELECT t.id FROM tracks t \
+           WHERE (t.is_favorite = 1 OR EXISTS (SELECT 1 FROM track_sources ts \
+             JOIN favorites f ON f.service_item_id = ts.service_track_id \
+               AND f.service_id = ts.service_id AND f.item_type = 'track' \
+             WHERE ts.track_id = t.id)) AND {live} \
+         ) \
+         SELECT p.id, p.name, p.source_service, \
+           (SELECT COUNT(*) FROM playlist_tracks a WHERE a.playlist_id = p.id), \
+           COUNT(DISTINCT pt.track_id), \
+           (SELECT COUNT(DISTINCT m.track_id) FROM playlist_tracks m \
+              WHERE m.playlist_id = p.id AND NOT EXISTS ( \
+                SELECT 1 FROM downloads d WHERE d.track_id = m.track_id AND d.file_path IS NOT NULL)) \
+         FROM playlists p \
+         JOIN playlist_tracks pt ON pt.playlist_id = p.id \
+         JOIN fav ON fav.id = pt.track_id \
+         WHERE p.deleted_at IS NULL \
+         GROUP BY p.id \
+         ORDER BY COUNT(DISTINCT pt.track_id) DESC, p.name COLLATE NOCASE ASC"
+    );
+    let rows: Vec<(i64, String, Option<String>, i64, i64, i64)> =
+        sqlx::query_as(&sql).fetch_all(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(playlist_id, name, service_name, track_count, favorite_tracks, missing_tracks)| {
+                FavoritePlaylistOption {
+                    playlist_id,
+                    name,
+                    service_name,
+                    track_count,
+                    favorite_tracks,
+                    missing_tracks,
+                }
+            },
+        )
+        .collect())
+}
+
+/// Tamaño estimado (MB) de los minutos de cada capacidad, con la calidad
+/// pedida como tope: con «lossless», lo que el proveedor tiene en Hi-Res baja
+/// en CD; con «high», todo lo sin pérdida baja a 320. Las pistas sin fuente
+/// conocida cuentan como CD (ya van en `lossless`).
+pub fn estimated_size_from_minutes(
+    quality: Option<&str>,
+    hires_min: f64,
+    lossless_min: f64,
+    high_min: f64,
+    lossy_min: f64,
+) -> i64 {
+    let (hires_rate, lossless_rate) = match quality {
+        Some("lossless") => (MB_PER_MIN_LOSSLESS, MB_PER_MIN_LOSSLESS),
+        Some("high") => (MB_PER_MIN_HIGH, MB_PER_MIN_HIGH),
+        _ => (MB_PER_MIN_HIRES, MB_PER_MIN_LOSSLESS),
+    };
+    let mb = hires_min * hires_rate
+        + lossless_min * lossless_rate
+        + high_min * MB_PER_MIN_HIGH
+        + lossy_min * MB_PER_MIN_LOSSY;
+    mb.ceil() as i64
+}
+
 /// Estimación agregada: un puñado de consultas con `GROUP BY`, sin recorrer
 /// pistas en Rust.
 pub async fn estimate(
     db: &SqlitePool,
     req: &DownloadJobRequest,
 ) -> Result<DownloadJobEstimate, JobError> {
-    let _quality = validate_request(req)?;
+    let quality = validate_request(req)?;
     let req = expand_album_request(db, req).await?;
     let candidates = candidates_sql(&req)?;
     let limit = limit_clause(req.limit);
@@ -504,6 +630,7 @@ pub async fn estimate(
         "WITH candidates AS ({candidates}), \
          best AS ( \
            SELECT c.track_id, \
+             (SELECT t.duration_ms FROM tracks t WHERE t.id = c.track_id) AS duration_ms, \
              MAX(CASE \
                WHEN ts.id IS NULL THEN NULL \
                WHEN ts.bit_depth >= 24 OR ts.sample_rate >= 88200 THEN 3 \
@@ -519,8 +646,13 @@ pub async fn estimate(
                 COALESCE(SUM(CASE WHEN tier = 2 THEN 1 ELSE 0 END), 0) AS lossless, \
                 COALESCE(SUM(CASE WHEN tier = 1 THEN 1 ELSE 0 END), 0) AS high, \
                 COALESCE(SUM(CASE WHEN tier = 0 THEN 1 ELSE 0 END), 0) AS lossy, \
-                COALESCE(SUM(CASE WHEN tier IS NULL THEN 1 ELSE 0 END), 0) AS unknown \
-         FROM best"
+                COALESCE(SUM(CASE WHEN tier IS NULL THEN 1 ELSE 0 END), 0) AS unknown, \
+                COALESCE(SUM(CASE WHEN tier = 3 THEN COALESCE(duration_ms, {default_ms}) ELSE 0 END), 0) AS hires_ms, \
+                COALESCE(SUM(CASE WHEN tier = 2 OR tier IS NULL THEN COALESCE(duration_ms, {default_ms}) ELSE 0 END), 0) AS lossless_ms, \
+                COALESCE(SUM(CASE WHEN tier = 1 THEN COALESCE(duration_ms, {default_ms}) ELSE 0 END), 0) AS high_ms, \
+                COALESCE(SUM(CASE WHEN tier = 0 THEN COALESCE(duration_ms, {default_ms}) ELSE 0 END), 0) AS lossy_ms \
+         FROM best",
+        default_ms = (DEFAULT_TRACK_MINUTES * 60_000.0) as i64
     );
 
     let row = sqlx::query(&capacity_sql).fetch_one(db).await?;
@@ -596,9 +728,15 @@ pub async fn estimate(
         + by_capacity.high
         + by_capacity.lossy
         + by_capacity.unknown;
-    let estimated_size_mb = (by_capacity.hires + by_capacity.lossless) * SIZE_LOSSLESS_MB
-        + by_capacity.high * SIZE_HIGH_MB
-        + by_capacity.lossy * SIZE_LOSSY_MB;
+    let minutes =
+        |col: &str| -> Result<f64, JobError> { Ok(row.try_get::<i64, _>(col)? as f64 / 60_000.0) };
+    let estimated_size_mb = estimated_size_from_minutes(
+        quality.as_deref(),
+        minutes("hires_ms")?,
+        minutes("lossless_ms")?,
+        minutes("high_ms")?,
+        minutes("lossy_ms")?,
+    );
 
     Ok(DownloadJobEstimate {
         total,
@@ -631,7 +769,11 @@ pub async fn resolve_candidate_ids(
         }
         // El filtro de fuente vale igual que en `estimate` y en las demás
         // ramas: una pista sin fuente disponible del servicio pedido no entra.
-        let source_filter = source_clause(source_service_filter(req));
+        let source_filter = format!(
+            "{}{}",
+            source_clause(source_service_filter(req)),
+            skip_downloaded_clause(req)
+        );
         let mut existing = HashSet::new();
         for chunk in ordered.chunks(ENQUEUE_BATCH_SIZE) {
             let placeholders = vec!["?"; chunk.len()].join(",");
