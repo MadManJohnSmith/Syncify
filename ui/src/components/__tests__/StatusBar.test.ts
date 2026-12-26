@@ -254,7 +254,7 @@ describe('StatusBar Background Processes popover actions', () => {
 
   it('retries the latest failed sync task via retryTask without navigating when retry succeeds', async () => {
     const wrapper = await mountStatusBar()
-    const { addTask } = useGlobalTasks()
+    const { addTask, updateTask } = useGlobalTasks()
 
     addTask({
       id: 'sync-tidal',
@@ -264,8 +264,8 @@ describe('StatusBar Background Processes popover actions', () => {
       progress: 10,
       accountId: 1,
       error: 'Old failure',
-      startedAt: 1000,
-    } as never)
+    })
+    updateTask('sync-tidal', { startedAt: 1000 })
     addTask({
       id: 'sync-qobuz',
       type: 'sync',
@@ -274,8 +274,8 @@ describe('StatusBar Background Processes popover actions', () => {
       progress: 30,
       accountId: 4,
       error: 'Qobuz timeout',
-      startedAt: 2000,
-    } as never)
+    })
+    updateTask('sync-qobuz', { startedAt: 2000 })
     await nextTick()
 
     await wrapper.find('.sync-status').trigger('click')
