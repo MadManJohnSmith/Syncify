@@ -38,7 +38,7 @@
     <p v-if="row.status === 'downloading'" class="mt-3 rounded-lg bg-elevated p-2 text-ink-2" data-testid="detail-active-notice">
       {{ row.note }}
     </p>
-    <p v-else-if="row.status === 'queued'" class="mt-3 text-ink-2">{{ row.note }}</p>
+    <p v-else-if="row.status === 'queued' || row.missing" class="mt-3 text-ink-2">{{ row.note }}</p>
 
     <section
       v-if="row.status === 'complete'"
@@ -65,6 +65,12 @@
     <div class="mt-3 flex flex-wrap gap-2">
       <button v-if="row.status === 'complete'" type="button" data-testid="detail-folder" :disabled="!row.trackId" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-50" @click="$emit('folder')">
         Show in folder
+      </button>
+      <button v-if="row.blocked === 'auth'" type="button" data-testid="detail-reconnect" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('action', 'accounts')">
+        {{ actionLabel('accounts', row) }}
+      </button>
+      <button v-if="row.status === 'cancelled'" type="button" data-testid="detail-requeue" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('requeue')">
+        Queue again
       </button>
       <!-- D-08: una descarga en curso se puede cancelar; el backend aborta la transferencia. -->
       <button v-if="row.status === 'downloading'" type="button" data-testid="detail-cancel" class="min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-elevated hover:text-error" @click="$emit('cancel')">
@@ -135,6 +141,7 @@ defineEmits<{
   (e: 'action', action: FailureAction): void
   (e: 'remove'): void
   (e: 'cancel'): void
+  (e: 'requeue'): void
   (e: 'folder'): void
   (e: 'copy'): void
   (e: 'close'): void

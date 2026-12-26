@@ -484,9 +484,9 @@
           <span class="material-symbols-outlined text-[14px] text-accent" aria-hidden="true">analytics</span>
           Queue Reconciliation:
         </span>
-        <span title="Total tracks requested by user / selection">Selected: <strong class="text-ink">{{ queueStats?.submitted ?? selectedCount }}</strong></span>
-        <span title="Initial eligible tracks in queue">Eligible: <strong class="text-ink">{{ (queueStats?.submitted ?? selectedCount) - (queueStats?.skipped ?? 0) - (queueStats?.deduplicated ?? 0) }}</strong></span>
-        <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-warn">{{ (queueStats?.skipped ?? 0) + (queueStats?.deduplicated ?? 0) }}</strong></span>
+        <span title="Tracks requested across download jobs">Selected: <strong class="text-ink">{{ queueStats?.job_selected ?? selectedCount }}</strong></span>
+        <span title="Requested tracks that entered the queue">Eligible: <strong class="text-ink">{{ queueStats?.job_eligible ?? selectedCount }}</strong></span>
+        <span title="Excluded before queuing due to preflight filter">Excluded Preflight: <strong class="text-warn">{{ (queueStats?.job_selected ?? 0) - (queueStats?.job_eligible ?? 0) }}</strong></span>
         <span title="Tracks currently in queued state">Pending: <strong class="text-warn">{{ queueStats?.queued ?? 0 }}</strong></span>
         <span title="Tracks currently downloading concurrently">Active: <strong class="text-accent">{{ queueActiveCount }}</strong></span>
         <span title="Finished downloads in queue">Completed: <strong class="text-ok">{{ queueStats?.completed ?? 0 }}</strong></span>
