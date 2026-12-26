@@ -6,6 +6,7 @@
 use futures_util::{FutureExt, StreamExt};
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use syncify_core_domain::url_guard::{validate_url_syntax, OutboundUrlPolicy};
@@ -539,9 +540,37 @@ async fn wait_for_flight(
     }
 }
 
+static TEST_ALLOW_LOOPBACK_COVERS: AtomicUsize = AtomicUsize::new(0);
+
+/// RAII guard for local-mock tests exercising production cover-fetching
+/// entrypoints (`fetch_cover` / `fetch_first_cover`) against loopback
+/// (`http://127.0.0.1`). Dropping the guard restores strict SSRF validation.
+pub struct LoopbackCoverGuard {
+    _private: (),
+}
+
+impl Drop for LoopbackCoverGuard {
+    fn drop(&mut self) {
+        TEST_ALLOW_LOOPBACK_COVERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Explicitly opts the shared cover cache into `OutboundUrlPolicy::allow_loopback_for_test()`
+/// for the lifetime of the returned guard. Never call this in production code.
+pub fn allow_loopback_covers_for_test() -> LoopbackCoverGuard {
+    TEST_ALLOW_LOOPBACK_COVERS.fetch_add(1, Ordering::AcqRel);
+    LoopbackCoverGuard { _private: () }
+}
+
 fn shared_cache() -> &'static CoverCache {
-    static CACHE: OnceLock<CoverCache> = OnceLock::new();
-    CACHE.get_or_init(CoverCache::new)
+    static STRICT_CACHE: OnceLock<CoverCache> = OnceLock::new();
+    static LOOPBACK_CACHE: OnceLock<CoverCache> = OnceLock::new();
+    if TEST_ALLOW_LOOPBACK_COVERS.load(Ordering::Acquire) > 0 {
+        LOOPBACK_CACHE
+            .get_or_init(|| CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test()))
+    } else {
+        STRICT_CACHE.get_or_init(CoverCache::new)
+    }
 }
 
 /// Variantes de una portada de Qobuz, de mayor a menor resolución (#849).
@@ -685,7 +714,6 @@ pub async fn fetch_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::Notify;
