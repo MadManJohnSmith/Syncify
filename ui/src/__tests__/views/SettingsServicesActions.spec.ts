@@ -168,7 +168,7 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
       if (command === 'get_service_preferred_accounts') return []
       if (command === 'set_active_account') return null
       if (command === 'logout_service') return { success: true, data: null, error: null }
-      if (command === 'remove_account') return null
+      if (command === 'delete_account') return { audio_files_deleted: 0 }
       return null
     })
     useSyncSettings().servicePreferences.value = []
@@ -237,7 +237,9 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
 
     await row.get('button[aria-label="Remove account"]').trigger('click')
     await flushPromises()
-    expect(calls.find(c => c.command === 'remove_account')?.args).toEqual({ accountId: 11 })
+    document.body.querySelector<HTMLElement>('[data-testid="settings-remove-account-confirm"]')!.click()
+    await flushPromises()
+    expect(calls.find(c => c.command === 'delete_account')?.args).toEqual({ accountId: 11, deleteAudio: false })
     confirm.mockRestore()
   })
 

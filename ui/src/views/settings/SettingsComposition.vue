@@ -84,6 +84,12 @@
   </section>
 </template>
 
+<script lang="ts">
+// S-20: el modo con el que arrancó este proceso es el primero que se leyó en la
+// sesión; guardar y volver a la pestaña no lo cambia.
+let runningMode: import('@/api/types').CompositionMode | null = null
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
@@ -119,7 +125,8 @@ onMounted(async () => {
   try {
     const mode = await getCompositionMode()
     selected.value = mode
-    appliedMode.value = mode
+    runningMode ??= mode
+    appliedMode.value = runningMode
     savedMode.value = mode
     error.value = null
   } catch (err) {

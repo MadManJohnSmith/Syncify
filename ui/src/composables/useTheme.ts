@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { invokeCommand } from "@/api/tauri";
+import { saveSetting } from "@/api/settings";
 
 export type StandardThemeId = "syncify" | "tinta" | "camaleon" | "consola" | "riso";
 export type ServiceThemeId = "spotify" | "apple_music" | "tidal" | "qobuz" | "deezer" | "soundcloud";
@@ -149,7 +150,7 @@ export function useTheme() {
     } catch {
       /* storage unavailable: the theme only lives in this session */
     }
-    void invokeCommand("save_setting", { key: STORAGE_KEY, value: id }).catch((err) => {
+    void saveSetting(STORAGE_KEY, id).catch((err) => {
       console.debug("[useTheme] Error saving theme to the backend:", err);
     });
   }
@@ -166,7 +167,7 @@ export function useTheme() {
     } catch {
       /* storage unavailable */
     }
-    void invokeCommand("save_setting", { key: DYNAMIC_COVER_KEY, value: String(enabled) }).catch((err) => {
+    void saveSetting(DYNAMIC_COVER_KEY, String(enabled)).catch((err) => {
       console.debug("[useTheme] Error saving dynamic cover setting to the backend:", err);
     });
   }

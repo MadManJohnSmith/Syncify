@@ -223,10 +223,10 @@ impl LyricsClient {
         }
         let lang = config.preferred_language.trim();
         // Unknown languages cannot prove a requested language; original accepts any
-        // language. `match` and `multi` are the other two choices the settings
-        // screen offers: neither names a language, so neither can filter by one.
+        // language. `multi` names none and no source says it delivers
+        // translations, so it cannot filter.
         if lang.is_empty()
-            || ["original", "any", "match", "multi"]
+            || ["original", "any", "multi"]
                 .iter()
                 .any(|open| lang.eq_ignore_ascii_case(open))
         {
@@ -237,6 +237,13 @@ impl LyricsClient {
             .as_deref()
             .or(lyrics.elrc_content.as_deref())
             .or_else(|| lyrics.lines.first().map(|line| line.words.as_str()));
+        // S-08: `match` rejects only when both the title and the lyrics show a
+        // language on their own evidence and the two differ.
+        if lang.eq_ignore_ascii_case("match") {
+            let track = syncify_lyrics_domain::detect_language_confident(title);
+            let found = content.and_then(syncify_lyrics_domain::detect_language_confident);
+            return track.zip(found).is_none_or(|(track, found)| track == found);
+        }
         content
             .and_then(detect_language_heuristic)
             .is_some_and(|detected| detected.eq_ignore_ascii_case(lang))
@@ -247,6 +254,10 @@ impl LyricsClient {
         Self::content_matches_policy(lyrics, title, &config)
             && response_sync_level(lyrics)
                 >= SyncLevel::target_from_min_sync_level(&config.min_sync_level)
+            // S-08: `SyncLevel` junta palabra y sílaba; pedir sílaba exige la
+            // marca de sílaba del payload.
+            && (config.min_sync_level != "syllable"
+                || lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT)
     }
 
     pub(crate) async fn fetch_source(
