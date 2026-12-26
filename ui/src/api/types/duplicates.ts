@@ -111,3 +111,24 @@ export interface TrackMerge {
     undoneAt: string | null;
     items: TrackMergeItem[];
 }
+
+/** Pistas que comparten una clave y que no son la misma canción. */
+export interface DuplicateDismissalGroup {
+    trackIds: number[];
+    reason: DuplicateReason;
+    keyValue: string;
+}
+
+export interface TrackDuplicateDismissal {
+    id: number;
+    trackId: number;
+    linkedTrackId: number;
+    reason: DuplicateReason;
+    keyValue: string;
+    createdAt: string;
+    undoneAt: string | null;
+    trackTitle: string | null;
+    trackArtist: string | null;
+    linkedTrackTitle: string | null;
+    linkedTrackArtist: string | null;
+}

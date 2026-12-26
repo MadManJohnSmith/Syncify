@@ -119,8 +119,10 @@ pub(crate) struct NameGroupMember<'a> {
 /// a mano que siguen vigentes (ordenados `low < high`).
 ///
 /// - Inserta o refresca los pares que cumplen el umbral, conservando su estado.
-/// - Retira los pares del nombre, o de `focus_playlist_id`, que ya no lo cumplen:
-///   una fuente que diverge, cambia de nombre o deja de ser elegible se separa.
+/// - Retira los pares pendientes del nombre, o de `focus_playlist_id`, que ya no
+///   lo cumplen. Una decisión del usuario (`merged`/`dismissed`) se conserva
+///   (DT-C): una fuente que diverge, cambia de nombre o deja de ser elegible
+///   se separa igual, porque solo se unen los pares que cumplen el umbral.
 pub(crate) async fn reconcile_name_group(
     conn: &mut SqliteConnection,
     normalized_name: &str,
@@ -207,18 +209,19 @@ pub(crate) async fn reconcile_name_group(
         .collect())
 }
 
-/// Retira todos los pares de una playlist que ya no pertenece a ningún grupo
-/// de nombre (local, smart, borrada o sin fuentes).
+/// Retira los pares pendientes de una playlist que ya no pertenece a ningún
+/// grupo de nombre (local, smart, borrada o sin fuentes).
 pub(crate) async fn forget_playlist(
     conn: &mut SqliteConnection,
     playlist_id: i64,
 ) -> Result<(), String> {
     sqlx::query(
         "DELETE FROM playlist_duplicate_reviews
-         WHERE playlist_low_id = ? OR playlist_high_id = ?",
+         WHERE (playlist_low_id = ? OR playlist_high_id = ?) AND status = ?",
     )
     .bind(playlist_id)
     .bind(playlist_id)
+    .bind(DUPLICATE_STATUS_POSSIBLE)
     .execute(conn)
     .await
     .map_err(|e| format!("Failed to retire playlist duplicate reviews: {e}"))?;
@@ -226,8 +229,9 @@ pub(crate) async fn forget_playlist(
 }
 
 async fn delete_review(conn: &mut SqliteConnection, review_id: i64) -> Result<(), String> {
-    sqlx::query("DELETE FROM playlist_duplicate_reviews WHERE id = ?")
+    sqlx::query("DELETE FROM playlist_duplicate_reviews WHERE id = ? AND status = ?")
         .bind(review_id)
+        .bind(DUPLICATE_STATUS_POSSIBLE)
         .execute(conn)
         .await
         .map_err(|e| format!("Failed to retire stale playlist duplicate review: {e}"))?;
@@ -355,6 +359,7 @@ pub async fn list_playlist_duplicates_in_conn(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
+
     let own_tracks = read_track_set(&mut *conn, playlist_id).await?;
 
     let mut candidates = Vec::with_capacity(rows.len());
@@ -371,6 +376,9 @@ pub async fn list_playlist_duplicates_in_conn(
         decided_at,
     ) in rows
     {
+        if !pair_is_current(&mut *conn, playlist_id, other_playlist_id).await? {
+            continue;
+        }
         let other_tracks = read_track_set(&mut *conn, other_playlist_id).await?;
         let overlap = track_set_overlap(&own_tracks, &other_tracks);
         candidates.push(PlaylistDuplicateCandidate {
@@ -422,6 +430,11 @@ pub async fn decide_playlist_duplicate(
     crate::services::playlist_canonical::canonicalize_playlist_in_conn(&mut tx, playlist_id)
         .await?;
 
+    if !pair_is_current(&mut tx, low, high).await? {
+        return Err(format!(
+            "Playlists {playlist_id} and {other_playlist_id} are not a near-duplicate pair"
+        ));
+    }
     let result = sqlx::query(
         "UPDATE playlist_duplicate_reviews
          SET status = ?, decided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
@@ -446,6 +459,35 @@ pub async fn decide_playlist_duplicate(
         .await
         .map_err(|e| format!("Failed to commit playlist duplicate decision: {e}"))?;
     Ok(candidates)
+}
+
+/// Si el par sigue siendo casi duplicado hoy: ambas en canónicas del mismo
+/// nombre (elegibles y completas) y sobre el umbral. Una decisión conservada
+/// de un par que dejó de serlo no se muestra ni se cambia.
+async fn pair_is_current(
+    conn: &mut SqliteConnection,
+    left: i64,
+    right: i64,
+) -> Result<bool, String> {
+    let same_name: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM playlist_canonical_members ml
+             JOIN playlist_canonicals cl ON cl.id = ml.canonical_id
+             JOIN playlist_canonical_members mr ON mr.playlist_id = ?2
+             JOIN playlist_canonicals cr ON cr.id = mr.canonical_id
+             WHERE ml.playlist_id = ?1 AND cl.normalized_name = cr.normalized_name)",
+    )
+    .bind(left)
+    .bind(right)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| format!("Failed to check playlist duplicate pair: {e}"))?;
+    if !same_name {
+        return Ok(false);
+    }
+    let left_tracks = read_track_set(&mut *conn, left).await?;
+    let right_tracks = read_track_set(&mut *conn, right).await?;
+    Ok(track_set_overlap(&left_tracks, &right_tracks).is_near_duplicate())
 }
 
 async fn read_track_set(
