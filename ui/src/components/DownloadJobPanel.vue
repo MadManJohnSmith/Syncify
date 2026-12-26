@@ -5,7 +5,7 @@
     data-testid="download-jobs-panel"
     aria-label="Download jobs"
   >
-    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 page-gutter py-2 text-warn" data-testid="queue-paused-banner" role="status">
+    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 page-gutter py-2 text-warn" data-testid="queue-paused-banner" role="status" aria-live="polite" aria-atomic="true">
       <span class="material-symbols-outlined text-[16px]">pause</span>
       <span class="font-semibold">The queue is paused. Nothing new downloads until you resume.</span>
       <button type="button" data-testid="queue-resume" :disabled="busy" class="min-h-8 rounded-lg border border-warn/40 px-3 py-1 text-xs font-semibold hover:bg-warn/10 disabled:opacity-50" @click="$emit('resume')">
@@ -51,8 +51,13 @@
           </button>
           <span class="hidden max-w-[140px] truncate text-ink-2 2xl:inline" data-testid="job-account">{{ accountLabel(job) }}</span>
           <span class="hidden text-ink-2 xl:inline" data-testid="job-quality">{{ qualityLabel(job.qualityPreference) }}</span>
-          <div class="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-highest" :title="`${counts(job).percent}% of the job finished`">
-            <div class="h-full bg-accent" :style="{ width: Math.min(100, Math.max(0, counts(job).percent)) + '%' }" data-testid="job-progress-bar"></div>
+          <div class="w-24 shrink-0" :title="`${counts(job).percent}% of the job finished`">
+            <ProgressBar
+              :value="counts(job).percent"
+              size="xs"
+              :label="`${jobTitle(job)} progress`"
+              fill-testid="job-progress-bar"
+            />
           </div>
           <span class="w-9 text-right font-mono" data-testid="job-percent">{{ counts(job).percent }}%</span>
           <span class="text-ink-2" data-testid="job-counters">
@@ -63,7 +68,13 @@
             · <b data-testid="job-counter-skipped">{{ counts(job).skipped.toLocaleString() }}</b> skipped
           </span>
           <span v-if="liveStats(job)" class="text-ink-2 tabular-nums" data-testid="job-speed">{{ liveStats(job) }}</span>
-          <span :class="['w-16 text-[10px] font-bold uppercase', statusMeta(job).textClass]" data-testid="job-status">{{ statusMeta(job).label }}</span>
+          <span
+            :class="['w-16 text-[10px] font-bold uppercase', statusMeta(job).textClass]"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="job-status"
+          >{{ statusMeta(job).label }}</span>
           <button
             type="button"
             class="min-h-8 rounded-lg px-2 py-1 text-xs font-semibold hover:bg-elevated disabled:opacity-30 disabled:cursor-not-allowed"
@@ -94,6 +105,7 @@
 import { qualityTierLabel } from '@/utils/downloadQuality'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import { computed } from 'vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { formatEta, formatSpeed } from '@/utils/downloadRow'
