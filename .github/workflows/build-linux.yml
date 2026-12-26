@@ -15,7 +15,7 @@ on:
         default: 'v0.1.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # No se compila ni se publica nada hasta confirmar que este commit tiene
@@ -237,8 +237,29 @@ jobs:
             dist/linux/Syncify-Linux-x86_64.tar.gz
           if-no-files-found: error
 
+      # Después de todos los pasos que usan apt: el post-save de actions/cache
+      # corre como `runner` y necesita leer (y poder tar) los .deb y el lock.
+      - name: Preparar permisos de la caché apt (post-save)
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+  publish-linux:
+    needs: [gate, build-linux]
+    if: ${{ inputs.create_release }}
+    name: Publicar Release Linux en GitHub
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar paquetes Linux compilados
+        uses: actions/download-artifact@v4
+        with:
+          name: Syncify-Linux-Packages
+          path: dist/linux
+
       - name: Crear Release en GitHub (Opcional)
-        if: ${{ inputs.create_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
@@ -257,10 +278,3 @@ jobs:
             dist/linux/Syncify-Linux-x86_64.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # Después de todos los pasos que usan apt: el post-save de actions/cache
-      # corre como `runner` y necesita leer (y poder tar) los .deb y el lock.
-      - name: Preparar permisos de la caché apt (post-save)
-        run: |
-          set -euo pipefail
-          sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives

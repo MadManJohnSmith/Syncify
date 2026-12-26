@@ -20,12 +20,15 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
-  issues: write
 jobs:
   audit:
     name: Audit de dependencias (pip · npm · cargo)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      week: ${{ steps.report.outputs.week }}
+      critical: ${{ steps.report.outputs.critical }}
+      noncritical: ${{ steps.report.outputs.noncritical }}
     steps:
     - uses: actions/checkout@v4
     - name: Configurar Python
@@ -66,23 +69,6 @@ jobs:
           --npm ui=npm-audit-ui.json --npm raiz=npm-audit-root.json \
           --pip pip-audit.json --cargo cargo-audit.json | tee -a "$GITHUB_OUTPUT"
         cat audit-body.md >> "$GITHUB_STEP_SUMMARY"
-    - name: Abrir o actualizar el issue post-beta de la semana
-      if: steps.report.outputs.critical != '0' || steps.report.outputs.noncritical != '0'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        WEEK: ${{ steps.report.outputs.week }}
-      run: |
-        set -euo pipefail
-        title="Audit semanal de dependencias ${WEEK}"
-        # --state all: un issue de esta semana ya cerrado también cuenta; no se abre otro.
-        existing="$(gh issue list --state all --label post-beta --search "\"${title}\" in:title" \
-          --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")"
-        if [ -n "$existing" ]; then
-          gh issue edit "$existing" --body-file audit-body.md
-          echo "Issue #${existing} actualizado."
-        else
-          gh issue create --title "$title" --label post-beta --body-file audit-body.md
-        fi
     - name: Subir JSON de las herramientas
       if: always()
       uses: actions/upload-artifact@v4
@@ -101,3 +87,38 @@ jobs:
       run: |
         echo "::error::${{ steps.report.outputs.critical }} vulnerabilidad(es) crítica(s): ver el issue de la semana y el resumen del job."
         exit 1
+  report-issue:
+    name: Abrir o actualizar el issue post-beta de la semana
+    needs: audit
+    if: >-
+      !cancelled() &&
+      needs.audit.outputs.week != '' &&
+      needs.audit.outputs.critical != '' &&
+      needs.audit.outputs.noncritical != '' &&
+      (needs.audit.outputs.critical != '0' || needs.audit.outputs.noncritical != '0')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+    - name: Descargar informe del audit
+      uses: actions/download-artifact@v4
+      with:
+        name: audit
+    - name: Abrir o actualizar el issue post-beta de la semana
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        WEEK: ${{ needs.audit.outputs.week }}
+      run: |
+        set -euo pipefail
+        title="Audit semanal de dependencias ${WEEK}"
+        # --state all: un issue de esta semana ya cerrado también cuenta; no se abre otro.
+        existing="$(gh issue list --state all --label post-beta --search "\"${title}\" in:title" \
+          --json number,title --jq "map(select(.title == \"${title}\")) | .[0].number // empty")"
+        if [ -n "$existing" ]; then
+          gh issue edit "$existing" --body-file audit-body.md
+          echo "Issue #${existing} actualizado."
+        else
+          gh issue create --title "$title" --label post-beta --body-file audit-body.md
+        fi

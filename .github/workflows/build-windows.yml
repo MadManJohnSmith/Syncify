@@ -15,7 +15,7 @@ on:
         default: 'v0.1.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # No se compila ni se publica nada hasta confirmar que este commit tiene
@@ -186,8 +186,28 @@ jobs:
           path: dist/portable/Syncify-Windows-Portable.zip
           if-no-files-found: error
 
+  publish-windows:
+    needs: [gate, build-windows]
+    if: ${{ inputs.create_release }}
+    name: Publicar Release Windows en GitHub
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar Instalador NSIS
+        uses: actions/download-artifact@v4
+        with:
+          name: Syncify-Windows-Installer
+          path: dist/installer
+
+      - name: Descargar Versión Portable (.zip)
+        uses: actions/download-artifact@v4
+        with:
+          name: Syncify-Windows-Portable
+          path: dist/portable
+
       - name: Crear Release en GitHub (Opcional)
-        if: ${{ inputs.create_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
