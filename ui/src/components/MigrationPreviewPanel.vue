@@ -18,6 +18,15 @@
           Re-check
         </button>
         <button
+          v-if="cancelled"
+          data-testid="preview-restart"
+          type="button"
+          class="min-h-8 px-3 py-1 text-xs font-medium rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+          @click="reload"
+        >
+          Restart preview
+        </button>
+        <button
           data-testid="preview-cancel"
           type="button"
           :disabled="cancelled || (!loadingPage && !checkingPreflight && pages.length === 0)"
@@ -73,7 +82,7 @@
       >
         <p class="text-xs text-ink-2 uppercase tracking-wide">{{ collectionLabel(count.collection) }}</p>
         <p class="text-xl font-bold text-ink">{{ count.total.toLocaleString() }}</p>
-        <p class="text-[11px] text-ink-2">in the source library</p>
+        <p class="text-label-sm text-ink-2">in the source library</p>
       </div>
     </div>
 
@@ -142,11 +151,11 @@
           data-testid="preview-page-item"
           class="flex items-center gap-3 px-4 py-2.5 border-b border-line last:border-0"
         >
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-accent-soft text-accent shrink-0">{{ item.collection }}</span>
+          <span class="px-2 py-0.5 rounded-full text-label-sm font-bold uppercase bg-accent-soft text-accent shrink-0">{{ item.collection }}</span>
           <div class="min-w-0">
             <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
             <p v-if="item.subtitle" class="text-xs text-ink-2 truncate">{{ item.subtitle }}</p>
-            <p v-if="item.playlist_name" class="text-[11px] text-ink-2 truncate">playlist: {{ item.playlist_name }}</p>
+            <p v-if="item.playlist_name" class="text-label-sm text-ink-2 truncate">playlist: {{ item.playlist_name }}</p>
           </div>
         </div>
       </div>
@@ -211,7 +220,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'preflight', report: MigrationPreflightReport | null, error: string | null): void
+  (event: 'preflight', report: MigrationPreflightReport | null, error: string | null, checking?: boolean): void
 }>()
 
 const COLLECTION_LABELS: Record<MigrationCollection, string> = {
@@ -296,12 +305,12 @@ async function checkPreflight(token: number): Promise<void> {
       props.sourceAccountId,
       props.collections
     )
-    if (token !== session) return
+    if (token !== session || cancelled.value) return
     preflight.value = report
     preflightError.value = null
     emit('preflight', report, null)
   } catch (error) {
-    if (token !== session) return
+    if (token !== session || cancelled.value) return
     preflight.value = null
     preflightError.value = errorMessage(error, 'The migration preflight could not run.')
     emit('preflight', null, preflightError.value)
@@ -352,9 +361,13 @@ async function reload(): Promise<void> {
   preflightError.value = null
   checkingPreflight.value = false
   loadingPage.value = false
-  emit('preflight', null, null)
 
-  if (!props.sourceService || destinationPayload.value.length === 0) return
+  if (!props.sourceService || destinationPayload.value.length === 0) {
+    emit('preflight', null, null)
+    return
+  }
+  // M-24: the step gate stays closed until the check answers.
+  emit('preflight', null, null, true)
   await checkPreflight(token)
   if (token !== session || cancelled.value || !previewId) return
   await loadPage(token, previewId, null)
@@ -380,7 +393,10 @@ async function cancelPreview(): Promise<void> {
   if (cancelled.value) return
   cancelled.value = true
   loadingPage.value = false
-  checkingPreflight.value = false
+  if (checkingPreflight.value) {
+    checkingPreflight.value = false
+    emit('preflight', null, 'The preflight check was cancelled. Restart the preview to check again.')
+  }
   const id = previewId
   if (!id) return
   try {

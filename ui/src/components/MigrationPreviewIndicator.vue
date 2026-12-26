@@ -12,6 +12,11 @@
       ></div>
     </div>
     <p v-if="etaText" data-testid="preview-progress-eta" class="mt-2 text-center text-xs">{{ etaText }}</p>
+    <div class="mt-4 text-center">
+      <button type="button" class="btn btn--secondary btn--compact" data-testid="cancel-comparison" @click="$emit('cancel')">
+        Cancel comparison
+      </button>
+    </div>
   </div>
 </template>
 
@@ -27,6 +32,8 @@ import type { MigrationPreviewProgress } from '../api/types'
 const props = defineProps<{
   progress: MigrationPreviewProgress | null
 }>()
+
+defineEmits<{ (e: 'cancel'): void }>()
 
 const fmt = (n: number) => n.toLocaleString('en-US')
 

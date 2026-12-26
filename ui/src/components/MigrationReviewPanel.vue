@@ -20,7 +20,7 @@
       Looking for doubtful matches...
     </div>
 
-    <div v-else-if="error" data-testid="review-panel-error" class="px-4 py-4">
+    <div v-else-if="error && !queue" data-testid="review-panel-error" class="px-4 py-4">
       <p class="text-sm text-error">{{ error }}</p>
       <button
         type="button"
@@ -113,6 +113,10 @@
           </div>
         </div>
 
+        <p v-if="decisionErrors[item.source_external_id]" role="alert" data-testid="review-item-error" class="mt-2 text-xs text-error select-text">
+          Could not save the decision: {{ decisionErrors[item.source_external_id] }}
+        </p>
+
         <div v-if="searchingFor === item.source_external_id" data-testid="review-search" class="mt-3 rounded-lg border border-line bg-surface p-3">
           <div class="flex items-center gap-2">
             <input
@@ -121,14 +125,14 @@
               type="text"
               class="flex-1 min-w-0 min-h-8 rounded-lg border border-line bg-surface text-ink px-3 py-2 text-sm"
               :placeholder="`Search ${destinationService} for this track...`"
-              @keyup.enter="runSearch(item)"
+              @keyup.enter="runSearch"
             />
             <button
               type="button"
               data-testid="review-search-submit"
               :disabled="!searchQuery.trim() || searching"
               class="min-h-8 px-3 py-1 bg-accent text-on-accent disabled:opacity-40 rounded-lg text-xs font-medium"
-              @click="runSearch(item)"
+              @click="runSearch"
             >
               {{ searching ? 'Searching...' : 'Search' }}
             </button>
@@ -149,10 +153,14 @@
             </button>
           </div>
           <p v-else-if="searched && !searching" class="mt-2 text-xs text-ink-2" data-testid="review-search-empty">
-            No results for "{{ searchQuery }}" on {{ destinationService }}.
+            No results for "{{ searchedQuery }}" on {{ destinationService }}.
           </p>
         </div>
       </div>
+    </div>
+
+    <div v-if="error && queue" data-testid="review-page-error" role="alert" class="px-4 py-2 text-xs text-error border-t border-warn/20 select-text">
+      Could not scan further: {{ error }} The items above are kept; scan again to retry.
     </div>
 
     <div v-if="decisionMessage" data-testid="review-decision-message" class="px-4 py-2 text-xs text-ok border-t border-warn/20">
@@ -210,6 +218,14 @@ const searchResults = ref<DestinationTrackMatch[]>([])
 const searching = ref(false)
 const searched = ref(false)
 const searchMessage = ref<string | null>(null)
+const searchedQuery = ref('')
+const decisionErrors = ref<Record<string, string>>({})
+let searchToken = 0
+
+const emit = defineEmits<{
+  /** Change in the number of items the next migration will match. */
+  (e: 'decided', matchedDelta: number): void
+}>()
 
 const threshold = computed(() => props.options.match_threshold)
 
@@ -224,6 +240,7 @@ function resetPanel(): void {
   searchResults.value = []
   searched.value = false
   searchMessage.value = null
+  decisionErrors.value = {}
 }
 
 async function loadPage(offset: number, append: boolean): Promise<void> {
@@ -287,6 +304,8 @@ async function decide(
   if (busyId.value) return
   busyId.value = item.source_external_id
   decisionMessage.value = null
+  delete decisionErrors.value[item.source_external_id]
+  const wasMatch = queue.value?.items.find(i => i.source_external_id === item.source_external_id)?.decision_action === 'match'
   try {
     await decideMigrationReviewItem(
       props.sourceService,
@@ -298,6 +317,7 @@ async function decide(
       destinationTrackId,
     )
     updateItem(item, action, destinationTrackId)
+    emit('decided', Number(action === 'match') - Number(wasMatch))
     decisionMessage.value = action === 'clear'
       ? `Decision cleared for "${item.title}".`
       : action === 'skip'
@@ -305,7 +325,7 @@ async function decide(
         : `"${item.title}" will migrate to the selected destination.`
     if (action === 'match') searchingFor.value = null
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    decisionErrors.value[item.source_external_id] = e instanceof Error ? e.message : String(e)
   } finally {
     busyId.value = null
   }
@@ -321,27 +341,33 @@ function toggleSearch(item: MigrationReviewItem): void {
   searchResults.value = []
   searched.value = false
   searchMessage.value = null
+  searchToken++
+  searching.value = false
 }
 
-async function runSearch(item: MigrationReviewItem): Promise<void> {
-  if (!searchQuery.value.trim()) return
+async function runSearch(): Promise<void> {
+  const query = searchQuery.value.trim()
+  if (!query || searching.value) return
+  const token = ++searchToken
   searching.value = true
+  searchResults.value = []
   searchMessage.value = null
   searched.value = false
   try {
-    searchResults.value = await searchDestinationTrack(
+    const results = await searchDestinationTrack(
       props.destinationService,
-      searchQuery.value.trim(),
+      query,
       props.destinationAccountId,
     )
+    if (token !== searchToken) return
+    searchResults.value = results
+    searchedQuery.value = query
     searched.value = true
-    if (searchResults.value.length === 0) {
-      searchMessage.value = `No results for "${searchQuery.value.trim()}".`
-    }
   } catch (e) {
+    if (token !== searchToken) return
     searchMessage.value = e instanceof Error ? e.message : String(e)
   } finally {
-    searching.value = false
+    if (token === searchToken) searching.value = false
   }
 }
 

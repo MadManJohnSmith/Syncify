@@ -13,6 +13,7 @@ import {
     getMigrationDestinations,
     getMigrationCapabilities,
     previewMigration,
+    cancelMigrationPreview,
     startMigration,
     cancelMigration,
     retryFailedItems,
@@ -38,6 +39,9 @@ import type {
     DestinationTrackMatch
 } from '../api/types';
 
+/** Jobs read per history page (M-28). */
+const HISTORY_PAGE_SIZE = 50;
+
 export function useMigration() {
     // Loading states
     const isLoading = ref(false);
@@ -50,6 +54,9 @@ export function useMigration() {
     const startError = ref<string | null>(null);
     const selectedJob = ref<MigrationJob | null>(null);
     const selectedJobItems = ref<MigrationItem[]>([]);
+
+    const historyHasMore = ref(false);
+    const isLoadingTemplates = ref(false);
 
     // Templates
     const templates = ref<MigrationTemplate[]>([]);
@@ -79,6 +86,9 @@ export function useMigration() {
 
     // Manual matching
     const isSearching = ref(false);
+    /** X-14: why the last manual search failed; never shown as "no results". */
+    const searchError = ref<string | null>(null);
+    let searchSequence = 0;
     const searchResults = ref<DestinationTrackMatch[]>([]);
 
     // Destination services the backend engine supports (data-driven list)
@@ -107,6 +117,10 @@ export function useMigration() {
 
     function rehookRunningJobIfAny(): MigrationJob | null {
         const running = history.value.find(j => j.status === 'running' || j.status === 'pending');
+        // Live events are newer than the stored counters of the same job.
+        if (running && progress.job_id === running.id && progress.status === 'running' && progress.total_items > 0) {
+            return running;
+        }
         if (running) {
             currentJobId.value = running.id;
             progress.job_id = running.id;
@@ -129,10 +143,15 @@ export function useMigration() {
         return history.value.find(j => j.status === 'running' || j.status === 'pending') ?? null;
     }
 
-    async function loadHistory(limit = 50): Promise<void> {
+    async function loadHistory(limit?: number): Promise<void> {
         isLoading.value = true;
         try {
-            history.value = await getMigrationHistory(limit);
+            // A refresh keeps the older pages the user already opened.
+            const wanted = limit ?? Math.max(HISTORY_PAGE_SIZE, history.value.length);
+            // One row past the window tells whether older jobs really exist.
+            const rows = await getMigrationHistory(wanted + 1);
+            history.value = rows.slice(0, wanted);
+            historyHasMore.value = rows.length > wanted;
             rehookRunningJobIfAny();
         } catch (e) {
             console.error('Failed to load migration history:', e);
@@ -141,11 +160,31 @@ export function useMigration() {
         }
     }
 
+    /** M-28: append the next page of older jobs. */
+    async function loadOlderHistory(): Promise<void> {
+        if (isLoading.value) return;
+        isLoading.value = true;
+        try {
+            const rows = await getMigrationHistory(HISTORY_PAGE_SIZE + 1, history.value.length);
+            const older = rows.slice(0, HISTORY_PAGE_SIZE);
+            const known = new Set(history.value.map(job => job.id));
+            history.value = [...history.value, ...older.filter(job => !known.has(job.id))];
+            historyHasMore.value = rows.length > HISTORY_PAGE_SIZE;
+        } catch (e) {
+            console.error('Failed to load older migrations:', e);
+        } finally {
+            isLoading.value = false;
+        }
+    }
+
     async function loadTemplates(): Promise<void> {
+        isLoadingTemplates.value = true;
         try {
             templates.value = await getMigrationTemplates();
         } catch (e) {
             console.error('Failed to load templates:', e);
+        } finally {
+            isLoadingTemplates.value = false;
         }
     }
 
@@ -192,6 +231,22 @@ export function useMigration() {
     // MIGRATION EXECUTION
     // ========================
 
+    /** Dry run in flight, so it can be cancelled or superseded (M-15). */
+    let activePreviewId: string | null = null;
+    let previewSequence = 0;
+
+    /** Ask the backend to stop the dry run in flight, if any. */
+    async function cancelPreview(): Promise<void> {
+        const id = activePreviewId;
+        if (!id) return;
+        activePreviewId = null;
+        try {
+            await cancelMigrationPreview(id);
+        } catch (e) {
+            console.error('Failed to cancel the migration preview:', e);
+        }
+    }
+
     async function preview(
         sourceService: string,
         destinationService: string,
@@ -201,27 +256,39 @@ export function useMigration() {
         destinationAccountId?: number | null,
         collections?: string[]
     ): Promise<MigrationPreviewResult | null> {
+        void cancelPreview();
+        const sequence = ++previewSequence;
+        const id = `migration-dry-run-${Date.now()}-${sequence}`;
+        activePreviewId = id;
         isPreviewing.value = true;
         previewProgress.value = null;
         previewFailure.value = null;
         try {
-            previewResult.value = await previewMigration(
+            const result = await previewMigration(
                 sourceService,
                 destinationService,
                 playlistIds,
                 options,
                 sourceAccountId,
                 destinationAccountId,
-                collections
+                collections,
+                id
             );
-            return previewResult.value;
+            // A superseded dry run must not overwrite the newer one.
+            if (sequence !== previewSequence) return null;
+            previewResult.value = result;
+            return result;
         } catch (e) {
+            if (sequence !== previewSequence) return null;
             console.error('Failed to preview migration:', e);
             previewFailure.value = e instanceof Error ? e.message : String(e);
             return null;
         } finally {
-            isPreviewing.value = false;
-            previewProgress.value = null;
+            if (sequence === previewSequence) {
+                activePreviewId = null;
+                isPreviewing.value = false;
+                previewProgress.value = null;
+            }
         }
     }
 
@@ -367,18 +434,30 @@ export function useMigration() {
     // MANUAL MATCHING
     // ========================
 
+    /** Forget results, failure and any search still in flight. */
+    function resetSearch(): void {
+        searchSequence++;
+        searchResults.value = [];
+        searchError.value = null;
+        isSearching.value = false;
+    }
+
     async function searchTracks(service: string, query: string, accountId?: number | null): Promise<void> {
-        if (!query.trim()) {
-            searchResults.value = [];
-            return;
-        }
+        // X-14: results of an earlier query never stay on screen.
+        resetSearch();
+        if (!query.trim()) return;
+        const sequence = searchSequence;
         isSearching.value = true;
         try {
-            searchResults.value = await searchDestinationTrack(service, query, accountId);
+            const results = await searchDestinationTrack(service, query, accountId);
+            if (sequence === searchSequence) searchResults.value = results;
         } catch (e) {
             console.error('Failed to search tracks:', e);
+            if (sequence === searchSequence) {
+                searchError.value = String((e as { message?: string })?.message ?? e);
+            }
         } finally {
-            isSearching.value = false;
+            if (sequence === searchSequence) isSearching.value = false;
         }
     }
 
@@ -515,6 +594,10 @@ export function useMigration() {
         previewFailure,
         progress,
         searchResults,
+        searchError,
+        historyHasMore,
+        isLoading,
+        isLoadingTemplates,
         supportedDestinations,
         capabilities,
         defaultOptions,
@@ -522,12 +605,14 @@ export function useMigration() {
         // Actions
         runAudit,
         loadHistory,
+        loadOlderHistory,
         loadTemplates,
         loadSupportedDestinations,
         loadCapabilities,
         loadJobDetails,
         loadJobItemsByStatus,
         preview,
+        cancelPreview,
         start,
         cancel,
         retryFailed,
@@ -537,6 +622,7 @@ export function useMigration() {
         deleteTemplate,
         getTemplateDetails,
         searchTracks,
+        resetSearch,
         matchItem,
         setupProgressListener,
         cleanup,
