@@ -1947,3 +1947,36 @@ export async function restoreTrackFromQuarantine(
 
 
 
+
+/** Pista de la lista completa de un álbum (álbum completo bajo pedido, 2026-12-25). */
+export interface FullAlbumTrack {
+    title: string
+    artist: string | null
+    durationMs: number | null
+    trackNumber: number | null
+    discNumber: number | null
+    /** Pista propia; `null` si falta. */
+    libraryTrackId: number | null
+    /** Álbum (edición) de la biblioteca donde vive la pista propia. */
+    libraryAlbumId: number | null
+    libraryAlbumTitle: string | null
+    matchedBy: 'isrc' | 'title' | null
+    service: string | null
+    serviceTrackId: string | null
+    isrc: string | null
+}
+
+export interface FullAlbumTracklist {
+    albumId: number
+    tracks: FullAlbumTrack[]
+    service: string | null
+    serviceAlbumId: string | null
+    serviceAlbumTitle: string | null
+    /** Motivo por el que no se pudo traer la lista (sin conexión, sin cuenta…). */
+    error: string | null
+}
+
+/** Lista completa del álbum pedida al servicio al abrirlo; caché corta en el backend. */
+export async function getFullAlbumTracklist(albumId: number, refresh = false): Promise<FullAlbumTracklist> {
+    return invokeCommand<FullAlbumTracklist>('get_full_album_tracklist', { albumId, refresh })
+}
