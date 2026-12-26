@@ -287,6 +287,22 @@ El usuario puede tener, por ejemplo, la 1 y la 3 de la edición normal, la 2 y l
 - Antes de mover archivos se muestra cómo quedan carpetas y numeración, con opción de deshacer.
 - El formato .m3u8 de las playlists no cambia.
 
+### Estado de la construcción
+
+Hecho (comando `get_full_album_tracklist`, `src-tauri/src/commands/full_album.rs`; vista
+`AlbumDetailView.vue`):
+- Lista completa pedida a Qobuz y Tidal al abrir el álbum, caché de 10 minutos en memoria;
+  se elige la edición más completa del mismo título base y artista.
+- Pistas propias al instante; las que faltan llegan después, atenuadas y con su servicio.
+- Pistas propias reconocidas por ISRC y luego por título y duración (±3 s), también desde
+  otra edición del álbum, con una etiqueta que dice de cuál.
+- Sin conexión: solo las propias y un aviso pequeño con Retry.
+- «Play Album» reproduce solo las propias. El corazón en una pista atenuada la marca como
+  favorita en su servicio, sincroniza favoritas y recarga el álbum.
+
+Falta: cambiar de versión por pista, elección por álbum guardada, exportación junta con
+vista previa y deshacer, huella de audio y dudas a Reviews.
+
 ### Cómo está hoy (2026-12-25)
 
 - La carpeta sale de `folder_template` (por defecto `{AlbumArtist}/{Album}`) con el título del álbum de cada edición, así que «Album» y «Album (Deluxe)» quedan en carpetas distintas.
