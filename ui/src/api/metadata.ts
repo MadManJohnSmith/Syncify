@@ -884,6 +884,7 @@ export function normalizeDisambiguationRepairReport(raw: unknown): Disambiguatio
         errors: pickArray<string>(rec, ['errors']),
         applied_actions: pickArray<string>(rec, ['applied_actions', 'appliedActions']),
         rollback_state: pick(rec, ['rollback_state', 'rollbackState']) ? asString(pick(rec, ['rollback_state', 'rollbackState'])) : null,
+        cancelled: pick(rec, ['cancelled']) === true,
     };
 }
 
@@ -898,6 +899,11 @@ export async function planDisambiguationRepair(): Promise<DisambiguationRepairRe
 /** #885: stops the repair plan that is being computed. */
 export async function cancelDisambiguationPlan(): Promise<void> {
     await invokeCommand<unknown>('cancel_disambiguation_plan');
+}
+
+/** #885: stops disambiguation repair execution before starting the next track. */
+export async function cancelDisambiguationRepair(): Promise<void> {
+    await invokeCommand<unknown>('cancel_disambiguation_repair');
 }
 
 /**
