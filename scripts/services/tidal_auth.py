@@ -8,10 +8,12 @@ Opens verification URL in user's browser for login.
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -66,6 +68,58 @@ def resolve_tidal_client_secret(credentials: Any = None) -> str:
 def resolve_tidal_pkce_client_id() -> str:
     """Resolve the Tidal PKCE client id (public client, Hi-Res / HiFi+ flow)."""
     return _resolve_credential(None, "client_id", "TIDAL_CLIENT_ID_PKCE", "Tidal PKCE client id")
+
+
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9-]+$")
+
+
+def is_tidal_verification_url(url: str) -> bool:
+    """Return True iff `url` is an HTTPS tidal.com / *.tidal.com URL without credentials.
+
+    Matches Rust `is_tidal_browser_url` in `src-tauri/src/commands/account_login.rs`.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if "@" in parsed.netloc or "\\" in parsed.netloc:
+        return False
+    hostname = (parsed.hostname or "").rstrip(".").lower()
+    if not hostname:
+        return False
+    labels = hostname.split(".")
+    if not all(_HOST_LABEL_RE.match(label) for label in labels):
+        return False
+    return hostname == "tidal.com" or hostname.endswith(".tidal.com")
+
+
+def normalize_tidal_verification_url(raw_url: str) -> str:
+    """Normalize a Tidal verification URL and enforce the HTTPS tidal.com allowlist.
+
+    Tidal's API can omit the scheme (e.g. ``link.tidal.com/ABC123``). Only
+    prepend ``https://`` when ``://`` is absent, the string does not start with
+    ``/``, and no ``:`` precedes the first ``/``.
+    """
+    if not isinstance(raw_url, str):
+        raise ValueError(f"Invalid Tidal verification URL: {raw_url!r}")
+    candidate = raw_url.strip()
+    if not candidate:
+        raise ValueError("Invalid Tidal verification URL: empty URL")
+    first_slash = candidate.find("/")
+    prefix = candidate if first_slash == -1 else candidate[:first_slash]
+    if "://" not in candidate and not candidate.startswith("/") and ":" not in prefix:
+        candidate = f"https://{candidate}"
+    if not is_tidal_verification_url(candidate):
+        raise ValueError(f"Invalid Tidal verification URL: {raw_url!r}")
+    return candidate
 
 
 class TidalAuth:
@@ -213,10 +267,9 @@ class TidalAuth:
         if resp.get("status", 200) != 200:
             raise Exception(f"Device authorization failed: {resp}")
         
-        verification_url = resp["verificationUriComplete"]
-        # Ensure URL has https:// prefix
-        if not verification_url.startswith("http"):
-            verification_url = f"https://{verification_url}"
+        verification_url = normalize_tidal_verification_url(
+            resp.get("verificationUriComplete", "")
+        )
         
         return resp["deviceCode"], verification_url
     
@@ -279,6 +332,7 @@ class TidalAuth:
             
             # Step 1: Get device code
             device_code, verification_url = await self._get_device_code()
+            verification_url = normalize_tidal_verification_url(verification_url)
             
             device_info = {
                 "verification_url": verification_url,
@@ -385,6 +439,7 @@ async def _async_tidal_login_start(auth: Optional[TidalAuth] = None) -> dict:
     auth.session = aiohttp.ClientSession()
     try:
         device_code, verification_url = await auth._get_device_code()
+        verification_url = normalize_tidal_verification_url(verification_url)
         # The device code is issued here; each subprocess owns its own session
         # (start and poll are separate invocations from Rust), so no session
         # survives this call.
