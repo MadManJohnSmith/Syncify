@@ -259,22 +259,25 @@ pub async fn resolve_stream_for_track(
     ))
 }
 
+/// Condición sobre una fila `accounts a` que puede intentar streaming.
+pub(crate) const ELIGIBLE_STREAMING_ACCOUNT_SQL: &str = "a.state = 'enabled' \
+    AND COALESCE(a.credentials_invalid, 0) = 0 \
+    AND COALESCE(a.streaming_entitled, -1) != 0 \
+    AND COALESCE(a.invalid_reason, '') <> 'logged_out'";
+
 /// Cuentas que pueden intentar streaming ahora. Es el mismo predicado usado por
 /// el preflight de encolado y por la resolución de Qobuz/Tidal.
 pub(crate) async fn eligible_streaming_account_ids(
     db: &SqlitePool,
     service_name: &str,
 ) -> Result<Vec<i64>, String> {
-    sqlx::query_scalar::<_, i64>(
+    sqlx::query_scalar::<_, i64>(&format!(
         r#"
         SELECT a.id
         FROM accounts a
         JOIN services s ON s.id = a.service_id
         WHERE LOWER(s.name) = ?
-          AND a.state = 'enabled'
-          AND COALESCE(a.credentials_invalid, 0) = 0
-          AND COALESCE(a.streaming_entitled, -1) != 0
-          AND COALESCE(a.invalid_reason, '') <> 'logged_out'
+          AND {ELIGIBLE_STREAMING_ACCOUNT_SQL}
         ORDER BY
           CASE
             WHEN a.streaming_entitled = 1 THEN 2
@@ -283,8 +286,8 @@ pub(crate) async fn eligible_streaming_account_ids(
           END DESC,
           a.is_active DESC,
           a.id DESC
-        "#,
-    )
+        "#
+    ))
     .bind(service_name.to_ascii_lowercase())
     .fetch_all(db)
     .await

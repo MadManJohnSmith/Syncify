@@ -10,15 +10,18 @@
 
 use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
-use syncify_player::gain::GainMode;
+use syncify_player::gain::{GainMode, ReplayGain};
 use syncify_tauri_lib::commands::settings::{
-    perform_get_playback_gain_settings, perform_set_playback_gain_settings, PlaybackGainMode,
-    PlaybackGainSettings, DEFAULT_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS,
+    perform_get_playback_gain_settings, perform_set_playback_gain_settings,
+    set_playback_gain_settings, PlaybackGainMode, PlaybackGainSettings,
+    DEFAULT_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS,
     MIN_PLAYBACK_GAIN_TARGET_LUFS, PLAYBACK_GAIN_MODE_KEY, PLAYBACK_GAIN_TARGET_LUFS_KEY,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
+use syncify_tauri_lib::services::playback_session::{load_track_replaygain, PlayerState};
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
+use tauri::Manager;
 
 async fn setup_app_state() -> (AppState, SqlitePool) {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
@@ -240,5 +243,76 @@ async fn corrupt_rows_read_as_safe_defaults_without_rewriting() {
             .unwrap()
             .target_lufs,
         MIN_PLAYBACK_GAIN_TARGET_LUFS
+    );
+}
+
+#[tokio::test]
+async fn saving_the_setting_reaches_the_player() {
+    let (state, _pool) = setup_app_state().await;
+    let app = tauri::test::mock_app();
+    app.manage(state);
+    app.manage(PlayerState::default());
+
+    for mode in [PlaybackGainMode::Album, PlaybackGainMode::Agc] {
+        let settings = PlaybackGainSettings {
+            mode,
+            target_lufs: -14.0,
+        };
+        set_playback_gain_settings(
+            app.state::<AppState>(),
+            app.state::<PlayerState>(),
+            settings,
+        )
+        .await
+        .expect("save");
+        assert_eq!(
+            app.state::<PlayerState>().playback_gain().unwrap(),
+            (
+                settings.replaygain_engine_settings(),
+                settings.agc_engine_settings()
+            ),
+        );
+    }
+}
+
+#[tokio::test]
+async fn track_replaygain_reads_valid_missing_and_corrupt_columns() {
+    let (_state, pool) = setup_app_state().await;
+    let insert = "INSERT INTO tracks (title, replaygain_track_gain, replaygain_track_peak, \
+                  replaygain_album_gain, replaygain_album_peak) VALUES ('t', ?, ?, ?, ?) \
+                  RETURNING id";
+    let tagged: i64 = sqlx::query_scalar(insert)
+        .bind("-6.50 dB")
+        .bind("0.5")
+        .bind("+3.00 dB")
+        .bind("0.75")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let broken: i64 = sqlx::query_scalar(insert)
+        .bind("loud")
+        .bind("-1")
+        .bind(None::<String>)
+        .bind("")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        load_track_replaygain(&pool, tagged).await,
+        ReplayGain {
+            track_gain_db: Some(-6.5),
+            track_peak: Some(0.5),
+            album_gain_db: Some(3.0),
+            album_peak: Some(0.75),
+        }
+    );
+    assert_eq!(
+        load_track_replaygain(&pool, broken).await,
+        ReplayGain::default()
+    );
+    assert_eq!(
+        load_track_replaygain(&pool, tagged + 1000).await,
+        ReplayGain::default()
     );
 }

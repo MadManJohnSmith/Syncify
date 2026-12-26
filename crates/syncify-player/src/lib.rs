@@ -21,10 +21,12 @@ use std::time::Duration;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::{Decoder, Player, Source};
 
+use crate::agc::{AgcSettings, AgcSource};
 use crate::crossfade::{
     CrossfadeCancel, CrossfadeConfig, CrossfadeError, CrossfadeSource, CutHandle, CutSource,
 };
 use crate::eq::{EqSettings, EqSource};
+use crate::gain::{GainMode, GainSettings, GainSource, ReplayGain};
 
 pub mod agc;
 pub mod crossfade;
@@ -276,6 +278,16 @@ pub struct PlayerEngine {
     volume: f32,
     rate: f32,
     eq: EqSettings,
+    /// Ganancia ReplayGain; `Off` mientras AGC esté activo.
+    gain: GainSettings,
+    /// Nivelación dinámica, alternativa excluyente a ReplayGain.
+    agc: AgcSettings,
+    /// Etiquetas ReplayGain de la pista cargada: toda reconstrucción de la
+    /// fuente (EQ, ganancia, cola de crossfade) las reutiliza.
+    loaded_replaygain: ReplayGain,
+    /// Etiquetas de la siguiente encadenada; pasan a `loaded_replaygain` al
+    /// relevo.
+    chained_replaygain: Option<ReplayGain>,
     /// Ajuste de crossfade para la próxima transición (#137).
     crossfade: CrossfadeConfig,
     /// Asa de corte de la pista que suena.
@@ -307,6 +319,10 @@ impl PlayerEngine {
             volume: 1.0,
             rate: 1.0,
             eq: EqSettings::flat(),
+            gain: GainSettings::default(),
+            agc: AgcSettings::disabled(),
+            loaded_replaygain: ReplayGain::default(),
+            chained_replaygain: None,
             crossfade: CrossfadeConfig::OFF,
             current_cut: None,
             chained_cut: None,
@@ -316,11 +332,13 @@ impl PlayerEngine {
         }
     }
 
-    /// Abre y decodifica un fichero con el EQ vigente, sin tocar el backend.
+    /// Abre y decodifica un fichero con el EQ y la ganancia vigentes, sin
+    /// tocar el backend. Cadena fija de ADR-0014: EQ → ganancia (AGC **o**
+    /// ReplayGain) → limiter → corte.
     ///
     /// La usan [`PlayerEngine::load`] y [`PlayerEngine::prefetch_next`]: la
     /// única diferencia entre ambas es cuándo y cómo se encola la fuente.
-    fn decode_source(&self, path: &Path) -> Result<Decoded, EngineError> {
+    fn decode_source(&self, path: &Path, rg: &ReplayGain) -> Result<Decoded, EngineError> {
         if !path.is_file() {
             tracing::warn!("player: file not found: {}", path.display());
             return Err(EngineError::FileNotFound);
@@ -335,11 +353,16 @@ impl PlayerEngine {
         // como MP4 cuyo `moov` puede estar al final del archivo.
         let decoder = Decoder::try_from(file).map_err(|e| EngineError::Decode(e.to_string()))?;
         let duration = rodio::Source::total_duration(&decoder);
-        let source: EngineSource = if self.eq.is_flat() {
+        let mut source: EngineSource = if self.eq.is_flat() {
             Box::new(decoder)
         } else {
             Box::new(EqSource::new(decoder, self.eq))
         };
+        if self.agc.enabled {
+            source = Box::new(AgcSource::with_settings(source, self.agc));
+        } else if self.gain.mode != GainMode::Off {
+            source = Box::new(GainSource::with_settings(source, self.gain, rg));
+        }
         // El corte es transparente hasta que un crossfade lo arma.
         let source = CutSource::new(source);
         let cut = source.handle();
@@ -354,15 +377,27 @@ impl PlayerEngine {
     /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
     /// cargada y **pausada** en la posición 0 (restauración de sesión).
     pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
+        self.load_with_gain(path, autoplay, ReplayGain::default())
+    }
+
+    /// Como [`PlayerEngine::load`], con las etiquetas ReplayGain de la pista.
+    pub fn load_with_gain(
+        &mut self,
+        path: &Path,
+        autoplay: bool,
+        replaygain: ReplayGain,
+    ) -> Result<LoadedTrack, EngineError> {
         let Decoded {
             source,
             duration,
             cut,
-        } = self.decode_source(path)?;
+        } = self.decode_source(path, &replaygain)?;
 
         // Sustituir la pista anterior: `stop()` vacía la cola del reproductor,
         // incluida cualquier siguiente encadenada (y su mezcla armada).
         self.chained = None;
+        self.chained_replaygain = None;
+        self.loaded_replaygain = replaygain;
         self.prefetch_failure = None;
         self.clear_crossfade();
         self.current_cut = Some(cut);
@@ -414,13 +449,23 @@ impl PlayerEngine {
     /// actual intacta, registra [`GaplessState::Failed`] y devuelve el error:
     /// habrá hueco al terminar, y la cola seguirá su avance normal.
     pub fn prefetch_next(&mut self, path: &Path) -> Result<LoadedTrack, EngineError> {
+        self.prefetch_next_with_gain(path, ReplayGain::default())
+    }
+
+    /// Como [`PlayerEngine::prefetch_next`], con las etiquetas ReplayGain de la
+    /// pista siguiente.
+    pub fn prefetch_next_with_gain(
+        &mut self,
+        path: &Path,
+        replaygain: ReplayGain,
+    ) -> Result<LoadedTrack, EngineError> {
         if self.loaded.is_none() {
             return Err(EngineError::NothingLoaded);
         }
         if self.chained.is_some() {
             return Err(EngineError::PrefetchAlreadyQueued);
         }
-        let decoded = match self.decode_source(path) {
+        let decoded = match self.decode_source(path, &replaygain) {
             Ok(decoded) => decoded,
             Err(err) => {
                 self.prefetch_failure = Some(err.to_string());
@@ -432,7 +477,7 @@ impl PlayerEngine {
             }
         };
         let duration = decoded.duration;
-        let (source, chained_cut) = self.chain_source(path, decoded)?;
+        let (source, chained_cut) = self.chain_source(path, decoded, &replaygain)?;
         self.chained_cut = Some(chained_cut);
         self.backend.append(source);
         // El sink conserva volumen y ritmo entre fuentes, pero se reaplican
@@ -444,6 +489,7 @@ impl PlayerEngine {
             duration,
         };
         self.chained = Some(info.clone());
+        self.chained_replaygain = Some(replaygain);
         self.prefetch_failure = None;
         tracing::info!(
             "player: gapless prefetch queued {} ({:?})",
@@ -463,6 +509,7 @@ impl PlayerEngine {
         &mut self,
         path: &Path,
         incoming: Decoded,
+        incoming_replaygain: &ReplayGain,
     ) -> Result<(EngineSource, CutHandle), EngineError> {
         self.armed = None;
         self.crossfade_fallback = None;
@@ -479,7 +526,7 @@ impl PlayerEngine {
                     Some(source) => Ok((source, cut)),
                     // La entrante se consumió al validar formatos: se reabre.
                     None => self
-                        .decode_source(path)
+                        .decode_source(path, incoming_replaygain)
                         .map(|decoded| (decoded.source, decoded.cut)),
                 }
             }
@@ -517,7 +564,7 @@ impl PlayerEngine {
                 "too close to the end of the current track",
             ));
         }
-        let mut tail = match self.decode_source(&loaded.path) {
+        let mut tail = match self.decode_source(&loaded.path, &self.loaded_replaygain) {
             Ok(decoded) => decoded.source,
             Err(err) => return Err(ArmFailure::keep(incoming, err.to_string())),
         };
@@ -660,6 +707,7 @@ impl PlayerEngine {
         }
         let info = self.chained.take()?;
         self.loaded = Some(info.clone());
+        self.loaded_replaygain = self.chained_replaygain.take().unwrap_or_default();
         self.prefetch_failure = None;
         self.current_cut = self.chained_cut.take();
         self.mixing = self
@@ -697,6 +745,38 @@ impl PlayerEngine {
     /// abrir, el motor conserva la pista anterior y devuelve el error.
     pub fn apply_eq(&mut self, settings: EqSettings) -> Result<(), EngineError> {
         self.eq = settings;
+        self.rebuild_active_source()
+    }
+
+    /// Ajuste de ganancia que se aplicará en la próxima carga. AGC y ReplayGain
+    /// son excluyentes: con AGC activo, ReplayGain queda en `Off`.
+    pub fn set_playback_gain(&mut self, mut gain: GainSettings, agc: AgcSettings) {
+        if agc.enabled {
+            gain.mode = GainMode::Off;
+        }
+        self.gain = gain;
+        self.agc = agc;
+    }
+
+    /// Ajuste de ReplayGain y AGC vigente.
+    pub fn playback_gain(&self) -> (GainSettings, AgcSettings) {
+        (self.gain, self.agc)
+    }
+
+    /// Aplica un ajuste de ganancia nuevo a la pista activa, con las mismas
+    /// garantías que [`PlayerEngine::apply_eq`].
+    pub fn apply_playback_gain(
+        &mut self,
+        gain: GainSettings,
+        agc: AgcSettings,
+    ) -> Result<(), EngineError> {
+        self.set_playback_gain(gain, agc);
+        self.rebuild_active_source()
+    }
+
+    /// Reabre la pista activa con el DSP vigente conservando posición y
+    /// pausa/reproducción.
+    fn rebuild_active_source(&mut self) -> Result<(), EngineError> {
         let Some(loaded) = self.loaded.clone() else {
             return Ok(());
         };
@@ -706,7 +786,7 @@ impl PlayerEngine {
         }
         let position = self.position();
         let was_playing = matches!(self.state(), EngineState::Playing);
-        self.load(&loaded.path, was_playing)?;
+        self.load_with_gain(&loaded.path, was_playing, self.loaded_replaygain)?;
         if position > Duration::ZERO {
             self.seek(position)?;
         }
@@ -748,6 +828,8 @@ impl PlayerEngine {
         self.backend.stop();
         self.loaded = None;
         self.chained = None;
+        self.chained_replaygain = None;
+        self.loaded_replaygain = ReplayGain::default();
         self.prefetch_failure = None;
         self.clear_crossfade();
     }

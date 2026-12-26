@@ -318,6 +318,14 @@ export async function getListeningOverview(limit: number = 10): Promise<Listenin
     };
 }
 
+/**
+ * Pistas de la biblioteca parecidas a `trackId` (autoplay y radio de canción).
+ * @param excludeIds - Pistas que no deben volver a salir
+ */
+export async function getSimilarTracks(trackId: number, excludeIds: number[], limit: number): Promise<ListeningTrack[]> {
+    return listeningTracks(await invokeCommand<unknown>('get_similar_tracks', { trackId, excludeIds, limit }));
+}
+
 // Export as namespace
 export const dashboardApi = {
     getServiceHealth,
