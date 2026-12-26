@@ -620,7 +620,7 @@ fn any_library_membership_sql(track_alias: &str) -> String {
 /// Predicado de visibilidad de la biblioteca con las apariciones de #77
 /// integradas: `Live` oculta lo marcado (pertenencia o aparición), `Gone`
 /// deja lo que solo tiene evidencia en cuarentena y `All` mezcla.
-fn library_membership_sql(track_alias: &str, filter: QuarantineFilter) -> String {
+pub(crate) fn library_membership_sql(track_alias: &str, filter: QuarantineFilter) -> String {
     let live = live_library_membership_sql(track_alias);
     match filter {
         QuarantineFilter::Live => live,

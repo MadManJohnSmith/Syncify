@@ -141,6 +141,23 @@ describe('usePlayer: autoplay y radio de canción', () => {
         expect(queued()).toEqual([]);
     });
 
+    it('si la cola cambia mientras se guardan las sugerencias, se retiran', async () => {
+        const player = usePlayer();
+        await player.playFrom([track(6)]);
+        const answer = mockInvoke.getMockImplementation()!;
+        let persist: (ids: string[]) => void = () => {};
+        mockInvoke.mockImplementation((cmd, args) => cmd === 'playback_queue_enqueue'
+            ? new Promise<string[]>(resolve => { persist = resolve; })
+            : answer(cmd, args));
+        player.setAutoplay(true);
+        await flushPromises();
+        player.clearQueue();
+        persist(['be-101']);
+        await flushPromises();
+        expect(queued()).toEqual([]);
+        expect(mockInvoke).toHaveBeenCalledWith('playback_queue_remove', { entryId: 'be-101' });
+    });
+
     it('la radio pone la semilla y detrás las parecidas', async () => {
         const player = usePlayer();
         expect(await player.startRadio(track(5))).toBe(true);

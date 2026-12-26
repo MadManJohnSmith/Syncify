@@ -461,6 +461,8 @@ const autoplay = ref(storedAutoplay());
 /** Entradas que puso el autoplay: ceden el sitio a lo que encole el usuario. */
 const autoplayEntryIds = new Set<string>();
 let autoplayBusy = false;
+/** Reemplazos de cola en curso: mientras dure uno, el autoplay no escribe. */
+const queueReplacements = ref(0);
 /** Pista en la que el usuario vació la cola: ahí no se vuelve a rellenar. */
 let autoplayHeldFor: string | null = null;
 
@@ -479,6 +481,7 @@ async function similarTracks(seedId: number, excludeIds: number[], limit: number
 function autoplaySeed(): PlaybackQueueEntry | null {
     const seed = currentEntry.value;
     if (!autoplay.value || repeat.value !== 'off' || !isPlaying.value) return null;
+    if (queueReplacements.value > 0) return null;
     if (queueFeeder || queue.value.length > 0) return null;
     if (!seed || seed.trackId <= 0 || seed.entryId === autoplayHeldFor) return null;
     return seed;
@@ -501,6 +504,12 @@ async function maybeAutoplay(): Promise<void> {
             ids = await playbackQueueEnqueue(more.map(t => t.id), false);
         } catch (err) {
             console.warn(`[player] autoplay tracks not persisted: ${messageOf(err)}`);
+        }
+        // Mientras se persistía, la cola pudo cambiar: lo escrito se retira.
+        stale = autoplaySeed()?.entryId !== seed.entryId;
+        if (stale) {
+            for (const id of ids) persistQueueWrite('remove', () => playbackQueueRemove(id));
+            return;
         }
         const entries: PlaybackQueueEntry[] = more.map((track, i) => ({
             entryId: ids[i] ? ids[i] : uuidV4(),
@@ -558,7 +567,8 @@ async function startRadio(seed: PlayerTrack): Promise<boolean> {
 }
 
 watch(
-    () => [currentEntry.value?.entryId, isPlaying.value, queue.value.length === 0, repeat.value],
+    () => [currentEntry.value?.entryId, isPlaying.value, queue.value.length === 0, repeat.value,
+        queueReplacements.value],
     () => { void maybeAutoplay(); },
 );
 
@@ -1461,6 +1471,7 @@ async function enqueueProvider(item: ProviderPlayableItem): Promise<QueueOutcome
         return 'started';
     }
     const entry = await enqueueProviderEntry(item, false);
+    dropAutoplayEntries();
     queue.value = [...queue.value, entry];
     baseOrder = [...baseOrder, entry.entryId];
     return 'queued';
@@ -1478,7 +1489,7 @@ async function enqueueProvider(item: ProviderPlayableItem): Promise<QueueOutcome
  * `MAX_CONSECUTIVE_PLAY_FAILURES` seguidas; `loadMore` pide las ventanas
  * siguientes de la consulta para no cargar toda la biblioteca de una vez.
  */
-async function replaceQueueAndPlay(
+async function loadReplacementQueue(
     allTracks: PlayerTrack[],
     options: { skipFailures?: boolean; loadMore?: QueueFeeder } = {},
 ): Promise<void> {
@@ -1561,6 +1572,18 @@ async function replaceQueueAndPlay(
         persistQueueWrite('reorder-shuffle', () => playbackQueueReorder(ordered.map(e => e.entryId)));
     }
     void topUpFromFeeder();
+}
+
+async function replaceQueueAndPlay(
+    allTracks: PlayerTrack[],
+    options: { skipFailures?: boolean; loadMore?: QueueFeeder } = {},
+): Promise<void> {
+    queueReplacements.value += 1;
+    try {
+        await loadReplacementQueue(allTracks, options);
+    } finally {
+        queueReplacements.value -= 1;
+    }
 }
 
 /**

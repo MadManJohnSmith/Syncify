@@ -32,8 +32,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
+use syncify_player::agc::AgcSettings;
 use syncify_player::crossfade::CrossfadeConfig;
 use syncify_player::eq::EqSettings;
+use syncify_player::gain::{GainSettings, ReplayGain};
 use syncify_player::{EngineError, EngineState, PlayerEngine};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
@@ -229,6 +231,9 @@ pub(crate) struct PlayerCore {
     /// para que la creación perezosa del motor lo reciba antes de la primera
     /// carga; `apply_eq` lo cambia también en la pista en curso.
     pub(crate) eq: EqSettings,
+    /// ReplayGain y AGC vigentes; mismo ciclo de vida que `eq`.
+    pub(crate) gain: GainSettings,
+    pub(crate) agc: AgcSettings,
     /// Ajuste de crossfade (#137) que se aplica al encadenar la siguiente.
     pub(crate) crossfade: CrossfadeConfig,
     /// Fuerza un `player:tick` en el siguiente paso del ticker aunque el
@@ -402,10 +407,12 @@ pub(crate) fn load_path_into_core(
     path: &Path,
     autoplay: bool,
     volume: f64,
+    replaygain: ReplayGain,
 ) -> Result<Option<Duration>, String> {
     if core.engine.is_none() {
         let mut engine = PlayerEngine::new().map_err(engine_error)?;
         engine.set_eq(core.eq);
+        engine.set_playback_gain(core.gain, core.agc);
         engine.set_crossfade(core.crossfade);
         core.engine = Some(engine);
     }
@@ -413,11 +420,48 @@ pub(crate) fn load_path_into_core(
         return Err("player engine unavailable".to_string());
     };
     engine.set_volume(volume.clamp(0.0, 1.0) as f32);
-    let loaded = engine.load(path, autoplay).map_err(engine_error)?;
+    let loaded = engine
+        .load_with_gain(path, autoplay, replaygain)
+        .map_err(engine_error)?;
     core.gapless_next = None;
     core.ended_reported = false;
     core.dirty = true;
     Ok(loaded.duration)
+}
+
+/// Etiquetas ReplayGain guardadas de una pista de la biblioteca. Sin fila o sin
+/// medida, vacías; un error de BD se registra y no bloquea la reproducción.
+pub async fn load_track_replaygain(db: &SqlitePool, track_id: i64) -> ReplayGain {
+    type Columns = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Result<Option<Columns>, sqlx::Error> = sqlx::query_as(
+        "SELECT replaygain_track_gain, replaygain_track_peak, \
+                replaygain_album_gain, replaygain_album_peak \
+         FROM tracks WHERE id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(db)
+    .await;
+    match row {
+        Ok(Some((track_gain, track_peak, album_gain, album_peak))) => ReplayGain::from_tag_strings(
+            track_gain.as_deref(),
+            track_peak.as_deref(),
+            album_gain.as_deref(),
+            album_peak.as_deref(),
+        ),
+        Ok(None) => ReplayGain::default(),
+        Err(error) => {
+            tracing::warn!(
+                track_id,
+                "no se pudo leer el ReplayGain de la pista: {error}"
+            );
+            ReplayGain::default()
+        }
+    }
 }
 
 /// Abre la sesión de escucha de una pista (P01): identidad nueva por carga
@@ -641,8 +685,10 @@ impl PlayerState {
         path: PathBuf,
         autoplay: bool,
         volume: f64,
+        replaygain: ReplayGain,
     ) -> Result<PlayerLoadResult, String> {
         let session = StreamSession::for_target(seq, target.clone(), info.clone(), path.clone());
+        let _ = session.replaygain.set(replaygain);
         let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         session.total_bytes.store(total, Ordering::SeqCst);
         session.downloaded_bytes.store(total, Ordering::SeqCst);
@@ -652,7 +698,7 @@ impl PlayerState {
         if core.seq != seq {
             return Err(REPLACED_LOAD_ERROR.to_string());
         }
-        let duration = load_path_into_core(&mut core, &path, autoplay, volume)?;
+        let duration = load_path_into_core(&mut core, &path, autoplay, volume, replaygain)?;
         begin_listen_session(&mut core, target);
         session.started.store(true, Ordering::SeqCst);
         stream_cache::emit_state(app, &session, None);
@@ -687,6 +733,26 @@ impl PlayerState {
             }
         };
         self.set_eq_for_next_load(persisted_eq)?;
+        // Mismo criterio tolerante para ReplayGain/AGC: ilegible = apagado.
+        let persisted_gain =
+            match crate::commands::settings::perform_get_playback_gain_settings(db).await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    tracing::warn!(
+                        "no se pudo leer la ganancia persistida; se reproduce sin ella: {error}"
+                    );
+                    Default::default()
+                }
+            };
+        self.set_playback_gain_for_next_load(
+            persisted_gain.replaygain_engine_settings(),
+            persisted_gain.agc_engine_settings(),
+        )?;
+        // Un ítem de proveedor no tiene etiquetas guardadas (AGC sí le aplica).
+        let replaygain = match &target {
+            StreamTarget::Library(library_id) => load_track_replaygain(db, *library_id).await,
+            StreamTarget::Provider(_) => ReplayGain::default(),
+        };
         if let StreamTarget::Provider(item) = &target {
             if let Err(reason) =
                 streaming::ensure_provider_streaming_account(db, item.service_id).await
@@ -722,8 +788,13 @@ impl PlayerState {
                         return Err(REPLACED_LOAD_ERROR.to_string());
                     }
                     cache.cancel_current();
-                    let duration =
-                        load_path_into_core(&mut core, Path::new(&path), autoplay, volume)?;
+                    let duration = load_path_into_core(
+                        &mut core,
+                        Path::new(&path),
+                        autoplay,
+                        volume,
+                        replaygain,
+                    )?;
                     core.seq += 1;
                     begin_listen_session(&mut core, target.clone());
                     return Ok(PlayerLoadResult {
@@ -740,8 +811,9 @@ impl PlayerState {
         if let Some(path) = Self::complete_cache_for_target(app, &target)? {
             if let Some(info) = stream_cache::read_complete_cache(&path) {
                 let seq = self.publish_stream_generation(cache, ticket)?;
-                return self
-                    .load_complete_cache(app, cache, seq, target, info, path, autoplay, volume);
+                return self.load_complete_cache(
+                    app, cache, seq, target, info, path, autoplay, volume, replaygain,
+                );
             }
         }
 
@@ -841,8 +913,9 @@ impl PlayerState {
 
         // 2a) La caché se completó mientras se resolvía la fuente.
         if let Some(info) = stream_cache::read_complete_cache(&cache_path) {
-            return self
-                .load_complete_cache(app, cache, seq, target, info, cache_path, autoplay, volume);
+            return self.load_complete_cache(
+                app, cache, seq, target, info, cache_path, autoplay, volume, replaygain,
+            );
         }
 
         // 2b) Descarga progresiva: prime (buffer inicial) + tarea de fondo.
@@ -852,6 +925,7 @@ impl PlayerState {
         // con la frontera del parcial (bytes y, en DASH, segmentos y audio).
         let session =
             StreamSession::for_target(seq, target.clone(), resolved.info.clone(), cache_path);
+        let _ = session.replaygain.set(replaygain);
         session.set_transport_intent(autoplay, volume);
         if let Some(resume) = partial {
             session
@@ -1106,6 +1180,44 @@ impl PlayerState {
         Ok(())
     }
 
+    /// Deja listos ReplayGain y AGC para la próxima carga sin tocar la pista
+    /// en curso.
+    pub fn set_playback_gain_for_next_load(
+        &self,
+        gain: GainSettings,
+        agc: AgcSettings,
+    ) -> Result<(), String> {
+        let mut core = lock_core(self)?;
+        core.gain = gain;
+        core.agc = agc;
+        if let Some(engine) = core.engine.as_mut() {
+            engine.set_playback_gain(gain, agc);
+        }
+        Ok(())
+    }
+
+    /// Aplica ReplayGain/AGC a la reproducción en curso reconstruyendo la
+    /// fuente, igual que [`PlayerState::apply_eq`].
+    pub fn apply_playback_gain(&self, gain: GainSettings, agc: AgcSettings) -> Result<(), String> {
+        let mut core = lock_core(self)?;
+        core.gain = gain;
+        core.agc = agc;
+        if let Some(engine) = core.engine.as_mut() {
+            engine
+                .apply_playback_gain(gain, agc)
+                .map_err(engine_error)?;
+            core.gapless_next = None;
+            core.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Ajuste de ReplayGain y AGC que usará la próxima carga.
+    pub fn playback_gain(&self) -> Result<(GainSettings, AgcSettings), String> {
+        let core = lock_core(self)?;
+        Ok((core.gain, core.agc))
+    }
+
     /// Un paso del ticker: produce lo que hay que emitir — los estados de
     /// stream que la frontera haya generado, la actualización de MPRIS,
     /// `player:tick` mientras suena (o si hay cambios pendientes) y
@@ -1153,6 +1265,8 @@ impl PlayerState {
             gapless_next: _,
             open_ticket: _,
             eq: _,
+            gain: _,
+            agc: _,
             crossfade: _,
         } = &mut *core;
         let Some(engine) = engine.as_mut() else {
@@ -1356,6 +1470,11 @@ impl PlayerState {
             }
         };
 
+        let replaygain = match &target {
+            StreamTarget::Library(library_id) => load_track_replaygain(db, *library_id).await,
+            StreamTarget::Provider(_) => ReplayGain::default(),
+        };
+
         let mut core = lock_core(self)?;
         if let Some(config) = crossfade {
             core.crossfade = config;
@@ -1374,7 +1493,7 @@ impl PlayerState {
             return Ok(PrefetchOutcome::Skipped);
         };
         engine.set_crossfade(crossfade);
-        match engine.prefetch_next(&path) {
+        match engine.prefetch_next_with_gain(&path, replaygain) {
             Ok(_) => {
                 core.gapless_next = Some(PendingGapless {
                     entry_id: entry_id.clone(),
@@ -1660,7 +1779,8 @@ pub(crate) fn load_stream_into_engine<R: tauri::Runtime>(
     if core.seq != session.seq {
         return Err("carga reemplazada por otra pista".to_string());
     }
-    let duration = load_path_into_core(&mut core, &session.path, autoplay, volume)?;
+    let replaygain = session.replaygain.get().copied().unwrap_or_default();
+    let duration = load_path_into_core(&mut core, &session.path, autoplay, volume, replaygain)?;
     begin_listen_session(&mut core, session.target.clone());
     session.started.store(true, Ordering::SeqCst);
     Ok(duration.map(|d| d.as_secs_f64()))

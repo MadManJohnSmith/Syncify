@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use sqlx::SqlitePool;
 use tauri::State;
 
+use crate::commands::library_query::library_membership_sql;
 use crate::commands::listening::ListeningTrack;
+use crate::services::sync_quarantine::QuarantineFilter;
 use crate::services::track_duplicates::not_merged_sql;
 use crate::AppState;
 
@@ -23,7 +25,8 @@ const MAX_PER_ARTIST: usize = 3;
 const CANDIDATE_POOL: i64 = 400;
 
 /// Devuelve hasta `limit` pistas parecidas a `seed_id`, sin la semilla, sin
-/// `exclude` y sin repetir título y artista. Primero las que comparten más;
+/// `exclude` y sin repetir título y artista. Las pistas en cuarentena («ya no
+/// está», como en la biblioteca) no suenan. Primero las que comparten más;
 /// dentro de cada nivel el orden varía entre llamadas.
 pub async fn perform_similar_tracks(
     pool: &SqlitePool,
@@ -47,7 +50,7 @@ pub async fn perform_similar_tracks(
     // Las pistas ya excluidas tampoco vuelven con otra ficha (mismo título y
     // artista en otro álbum).
     let heard: Vec<(String, Option<i64>)> = sqlx::query_as(&format!(
-        "SELECT lower(t.title), {} FROM tracks t \
+        "SELECT t.title, {} FROM tracks t \
          WHERE t.id IN (SELECT value FROM json_each(?))",
         primary("t")
     ))
@@ -55,7 +58,11 @@ pub async fn perform_similar_tracks(
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let mut seen: HashSet<(String, Option<i64>)> = heard.into_iter().collect();
+    // En Rust y no con `lower()` de SQLite, que solo pliega ASCII.
+    let mut seen: HashSet<(String, Option<i64>)> = heard
+        .into_iter()
+        .map(|(title, artist_id)| (title.to_lowercase(), artist_id))
+        .collect();
 
     let sql = format!(
         "WITH seed AS (SELECT t.id, t.genre, t.genre_family, t.release_year, t.bpm, \
@@ -70,9 +77,10 @@ pub async fn perform_similar_tracks(
          LEFT JOIN albums al ON al.id = t.album_id \
          LEFT JOIN artists a ON a.id = {cand_artist} \
          WHERE t.id NOT IN (SELECT value FROM json_each(?2)) \
-           AND t.is_preview = 0 AND {not_merged} \
+           AND t.is_preview = 0 AND {not_merged} AND NOT {gone} \
            AND (EXISTS (SELECT 1 FROM track_sources s WHERE s.track_id = t.id) \
-                OR EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id)) \
+                OR EXISTS (SELECT 1 FROM downloads d \
+                           WHERE d.track_id = t.id AND d.missing_since IS NULL)) \
          ORDER BY \
            COALESCE(a.id = seed.artist_id, 0) * 4 \
            + COALESCE(t.genre_family = seed.genre_family, 0) * 3 \
@@ -85,6 +93,7 @@ pub async fn perform_similar_tracks(
         seed_artist = primary("t"),
         cand_artist = primary("t"),
         not_merged = not_merged_sql("t"),
+        gone = library_membership_sql("t", QuarantineFilter::Gone),
     );
     let rows = sqlx::query(&sql)
         .bind(seed_id)

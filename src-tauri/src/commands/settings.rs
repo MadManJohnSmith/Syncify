@@ -1252,13 +1252,27 @@ pub async fn get_playback_gain_settings(
     perform_get_playback_gain_settings(&state.db).await
 }
 
-/// Persist the playback gain setting; rejects targets outside -35..=-6 LUFS.
+/// Persist the playback gain setting and apply it to the current playback;
+/// rejects targets outside -35..=-6 LUFS.
+///
+/// Como el EQ: si la pista actual no se puede reabrir, el ajuste queda
+/// guardado para la próxima carga y el fallo se registra.
 #[tauri::command]
 pub async fn set_playback_gain_settings(
     state: State<'_, AppState>,
+    player: State<'_, crate::services::playback_session::PlayerState>,
     settings: PlaybackGainSettings,
 ) -> Result<PlaybackGainSettings, String> {
-    perform_set_playback_gain_settings(&state.db, settings).await
+    let saved = perform_set_playback_gain_settings(&state.db, settings).await?;
+    if let Err(error) = player.apply_playback_gain(
+        saved.replaygain_engine_settings(),
+        saved.agc_engine_settings(),
+    ) {
+        tracing::warn!(
+            "Playback gain saved but could not be applied to the current track; it will apply on the next load: {error}"
+        );
+    }
+    Ok(saved)
 }
 
 // ==============================================

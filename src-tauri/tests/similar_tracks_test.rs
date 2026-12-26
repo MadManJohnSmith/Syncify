@@ -113,3 +113,81 @@ async fn reparte_por_artista_y_rellena_si_no_hay_otros() {
         .expect("parecidas");
     assert_eq!(all.len(), 7);
 }
+
+async fn favorite_membership(pool: &SqlitePool, account_id: i64, track_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO library_memberships (account_id, track_id, collection_type) \
+         VALUES (?, ?, 'favorite') RETURNING id",
+    )
+    .bind(account_id)
+    .bind(track_id)
+    .fetch_one(pool)
+    .await
+    .expect("pertenencia")
+}
+
+#[tokio::test]
+async fn una_pista_en_cuarentena_no_suena() {
+    let pool = migrated_pool().await;
+    let one = artist(&pool, "Uno").await;
+    let seed = track(&pool, "Base", one, "rock").await;
+    let alive = track(&pool, "Viva", one, "rock").await;
+    let gone = track(&pool, "Retirada", one, "rock").await;
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) \
+         VALUES ((SELECT id FROM services ORDER BY id LIMIT 1), 'Cuenta', 1) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("cuenta");
+    for id in [seed, alive, gone] {
+        playable(&pool, id).await;
+    }
+    favorite_membership(&pool, account, alive).await;
+    let marked = favorite_membership(&pool, account, gone).await;
+    sqlx::query("INSERT INTO sync_quarantine (membership_id) VALUES (?)")
+        .bind(marked)
+        .execute(&pool)
+        .await
+        .expect("cuarentena");
+
+    let ids: Vec<i64> = perform_similar_tracks(&pool, seed, &[], Some(10))
+        .await
+        .expect("parecidas")
+        .iter()
+        .map(|t| t.track_id)
+        .collect();
+
+    assert_eq!(ids, vec![alive]);
+}
+
+#[tokio::test]
+async fn metadatos_vacios_y_titulos_no_ascii() {
+    let pool = migrated_pool().await;
+    // Ni artista, ni género, ni año, ni BPM.
+    let bare = |title: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(title)
+                .fetch_one(&pool)
+                .await
+                .expect("pista");
+            playable(&pool, id).await;
+            id
+        }
+    };
+    let seed = bare("Ángel").await;
+    let same_title = bare("Ángel").await;
+    let other = bare("Otra").await;
+
+    let ids: Vec<i64> = perform_similar_tracks(&pool, seed, &[], Some(10))
+        .await
+        .expect("parecidas")
+        .iter()
+        .map(|t| t.track_id)
+        .collect();
+
+    assert_eq!(ids, vec![other]);
+    assert!(!ids.contains(&same_title));
+}
