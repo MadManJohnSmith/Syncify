@@ -1631,7 +1631,7 @@
             </section>
             <section class="px-4 py-3 border-b border-line" data-testid="track-detail-duplicates-disabled">
               <h3 class="text-[11px] font-bold uppercase tracking-wider text-ink-3 mb-1">Duplicates</h3>
-              <p class="text-xs text-ink-3 italic">Unavailable: ISRC + fingerprint identity arrives with #73/L10.</p>
+              <p class="text-xs text-ink-3 italic">Duplicate detection is not available yet.</p>
             </section>
 
             <!-- Acciones que no editan la ficha -->

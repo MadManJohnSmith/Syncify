@@ -152,11 +152,17 @@ async fn test_lyrics_import_unauthorized_paths_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || (may_be_missing && err.contains("doesn't exist")),
-            "Expected confinement rejection for '{}', got: {}",
+            err.contains("LYRICS_PATH_")
+                || err.contains("LYRICS_HIDDEN_FILE")
+                || err.contains("LYRICS_EXTENSION_")
+                || (may_be_missing && err.contains("LYRICS_FILE_NOT_FOUND")),
+            "Expected typed lyrics confinement error for '{}', got: {}",
             path,
+            err
+        );
+        assert!(
+            !err.contains("sandbox violation"),
+            "IPC error must not expose sandbox violation jargon: {}",
             err
         );
     }
@@ -199,11 +205,16 @@ async fn test_lyrics_import_invalid_extensions_rejected() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || err.contains("Access denied"),
-            "Expected sandbox violation for '{}', got: {}",
+            err.contains("LYRICS_EXTENSION_UNSUPPORTED")
+                || err.contains("LYRICS_EXTENSION_MISSING")
+                || err.contains("LYRICS_HIDDEN_FILE"),
+            "Expected typed extension/hidden rejection for '{}', got: {}",
             file_name,
+            err
+        );
+        assert!(
+            !err.contains("sandbox violation"),
+            "IPC error must not expose sandbox violation jargon: {}",
             err
         );
     }
@@ -234,11 +245,13 @@ async fn test_lyrics_import_oversized_file_rejected() {
     );
     let err = res.unwrap_err();
     assert!(
-        err.contains("1 MB")
-            && (err.contains("sandbox violation")
-                || err.contains("Access denied")
-                || err.contains("Access denied")),
-        "Error must mention 1 MB size limit and sandbox violation, got: {}",
+        err.contains("LYRICS_FILE_TOO_LARGE") && err.contains(r#""maxMb":"1""#),
+        "Error must emit typed LYRICS_FILE_TOO_LARGE with maxMb=1, got: {}",
+        err
+    );
+    assert!(
+        !err.contains("sandbox violation"),
+        "IPC error must not expose sandbox violation jargon: {}",
         err
     );
 }

@@ -5,6 +5,13 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import {
+    GENERIC_IPC_ERROR_MESSAGE,
+    extractLegacyErrorCode,
+    isUnsafeRawBackendMessage,
+    parseIpcErrorPayload,
+    resolveIpcErrorMessage,
+} from './errorCatalog';
 
 /**
  * Custom error class for Tauri command failures
@@ -13,7 +20,9 @@ export class TauriError extends Error {
     constructor(
         message: string,
         public command?: string,
-        public details?: unknown
+        public details?: unknown,
+        public code?: string,
+        public params?: Record<string, string>
     ) {
         super(message);
         this.name = 'TauriError';
@@ -154,22 +163,63 @@ export async function invokeCommand<T>(
         }
         return result;
     } catch (error) {
-        console.error(`[Tauri] Command "${command}" failed:`, error);
+        console.error(`[Tauri] Command "${command}" failed:`, sanitizeSensitivePayload(error));
 
-        // Parse Rust error response (typically a string)
-        if (typeof error === 'string') {
-            throw new TauriError(error, command);
+        if (error instanceof TauriError) {
+            throw error;
         }
 
-        // Handle structured error
+        // Parse structured IPC error payload (either JSON object or JSON string)
+        const structured = parseIpcErrorPayload(error);
+        if (structured) {
+            const safeParams = structured.params
+                ? (sanitizeSensitivePayload(structured.params) as Record<string, string>)
+                : undefined;
+            const message =
+                resolveIpcErrorMessage(structured.code, safeParams) ?? GENERIC_IPC_ERROR_MESSAGE;
+            throw new TauriError(message, command, undefined, structured.code, safeParams);
+        }
+
+        // Handle raw Rust string responses
+        if (typeof error === 'string') {
+            const legacyCode = extractLegacyErrorCode(error);
+            if (legacyCode) {
+                const message = resolveIpcErrorMessage(legacyCode) ?? GENERIC_IPC_ERROR_MESSAGE;
+                throw new TauriError(message, command, undefined, legacyCode);
+            }
+            const safeMessage = isUnsafeRawBackendMessage(error)
+                ? GENERIC_IPC_ERROR_MESSAGE
+                : sanitizeSensitiveString(error);
+            throw new TauriError(safeMessage, command);
+        }
+
+        // Handle Error instances (e.g. from Tauri runtime or mocks)
         if (error instanceof Error) {
-            throw new TauriError(error.message, command, error);
+            const nestedPayload = parseIpcErrorPayload(error.message);
+            if (nestedPayload) {
+                const safeParams = nestedPayload.params
+                    ? (sanitizeSensitivePayload(nestedPayload.params) as Record<string, string>)
+                    : undefined;
+                const message =
+                    resolveIpcErrorMessage(nestedPayload.code, safeParams) ??
+                    GENERIC_IPC_ERROR_MESSAGE;
+                throw new TauriError(message, command, undefined, nestedPayload.code, safeParams);
+            }
+            const legacyCode = extractLegacyErrorCode(error.message);
+            if (legacyCode) {
+                const message = resolveIpcErrorMessage(legacyCode) ?? GENERIC_IPC_ERROR_MESSAGE;
+                throw new TauriError(message, command, undefined, legacyCode);
+            }
+            const safeMessage = isUnsafeRawBackendMessage(error.message)
+                ? GENERIC_IPC_ERROR_MESSAGE
+                : sanitizeSensitiveString(error.message);
+            throw new TauriError(safeMessage, command, sanitizeSensitivePayload(error));
         }
 
         throw new TauriError(
-            `Failed to execute command: ${command}`,
+            GENERIC_IPC_ERROR_MESSAGE,
             command,
-            error
+            sanitizeSensitivePayload(error)
         );
     }
 }

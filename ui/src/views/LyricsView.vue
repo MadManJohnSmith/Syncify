@@ -1295,6 +1295,7 @@ import { parseTokenDocument, validateTokenDocument, serializeTokenDocument, toke
 import { settingsApi } from '../api/settings'
 import { toolsApi } from '../api/tools'
 import { TauriEvents } from '@/api/tauri'
+import { formatUserError } from '@/api/errorCatalog'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
@@ -2222,7 +2223,7 @@ async function runAutoFetch() {
     await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Failed to fetch lyrics:', err)
-    notify(err instanceof Error ? err.message : String(err), 'error')
+    notify(formatUserError(err, 'Could not fetch lyrics. Please try again.'), 'error')
   } finally {
     isFetching.value = false
   }
@@ -2247,7 +2248,7 @@ async function associateLyricsFile() {
     notify('Lyrics file associated successfully', 'success')
   } catch (err) {
     console.error('Failed to associate lyrics file:', err)
-    importError.value = err instanceof Error ? err.message : String(err)
+    importError.value = formatUserError(err, 'Could not import the lyrics file. Please try again.')
     setTimeout(() => { importError.value = null }, 6000)
   } finally {
     isImportingLyricsFile.value = false

@@ -6149,13 +6149,18 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
             // resolve_and_refresh ya distingue "sin cuenta / rechazo
             // real" (invalida ella misma) de fallo transitorio; aquí no
             // re-invalidamos.
-            let err_msg = "RequiresAuth: no active or valid Tidal account available (si tu conexión acabó de caer, reintenta — la sesión puede seguir válida)".to_string();
+            let err_msg = "RequiresAuth: no active or valid Tidal account available. If your connection just dropped, retry — your session may still be valid.".to_string();
             emit(SyncProgressEvent::requires_auth(
                 &service_normalized,
                 Some(account_id),
                 &err_msg,
             ));
-            return Err(err_msg);
+            return Err(crate::ipc_error::IpcError::new(
+                crate::ipc_error::IpcErrorCode::SyncAuthRequired,
+            )
+            .with_param("service", "Tidal")
+            .with_detail(err_msg)
+            .into_ipc_json("perform_sync_service/tidal"));
         }
     };
     let access_token = resolved_tidal_creds.access_token.clone();
@@ -6368,7 +6373,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            tracing::warn!(
+                                "Tidal favorite tracks: session renewed mid-sync after 401: {}",
+                                e
+                            );
+                            arm.errors.push(
+                                "Tidal: session renewed mid-sync after an authorization error — run sync again to complete any skipped items.".to_string(),
+                            );
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6384,7 +6395,12 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             Some(account_id),
                             &err_msg,
                         ));
-                        return Err(err_msg);
+                        return Err(crate::ipc_error::IpcError::new(
+                            crate::ipc_error::IpcErrorCode::SyncAuthRequired,
+                        )
+                        .with_param("service", "Tidal")
+                        .with_detail(err_msg)
+                        .into_ipc_json("perform_sync_service/tidal/favorites"));
                     }
                     // S187: transient failure survived retries — record the gap
                     // honestly; NEVER silently truncate the import.
@@ -6708,7 +6724,10 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         // queda registrado (#79: en `errors`, la corrida queda parcial).
                                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await {
                                             client.set_access_token(fresh_tok);
-                                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 expandiendo álbum {} — vuelve a ejecutar el sync para completarlo", album.tidal_id));
+                                            arm.errors.push(format!(
+                                                "Tidal: session renewed mid-sync while expanding album {} — run sync again to complete it.",
+                                                album.tidal_id
+                                            ));
                                             break;
                                         }
                                         let _ = mark_account_credentials_invalid(
@@ -6719,7 +6738,12 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         )
                                         .await;
                                         emit(SyncProgressEvent::requires_auth(&service_normalized, Some(account_id), &err_msg));
-                                        return Err(err_msg);
+                                        return Err(crate::ipc_error::IpcError::new(
+                                            crate::ipc_error::IpcErrorCode::SyncAuthRequired,
+                                        )
+                                        .with_param("service", "Tidal")
+                                        .with_detail(err_msg)
+                                        .into_ipc_json("perform_sync_service/tidal/album_expansion"));
                                     }
                                     crate::services::tidal::TidalAlbumExpansionStatus::RateLimited
                                     | crate::services::tidal::TidalAlbumExpansionStatus::TemporarilyFailed
@@ -6762,7 +6786,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            tracing::warn!(
+                                "Tidal favorite albums: session renewed mid-sync after 401: {}",
+                                e
+                            );
+                            arm.errors.push(
+                                "Tidal: session renewed mid-sync after an authorization error — run sync again to complete any skipped items.".to_string(),
+                            );
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6778,7 +6808,12 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             Some(account_id),
                             &err_msg,
                         ));
-                        return Err(err_msg);
+                        return Err(crate::ipc_error::IpcError::new(
+                            crate::ipc_error::IpcErrorCode::SyncAuthRequired,
+                        )
+                        .with_param("service", "Tidal")
+                        .with_detail(err_msg)
+                        .into_ipc_json("perform_sync_service/tidal/favorite_albums"));
                     }
                     // S187: record the gap honestly instead of silently truncating.
                     arm.errors.push(format!(
@@ -7221,7 +7256,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            tracing::warn!(
+                                "Tidal playlists: session renewed mid-sync after 401: {}",
+                                e
+                            );
+                            arm.errors.push(
+                                "Tidal: session renewed mid-sync after an authorization error — run sync again to complete any skipped items.".to_string(),
+                            );
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -7237,7 +7278,12 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                             Some(account_id),
                             &err_msg,
                         ));
-                        return Err(err_msg);
+                        return Err(crate::ipc_error::IpcError::new(
+                            crate::ipc_error::IpcErrorCode::SyncAuthRequired,
+                        )
+                        .with_param("service", "Tidal")
+                        .with_detail(err_msg)
+                        .into_ipc_json("perform_sync_service/tidal/playlists"));
                     }
                     // S187: record the gap honestly instead of silently truncating.
                     arm.errors.push(format!(
@@ -7343,7 +7389,13 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            tracing::warn!(
+                                "Tidal favorite artists: session renewed mid-sync after 401: {}",
+                                e
+                            );
+                            arm.errors.push(
+                                "Tidal: session renewed mid-sync after an authorization error — run sync again to complete any skipped items.".to_string(),
+                            );
                             break;
                         }
                         let _ = mark_account_credentials_invalid(

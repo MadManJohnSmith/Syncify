@@ -223,7 +223,8 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         expect(document.querySelector('[data-testid="track-detail-quarantine-none"]')).not.toBeNull();
         expect(document.querySelector('[data-testid="track-detail-duplicates-disabled"]')).not.toBeNull();
         expect(text).toContain('No quarantine evidence');
-        expect(text).toContain('arrives with #73/L10');
+        expect(text).toContain('Duplicate detection is not available yet');
+        expect(text).not.toMatch(/#73\/L10/);
         wrapper.unmount();
     })
 

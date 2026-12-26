@@ -2856,14 +2856,20 @@ const OPENABLE_SIDECAR_EXTENSIONS: [&str; 7] = ["pdf", "jpg", "jpeg", "png", "we
 /// extension are accepted; everything else is refused with an honest message.
 #[tauri::command]
 pub async fn open_local_sidecar(path: String) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
-        return Err("There is no file to open".to_string());
+        return Err(IpcError::new(IpcErrorCode::SidecarPathEmpty)
+            .with_detail("empty sidecar path")
+            .into_ipc_json("open_local_sidecar"));
     }
 
     let candidate = std::path::Path::new(&trimmed);
     if !candidate.is_file() {
-        return Err(format!("El archivo no existe: {}", trimmed));
+        return Err(IpcError::new(IpcErrorCode::SidecarFileNotFound)
+            .with_detail(format!("sidecar file does not exist: {trimmed}"))
+            .into_ipc_json("open_local_sidecar"));
     }
 
     let extension = candidate
@@ -2872,14 +2878,20 @@ pub async fn open_local_sidecar(path: String) -> Result<(), String> {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if !OPENABLE_SIDECAR_EXTENSIONS.contains(&extension.as_str()) {
-        return Err(format!(
-            "Extensión no permitida para abrir externamente: .{}",
-            extension
-        ));
+        return Err(IpcError::new(IpcErrorCode::SidecarExtensionUnsupported)
+            .with_param("ext", &extension)
+            .with_detail(format!(
+                "disallowed sidecar extension '.{extension}' for path {trimmed}"
+            ))
+            .into_ipc_json("open_local_sidecar"));
     }
 
-    tracing::info!("open_local_sidecar: abriendo {}", trimmed);
-    opener::open(candidate).map_err(|e| format!("No se pudo abrir el archivo: {}", e))
+    tracing::info!("open_local_sidecar: opening {}", trimmed);
+    opener::open(candidate).map_err(|e| {
+        IpcError::new(IpcErrorCode::SidecarOpenFailed)
+            .with_detail(format!("opener::open failed for {trimmed}: {e}"))
+            .into_ipc_json("open_local_sidecar")
+    })
 }
 
 #[cfg(test)]

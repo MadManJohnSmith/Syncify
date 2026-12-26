@@ -1612,6 +1612,7 @@ import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
+import { formatUserError } from '@/api/errorCatalog'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { syncRunsApi } from '@/api/syncRuns'
 import type {
@@ -3359,9 +3360,9 @@ async function processImportedFile(file: File) {
       result: `${result.matchedCount}/${result.totalEntries} tracks matched (${file.name})`,
       success: true,
     })
-  } catch (e: any) {
-    const errorMsg = e?.message || e?.toString() || String(e) || 'Unknown error'
-    showToast(`Playlist import failed: ${errorMsg.substring(0, 150)}`, 'error')
+  } catch (e: unknown) {
+    const errorMsg = formatUserError(e, 'Could not import the playlist file. Please try again.')
+    showToast(`Playlist import failed: ${errorMsg}`, 'error')
     activityLog.value.unshift({
       id: Date.now(),
       at: Date.now(),
