@@ -3,6 +3,7 @@
 #
 #   tools/mutants.sh                 # todos los crates de la lista, informe en ~/.cache/syncify-mutants/<fecha>/
 #   tools/mutants.sh --in-diff       # solo los mutantes de las líneas cambiadas frente a origin/main
+#   tools/mutants.sh --no-gate <crate>  # ejecuta cargo-mutants sin lanzar la puerta (usado en matriz CI)
 #   tools/mutants.sh syncify-lyrics-domain
 #
 # La puntuación de cada crate se compara con el suelo de
@@ -20,10 +21,12 @@ crates=(syncify-core-domain syncify-lyrics-domain syncify-metadata-domain syncif
 out="${MUTANTS_OUT:-$HOME/.cache/syncify-mutants/$(date +%Y%m%d-%H%M%S)}"
 jobs="${MUTANTS_JOBS:-4}"
 in_diff=0
+no_gate=0
 selected=()
 for arg in "$@"; do
   case "$arg" in
     --in-diff) in_diff=1 ;;
+    --no-gate) no_gate=1 ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) selected+=("$arg") ;;
   esac
@@ -39,15 +42,26 @@ if [ "$in_diff" = 1 ]; then
   status=0; cargo mutants --workspace --in-diff "$out/diff.patch" -j "$jobs" --output "$out" || status=$?
   # 0 todo cazado, 2 sobrevivientes, 3 timeouts: ejecución completa. Otro código es un fallo real.
   case $status in 0|2|3) ;; *) echo "cargo-mutants terminó con $status: ejecución incompleta" >&2; exit "$status";; esac
-  python3 "$repo/scripts/ci/mutants_gate.py" "$out" --report "$out/MUTANTS.md" >/dev/null || true
-  echo "Informe: $out/MUTANTS.md"
+  if [ "$no_gate" = 0 ]; then
+    python3 "$repo/scripts/ci/mutants_gate.py" "$out" --report "$out/MUTANTS.md" >/dev/null || true
+    echo "Informe: $out/MUTANTS.md"
+  fi
   exit 0
 fi
 dirs=()
 for crate in "${crates[@]}"; do
   mkdir -p "$out/$crate"
-  status=0; cargo mutants -p "$crate" -j "$jobs" --no-shuffle --output "$out/$crate" >/dev/null 2>&1 || status=$?
+  log_file="$out/$crate/mutants.log"
+  started_at=$SECONDS
+  echo "==> cargo mutants: $crate (jobs=$jobs)"
+  status=0
+  cargo mutants -p "$crate" -j "$jobs" --no-shuffle --output "$out/$crate" 2>&1 | tee "$log_file" || status=$?
+  elapsed=$((SECONDS - started_at))
+  echo "<== cargo mutants: $crate (status=$status, ${elapsed}s)"
   case $status in 0|2|3) ;; *) echo "cargo-mutants ($crate) terminó con $status: ejecución incompleta" >&2; exit "$status";; esac
   dirs+=("$out/$crate")
 done
+if [ "$no_gate" = 1 ]; then
+  exit 0
+fi
 python3 "$repo/scripts/ci/mutants_gate.py" "${dirs[@]}" --report "$out/MUTANTS.md"

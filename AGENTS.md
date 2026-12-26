@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 286 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
 ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 343 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 346 tests (2 skipped)
 
 ```
 
@@ -105,13 +105,22 @@ en `origin/dev` y `--apply` los elimina junto con su target.
 ### Mutation testing
 
 `tools/mutants.sh` pasa cargo-mutants (versión fijada 25.3.1) por los crates de
-dominio. Para cada crate, `scripts/ci/mutants_gate.py` compara la puntuación
-(cazados / (cazados + supervivientes)) con el suelo de
-`scripts/ci/mutants_baseline.json`, que solo sube.
+dominio (`unset CARGO_TARGET_DIR` interno para que los workers `-j N` no
+compartan target), muestra progreso y tiempos por crate y guarda el log en
+`$MUTANTS_OUT/<crate>/mutants.log`. Para cada crate,
+`scripts/ci/mutants_gate.py` compara la puntuación (cazados / (cazados +
+supervivientes)) con el suelo de `scripts/ci/mutants_baseline.json`, que solo
+sube.
 
-El informe `MUTANTS.md` lista los mutantes que sobreviven: son los tests que
-faltan. `--in-diff` mira solo las líneas cambiadas frente a `origin/main`.
-Corre cada noche en `.github/workflows/mutants.yml`.
+Para reproducir un solo crate en local: `tools/mutants.sh <crate>` (p. ej.
+`tools/mutants.sh syncify-flac-writer`); `--in-diff` mira solo las líneas
+cambiadas frente a `origin/main` y `--no-gate` genera las salidas sin invocar
+la puerta. El informe `MUTANTS.md` lista los mutantes que sobreviven: son los
+tests que faltan. Corre cada noche en `.github/workflows/mutants.yml` como una
+matriz en paralelo de cinco crates (`fail-fast: false`, caché apt y
+`scripts/install_native_deps.sh` solo en `syncify-flac-writer`) seguida del job
+`mutants-gate`, que agrega los cinco artefactos, verifica los suelos y publica
+`MUTANTS.md`.
 
 ### Verificación manual
 
