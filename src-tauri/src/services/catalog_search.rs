@@ -159,6 +159,20 @@ pub struct CatalogTrack {
     pub sample_rate: Option<f64>,
 }
 
+/// Pista de la lista completa de un álbum del catálogo, con su posición.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CatalogAlbumTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub isrc: Option<String>,
+    pub duration_ms: i64,
+    pub track_number: Option<i32>,
+    pub disc_number: Option<i32>,
+    /// Marca de contenido explícito del proveedor; `None` si no la publica.
+    pub explicit: Option<bool>,
+}
+
 /// Álbum de catálogo normalizado para la búsqueda.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CatalogAlbum {
@@ -169,6 +183,10 @@ pub struct CatalogAlbum {
     /// Marca temporal Unix que publica el proveedor; `None` si no la trae.
     pub released_at: Option<i64>,
     pub cover_url: Option<String>,
+    /// Código de barras de la edición; `None` si la búsqueda no lo trae.
+    pub upc: Option<String>,
+    /// Marca de contenido explícito de la edición.
+    pub explicit: Option<bool>,
 }
 
 /// Artista de catálogo normalizado para la búsqueda.
@@ -233,6 +251,10 @@ impl CatalogSearchError {
 
     pub fn permanent(message: impl Into<String>) -> Self {
         Self::new(CatalogSearchErrorKind::Permanent, message)
+    }
+
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new(CatalogSearchErrorKind::Unsupported, message)
     }
 
     pub fn no_account(service: &str) -> Self {
@@ -420,6 +442,21 @@ pub trait CatalogSearchProvider: Send + Sync {
         query: &'a str,
         page: CatalogPageRequest,
     ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>>;
+
+    /// Lista completa de un álbum del proveedor, en su orden. Por defecto el
+    /// proveedor no la expone; Qobuz y Tidal la implementan.
+    fn album_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _album_id: &'a str,
+    ) -> CatalogSearchFuture<'a, Vec<CatalogAlbumTrack>> {
+        let service = self.service_name();
+        Box::pin(async move {
+            Err(CatalogSearchError::unsupported(format!(
+                "{service} does not expose album tracklists"
+            )))
+        })
+    }
 }
 
 /// Registro de proveedores y reparto de la búsqueda.
@@ -496,6 +533,22 @@ impl CatalogSearchGateway {
         Some(search_provider(provider.as_ref(), account, request).await)
     }
 
+    /// Lista completa de un álbum en un proveedor, con la cuenta de búsqueda.
+    pub async fn album_tracks(
+        &self,
+        service: &str,
+        album_id: &str,
+    ) -> Result<Vec<CatalogAlbumTrack>, CatalogSearchError> {
+        let provider = self
+            .providers
+            .get(&service.to_ascii_lowercase())
+            .ok_or_else(|| {
+                CatalogSearchError::unsupported(format!("{service} is not registered"))
+            })?;
+        let account = self.resolve_account_id(provider.service_name()).await?;
+        provider.album_tracks(account, album_id).await
+    }
+
     /// Cuenta de búsqueda para un servicio:
     /// 1. la preferida (#121) si sigue existiendo, pertenece al servicio y está
     ///    habilitada;
@@ -505,7 +558,10 @@ impl CatalogSearchGateway {
     /// No se excluyen las cuentas con `credentials_invalid`: el adaptador las
     /// convierte en `AuthExpired`, que es un fallo visible de esa cuenta y no
     /// una razón para ocultar el servicio.
-    async fn resolve_account_id(&self, service: &str) -> Result<Option<i64>, CatalogSearchError> {
+    pub(crate) async fn resolve_account_id(
+        &self,
+        service: &str,
+    ) -> Result<Option<i64>, CatalogSearchError> {
         let Some(db) = &self.db else {
             return Ok(None);
         };
@@ -737,9 +793,29 @@ impl QobuzCatalogProvider {
         query: &str,
         page: CatalogPageRequest,
     ) -> Result<String, CatalogSearchError> {
-        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
+        self.fetch_get(
+            endpoint,
+            token,
+            &[
+                ("query", query),
+                ("limit", limit.as_str()),
+                ("offset", offset.as_str()),
+            ],
+        )
+        .await
+    }
+
+    /// GET autenticado con la misma política de reintentos que la búsqueda;
+    /// la lista de un álbum (`album/get`) la reutiliza con sus parámetros.
+    async fn fetch_get(
+        &self,
+        endpoint: &str,
+        token: &str,
+        params: &[(&str, &str)],
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
         let mut attempt = 0u32;
 
         // `track/search`, `album/search` y `artist/search` se autentican con
@@ -756,11 +832,7 @@ impl QobuzCatalogProvider {
                 .header("X-App-Id", &self.app_id)
                 .header("X-User-Auth-Token", token)
                 .header("User-Agent", crate::download::http_client::get_user_agent())
-                .query(&[
-                    ("query", query),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                ])
+                .query(params)
                 .send()
                 .await;
 
@@ -930,6 +1002,40 @@ impl CatalogSearchProvider for QobuzCatalogProvider {
                 .search_page("artist/search", account_id, query, page)
                 .await?;
             parse_artist_page(&body, page)
+        })
+    }
+
+    fn album_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        album_id: &'a str,
+    ) -> CatalogSearchFuture<'a, Vec<CatalogAlbumTrack>> {
+        Box::pin(async move {
+            let token = self.token_for(account_id).await?;
+            let limit = QOBUZ_ALBUM_PAGE.to_string();
+            let mut tracks = Vec::new();
+            for _ in 0..MAX_ALBUM_TRACK_PAGES {
+                let offset = tracks.len().to_string();
+                let body = self
+                    .fetch_get(
+                        "album/get",
+                        &token,
+                        &[
+                            ("album_id", album_id),
+                            ("limit", &limit),
+                            ("offset", &offset),
+                        ],
+                    )
+                    .await?;
+                let (page, total) = parse_qobuz_album_tracks(&body)?;
+                // Sin total, lo devuelto es el álbum entero.
+                if !append_album_tracks(&mut tracks, page)
+                    || total.is_none_or(|total| tracks.len() >= total)
+                {
+                    break;
+                }
+            }
+            Ok(tracks)
         })
     }
 }
@@ -1372,6 +1478,8 @@ fn parse_spotify_album_page(
                 .into_iter()
                 .map(|image| image.url)
                 .find(|url| !url.trim().is_empty()),
+            upc: None,
+            explicit: None,
         })
         .collect();
 
@@ -1611,9 +1719,33 @@ impl TidalCatalogProvider {
         query: &str,
         page: CatalogPageRequest,
     ) -> Result<String, CatalogSearchError> {
-        let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
         let limit = page.limit.to_string();
         let offset = page.offset.to_string();
+        self.fetch_get(
+            &format!("search/{entity}"),
+            entity,
+            credentials,
+            &[
+                ("query", query),
+                ("limit", limit.as_str()),
+                ("offset", offset.as_str()),
+            ],
+        )
+        .await
+    }
+
+    /// GET autenticado con la política de la búsqueda; `countryCode` se añade
+    /// siempre. La lista de un álbum (`albums/{id}/tracks`) lo reutiliza.
+    async fn fetch_get(
+        &self,
+        path: &str,
+        entity: &str,
+        credentials: &TidalSearchCredentials,
+        params: &[(&str, &str)],
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), path);
+        let mut query: Vec<(&str, &str)> = params.to_vec();
+        query.push(("countryCode", credentials.country_code.as_str()));
         let mut attempt = 0u32;
 
         loop {
@@ -1626,12 +1758,7 @@ impl TidalCatalogProvider {
                 .client
                 .get(&url)
                 .bearer_auth(&credentials.access_token)
-                .query(&[
-                    ("query", query),
-                    ("limit", limit.as_str()),
-                    ("offset", offset.as_str()),
-                    ("countryCode", credentials.country_code.as_str()),
-                ])
+                .query(&query)
                 .send()
                 .await;
 
@@ -1798,6 +1925,39 @@ impl CatalogSearchProvider for TidalCatalogProvider {
             parse_tidal_artist_page(&body, page)
         })
     }
+
+    fn album_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        album_id: &'a str,
+    ) -> CatalogSearchFuture<'a, Vec<CatalogAlbumTrack>> {
+        Box::pin(async move {
+            let credentials = self.credentials_for(account_id).await?;
+            let path = format!("albums/{album_id}/tracks");
+            let limit = TIDAL_ALBUM_PAGE.to_string();
+            let mut tracks = Vec::new();
+            for _ in 0..MAX_ALBUM_TRACK_PAGES {
+                let offset = tracks.len().to_string();
+                let body = self
+                    .fetch_get(
+                        &path,
+                        "album tracks",
+                        &credentials,
+                        &[("limit", &limit), ("offset", &offset)],
+                    )
+                    .await?;
+                let (page, total) = parse_tidal_album_tracks(&body)?;
+                let short = page.len() < TIDAL_ALBUM_PAGE;
+                if !append_album_tracks(&mut tracks, page)
+                    || short
+                    || total.is_some_and(|total| tracks.len() >= total)
+                {
+                    break;
+                }
+            }
+            Ok(tracks)
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1827,7 +1987,15 @@ struct TidalTrackSearchEnvelope {
 #[derive(Debug, Deserialize)]
 struct TidalAlbumSearchEnvelope {
     #[serde(default)]
-    albums: Option<TidalSearchContainer<TidalAlbum>>,
+    albums: Option<TidalSearchContainer<TidalAlbumSearchItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalAlbumSearchItem {
+    #[serde(flatten)]
+    album: TidalAlbum,
+    #[serde(default)]
+    explicit: Option<bool>,
 }
 
 /// El artista de `/search/artists` trae `picture`; el `TidalArtist` compartido
@@ -1845,6 +2013,72 @@ struct TidalArtistSearchItem {
 struct TidalArtistSearchEnvelope {
     #[serde(default)]
     artists: Option<TidalSearchContainer<TidalArtistSearchItem>>,
+}
+
+/// Tamaño de página de las pistas de un álbum y tope de páginas, por si un
+/// servidor ignorara `offset`.
+const TIDAL_ALBUM_PAGE: usize = 100;
+const QOBUZ_ALBUM_PAGE: usize = 500;
+const MAX_ALBUM_TRACK_PAGES: usize = 30;
+
+/// Añade la página sin repetir pistas; `false` si no trajo ninguna nueva.
+fn append_album_tracks(tracks: &mut Vec<CatalogAlbumTrack>, page: Vec<CatalogAlbumTrack>) -> bool {
+    let before = tracks.len();
+    let mut seen: std::collections::HashSet<String> =
+        tracks.iter().map(|track| track.id.clone()).collect();
+    tracks.extend(
+        page.into_iter()
+            .filter(|track| seen.insert(track.id.clone())),
+    );
+    tracks.len() > before
+}
+
+/// El título con su versión («Live», «2015 Remaster») si no la dice ya.
+fn title_with_version(title: String, version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) if !names_version(&title, version) => format!("{title} ({version})"),
+        _ => title,
+    }
+}
+
+/// La versión está dicha como «(v)», «[v]» o « - v» al final; que la palabra
+/// salga en el nombre («Alive», «Live and Let Die») no cuenta.
+fn names_version(title: &str, version: &str) -> bool {
+    let title = title.trim().to_lowercase();
+    let version = version.to_lowercase();
+    title.contains(&format!("({version})"))
+        || title.contains(&format!("[{version}]"))
+        || title.ends_with(&format!("- {version}"))
+}
+
+type AlbumTrackPage = (Vec<CatalogAlbumTrack>, Option<usize>);
+
+fn parse_tidal_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
+    let container: TidalSearchContainer<TidalTrack> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!("Tidal album tracks payload is invalid: {error}"))
+        })?;
+    let total = container
+        .total
+        .and_then(|total| usize::try_from(total).ok());
+    let tracks = container
+        .items
+        .into_iter()
+        .map(|track| CatalogAlbumTrack {
+            id: track.id.to_string(),
+            title: title_with_version(track.title, track.version.as_deref()),
+            artist: track.artist.map(|artist| artist.name).unwrap_or_default(),
+            isrc: track
+                .isrc
+                .map(normalize_isrc)
+                .filter(|isrc| !isrc.is_empty()),
+            duration_ms: track.duration.saturating_mul(1000),
+            track_number: track.track_number,
+            disc_number: track.disc_number,
+            explicit: track.explicit,
+        })
+        .collect();
+    Ok((tracks, total))
 }
 
 fn parse_tidal_track_page(
@@ -1910,7 +2144,7 @@ fn parse_tidal_album_page(
     let items = container
         .items
         .into_iter()
-        .map(|album| {
+        .map(|TidalAlbumSearchItem { album, explicit }| {
             let artist = album
                 .artist
                 .as_ref()
@@ -1934,6 +2168,8 @@ fn parse_tidal_album_page(
                 track_count: album.total_tracks.map(i64::from),
                 released_at,
                 cover_url,
+                upc: album.upc.filter(|upc| !upc.trim().is_empty()),
+                explicit,
             }
         })
         .collect();
@@ -2446,6 +2682,8 @@ fn parse_deezer_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url,
+                upc: None,
+                explicit: None,
             }
         })
         .collect();
@@ -2956,6 +3194,8 @@ fn parse_soundcloud_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url: normalize_soundcloud_artwork_url(album.artwork_url.as_deref()),
+                upc: None,
+                explicit: None,
             }
         })
         .collect();
@@ -3574,6 +3814,8 @@ fn parse_apple_music_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url: apple_music_artwork_url(attrs.artwork.as_ref()),
+                upc: None,
+                explicit: None,
             })
         })
         .collect();
@@ -3658,6 +3900,10 @@ struct QobuzAlbumSearchItem {
     released_at: Option<i64>,
     #[serde(default)]
     image: Option<QobuzImage>,
+    #[serde(default)]
+    upc: Option<String>,
+    #[serde(default)]
+    parental_warning: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -3698,6 +3944,65 @@ struct QobuzArtistSearchContainer {
 struct QobuzArtistSearchEnvelope {
     #[serde(default)]
     artists: Option<QobuzArtistSearchContainer>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct QobuzAlbumGetEnvelope {
+    #[serde(default)]
+    tracks: Option<QobuzAlbumGetTracks>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct QobuzAlbumGetTracks {
+    #[serde(default)]
+    items: Vec<QobuzAlbumGetTrack>,
+    #[serde(default)]
+    total: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QobuzAlbumGetTrack {
+    #[serde(flatten)]
+    track: QobuzTrack,
+    #[serde(default)]
+    parental_warning: Option<bool>,
+}
+
+fn parse_qobuz_album_tracks(body: &str) -> Result<AlbumTrackPage, CatalogSearchError> {
+    let envelope: QobuzAlbumGetEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Qobuz album payload is invalid: {error}"))
+    })?;
+    let container = envelope.tracks.unwrap_or_default();
+    let tracks = container
+        .items
+        .into_iter()
+        .map(
+            |QobuzAlbumGetTrack {
+                 track,
+                 parental_warning,
+             }| {
+                let artist = track
+                    .performer
+                    .as_ref()
+                    .and_then(|performer| performer.name.clone())
+                    .or_else(|| track.performers.clone())
+                    .unwrap_or_default();
+                let title =
+                    title_with_version(track.title.unwrap_or_default(), track.version.as_deref());
+                CatalogAlbumTrack {
+                    id: track.id.to_string(),
+                    title,
+                    artist,
+                    isrc: track.isrc,
+                    duration_ms: track.duration.saturating_mul(1000),
+                    track_number: track.track_number,
+                    disc_number: track.media_number,
+                    explicit: parental_warning,
+                }
+            },
+        )
+        .collect();
+    Ok((tracks, container.total))
 }
 
 fn parse_track_page(
@@ -3760,6 +4065,8 @@ fn parse_album_page(
             track_count: album.tracks_count,
             released_at: album.released_at,
             cover_url: album.image.and_then(|image| image.large.or(image.small)),
+            upc: album.upc.filter(|upc| !upc.trim().is_empty()),
+            explicit: album.parental_warning,
         })
         .collect();
 
@@ -4630,6 +4937,86 @@ mod tests {
             assert!(target.contains("limit=10"), "target: {target}");
             assert!(target.contains("offset=20"), "target: {target}");
         }
+    }
+
+    #[tokio::test]
+    async fn album_tracks_follow_the_pages_past_one_hundred() {
+        fn page(from: usize, to: usize, total: usize) -> String {
+            let items: Vec<String> = (from..to)
+                .map(|n| {
+                    let version = if n == 0 { r#","version":"Live""# } else { "" };
+                    format!(r#"{{"id":{n},"title":"T{n}","duration":200{version}}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{"items":[{}],"totalNumberOfItems":{total}}}"#,
+                items.join(",")
+            )
+        }
+        static FIRST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| page(0, 100, 130));
+        static SECOND: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| page(100, 130, 130));
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("offset=100") {
+                (200, SECOND.as_str())
+            } else {
+                (200, FIRST.as_str())
+            }
+        }))
+        .await;
+        let tracks = fixed_tidal_provider(mock.base.clone())
+            .album_tracks(Some(7), "9")
+            .await
+            .expect("tidal album tracks");
+        assert_eq!(tracks.len(), 130);
+        assert_eq!(tracks[0].title, "T0 (Live)");
+        assert_eq!(tracks[129].id, "129");
+        assert_eq!(mock.targets().len(), 2);
+
+        static QOBUZ_FIRST: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!(r#"{{"tracks":{}}}"#, qobuz_items(0, 50, 120)));
+        static QOBUZ_REST: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!(r#"{{"tracks":{}}}"#, qobuz_items(50, 120, 120)));
+        fn qobuz_items(from: usize, to: usize, total: usize) -> String {
+            let items: Vec<String> = (from..to)
+                .map(|n| format!(r#"{{"id":{n},"title":"T{n}","duration":200}}"#))
+                .collect();
+            format!(r#"{{"items":[{}],"total":{total}}}"#, items.join(","))
+        }
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("offset=50") {
+                (200, QOBUZ_REST.as_str())
+            } else {
+                (200, QOBUZ_FIRST.as_str())
+            }
+        }))
+        .await;
+        let tracks = fixed_token_provider(mock.base.clone())
+            .album_tracks(Some(7), "q")
+            .await
+            .expect("qobuz album tracks");
+        assert_eq!(tracks.len(), 120);
+        assert_eq!(mock.targets().len(), 2);
+    }
+
+    #[test]
+    fn a_version_already_in_the_title_is_not_repeated() {
+        assert_eq!(
+            title_with_version("Song (Live)".into(), Some("Live")),
+            "Song (Live)"
+        );
+        assert_eq!(title_with_version("Song".into(), Some(" ")), "Song");
+        for title in ["Song [LIVE]", "Song - Live"] {
+            assert_eq!(title_with_version(title.into(), Some("Live")), title);
+        }
+        assert_eq!(
+            title_with_version("Alive".into(), Some("Live")),
+            "Alive (Live)"
+        );
+        assert_eq!(
+            title_with_version("Live and Let Die".into(), Some("Live")),
+            "Live and Let Die (Live)"
+        );
     }
 
     #[tokio::test]
