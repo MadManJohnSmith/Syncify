@@ -33,7 +33,7 @@ pub async fn identify_audio(
     file_path: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
     tracing::info!("identify_audio: {}", file_path);
-    run_bridge::<serde_json::Value>("fingerprint_bridge.py", &["identify", &file_path]).await
+    run_bridge::<serde_json::Value>("fingerprint_bridge.py", &["identify", "--", &file_path]).await
 }
 
 #[tauri::command]
@@ -42,7 +42,7 @@ pub async fn find_audio_duplicates(
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
     tracing::info!("find_audio_duplicates: {:?}", paths);
 
-    let mut args = vec!["duplicates"];
+    let mut args = vec!["duplicates", "--"];
     for path in &paths {
         args.push(path);
     }
@@ -72,7 +72,7 @@ pub async fn scan_local_library(
     recursive: Option<bool>,
     limit: Option<i32>,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    let mut args = vec!["scan", &directory];
+    let mut args = vec!["scan"];
 
     if recursive == Some(false) {
         args.push("--no-recursive");
@@ -84,6 +84,9 @@ pub async fn scan_local_library(
         args.push(l);
     }
 
+    args.push("--");
+    args.push(&directory);
+
     run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await
 }
 
@@ -92,7 +95,7 @@ pub async fn scan_local_library(
 pub async fn get_local_track_metadata(
     file_path: String,
 ) -> Result<crate::bridges::BridgeEnvelope<serde_json::Value>, String> {
-    run_bridge::<serde_json::Value>("scanner_bridge.py", &["metadata", &file_path]).await
+    run_bridge::<serde_json::Value>("scanner_bridge.py", &["metadata", "--", &file_path]).await
 }
 
 // ==============================================
@@ -462,7 +465,7 @@ fn spawn_library_watcher(
 
             // El árbol cambió: re-scan real con los mismos filtros del scan original.
             let min_size_str = min_size_bytes.map(|v| v.to_string());
-            let mut args = vec!["scan", directory.as_str()];
+            let mut args = vec!["scan"];
             if !recursive {
                 args.push("--no-recursive");
             }
@@ -470,6 +473,8 @@ fn spawn_library_watcher(
                 args.push("--min-size-bytes");
                 args.push(m);
             }
+            args.push("--");
+            args.push(directory.as_str());
 
             let scan_id = uuid::Uuid::new_v4().to_string();
             emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
@@ -542,7 +547,7 @@ pub async fn scan_local_library_with_progress(
     emit_progress(&app_handle, ProgressEvent::new("scan", &scan_id));
 
     // Run the actual scan
-    let mut args = vec!["scan", &directory];
+    let mut args = vec!["scan"];
     if recursive == Some(false) {
         args.push("--no-recursive");
     }
@@ -557,6 +562,9 @@ pub async fn scan_local_library_with_progress(
         args.push("--min-size-bytes");
         args.push(mb.as_str());
     }
+
+    args.push("--");
+    args.push(&directory);
 
     let result = run_bridge::<serde_json::Value>("scanner_bridge.py", &args).await;
 
