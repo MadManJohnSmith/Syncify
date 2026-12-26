@@ -65,6 +65,7 @@
              :isIconText="getServiceConfig(service.name).isIconText"
              :enabled="isServiceDownloadEnabled(service.name)"
              :download-supported="supportsDownload(service.name)"
+             :download-locked="!disabledDownloadsLoaded"
              :autoImport="isServiceAutoImportEnabled(service.name)"
              @connect="handleConnect(service.id)" @disconnect="handleDisconnect(service.id)"
              @reauth="handleReauth(service.id)" @toggle-enabled="handleToggleEnabled"
@@ -355,6 +356,8 @@ const loadingAccounts = ref(true)
 // S-04: servicios con las descargas apagadas (KV compartida con el resolver).
 const DISABLED_DOWNLOADS_KEY = 'dl_disabled_services'
 const disabledDownloads = ref<string[]>([])
+// Sin la lista guardada no se puede escribir sin pisar los demás interruptores.
+const disabledDownloadsLoaded = ref(false)
 // D09 (#121): service_name (minúsculas) -> account_id preferida.
 const preferredAccounts = ref<Record<string, number>>({})
 
@@ -559,6 +562,7 @@ async function loadDisabledDownloads() {
   try {
     const values = await getSettingsByKeys([DISABLED_DOWNLOADS_KEY])
     disabledDownloads.value = (values?.[DISABLED_DOWNLOADS_KEY] ?? '').split(',').filter(Boolean)
+    disabledDownloadsLoaded.value = true
   } catch (err) {
     console.error('Failed to load the download switches:', err)
     toast.error('Could not load the download switches', String(err))
@@ -724,7 +728,7 @@ async function handleReauth(serviceIdOrName?: string | number) {
 
 async function handleToggleEnabled(serviceIdOrName: string | number, enabled: boolean) {
   const name = resolveServiceName(serviceIdOrName)
-  if (!name || !supportsDownload(name)) return
+  if (!name || !supportsDownload(name) || !disabledDownloadsLoaded.value) return
 
   const previous = disabledDownloads.value
   const next = previous.filter(service => service !== name)

@@ -163,7 +163,7 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
       if (command === 'logout_service') {
         return { success: true, data: null, error: null }
       }
-      if (command === 'remove_account') return null
+      if (command === 'delete_account') return { audio_files_deleted: 0 }
       if (command === 'toggle_account_active') return null
       if (command === 'update_service_preference') {
         const sName = (args as any)?.serviceName || (args as any)?.service
@@ -227,7 +227,7 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     expect(logoutCall).toBeDefined()
     expect(logoutCall?.args).toEqual({ service: 'spotify', accountId: 101 })
 
-    const removeCall = invokedCommands.find(c => c.command === 'remove_account')
+    const removeCall = invokedCommands.find(c => c.command === 'delete_account')
     expect(removeCall).toBeUndefined()
   })
 

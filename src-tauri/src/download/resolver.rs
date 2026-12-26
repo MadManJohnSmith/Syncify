@@ -1386,6 +1386,17 @@ pub async fn disabled_download_services(db: &SqlitePool) -> Result<HashSet<Strin
         .collect())
 }
 
+/// [`disabled_download_services`] para quien no puede propagar el error: si la
+/// lista no se puede leer, se avisa y no se descarta ningún servicio.
+pub async fn disabled_download_services_or_none(db: &SqlitePool) -> HashSet<String> {
+    disabled_download_services(db)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "[S-04] disabled download services unreadable");
+            HashSet::new()
+        })
+}
+
 /// Lee `track_sources`, filtra y ordena, y adjunta a cada candidato el orden de
 /// cuentas. La edición fijada (`locked_track_source_id`) va primera siempre.
 ///

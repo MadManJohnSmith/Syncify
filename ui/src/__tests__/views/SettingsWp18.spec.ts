@@ -72,6 +72,24 @@ describe('Settings › Services (S-04, S-30)', () => {
     })
   })
 
+  it('a failed load of the switches locks them instead of overwriting the stored list', async () => {
+    mockInvoke((command, args) => {
+      calls.push({ command, args: args as Args })
+      if (command === 'get_kv_settings') throw new Error('locked database')
+      if (command === 'get_services') return [{ id: 1, name: 'qobuz', supports_download: 1, max_quality: 'hires' }]
+      if (command === 'get_accounts') return [{ id: 10, service_id: 1, service_name: 'qobuz', display_name: 'A', email: null, is_active: true, state: 'enabled' }]
+      if (command.startsWith('get_')) return []
+      return null
+    })
+    const wrapper = await mounted(SettingsServices)
+    const box = wrapper.get<HTMLInputElement>('[data-testid="service-card-qobuz"] [data-testid="service-card-enabled"]')
+
+    expect(box.element.disabled).toBe(true)
+    await box.trigger('change')
+    await flushPromises()
+    expect(called('save_setting')).toHaveLength(0)
+  })
+
   it('the download switch persists its own setting and never touches the account', async () => {
     const wrapper = await mounted(SettingsServices)
     const box = () => wrapper.get<HTMLInputElement>('[data-testid="service-card-qobuz"] [data-testid="service-card-enabled"]')
