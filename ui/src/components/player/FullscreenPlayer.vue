@@ -9,6 +9,9 @@
       <div
         v-if="isFullscreenOpen"
         ref="overlayRef"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Full screen player"
         data-testid="fullscreen-player"
         :data-docked="heroDocked"
         :data-hero-in-dock="heroInDock"
@@ -62,8 +65,10 @@
           <!-- Center view selector (Stitch 14 pill tablist) -->
           <div class="flex flex-wrap items-center gap-1 bg-surface border border-line rounded-full p-1" role="tablist" aria-label="Full screen player views">
             <button
+              id="fullscreen-tab-lyrics"
               type="button"
               role="tab"
+              aria-controls="fullscreen-panel-lyrics"
               data-testid="tab-lyrics"
               :aria-selected="activeTab === 'lyrics'"
               :class="[
@@ -79,8 +84,10 @@
             </button>
 
             <button
+              id="fullscreen-tab-metadata"
               type="button"
               role="tab"
+              aria-controls="fullscreen-panel-metadata"
               data-testid="tab-metadata"
               :aria-selected="activeTab === 'metadata'"
               :class="[
@@ -96,8 +103,10 @@
             </button>
 
             <button
+              id="fullscreen-tab-queue"
               type="button"
               role="tab"
+              aria-controls="fullscreen-panel-queue"
               data-testid="tab-queue"
               :aria-selected="activeTab === 'queue'"
               :class="[
@@ -114,8 +123,10 @@
 
             <button
               v-if="hasBooklet"
+              id="fullscreen-tab-booklet"
               type="button"
               role="tab"
+              aria-controls="fullscreen-panel-booklet"
               data-testid="tab-booklet"
               :aria-selected="activeTab === 'booklet'"
               :class="[
@@ -327,6 +338,9 @@
           <!-- Side Panel: Track Metadata -->
           <div
             v-if="activeTab === 'metadata'"
+            id="fullscreen-panel-metadata"
+            role="tabpanel"
+            aria-labelledby="fullscreen-tab-metadata"
             data-testid="panel-metadata"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -478,6 +492,9 @@
           <!-- Side Panel: Playback Queue (#614 virtualized) -->
           <div
             v-else-if="activeTab === 'queue'"
+            id="fullscreen-panel-queue"
+            role="tabpanel"
+            aria-labelledby="fullscreen-tab-queue"
             data-testid="panel-queue"
             class="now-playing-panel rounded-xl bg-surface/85 backdrop-blur-md border border-line flex flex-col min-h-0 overflow-hidden shadow-pop"
           >
@@ -629,6 +646,9 @@
           <!-- Full-width Digital Booklet viewer (PL-05) -->
           <section
             v-else-if="activeTab === 'booklet'"
+            id="fullscreen-panel-booklet"
+            role="tabpanel"
+            aria-labelledby="fullscreen-tab-booklet"
             data-testid="panel-booklet"
             class="now-playing-booklet flex flex-col min-h-0 rounded-lg bg-surface border border-line shadow-card overflow-hidden"
           >
@@ -705,6 +725,9 @@
           <!-- Open Immersive Lyrics Stage: same place on every view but the booklet -->
           <section
             v-if="activeTab !== 'booklet'"
+            id="fullscreen-panel-lyrics"
+            role="tabpanel"
+            aria-labelledby="fullscreen-tab-lyrics"
             data-testid="panel-lyrics"
             class="now-playing-lyrics fullscreen-enter-stage min-w-0 min-h-0 flex flex-col"
           >
@@ -912,7 +935,7 @@
                 type="button"
                 class="btn btn--ghost btn--icon target-min rounded-full"
                 :title="muted ? 'Unmute' : 'Mute'"
-                aria-label="Mute"
+                :aria-label="muted ? 'Unmute' : 'Mute'"
                 :aria-pressed="muted"
                 data-testid="fullscreen-mute"
                 @click="setMuted(!muted)"

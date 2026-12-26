@@ -7,6 +7,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import StatusBar from '@/components/StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '@/composables/useGlobalTasks'
 import { useEventBus } from '@/composables/useEventBus'
+import { usePlayer } from '@/composables/usePlayer'
 import { resetMocks, emitMockEvent } from '../setup'
 
 vi.mock('vue-router', () => ({
@@ -83,5 +84,76 @@ describe('StatusBar: background process detail (R18 + BP-02/BP-03)', () => {
     }
 
     expect(updates).toBe(0)
+  })
+})
+
+describe('StatusBar: native buttons, popover close labels, and focus-visible (WCAG 2.2 SC 2.1.1 / 2.4.7 / 4.1.2)', () => {
+  beforeEach(() => {
+    resetMocks()
+    resetGlobalTasks()
+    useEventBus().offAll()
+    usePlayer().stop()
+  })
+
+  afterEach(() => {
+    resetGlobalTasks()
+    useEventBus().offAll()
+    usePlayer().stop()
+  })
+
+  it('uses native <button type="button"> for network-status and storage-info and labels all three popover close buttons', async () => {
+    const wrapper = await mountBar()
+
+    // Background processes popover close button
+    await wrapper.get('.sync-status').trigger('click')
+    await flushPromises()
+    const closeSync = wrapper.get('button[aria-label="Close background processes"]')
+    expect(closeSync.attributes('type')).toBe('button')
+    await closeSync.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('button[aria-label="Close background processes"]').exists()).toBe(false)
+
+    // Network status trigger is a native <button type="button">
+    const networkTrigger = wrapper.get('[data-testid="status-bar-network"]')
+    expect(networkTrigger.element.tagName).toBe('BUTTON')
+    expect(networkTrigger.attributes('type')).toBe('button')
+    expect(networkTrigger.attributes('aria-expanded')).toBe('false')
+    await networkTrigger.trigger('click')
+    await flushPromises()
+    expect(networkTrigger.attributes('aria-expanded')).toBe('true')
+    const closeNetwork = wrapper.get('button[aria-label="Close network status"]')
+    expect(closeNetwork.attributes('type')).toBe('button')
+    await closeNetwork.trigger('click')
+    await flushPromises()
+    expect(networkTrigger.attributes('aria-expanded')).toBe('false')
+
+    // Storage info trigger is a native <button type="button">
+    const storageTrigger = wrapper.get('[data-testid="status-bar-storage"]')
+    expect(storageTrigger.element.tagName).toBe('BUTTON')
+    expect(storageTrigger.attributes('type')).toBe('button')
+    expect(storageTrigger.attributes('aria-expanded')).toBe('false')
+    await storageTrigger.trigger('click')
+    await flushPromises()
+    expect(storageTrigger.attributes('aria-expanded')).toBe('true')
+    const closeStorage = wrapper.get('button[aria-label="Close storage details"]')
+    expect(closeStorage.attributes('type')).toBe('button')
+    await closeStorage.trigger('click')
+    await flushPromises()
+    expect(storageTrigger.attributes('aria-expanded')).toBe('false')
+
+    wrapper.unmount()
+  })
+
+  it('renders a focus-visible ring indicator on status-bar-track-info', async () => {
+    const player = usePlayer()
+    player.current.value = { id: 1, title: 'Starboy', artist: 'The Weeknd', album: 'Starboy' }
+    const wrapper = await mountBar()
+
+    const trackInfo = wrapper.get('[data-testid="status-bar-track-info"]')
+    expect(trackInfo.element.tagName).toBe('BUTTON')
+    expect(trackInfo.attributes('type')).toBe('button')
+    expect(trackInfo.classes()).toContain('focus-visible:ring-2')
+
+    wrapper.unmount()
   })
 })

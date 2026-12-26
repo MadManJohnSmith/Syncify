@@ -13,6 +13,8 @@ const player = {
     durationSec: ref(120),
     volume: ref(0.5),
     muted: ref(false),
+    shuffle: ref(false),
+    repeat: ref<'off' | 'one' | 'all'>('off'),
     queue: ref<Array<{ entryId: string; trackId: number; track: { id: number; title: string; artist: string } }>>([]),
     playbackStatus: ref('paused'),
     playbackStatusDetail: ref<string | null>(null),
@@ -58,6 +60,8 @@ async function open(): Promise<void> {
 beforeEach(() => {
     vi.clearAllMocks();
     player.current.value = { id: 1, title: 'One', artist: 'X' };
+    player.shuffle.value = false;
+    player.repeat.value = 'off';
     player.queue.value = [entry(2), entry(3)];
     player.playbackStatus.value = 'paused';
     player.muted.value = false;
@@ -199,5 +203,69 @@ describe('PL-56: la cola se maneja con el teclado', () => {
         expect(player.removeEntry).toHaveBeenCalledWith('e2');
         press(row, 'ArrowDown', { altKey: true });
         expect(player.moveEntry).toHaveBeenCalledWith('e2', 1);
+    });
+});
+
+describe('ARIA semantics & SeekBar step (WCAG 2.2 SC 4.1.2)', () => {
+    it('SeekBar uses step="1" and formats aria-valuetext as mm:ss of mm:ss', () => {
+        const bar = mount(SeekBar, { props: { value: 30, max: 120 } });
+        const input = bar.get('input');
+        expect(input.attributes('step')).toBe('1');
+        expect(input.attributes('aria-valuetext')).toBe('0:30 of 2:00');
+    });
+
+    it('exposes dialog, tablist/tab/tabpanel, toggle states, and accessible names', async () => {
+        await open();
+        const dialog = el('fullscreen-player');
+        expect(dialog.getAttribute('role')).toBe('dialog');
+        expect(dialog.getAttribute('aria-modal')).toBe('true');
+        expect(dialog.getAttribute('aria-label')).toBeTruthy();
+
+        const tablist = document.querySelector('[role="tablist"]');
+        expect(tablist).not.toBeNull();
+        expect(el('tab-lyrics').getAttribute('role')).toBe('tab');
+        expect(el('tab-lyrics').getAttribute('aria-selected')).toBe('true');
+        expect(el('panel-lyrics').getAttribute('role')).toBe('tabpanel');
+        expect(el('panel-lyrics').getAttribute('aria-labelledby')).toBe('fullscreen-tab-lyrics');
+
+        el('tab-metadata').click();
+        await paint();
+        expect(el('tab-metadata').getAttribute('aria-selected')).toBe('true');
+        expect(el('panel-metadata').getAttribute('role')).toBe('tabpanel');
+        expect(el('panel-metadata').getAttribute('aria-labelledby')).toBe('fullscreen-tab-metadata');
+
+        el('tab-queue').click();
+        await paint();
+        expect(el('tab-queue').getAttribute('aria-selected')).toBe('true');
+        expect(el('panel-queue').getAttribute('role')).toBe('tabpanel');
+        expect(el('panel-queue').getAttribute('aria-labelledby')).toBe('fullscreen-tab-queue');
+
+        // Refresh lyrics & remove from queue buttons have accessible names
+        expect(document.querySelector('button[aria-label="Refresh lyrics"]')).not.toBeNull();
+        expect(document.querySelector('button[aria-label="Remove from queue"]')).not.toBeNull();
+
+        // Shuffle, Repeat, and Mute expose pressed states and dynamic labels
+        const shuffleBtn = el('fullscreen-shuffle');
+        expect(shuffleBtn.getAttribute('aria-pressed')).toBe('false');
+        player.shuffle.value = true;
+        await nextTick();
+        expect(shuffleBtn.getAttribute('aria-pressed')).toBe('true');
+
+        const repeatBtn = el('fullscreen-repeat');
+        expect(repeatBtn.getAttribute('aria-label')).toBe('Repeat mode: off');
+        player.repeat.value = 'one';
+        await nextTick();
+        expect(repeatBtn.getAttribute('aria-label')).toBe('Repeat mode: one track');
+        player.repeat.value = 'all';
+        await nextTick();
+        expect(repeatBtn.getAttribute('aria-label')).toBe('Repeat mode: all');
+
+        const muteBtn = el('fullscreen-mute');
+        expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(muteBtn.getAttribute('aria-label')).toBe('Mute');
+        player.muted.value = true;
+        await nextTick();
+        expect(muteBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(muteBtn.getAttribute('aria-label')).toBe('Unmute');
     });
 });
