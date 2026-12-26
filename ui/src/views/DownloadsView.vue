@@ -413,6 +413,7 @@ import {
 } from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
   cancelDownloadJob,
   clearDownloadJobs,
@@ -2239,16 +2240,19 @@ watch(showSecondaryMenu, (open) => {
 let unlistenProgress: (() => void) | null = null
 let unlistenJobProgress: (() => void) | null = null
 
+// FE-10 / D-16: consume /downloads?filter=failed on mount, KeepAlive
+// reactivation, and same-view navigation (notification links while already on
+// /downloads).
+useRouteQuery('filter', (value) => {
+  if (value === 'failed') {
+    viewFilter.value = 'failed'
+  }
+})
+
 // Initialize
 onMounted(async () => {
   // Sin KeepAlive (tests, o si sale del include) onActivated no llega nunca.
   viewActive = true
-  // FE-10: consume the /downloads?filter=failed deep-link (DashboardView
-  // "Go to failed downloads") by selecting the matching view filter.
-  // Optional chaining: the view can render without a router context (tests).
-  if (route?.query?.filter === 'failed') {
-    viewFilter.value = 'failed'
-  }
 
   await loadDownloadSettings()
   await fetchData()
@@ -2267,9 +2271,6 @@ onActivated(() => {
     if (pendingRefresh) requestRefresh(pendingRefresh)
     return
   }
-  // D-16: la vista vive en KeepAlive; el enlace «?filter=failed» (Dashboard)
-  // se lee en cada activación, no solo al montar.
-  if (route?.query?.filter === 'failed') viewFilter.value = 'failed'
   // Pintar lo aplicado mientras estaba oculta, antes de releer.
   flushProgress()
   for (const payload of hiddenJobProgress.values()) handleDownloadJobProgress(payload)
