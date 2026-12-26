@@ -41,7 +41,7 @@ withDefaults(
       <div class="min-w-0">
         <span v-if="eyebrow" class="page-header__eyebrow">{{ eyebrow }}</span>
         <div class="page-header__titleline">
-          <component :is="level === 1 ? 'h1' : 'h2'" :id="titleId" class="page-header__title">{{ title }}</component>
+          <component :is="level === 1 ? 'h1' : 'h2'" :id="titleId" class="page-header__title" :title="title">{{ title }}</component>
         </div>
         <div v-if="subtitle || $slots.subtitle || $slots.badges" class="page-header__subtitle">
           <span v-if="$slots.badges" class="page-header__counts"><slot name="badges" /></span>
@@ -58,29 +58,29 @@ withDefaults(
 
 <style scoped>
 /* One height on every screen (#6 of the v0.6.6 test pass): the card is
-   exactly --density-header-h tall (84px Cozy, 64px Compact) whatever it
-   holds. Eyebrow, title line and one subtitle line always fit; a long
-   subtitle is cut with an ellipsis and the actions never wrap. Only below
-   768px, where the actions cannot sit beside the title, the card may grow. */
+   --density-header-h tall (84px Cozy, 64px Compact) while everything fits on
+   one row. X-43: when the actions don't fit beside the title they wrap to a
+   second row and the card grows, instead of clipping them or squeezing the
+   title away. It follows the content width, not the window width. */
 .page-header {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--density-header-row-gap) var(--space-4);
   box-sizing: border-box;
-  height: var(--density-header-h);
-  padding: 0 var(--density-panel-pad);
+  min-height: var(--density-header-h);
+  padding: var(--density-header-pad-y) var(--density-panel-pad);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
   border: 1px solid var(--border);
 }
 .page-header__lead {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 16rem;
   align-items: center;
   gap: var(--space-3-5);
-  min-width: 0;
+  min-width: min(16rem, 100%);
 }
 .page-header__tile {
   display: flex;
@@ -138,21 +138,22 @@ withDefaults(
   color: var(--text-1);
   font-weight: 600;
 }
+/* C-62: several badges are plain text here; keep them apart. */
+.page-header__counts > :slotted(:not(:first-child))::before {
+  content: '·';
+  margin-right: var(--space-2);
+  color: var(--text-3);
+}
 .page-header__sep { margin: 0 6px; color: var(--text-3); }
 .page-header__actions {
   display: flex;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
 }
-@media (max-width: 767px) {
-  .page-header {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: var(--density-header-h);
-    padding-block: var(--density-card-pad);
-  }
-  .page-header__actions { flex-wrap: wrap; }
-}
+.page-header__actions > :slotted(*) { max-width: 100%; }
 </style>

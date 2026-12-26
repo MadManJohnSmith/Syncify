@@ -19,6 +19,7 @@
             ref="searchInput"
             v-model="searchQuery"
             type="text"
+            aria-label="Search tracks, artists, albums"
             placeholder="Search tracks, artists, albums..."
             class="flex-1 bg-transparent text-lg text-ink placeholder:text-ink-3 focus:outline-none"
             data-testid="search-modal-input"
@@ -55,7 +56,7 @@
         </div>
 
         <!-- Body -->
-        <div class="page-body flex-1 min-h-0 overflow-y-auto">
+        <div class="page-body flex-1 min-h-0 overflow-y-auto" @scroll="onResultsScroll">
           <div v-if="activeTab === 'library'">
             <!-- Initial state -->
             <EmptyState
@@ -110,6 +111,9 @@
                   v-for="(track, index) in tracks"
                   :key="track.id"
                   class="flex items-center gap-4 px-4 py-2.5 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group"
+                  :class="{ 'bg-accent-tint': index === selectedIndex }"
+                  data-testid="search-result-row"
+                  :aria-current="index === selectedIndex ? 'true' : undefined"
                   @click="playTrack(track)"
                 >
                   <!-- Index / Play icon -->
@@ -138,6 +142,17 @@
 
                   <!-- Duration -->
                   <span class="text-sm text-ink-2 font-mono tabular-nums">{{ formatDuration(track.duration_ms) }}</span>
+
+                  <button
+                    type="button"
+                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    title="Show in Library"
+                    aria-label="Show in Library"
+                    data-testid="search-show-in-library"
+                    @click.stop="showInLibrary(track)"
+                  >
+                    <AppIcon :name="ICONS.nav.library" size="md" />
+                  </button>
 
                   <!-- Download button -->
                   <button
@@ -241,7 +256,8 @@
 
         <!-- Keyboard hints footer -->
         <div class="page-gutter py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
-          <span>Enter to play · Click artist or album to browse</span>
+          <span v-if="activeTab === 'library'">↑↓ to select · Enter to play · Shift+Enter to show in Library</span>
+          <span v-else>Click artist or album to browse</span>
           <span>Esc to close</span>
         </div>
   </BaseModal>
@@ -255,9 +271,10 @@
  * It is now a modal layer opened from the navbar button and the `Ctrl+F`
  * shortcut, so it is the only possible entry point.
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { searchTracks } from '@/api/library'
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { catalogAlbumTracks, catalogArtistAlbums, catalogSearchProviders } from '@/api/catalogSearch'
 import {
@@ -782,7 +799,7 @@ function downloadDetailAlbum() {
 
 /** Cierra el buscador y lleva al panel donde el job sigue su vida. */
 function openDownloads() {
-  close()
+  leaveSearch()
   void router.push({ name: 'Downloads' })
 }
 
@@ -856,8 +873,10 @@ const resultsQuery = ref('')
 const tracksTotal = ref(0)
 const isLoadingMore = ref(false)
 
-async function performSearch(query: string) {
-  if (!query.trim()) return
+async function performSearch(rawQuery: string) {
+  // Results are tagged with the trimmed query, which is what Enter compares.
+  const query = rawQuery.trim()
+  if (!query) return
   const requestId = ++libraryRequestId
   isLoading.value = true
   searchError.value = null
@@ -867,6 +886,7 @@ async function performSearch(query: string) {
     tracks.value = result?.tracks ?? []
     tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
     resultsQuery.value = query
+    selectedIndex.value = 0
   } catch (error) {
     if (requestId !== libraryRequestId) return
     console.error('Search failed:', error)
@@ -912,23 +932,112 @@ async function playTrack(track: LibraryTrack) {
   }
 }
 
+/** X-59: from the full player, navigating must not happen behind it. */
+function leaveSearch() {
+  player.closeFullscreen()
+  close()
+}
+
+function showInLibrary(track: LibraryTrack) {
+  leaveSearch()
+  router.push({ path: '/library', query: { track: String(track.id) } })
+}
+
 function goToArtist(track: LibraryTrack) {
   if (!track.artist_id) return
-  close()
+  leaveSearch()
   router.push({ name: 'ArtistDetail', params: { id: track.artist_id.toString() } })
 }
 
 function goToAlbum(track: LibraryTrack) {
   if (!track.album_id) return
-  close()
+  leaveSearch()
   router.push({ name: 'AlbumDetail', params: { id: track.album_id.toString() } })
 }
+
+// X-05: the selection moves with the arrows while the focus stays in the box.
+const selectedIndex = ref(0)
+
+function clampSelection(index: number) {
+  selectedIndex.value = Math.max(0, Math.min(index, tracks.value.length - 1))
+}
+
+/** Keyboard moves only: the one case where the list follows the selection. */
+function select(index: number) {
+  clampSelection(index)
+  void nextTick(() => {
+    document
+      .querySelectorAll('[data-testid="search-result-row"]')
+      [selectedIndex.value]?.scrollIntoView?.({ block: 'nearest' })
+  })
+}
+
+function onResultsKeydown(event: KeyboardEvent) {
+  if (activeTab.value !== 'library' || event.isComposing) return
+  // Buttons and tabs keep their own Enter and arrows.
+  const target = event.target
+  if (target instanceof Element && target !== searchInput.value && target.closest('button, a, input, [role="tab"]')) return
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (selectedIndex.value >= tracks.value.length - 1) void loadMoreTracks()
+    select(selectedIndex.value + 1)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    select(selectedIndex.value - 1)
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    const query = searchQuery.value.trim()
+    // The list still belongs to an earlier query: search now, do not play it.
+    if (query !== resultsQuery.value) {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      void performSearch(query)
+      return
+    }
+    const track = tracks.value[selectedIndex.value]
+    if (!track) return
+    if (event.shiftKey) showInLibrary(track)
+    else void playTrack(track)
+  }
+}
+
+function onResultsScroll(event: Event) {
+  const body = event.target as HTMLElement
+  if (activeTab.value === 'library' && body.scrollHeight - body.scrollTop - body.clientHeight < 200) {
+    void loadMoreTracks()
+  }
+}
+
+/** X-62: a sync or a removal while the modal is open re-reads what is shown. */
+async function refreshResults() {
+  const query = resultsQuery.value
+  if (!query || query !== searchQuery.value.trim() || isLoading.value) return
+  const requestId = ++libraryRequestId
+  try {
+    const result = await searchTracks(query, 0, Math.max(SEARCH_PAGE, tracks.value.length))
+    if (requestId !== libraryRequestId) return
+    const selectedId = tracks.value[selectedIndex.value]?.id
+    tracks.value = result?.tracks ?? []
+    tracksTotal.value = Math.max(result?.total ?? 0, tracks.value.length)
+    const kept = tracks.value.findIndex(t => t.id === selectedId)
+    // A background re-read must not move what the user is looking at.
+    clampSelection(kept >= 0 ? kept : selectedIndex.value)
+  } catch (error) {
+    // The list on screen is still usable; the next search reports a failure.
+    console.error('Search refresh failed:', error)
+  }
+}
+
+const stopWatchingLibrary = onLibraryPagesInvalidated(() => void refreshResults())
+onBeforeUnmount(stopWatchingLibrary)
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.stopPropagation()
     close()
+    return
   }
+  onResultsKeydown(event)
 }
 
 onMounted(async () => {

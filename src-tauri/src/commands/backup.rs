@@ -268,17 +268,12 @@ pub fn validate_safe_backup_export_path_with_bases(
 
     if !parent.exists() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear el directorio {}: {}", parent.display(), e))?;
+            .map_err(|e| format!("Could not create the folder {}: {}", parent.display(), e))?;
     }
 
     // 8. Canonicalize parent directory and verify containment
-    let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
-        format!(
-            "Error al canonicalizar directorio {}: {}",
-            parent.display(),
-            e
-        )
-    })?;
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
 
     let mut canonical_allowed_bases = Vec::new();
     for b in allowed_bases {
@@ -310,7 +305,7 @@ pub fn validate_safe_backup_export_path_with_bases(
 
     if safe_target.exists() {
         let canonical_target = std::fs::canonicalize(&safe_target)
-            .map_err(|e| format!("Error al canonicalizar archivo existente: {}", e))?;
+            .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
         if !canonical_allowed_bases
             .iter()
             .any(|base| canonical_target.starts_with(base))

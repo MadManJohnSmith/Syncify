@@ -1372,6 +1372,31 @@ fn take_bounded_destinations(sources: Vec<PreparedSource>) -> Vec<PreparedSource
     kept
 }
 
+/// S-04: servicios cuyas descargas el usuario apagó en Ajustes, en minúsculas.
+pub async fn disabled_download_services(db: &SqlitePool) -> Result<HashSet<String>, sqlx::Error> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(crate::settings_defaults::DISABLED_DOWNLOAD_SERVICES_KEY)
+        .fetch_optional(db)
+        .await?;
+    Ok(value
+        .unwrap_or_default()
+        .split(',')
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect())
+}
+
+/// [`disabled_download_services`] para quien no puede propagar el error: si la
+/// lista no se puede leer, se avisa y no se descarta ningún servicio.
+pub async fn disabled_download_services_or_none(db: &SqlitePool) -> HashSet<String> {
+    disabled_download_services(db)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "[S-04] disabled download services unreadable");
+            HashSet::new()
+        })
+}
+
 /// Lee `track_sources`, filtra y ordena, y adjunta a cada candidato el orden de
 /// cuentas. La edición fijada (`locked_track_source_id`) va primera siempre.
 ///
@@ -1443,9 +1468,21 @@ async fn build_candidates(
         .map(str::trim)
         .filter(|service| !service.is_empty());
 
+    let disabled =
+        disabled_download_services(db)
+            .await
+            .map_err(|e| ResolutionError::DatabaseError {
+                reason: format!("reading disabled download services: {e}"),
+            })?;
+    let mut switched_off: Option<String> = None;
+
     let mut prepared: Vec<PreparedSource> = Vec::with_capacity(rows.len());
     for row in rows {
         if row.supports_download.unwrap_or(0) != 1 || row.available.unwrap_or(1) != 1 {
+            continue;
+        }
+        if disabled.contains(&row.service_name.to_ascii_lowercase()) {
+            switched_off = Some(row.service_name.clone());
             continue;
         }
         // Una fuente que el proveedor ya declaró ausente no es candidata; es la
@@ -1597,6 +1634,14 @@ async fn build_candidates(
             return Err(ResolutionError::NoUsableAccount {
                 service_name: service_name.clone(),
                 reason: no_usable_account_reason(db, service_name).await?,
+            });
+        }
+        if let Some(service_name) = switched_off {
+            return Err(ResolutionError::NoUsableAccount {
+                reason: format!(
+                    "Downloads are turned off for {service_name} in Settings › Services"
+                ),
+                service_name,
             });
         }
     }

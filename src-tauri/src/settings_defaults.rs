@@ -217,6 +217,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_analyze_bpm_on_download",
     "dl_rejected_max_age_days",
     "dl_rejected_max_size_gb",
+    DISABLED_DOWNLOAD_SERVICES_KEY,
     "preferred_quality",
     "global_max_quality",
     "player_eq_bands",
@@ -224,8 +225,20 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "start_on_boot",
     "start_minimized",
     "notifications_enabled",
+    "notify_download_complete",
+    "notify_sync_complete",
+    "notify_errors",
+    "notify_updates",
+    "syncify.theme",
+    "syncify.density",
+    "syncify.dynamic_cover",
     "lastfm_api_key",
 ];
+
+/// S-04: servicios apagados en Settings › Services («Enable for downloads»),
+/// como nombres separados por comas. Apaga solo las descargas: la cuenta sigue
+/// activa para sincronizar e importar.
+pub const DISABLED_DOWNLOAD_SERVICES_KEY: &str = "dl_disabled_services";
 
 /// Prefijos de la KV `settings` cuyas claves son ajustes de usuario con
 /// instancia por entidad: no se pueden enumerar de antemano, pero cuentan como

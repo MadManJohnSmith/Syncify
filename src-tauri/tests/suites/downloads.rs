@@ -115,6 +115,8 @@ mod quality_policy_matrix_test;
 mod quality_preflight_downloader_consistency_test;
 #[path = "../redownload_preserves_local_file_test.rs"]
 mod redownload_preserves_local_file_test;
+#[path = "../settings_wp18_test.rs"]
+mod settings_wp18_test;
 #[path = "../sidecar_completeness_test.rs"]
 mod sidecar_completeness_test;
 #[path = "../sidecar_zero_byte_guard_test.rs"]

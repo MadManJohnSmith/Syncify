@@ -27,6 +27,10 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
+import FilterBar from '@/components/ui/FilterBar.vue'
+import ServicesSummary from '@/components/ServicesSummary.vue'
+import ViewModeToggle from '@/components/ui/ViewModeToggle.vue'
+import { chunkRows, useGridColumns, useViewMode } from '@/composables/useViewMode'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
@@ -60,6 +64,11 @@ const OVERSCAN = 8
 const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 const TEXT_DEBOUNCE_MS = 250
+/** C-52: card grid geometry per density, for a card with no download-state
+ * badges; each badge adds its own line so none is ever cut. */
+const GRID_ROW_HEIGHTS = { cozy: 346, compact: 314 }
+const GRID_STATE_LINE_PX = 26
+const GRID_MIN_CARD_PX = 210
 
 const ALBUM_SORT_VALUES: readonly LibraryAlbumSortKey[] = [
   'dateAdded',
@@ -129,7 +138,19 @@ function buildQuery(offset: number): LibraryAlbumQuery {
 }
 
 const { density } = useDensity()
+const viewMode = useViewMode('library:albums')
+const columns = ref(1)
 const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.album[density.value])
+
+function stateCount(album: LibraryAlbumRow): number {
+  return [album.queuedCount, album.downloadingCount, album.failedCount, album.notDownloadedCount]
+    .filter((count) => count > 0).length
+}
+
+/** A grid row is as tall as its card with the most badges. */
+function gridRowHeight(row: LibraryAlbumRow[]): number {
+  return GRID_ROW_HEIGHTS[density.value] + GRID_STATE_LINE_PX * Math.max(0, ...row.map(stateCount))
+}
 
 const albumPages = sharedAlbumPages
 useLibraryCacheInvalidation()
@@ -236,15 +257,18 @@ watch([appliedText, accountId, serviceId, coverage, sort, direction], () => {
   reload()
 })
 
+const rows = computed(() => chunkRows(albums.value, columns.value))
+
 const {
   containerRef,
   totalHeight: totalVirtualHeight,
   offsetY: virtualOffsetY,
-  visibleItems: visibleAlbums,
+  visibleItems: visibleRows,
   handleScroll,
   reset: resetVirtualScroll,
-} = useVirtualWindow(albums, {
+} = useVirtualWindow(rows, {
   rowHeight,
+  rowHeightFor: (index) => (viewMode.value === 'grid' ? gridRowHeight(rows.value[index]!) : rowHeight.value),
   overscan: OVERSCAN,
   footerHeight: () => (hasMore.value ? 0 : END_OF_LIST_FOOTER_PX),
   scrollThrottleMs: SCROLL_THROTTLE_MS,
@@ -253,8 +277,15 @@ const {
   },
 })
 
+useGridColumns(containerRef, viewMode, columns, GRID_MIN_CARD_PX)
+watch(viewMode, () => resetVirtualScroll())
+const visibleAlbums = computed(() => visibleRows.value.flat())
+const cardHeights = computed(
+  () => new Map(visibleRows.value.flatMap((row) => row.map((album) => [album.albumId, gridRowHeight(row) - 12] as const))),
+)
+
 const scrollMemoryKey = computed(
-  () => `/library/albums?${pageQueryKey(buildQuery(0))}`
+  () => `/library/albums?${pageQueryKey(buildQuery(0))}${viewMode.value === 'grid' ? '&view=grid' : ''}`
 )
 const {
   restore: restoreScrollPosition,
@@ -291,6 +322,16 @@ function accountLabel(account: Account): string {
 
 function serviceLabel(service: Service): string {
   return service.display_name || service.name
+}
+
+const activeFilterCount = computed(
+  () => (accountId.value === null ? 0 : 1) + (serviceId.value === null ? 0 : 1) + (coverage.value ? 1 : 0),
+)
+
+function clearFilters(): void {
+  accountId.value = null
+  serviceId.value = null
+  coverage.value = ''
 }
 
 function reconcileQueryFromRoute(): boolean {
@@ -376,70 +417,88 @@ onDeactivated(() => {
           <LibraryTabs current="albums" />
         </template>
       </PageHeader>
-      <div class="library-album-filters filter-card justify-start" data-testid="albums-filters">
-        <div class="filter-search" style="width: 16rem">
-          <AppIcon :name="ICONS.library.filter" size="xs" class="filter-search__icon" />
-          <input
-            v-model="text"
-            type="search"
-            data-testid="albums-filter-text"
-            placeholder="Filter by title, artist, album..."
+      <FilterBar
+        v-model:query="text"
+        class="library-album-filters justify-start"
+        data-testid="albums-filters"
+        label="Albums filters"
+        searchable
+        search-placeholder="Filter by title, artist, album..."
+        search-width="16rem"
+        search-testid="albums-filter-text"
+        more-align="left"
+        :more-count="activeFilterCount"
+        @clear-more="clearFilters"
+      >
+        <template #more>
+            <label>
+              <span>Account</span>
+              <select
+                v-model="accountId"
+                data-testid="albums-filter-account"
+                aria-label="Filter by account"
+                class="filter-field"
+              >
+                <option :value="null">All accounts</option>
+                <option v-for="account in accounts" :key="account.id" :value="account.id">
+                  {{ accountLabel(account) }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>Service</span>
+              <select
+                v-model="serviceId"
+                data-testid="albums-filter-service"
+                aria-label="Filter by service"
+                class="filter-field"
+              >
+                <option :value="null">All services</option>
+                <option v-for="service in services" :key="service.id" :value="service.id">
+                  {{ serviceLabel(service) }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>Coverage</span>
+              <select
+                v-model="coverage"
+                data-testid="albums-filter-coverage"
+                aria-label="Filter by download coverage"
+                class="filter-field"
+              >
+                <option value="">Any coverage</option>
+                <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+        </template>
+        <template #controls>
+          <select
+            v-model="sort"
+            data-testid="albums-sort"
+            aria-label="Sort albums"
             class="filter-field"
-          />
-        </div>
-        <select
-          v-model="accountId"
-          data-testid="albums-filter-account"
-          aria-label="Filter by account"
-          class="filter-field"
-        >
-          <option :value="null">All accounts</option>
-          <option v-for="account in accounts" :key="account.id" :value="account.id">
-            {{ accountLabel(account) }}
-          </option>
-        </select>
-        <select
-          v-model="serviceId"
-          data-testid="albums-filter-service"
-          aria-label="Filter by service"
-          class="filter-field"
-        >
-          <option :value="null">All services</option>
-          <option v-for="service in services" :key="service.id" :value="service.id">
-            {{ serviceLabel(service) }}
-          </option>
-        </select>
-        <select
-          v-model="coverage"
-          data-testid="albums-filter-coverage"
-          aria-label="Filter by download coverage"
-          class="filter-field"
-        >
-          <option value="">Any coverage</option>
-          <option v-for="option in coverageOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <select
-          v-model="sort"
-          data-testid="albums-sort"
-          aria-label="Sort albums"
-          class="filter-field"
-        >
-          <option v-for="option in sortOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <button
-          type="button"
-          data-testid="albums-direction"
-          class="filter-chip target-min"
-          :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
-          @click="direction = direction === 'desc' ? 'asc' : 'desc'"
-        >
-          <AppIcon :name="direction === 'desc' ? ICONS.nav.sortDescending : ICONS.nav.sortAscending" size="sm" />
-        </button>
-      </div>
+          >
+            <option v-for="option in sortOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <button
+            type="button"
+            data-testid="albums-direction"
+            class="filter-chip target-min"
+            :title="direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'"
+            @click="direction = direction === 'desc' ? 'asc' : 'desc'"
+          >
+            <AppIcon :name="direction === 'desc' ? ICONS.nav.sortDescending : ICONS.nav.sortAscending" size="sm" />
+          </button>
+        </template>
+        <template #trailing>
+          <ViewModeToggle v-model="viewMode" />
+        </template>
+      </FilterBar>
     </div>
 
     <div v-if="error" class="page-body" data-testid="albums-error">
@@ -469,6 +528,74 @@ onDeactivated(() => {
     >
       <div :style="{ height: totalVirtualHeight + 'px', position: 'relative', width: '100%' }">
         <div :style="{ transform: `translateY(${virtualOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
+          <div
+            v-if="viewMode === 'grid'"
+            class="grid gap-x-3 px-4"
+            data-testid="albums-grid"
+            :style="{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }"
+          >
+            <div
+              v-for="album in visibleAlbums"
+              :key="album.albumId"
+              data-testid="album-card"
+              :data-album-id="album.albumId"
+              :style="{ height: cardHeights.get(album.albumId) + 'px', marginTop: '12px' }"
+              class="relative flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong"
+              @click="openAlbum(album.albumId, $event)"
+              @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
+            >
+              <!-- The card's keyboard and screen-reader target (Enter and Space);
+                   its click bubbles to the card. -->
+              <button
+                type="button"
+                class="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                data-testid="album-card-open"
+                :aria-label="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+                :title="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+              />
+              <TrackCover
+                :src="album.coverArtUrl"
+                :item-id="album.albumId"
+                :alt="album.title"
+                :size-class="density === 'compact' ? 'w-28 h-28' : 'w-36 h-36'"
+                rounded="rounded-lg"
+                class="shrink-0"
+                icon="album"
+              />
+              <p class="w-full h-5 shrink-0 text-sm font-semibold text-ink truncate">{{ album.title }}</p>
+              <p class="flex justify-center w-full h-4 shrink-0 text-xs text-ink-2">
+                <span class="truncate">{{ album.artistName || 'Unknown artist' }}</span>
+                <span v-if="album.releaseYear" class="shrink-0">&nbsp;· {{ album.releaseYear }}</span>
+              </p>
+              <p class="w-full h-4 shrink-0 text-xs text-ink-2 truncate">
+                {{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}
+              </p>
+              <p class="w-full h-4 shrink-0 text-xs text-ink-2 truncate" data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
+              <div
+                class="flex flex-col items-center gap-1 w-full shrink-0"
+                :style="{ height: stateCount(album) * GRID_STATE_LINE_PX + 'px' }"
+                data-testid="album-download-states"
+              >
+                <AppBadge v-if="album.queuedCount > 0" tone="warn" data-testid="album-state-queued">{{ album.queuedCount }} queued</AppBadge>
+                <AppBadge v-if="album.downloadingCount > 0" tone="accent" data-testid="album-state-downloading">{{ album.downloadingCount }} downloading</AppBadge>
+                <AppBadge v-if="album.failedCount > 0" tone="error" data-testid="album-state-failed">{{ album.failedCount }} failed</AppBadge>
+                <AppBadge v-if="album.notDownloadedCount > 0" tone="neutral" data-testid="album-state-not-downloaded">{{ album.notDownloadedCount }} not downloaded</AppBadge>
+              </div>
+              <div class="w-full h-6 shrink-0" data-testid="album-coverage">
+                <ProgressBar :value="coveragePercent(album.coverage)" tone="ok" size="sm" :label="`Coverage for ${album.title}`" />
+                <p class="text-xs text-ink-2">{{ formatCoverage(album.coverage) }} downloaded</p>
+              </div>
+              <div class="relative z-10 flex items-center justify-center gap-1 w-full h-11 shrink-0 min-w-0">
+                <div class="flex justify-center min-w-0" data-testid="album-accounts">
+                  <AccountsSummary :accounts="album.accounts" />
+                </div>
+                <div class="flex justify-center shrink-0" data-testid="album-services">
+                  <ServicesSummary :services="album.services" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <template v-else>
           <div
             v-for="album in visibleAlbums"
             :key="album.albumId"
@@ -544,6 +671,7 @@ onDeactivated(() => {
             </div>
             <AppIcon :name="ICONS.nav.forward" size="md" class="text-ink-3 ml-auto shrink-0" />
           </div>
+          </template>
         </div>
       </div>
       <div v-if="loadingMore" class="py-2 text-center text-xs text-ink-2">Loading more albums…</div>

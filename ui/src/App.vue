@@ -56,6 +56,15 @@
     </button>
 
     <div class="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+    <!-- X-73: the narrow-window drawer closes on a tap outside. -->
+    <button
+      v-if="sidebarOverlay && sidebarOpenOnMobile && !showOnboarding"
+      type="button"
+      class="fixed inset-x-0 bottom-0 top-[68px] z-[170] bg-(--modal-backdrop)"
+      aria-label="Close navigation"
+      data-testid="nav-backdrop"
+      @click="sidebarOpenOnMobile = false"
+    ></button>
     <AppSidebar
       v-if="sidebarVisible"
       :collapsed="sidebarCollapsed"
@@ -437,9 +446,61 @@ function onboardingDone(): boolean {
   return [ONBOARDING_COMPLETED_KEY, LEGACY_ONBOARDING_KEY].some(key => localStorage.getItem(key) === 'true')
 }
 
+/** Set while the wizard is open: without it, quitting midway looks like never started (S-75). */
+const ONBOARDING_STARTED_KEY = 'syncify_onboarding_started'
+const ACCOUNT_READ_ATTEMPTS = 3
+const ACCOUNT_READ_RETRY_MS = 300
+
+/** Null means the accounts could not be read, which is not «no accounts». */
+async function readStartupAccounts(): Promise<unknown[] | null> {
+  for (let attempt = 1; attempt <= ACCOUNT_READ_ATTEMPTS; attempt++) {
+    try {
+      const accounts = await accountsApi.getAccounts()
+      return Array.isArray(accounts) ? accounts : null
+    } catch (error) {
+      console.warn(`[App] Could not read the accounts (attempt ${attempt}):`, error)
+      if (attempt < ACCOUNT_READ_ATTEMPTS) {
+        await new Promise(resolve => setTimeout(resolve, ACCOUNT_READ_RETRY_MS))
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * ADR-0007 decisión 15, enmienda 2026-12-21: el primer arranque sin cuentas
+ * abre el asistente; ya terminado o saltado, se aterriza en la pantalla de
+ * cuentas. S-75: un asistente empezado y sin terminar vuelve a abrirse aunque
+ * ya haya cuentas, y un recuento ilegible avisa y deja reintentar.
+ */
+function decideFirstRun(accounts: unknown[] | null) {
+  if (accounts === null) {
+    toast.error(
+      'Could not read your accounts',
+      'First-time setup could not be checked. Your library and settings are unchanged.',
+      [{
+        label: 'Retry',
+        kind: 'retry',
+        handler: async () => decideFirstRun(await readStartupAccounts()),
+      }],
+    )
+    return
+  }
+  if (onboardingDone()) {
+    // `router` puede faltar al montar el shell sin router (tests).
+    if (accounts.length === 0) void router?.push('/accounts')
+    return
+  }
+  if (accounts.length === 0 || localStorage.getItem(ONBOARDING_STARTED_KEY) === 'true') {
+    localStorage.setItem(ONBOARDING_STARTED_KEY, 'true')
+    showOnboarding.value = true
+  }
+}
+
 /** Finished or skipped: with still no account, land on the accounts screen. */
 async function closeOnboarding() {
   localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true')
+  localStorage.removeItem(ONBOARDING_STARTED_KEY)
   showOnboarding.value = false
   try {
     const accounts = await accountsApi.getAccounts()
@@ -500,16 +561,11 @@ async function initializeApp() {
     splashProgress.value = 75
     splashStatusText.value = 'Loading services and configuration...'
 
-    let startupAccounts: unknown[] | null = null
-    try {
-      const [accountsData] = await Promise.all([
-        accountsApi.getAccounts(),
-        getDownloadSettings(),
-      ])
-      if (Array.isArray(accountsData)) startupAccounts = accountsData
-    } catch (err) {
-      console.warn('[App] Services/settings load non-fatal note:', err)
-    }
+    const [startupAccounts] = await Promise.all([
+      readStartupAccounts(),
+      // A settings failure must not discard the account read (S-75).
+      getDownloadSettings().catch(err => console.warn('[App] Settings load non-fatal note:', err)),
+    ])
 
     // 4. Finalizing
     splashProgress.value = 100
@@ -518,17 +574,7 @@ async function initializeApp() {
     // Smooth transition
     showSplash.value = false
 
-    // ADR-0007 decisión 15, enmienda 2026-12-21: el primer arranque sin
-    // cuentas abre el asistente; ya terminado o saltado, se aterriza en la
-    // pantalla de cuentas. Si el recuento no se pudo leer, no se hace nada.
-    if (startupAccounts !== null && startupAccounts.length === 0) {
-      if (onboardingDone()) {
-        // `router` puede faltar al montar el shell sin router (tests).
-        void router?.push('/accounts')
-      } else {
-        showOnboarding.value = true
-      }
-    }
+    decideFirstRun(startupAccounts)
   } catch (err: any) {
     console.error('[App] Critical initialization failure:', err)
     splashError.value = err?.message || 'Failed to initialize Syncify database and services.'

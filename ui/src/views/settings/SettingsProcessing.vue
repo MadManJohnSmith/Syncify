@@ -26,7 +26,7 @@
           <BaseToggle
             title="Embed lyrics in audio files"
             subtitle="Embed synced and unsynced lyrics (LYRICS / UNSYNCEDLYRICS)"
-            tooltip="Embeds lyrics inside the audio container. Direct FLAC downloads already include available lyrics automatically; this setting controls embedding in conversions and batch jobs."
+            tooltip="Embeds lyrics inside the audio file of every download and batch job."
             :checked="audioProcessing.embed_lyrics"
             @click="toggleEmbedLyrics"
           />
@@ -91,7 +91,7 @@
                 >
                   <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
                   <span id="rg-lufs-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
-                    The EBU R128 standard value is -18 or -14 LUFS. Values closer to 0 are louder but reduce dynamic range.
+                    ReplayGain 2.0 uses -18 LUFS, streaming services about -14 LUFS and EBU R128 -23 LUFS. Values closer to 0 are louder but reduce dynamic range.
                   </span>
                 </span>
               </div>

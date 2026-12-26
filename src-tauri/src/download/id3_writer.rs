@@ -148,9 +148,17 @@ impl Mp3Tags {
 
     /// #777: reparte la cadena de créditos del proveedor como lo hacen FLAC y
     /// M4A. El compositor que ya traiga el DTO (el del proveedor) manda.
-    pub fn with_credits(mut self, raw: &str) -> Self {
+    pub fn with_credits(self, raw: &str) -> Self {
+        self.with_credits_separated(raw, None)
+    }
+
+    /// [`Self::with_credits`] con el ajuste «Multi-value separator» (S-07).
+    pub fn with_credits_separated(mut self, raw: &str, separator: Option<&str>) -> Self {
         let credits = syncify_core_domain::credit_tags_from_string(raw);
-        let joined = |values: &[String]| (!values.is_empty()).then(|| values.join("; "));
+        let joined = |values: &[String]| {
+            (!values.is_empty())
+                .then(|| crate::services::tag_writer::join_multi_value(values, separator))
+        };
         self.composer = self.composer.or_else(|| joined(&credits.composer));
         self.lyricist = joined(&credits.lyricist);
         self.conductor = joined(&credits.conductor);
