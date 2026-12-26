@@ -26,19 +26,17 @@
         v-if="!collapsed"
         class="px-2 text-[10px] font-semibold uppercase tracking-wider text-ink-2"
       >Navigation</span>
-      <button
+      <IconButton
         v-if="!overlay"
-        type="button"
         data-testid="nav-drawer-toggle"
         aria-controls="app-nav-drawer"
         :aria-expanded="!collapsed"
-        :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
-        :title="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        :label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        :icon="collapsed ? 'left_panel_open' : 'left_panel_close'"
+        icon-class="text-[20px]"
         class="target-min w-8 h-8 rounded-md flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
         @click="emit('toggle')"
-      >
-        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">{{ collapsed ? 'left_panel_open' : 'left_panel_close' }}</span>
-      </button>
+      />
     </div>
 
     <!-- El pie reserva la altura medida de la barra de estado (UI-CORR-1):
@@ -79,11 +77,12 @@
                   : 'text-ink-2 font-medium hover:bg-surface hover:text-ink',
               ]"
             >
-              <span
-                class="material-symbols-outlined text-[20px] leading-none shrink-0"
-                :class="isItemActive(item, routePath) ? 'material-symbols-filled text-accent' : ''"
-                aria-hidden="true"
-              >{{ item.icon }}</span>
+              <AppIcon
+                :name="item.icon"
+                :filled="isItemActive(item, routePath)"
+                class="text-[20px] leading-none shrink-0"
+                :class="isItemActive(item, routePath) ? 'text-accent' : ''"
+              />
               <span v-if="!collapsed" class="whitespace-nowrap">{{ item.label }}</span>
             </router-link>
           </div>
@@ -96,6 +95,8 @@
 </template>
 
 <script setup lang="ts">
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import SidebarPlayerDock from './SidebarPlayerDock.vue'
 import { NAV_GROUPS, isItemActive } from './navigation'
 import type { PlayerTrack } from '../../composables/usePlayer'

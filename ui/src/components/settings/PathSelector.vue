@@ -3,11 +3,11 @@
     <div class="flex items-center justify-between">
       <label class="block text-sm font-medium text-ink">{{ label }}</label>
       <span v-if="isValidating" class="text-xs text-ink-2 flex items-center gap-1" data-testid="path-validating">
-        <span class="material-symbols-outlined text-[14px] animate-spin">sync</span>
+        <AppIcon name="sync" class="text-[14px] animate-spin" />
         Validating...
       </span>
       <span v-else-if="validationStatus" :class="['text-xs flex items-center gap-1', validationStatus.valid ? 'text-ok' : 'text-warn']" data-testid="path-status">
-        <span class="material-symbols-outlined text-[14px]">{{ validationStatus.valid ? 'check_circle' : 'warning' }}</span>
+        <AppIcon :name="validationStatus.valid ? 'check_circle' : 'warning'" class="text-[14px]" />
         {{ validationStatus.message }}
       </span>
     </div>
@@ -36,26 +36,24 @@
         :disabled="disabled || isBrowsing"
         class="min-h-8 px-4 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shrink-0"
       >
-        <span class="material-symbols-outlined text-[18px]">folder_open</span>
+        <AppIcon name="folder_open" class="text-[18px]" />
         <span>{{ isBrowsing ? 'Selecting...' : 'Browse...' }}</span>
       </button>
 
-      <button 
-        v-if="hasReset" 
-        type="button"
+      <IconButton
+        v-if="hasReset"
         @click="handleReset"
         :disabled="disabled"
         class="min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
-        title="Reset to Default Path"
-        aria-label="Reset to Default Path"
-      >
-        <span class="material-symbols-outlined text-[20px]">restart_alt</span>
-      </button>
+        label="Reset to Default Path"
+        icon="restart_alt"
+        icon-class="text-[20px]"
+      />
     </div>
 
     <!-- Error / validation feedback message -->
     <p v-if="validationStatus && !validationStatus.valid" class="text-xs text-warn flex items-center gap-1" data-testid="path-error-msg">
-      <span class="material-symbols-outlined text-[14px]">error</span>
+      <AppIcon name="error" class="text-[14px]" />
       {{ validationStatus.message }}
     </p>
     <p v-else-if="subtitle" class="text-xs text-ink-2">{{ subtitle }}</p>
@@ -66,6 +64,8 @@
 import { ref, computed, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { validateDirectoryPath } from '@/api/settings'
+import AppIcon from '@/components/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 
 const props = defineProps<{
   label: string
