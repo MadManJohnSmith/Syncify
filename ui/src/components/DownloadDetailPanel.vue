@@ -15,12 +15,19 @@
       </button>
     </div>
 
-    <section v-if="row.failure" class="mt-3 rounded-xl border border-line bg-surface p-3">
+    <section v-if="row.failure" class="mt-3 rounded-xl border border-line bg-surface p-3" data-testid="detail-failure-card">
       <h3 class="text-sm font-semibold text-ink">{{ row.failure.title }}</h3>
       <h4 class="mt-2 text-[10px] font-bold uppercase tracking-wider text-ink-2">What happened</h4>
-      <p class="select-text text-ink-2">{{ row.failure.what }}</p>
+      <p class="select-text text-ink-2" data-testid="detail-failure-what">{{ row.failure.what }}</p>
+      <ul
+        v-if="row.failure.reasons && row.failure.reasons.length > 0"
+        class="mt-1 list-disc space-y-1 pl-4 text-ink-2"
+        data-testid="detail-failure-reasons"
+      >
+        <li v-for="reason in row.failure.reasons" :key="reason" class="select-text">{{ reason }}</li>
+      </ul>
       <h4 class="mt-2 text-[10px] font-bold uppercase tracking-wider text-ink-2">What you can do</h4>
-      <p class="text-ink-2">{{ row.failure.todo }}</p>
+      <p class="text-ink-2" data-testid="detail-failure-todo">{{ row.failure.todo }}</p>
       <div class="mt-3 flex flex-wrap gap-2">
         <button
           v-for="(action, index) in row.failure.actions"
@@ -111,12 +118,21 @@
       </ul>
     </template>
 
-    <template v-if="technical.length > 0">
-      <h4 class="mt-4 text-[10px] font-bold uppercase tracking-wider text-ink-2">Technical detail</h4>
-      <code class="select-text block break-all rounded-lg bg-elevated p-2 text-[11px] text-ink-2" data-testid="detail-technical">
+    <details
+      v-if="technical.length > 0"
+      class="mt-4 rounded-lg border border-line bg-surface/60 p-2"
+      data-testid="detail-technical-disclosure"
+    >
+      <summary
+        class="cursor-pointer select-none text-xs font-semibold text-ink-2 hover:text-ink"
+        data-testid="detail-technical-toggle"
+      >
+        Technical detail
+      </summary>
+      <code class="mt-2 select-text block break-all rounded-lg bg-elevated p-2 text-[11px] text-ink-2" data-testid="detail-technical">
         <span v-for="line in technical" :key="line" class="block">{{ line }}</span>
       </code>
-    </template>
+    </details>
     <button type="button" data-testid="detail-copy-report" class="mt-2 min-h-8 rounded-lg border border-line px-2.5 py-1 text-xs font-semibold hover:bg-elevated" @click="$emit('copy')">
       Copy report
     </button>

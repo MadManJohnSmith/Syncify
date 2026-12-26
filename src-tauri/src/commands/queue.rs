@@ -60,6 +60,13 @@ pub struct QueueItem {
     /// #766: clase estable del fallo (`worker::failure_class_for`). La UI elige
     /// con ella el mensaje y la acción; no adivina por el texto.
     pub failure_class: Option<String>,
+    /// Raw JSON column `download_queue.failure_detail`; parsed into `failure_detail` after fetch.
+    #[serde(skip)]
+    #[sqlx(rename = "failure_detail", default)]
+    pub failure_detail_json: Option<String>,
+    /// Structured, plain-language failure detail payload for the UI.
+    #[sqlx(skip)]
+    pub failure_detail: Option<crate::worker::FailureDetail>,
     pub job_id: Option<i64>,
     pub resolved_account_id: Option<i64>,
     /// Reintento automático programado, si lo hay.
@@ -2836,7 +2843,7 @@ pub async fn perform_get_queue_page(
                   CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
                   CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
                   CASE WHEN dq.status = 'complete' THEN d.missing_since END as missing_since,
-                  dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                  dq.failure_class, dq.failure_detail, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
                   COALESCE(dq.target_album, al.title) as album
            FROM download_queue dq
            LEFT JOIN tracks t ON t.id = dq.track_id
@@ -2898,11 +2905,18 @@ pub async fn perform_get_queue_page(
     });
     query.push(" LIMIT ").push_bind(limit);
 
-    query
+    let mut items: Vec<QueueItem> = query
         .build_query_as()
         .fetch_all(db)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for item in &mut items {
+        item.failure_detail = item
+            .failure_detail_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+    }
+    Ok(items)
 }
 
 /// D-04: marca las filas en espera que el claim del worker está saltando, con
@@ -3132,7 +3146,7 @@ pub async fn perform_count_failure_classes(
 fn manual_retry_sql(closed: &str) -> String {
     format!(
         "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, \
-         decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, \
+         decision_reason = NULL, failure_class = NULL, failure_detail = NULL, progress_percent = 0, started_at = NULL, \
          retry_count = 0, next_attempt_at = NULL WHERE {}",
         crate::download::job::retryable_rows_sql(closed)
     )
