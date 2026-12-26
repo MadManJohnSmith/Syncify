@@ -1489,6 +1489,8 @@ onMounted(async () => {
   void eventBus.on(TauriEvents.LIBRARY_UPDATED, markDashboardStale)
   void eventBus.on(TauriEvents.SYNC_COMPLETE, markDashboardStale)
   void eventBus.on(TauriEvents.IMPORT_COMPLETE, markDashboardStale)
+  // Cuentas añadidas o borradas: el checklist y Providers dependen de ellas.
+  void eventBus.on(TauriEvents.AUTH_STATE_UPDATED, markDashboardStale)
   void eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, markDashboardStale)
 
   // FE-PERF-04 (#51): `get_dashboard_snapshot` escribe el snapshot del día

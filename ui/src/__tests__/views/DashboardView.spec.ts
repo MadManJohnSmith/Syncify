@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import DashboardView from '@/views/DashboardView.vue'
-import { mockInvoke, resetMocks } from '../setup'
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import { useDialog } from '@/composables/useToast'
 
 const mockPush = vi.fn()
@@ -197,6 +197,26 @@ describe('DashboardView.vue — empty library', () => {
     expect(checklist.findAll('li')).toHaveLength(3)
     await checklist.get('[data-testid="setup-location"]').trigger('click')
     expect(mockPush).toHaveBeenCalledWith('/settings?tab=general')
+  })
+
+  it('L-19: shows the checklist again after the last account is deleted', async () => {
+    vi.useFakeTimers()
+    try {
+      mockInvoke(baseHandler({ get_accounts: [{ id: 1, service_id: 1, is_active: true }] }))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(false)
+
+      mockInvoke(baseHandler())
+      emitMockEvent('auth-state-updated', {})
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="setup-checklist"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('routes the primary action to Accounts, where each account is synced', async () => {

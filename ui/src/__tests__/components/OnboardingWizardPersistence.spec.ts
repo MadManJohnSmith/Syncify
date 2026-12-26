@@ -138,9 +138,8 @@ describe('OnboardingWizard persistence (FE-5)', () => {
       dl_download_path: '/music/real',
       download_dir: '/music/real',
     })
-    const folder = calls.find(c => c.command === 'update_folder_settings')
-    expect(folder).toBeTruthy()
-    expect((folder!.args?.settings as Record<string, unknown>).base_folder).toBe('/music/real')
+    // The batch sets folder_settings.base_folder itself: no second write to fail.
+    expect(calls.some(c => c.command === 'update_folder_settings')).toBe(false)
   })
 
   it('never persists or renders a made-up path when the default location cannot be resolved', async () => {
@@ -430,6 +429,89 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     vm.currentStep = 5
     await flushPromises()
     expect(wrapper.find('.setup-complete').text()).toContain(`${spotify.name}, ${qobuz.name}`)
+    wrapper.unmount()
+  })
+
+  const rows = (...tiers: string[]) => tiers.map((max_quality, i) => ({ service_name: KNOWN_SERVICES[i], max_quality }))
+  const clickNext = async (wrapper: Awaited<ReturnType<typeof mountWizard>>, step: number) => {
+    ;(wrapper.vm as any).currentStep = step
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
+    await flushPromises()
+  }
+  const savedTiers = () => calls.filter(c => c.command === 'update_quality_preference').map(c => c.args?.maxQuality)
+
+  it('a resumed setup restores the saved quality preset instead of overwriting it', async () => {
+    const wrapper = await mountWizard(calls, { get_quality_preferences: rows('lossless', 'lossless', 'lossless') })
+    expect((wrapper.vm as any).selectedQuality).toBe('balanced')
+
+    await clickNext(wrapper, 3)
+
+    expect(savedTiers().length).toBe(KNOWN_SERVICES.length)
+    expect(new Set(savedTiers())).toEqual(new Set(['lossless']))
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['mixed per-service choices', rows('lossless', 'high', 'inherit')],
+    ['an unreadable table', new Error('db locked')],
+  ])('leaves %s alone unless a preset is picked', async (_name, stored) => {
+    const wrapper = await mountWizard(calls, { get_quality_preferences: stored })
+    await clickNext(wrapper, 3)
+    await (wrapper.vm as any).skipSetup()
+    expect(savedTiers()).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('a new install, with every service on inherit, keeps the recommended preset', async () => {
+    const wrapper = await mountWizard(calls, { get_quality_preferences: rows('inherit', 'inherit') })
+    expect((wrapper.vm as any).selectedQuality).toBe('audiophile')
+    wrapper.unmount()
+  })
+
+  it('does not write import preferences when they cannot be read', async () => {
+    const wrapper = await mountWizard(calls, { get_service_import_preferences: new Error('db locked') })
+    const vm = wrapper.vm as any
+    vm.services.find((s: any) => s.id === 'spotify').connected = true
+
+    await vm.completeSetup()
+
+    expect(commands()).not.toContain('update_service_import_preferences')
+    expect(vm.setupSaveErrors.length).toBe(1)
+    expect(wrapper.emitted('complete')).toBeFalsy()
+    wrapper.unmount()
+  })
+
+  it('after a failed Skip, navigating makes the next Skip try to save again', async () => {
+    const wrapper = await mountWizard(calls, { save_settings_batch: new Error('db locked') })
+    const vm = wrapper.vm as any
+    vm.currentStep = 2
+    await vm.skipSetup()
+    expect(wrapper.emitted('skip')).toBeFalsy()
+
+    escape()
+    calls.length = 0
+    mockInvoke(recordingHandler(calls))
+    await vm.skipSetup()
+
+    expect(commands()).toContain('save_settings_batch')
+    expect(wrapper.emitted('skip')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('does not replace an unread folder setting with the OS default', async () => {
+    const wrapper = await mountWizard(calls, { get_kv_settings: new Error('db locked') })
+    const vm = wrapper.vm as any
+    expect(vm.downloadPath).toBe('')
+
+    vm.currentStep = 4
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('input[type="text"]')[1].setValue('https://open.spotify.com/playlist/abc')
+    await wrapper.findAll('button').find(b => b.text() === 'Import')!.trigger('click')
+    await flushPromises()
+
+    expect(commands()).not.toContain('save_settings_batch')
+    expect(commands()).not.toContain('enqueue_downloads')
     wrapper.unmount()
   })
 })

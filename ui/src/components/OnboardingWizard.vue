@@ -500,7 +500,7 @@ import { TauriEvents } from '@/api/tauri'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import { accountsApi } from '@/api/accounts'
 import { enqueueDownloads } from '@/api/downloadEnqueue'
-import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSettingsByKeys, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
+import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getSettingsByKeys, getQualityPreferences, normalizeServiceQuality, saveSetting } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
 import { useToast } from '@/composables/useToast'
@@ -575,7 +575,7 @@ const QUALITY_PRESET_MAP: Record<string, { maxQuality: string; preferredFormat: 
 
 const qualityLabel = computed(() => {
   const preset = qualityPresets.value.find(p => p.id === selectedQuality.value)
-  return preset?.name || 'Custom'
+  return preset?.name || 'Unchanged'
 })
 
 // Step 4: Import
@@ -692,6 +692,41 @@ let skipFailed = false
 const isSkipping = ref(false)
 let saveQueue: Promise<unknown> = Promise.resolve()
 
+// Set on mount. Saving a choice waits for the one on file, so a resumed setup
+// never writes a default over it.
+let folderRestored: Promise<void> = Promise.resolve()
+let qualityRestored: Promise<void> = Promise.resolve()
+
+async function restoreDownloadPath() {
+  try {
+    // An unread setting is not an absent one: only the latter gets the OS default.
+    const saved = await getSettingsByKeys(['dl_download_path'])
+    const path = saved?.dl_download_path?.trim() || (await getDefaultDownloadPath())?.trim()
+    if (path && !downloadPath.value) downloadPath.value = path
+  } catch {
+    // No path: the step says so and nothing is written.
+  }
+}
+
+/**
+ * Selects the preset every service is already on. Services left on `inherit`
+ * (a new install) keep the recommended one; mixed per-service choices, or an
+ * unreadable table, select nothing, so only an explicit pick overwrites them.
+ */
+async function restoreQuality() {
+  let tiers: string[]
+  try {
+    const rows = await getQualityPreferences()
+    tiers = (Array.isArray(rows) ? rows : []).map(row => normalizeServiceQuality(row.max_quality))
+  } catch {
+    if (!qualityTouched) selectedQuality.value = ''
+    return
+  }
+  if (qualityTouched || tiers.every(tier => tier === 'inherit')) return
+  const preset = Object.entries(QUALITY_PRESET_MAP).find(([, q]) => tiers.every(tier => tier === q.maxQuality))
+  selectedQuality.value = preset?.[0] ?? ''
+}
+
 /** Saves run one at a time, so an older choice never lands after a newer one. */
 function enqueueSave(save: () => Promise<string[]>): Promise<string[]> {
   const result = saveQueue.then(save)
@@ -706,22 +741,26 @@ function reportSaveFailures(failures: string[]) {
 function chooseQuality(id: string) {
   selectedQuality.value = id
   qualityTouched = true
+  skipFailed = false
 }
 
 function markImportsTouched() {
   importTouched = true
+  skipFailed = false
 }
 
 function nextStep() {
   if (currentStep.value >= 5) return
   const save = ({ 1: saveDownloadLocation, 3: saveQuality, 4: saveImportOptions } as Record<number, () => Promise<string[]>>)[currentStep.value]
   if (save) void enqueueSave(save).then(reportSaveFailures)
+  skipFailed = false
   currentStep.value++
   furthestStep = Math.max(furthestStep, currentStep.value)
 }
 
 function prevStep() {
   if (currentStep.value > 0) {
+    skipFailed = false
     currentStep.value--
   }
 }
@@ -729,7 +768,7 @@ function prevStep() {
 /**
  * Skipping keeps what was already chosen: the folder once its step was shown,
  * quality and imports once picked or passed. A failed save keeps the wizard
- * open once; skipping again leaves without it.
+ * open once; skipping again, with nothing changed since, leaves without it.
  */
 async function skipSetup() {
   if (isSkipping.value) return
@@ -807,6 +846,7 @@ async function chooseDifferentFolder() {
     })
     if (selected && typeof selected === 'string') {
       downloadPath.value = selected
+      skipFailed = false
       await refreshAvailableSpace()
     }
   } catch (err) {
@@ -886,6 +926,7 @@ async function importFromUrlInput() {
     // The download goes to the folder on file: save step 1's before queueing.
     const failures = await enqueueSave(saveDownloadLocation)
     if (failures.length > 0) throw new Error(`Could not save the ${failures.join('; ')}`)
+    if (!downloadPath.value.trim()) throw new Error('Choose a download folder first (step 1).')
     const res = await enqueueDownloads({ target: 'url', url })
     urlImportStatus.value = res && res.id
       ? `Parsed ${res.service} ${res.content_type} — find it in Downloads.`
@@ -899,18 +940,17 @@ async function importFromUrlInput() {
   }
 }
 
-/** Download location (KV + folder settings, same keys as Settings > General); only when one was resolved or chosen. */
+/**
+ * Download location, under the same keys as Settings > General. The batch also
+ * sets `folder_settings.base_folder` in one transaction, so it is the only write.
+ */
 async function saveDownloadLocation(): Promise<string[]> {
+  await folderRestored
   const failures: string[] = []
   const path = downloadPath.value.trim()
   if (path) {
     try {
       await saveSettingsBatch({ dl_download_path: path, download_dir: path })
-      const folder = await getFolderSettings()
-      if (folder && typeof folder === 'object') {
-        folder.base_folder = path
-        await updateFolderSettings(folder)
-      }
     } catch (err) {
       failures.push(`download location (${err instanceof Error ? err.message : String(err)})`)
     }
@@ -920,6 +960,7 @@ async function saveDownloadLocation(): Promise<string[]> {
 
 /** Quality preset across all services (same path as Settings > Quality). */
 async function saveQuality(): Promise<string[]> {
+  await qualityRestored
   const failures: string[] = []
   const quality = QUALITY_PRESET_MAP[selectedQuality.value]
   if (quality) {
@@ -942,12 +983,8 @@ async function saveImportOptions(): Promise<string[]> {
       const serviceName = backendServiceNameOf(service.id)
       try {
         // Read-modify-write so options the wizard does not manage are preserved
-        let current: Partial<ImportPreferences> | null = null
-        try {
-          current = await accountsApi.getServiceImportPreferences(serviceName)
-        } catch {
-          current = null
-        }
+        // A failed read skips the write: a missing row already reads as defaults.
+        const current: Partial<ImportPreferences> | null = await accountsApi.getServiceImportPreferences(serviceName)
         await accountsApi.updateServiceImportPreferences({
           service_name: serviceName,
           favorite_tracks: selected.get('favorites') ?? false,
@@ -1191,14 +1228,9 @@ onMounted(async () => {
   window.addEventListener('keydown', handleEscape)
   dialogEl.value?.focus()
 
-  // A folder saved on an earlier, unfinished run wins over the OS default.
-  try {
-    const saved = await getSettingsByKeys(['dl_download_path']).catch(() => null)
-    const path = saved?.dl_download_path?.trim() || (await getDefaultDownloadPath())?.trim()
-    if (path && !downloadPath.value) downloadPath.value = path
-  } catch {
-    // No path: the step says so.
-  }
+  folderRestored = restoreDownloadPath()
+  qualityRestored = restoreQuality()
+  await folderRestored
 
   // Real free-space metric for the chosen location
   await refreshAvailableSpace()
