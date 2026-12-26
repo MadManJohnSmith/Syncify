@@ -86,6 +86,12 @@ export interface DownloadRow {
     artist: string
     album: string
     serviceLabel: string
+    /** El servicio tal como lo guarda el backend, en minúsculas. */
+    serviceId: string
+    /** D-04: por qué una fila en cola no avanza aunque haya hueco. */
+    blocked: 'auth' | 'provider_down' | null
+    /** D-29: completada, pero el fichero ya no está. */
+    missing: boolean
     requestedLabel: string
     /** Del fichero verificado; `null` mientras no conste. */
     deliveredLabel: string | null
@@ -196,6 +202,10 @@ function activeNote(item: EnrichedQueueItem, _context: RowContext): string {
 }
 
 function queuedNote(item: EnrichedQueueItem, context: RowContext): string {
+    const service = itemService(item)
+    const name = service ? formatServiceName(service) : 'The provider'
+    if (item.blocked_reason === 'auth') return `Waiting: ${name} sign-in expired`
+    if (item.blocked_reason === 'provider_down') return `Waiting: ${name} is not responding, retrying shortly`
     const retryAt = scheduledRetryAt(item)
     if (retryAt) return `Retrying at ${retryAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
     if (item.next_attempt_at) return 'Retries automatically'
@@ -221,6 +231,7 @@ export function toDownloadRow(item: EnrichedQueueItem, status: RowStatus, contex
                   message: item.error_message,
               })
             : null
+    const missing = status === 'complete' && Boolean(item.missing_since)
     const result = status === 'complete' ? resultLabel(item, usedProviderFallback(item), lossyFallback) : null
     const percent =
         status !== 'downloading'
@@ -236,17 +247,20 @@ export function toDownloadRow(item: EnrichedQueueItem, status: RowStatus, contex
     else if (status === 'downloading') note = activeNote(item, context)
     else if (status === 'queued') note = queuedNote(item, context)
     else if (status === 'cancelled') note = 'Cancelled'
-    else note = result ?? ''
+    else note = missing ? 'The file was moved or deleted outside Syncify' : (result ?? '')
 
     return {
         id: item.id,
         trackId: item.track_id,
         status,
-        statusLabel: STATUS_LABEL[status],
+        statusLabel: missing ? 'File missing' : STATUS_LABEL[status],
         title: itemTitle(item),
         artist: itemArtist(item),
         album: itemAlbum(item),
         serviceLabel,
+        serviceId: service.toLowerCase(),
+        blocked: status === 'queued' ? (item.blocked_reason ?? null) : null,
+        missing,
         requestedLabel,
         deliveredLabel,
         belowRequest,
@@ -264,11 +278,11 @@ export function actionLabel(action: FailureAction, row: DownloadRow): string {
         case 'retry':
             return 'Retry'
         case 'accounts':
-            return row.failure?.cause === 'auth' && row.serviceLabel !== 'Auto'
+            return (row.failure?.cause === 'auth' || row.blocked === 'auth') && row.serviceLabel !== 'Auto'
                 ? `Reconnect ${row.serviceLabel}`
                 : 'Open Accounts'
         case 'search':
-            return 'Search library'
+            return 'Search catalog'
         case 'settings':
             return 'Download settings'
         case 'review':

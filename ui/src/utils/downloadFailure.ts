@@ -136,7 +136,7 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
         describe: ({ requested }) => ({
             title: `Not available in ${requested}`,
             what: 'The provider cannot deliver the requested quality. No file was saved.',
-            todo: 'Allow a lower quality in Download Settings, then retry.',
+            todo: 'Allow a lower quality in Settings › Audio Quality, then retry.',
             actions: ['settings', 'retry'],
         }),
     },
@@ -341,7 +341,7 @@ export const CAUSE_GUIDE: Record<FailureCause, CauseGuide> = {
     },
     quality: {
         what: 'The provider cannot deliver the quality you asked for. No file was saved.',
-        todo: 'Allow a lower quality in Download Settings, then retry.',
+        todo: 'Allow a lower quality in Settings › Audio Quality, then retry.',
         actions: ['settings', 'retry'],
     },
     no_source: {

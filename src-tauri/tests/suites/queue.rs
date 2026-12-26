@@ -30,6 +30,8 @@ mod operation_recovery_fault_injection_test;
 mod operation_recovery_staging_test;
 #[path = "../preflight_skip_reasons_test.rs"]
 mod preflight_skip_reasons_test;
+#[path = "../qa_wp12_downloads_test.rs"]
+mod qa_wp12_downloads_test;
 #[path = "../queue_audit_and_guardrails_test.rs"]
 mod queue_audit_and_guardrails_test;
 #[path = "../queue_concurrency_and_reconciliation_test.rs"]

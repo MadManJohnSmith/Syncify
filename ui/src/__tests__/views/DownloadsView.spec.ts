@@ -240,7 +240,7 @@ describe('DownloadsView.vue', () => {
     await flushPromises()
     const row = wrapper.find('.failed-item')
     expect(row.text()).toContain('No certain edition match')
-    expect(row.text()).toContain('Search library')
+    expect(row.text()).toContain('Search catalog')
 
     await row.trigger('click')
     const panel = wrapper.find('[data-testid="download-detail"]')
@@ -347,7 +347,7 @@ describe('DownloadsView.vue', () => {
     expect(rows[0].text()).toContain('Connection dropped')
     expect(rows[0].text()).toContain('Retry')
     expect(rows[1].text()).toContain('Removed from Tidal')
-    expect(rows[1].text()).toContain('Search library')
+    expect(rows[1].text()).toContain('Search catalog')
     expect(rows[2].text()).toContain('Tidal sign-in expired')
     expect(rows[2].text()).toContain('Reconnect Tidal')
     expect(rows[3].text()).toContain('Not available in Lossless')
