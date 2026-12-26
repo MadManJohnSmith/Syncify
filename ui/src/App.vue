@@ -165,7 +165,7 @@ import OnboardingWizard from './components/OnboardingWizard.vue'
 import { OPEN_SEARCH_EVENT, type OpenSearchRequest } from './utils/searchEvents'
 
 // Composables & APIs
-import { useGlobalTasks } from './composables/useGlobalTasks'
+import { useGlobalTasks, BACKGROUND_TASK_TYPES } from './composables/useGlobalTasks'
 import { useToast } from './composables/useToast'
 import { useNotificationListener, NAVIGATE_EVENT } from './composables/useNotificationListener'
 import { useLogs } from './composables/useLogs'
@@ -268,7 +268,6 @@ let unlistenTrayOpenSettings: UnlistenFn | null = null
 // `useGlobalTasks` and must not paint the bar. The bottom panel/indicator in
 // `StatusBar.vue` still lists every background process, automatic ones too.
 const { activeTasks, initEventListeners } = useGlobalTasks()
-const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
 const backgroundTasks = computed(() =>
   activeTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type) && t.origin !== 'auto')
 )

@@ -115,7 +115,12 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import { ICONS, type IconName } from '@/design/icons'
+import { ICONS } from '@/design/icons'
+import {
+  SETTINGS_CATEGORIES,
+  SETTINGS_CATEGORY_GROUPS,
+  type SettingsCategoryGroup,
+} from './settings/settingsCategories'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { settingsApi } from '@/api/settings'
@@ -188,30 +193,11 @@ async function handleResetToDefaults() {
   }
 }
 
-type CategoryGroup = 'all' | 'core' | 'media' | 'sync'
+type CategoryGroup = SettingsCategoryGroup
 
-const categoryGroups: { id: CategoryGroup; label: string }[] = [
-  { id: 'all', label: 'All Categories' },
-  { id: 'core', label: 'Core & UI' },
-  { id: 'media', label: 'Media & Audio' },
-  { id: 'sync', label: 'Sync & System' },
-]
+const categoryGroups = SETTINGS_CATEGORY_GROUPS
 
-const settingsCategories: { id: string; group: Exclude<CategoryGroup, 'all'>; name: string; icon: IconName; desc: string }[] = [
-  { id: 'general', group: 'core', name: 'General', icon: ICONS.settings.general, desc: 'Application behavior and storage paths' },
-  { id: 'appearance', group: 'core', name: 'Appearance', icon: ICONS.settings.appearance, desc: 'Color themes, interface tint and WebKit rendering' },
-  { id: 'services', group: 'sync', name: 'Services & Priorities', icon: ICONS.settings.services, desc: 'Manage connections and download order' },
-  { id: 'quality', group: 'media', name: 'Audio Quality', icon: ICONS.settings.quality, desc: 'Format preferences and limits' },
-  { id: 'metadata', group: 'media', name: 'Metadata & Tags', icon: ICONS.settings.metadata, desc: 'Tagging sources and rules' },
-  { id: 'lyrics', group: 'media', name: 'Lyrics', icon: ICONS.settings.lyrics, desc: 'Lyrics providers and storage' },
-  // #197 (SB02): la pestaña «Duplicates» se oculta — sus ajustes carecían de
-  // lector; reapertura en docs/auditoria/matriz-ajustes.md.
-  { id: 'processing', group: 'media', name: 'Audio Processing', icon: ICONS.settings.processing, desc: 'Normalization and transcoding' },
-  { id: 'folders', group: 'sync', name: 'Folder Structure', icon: ICONS.settings.folders, desc: 'Naming templates and organization' },
-  { id: 'sync', group: 'sync', name: 'Sync & Scheduling', icon: ICONS.settings.sync, desc: 'Auto-sync and intervals' },
-  { id: 'backup', group: 'sync', name: 'Backup & Restore', icon: ICONS.settings.backup, desc: 'Export & import full library backups' },
-  { id: 'advanced', group: 'core', name: 'Advanced', icon: ICONS.settings.advanced, desc: 'Database, networking, and debug' },
-]
+const settingsCategories = SETTINGS_CATEGORIES
 
 const activeGroup = ref<CategoryGroup>('all')
 

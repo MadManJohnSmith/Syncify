@@ -12,6 +12,8 @@ export interface NavItem {
   to: string
   label: string
   icon: string
+  /** Canonical keyboard shortcut for this view (e.g. 'Ctrl+1', 'Ctrl+,'). */
+  shortcut: string
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */
   prefixes?: string[]
   testid?: string
@@ -29,41 +31,47 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'overview',
     label: null,
-    items: [{ to: '/dashboard', label: 'Dashboard', icon: ICONS.nav.dashboard }],
+    items: [{ to: '/dashboard', label: 'Dashboard', icon: ICONS.nav.dashboard, shortcut: 'Ctrl+1' }],
   },
   {
     id: 'collection',
     label: 'Collection',
     items: [
-      { to: '/library', label: 'Library', icon: ICONS.nav.library, prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
-      { to: '/playlists', label: 'Playlists', icon: ICONS.nav.playlists },
-      { to: '/favorites', label: 'Favorites', icon: ICONS.nav.favorites, testid: 'nav-sidebar-favorites' },
-      { to: '/reviews', label: 'Reviews', icon: ICONS.nav.reviews, testid: 'nav-sidebar-reviews' },
+      { to: '/library', label: 'Library', icon: ICONS.nav.library, shortcut: 'Ctrl+2', prefixes: ['/library/', '/album/', '/artist/'], tour: 'library' },
+      { to: '/playlists', label: 'Playlists', icon: ICONS.nav.playlists, shortcut: 'Ctrl+3' },
+      { to: '/favorites', label: 'Favorites', icon: ICONS.nav.favorites, shortcut: 'Ctrl+4', testid: 'nav-sidebar-favorites' },
+      { to: '/reviews', label: 'Reviews', icon: ICONS.nav.reviews, shortcut: 'Ctrl+5', testid: 'nav-sidebar-reviews' },
     ],
   },
   {
     id: 'transfer',
     label: 'Sync & Transfer',
     items: [
-      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, tour: 'downloads' },
-      { to: '/migration', label: 'Migrate', icon: ICONS.nav.migrate },
-      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, tour: 'accounts' },
+      { to: '/downloads', label: 'Downloads', icon: ICONS.nav.downloads, shortcut: 'Ctrl+6', tour: 'downloads' },
+      { to: '/migration', label: 'Migrate', icon: ICONS.nav.migrate, shortcut: 'Ctrl+7' },
+      { to: '/accounts', label: 'Accounts', icon: ICONS.nav.accounts, shortcut: 'Ctrl+8', tour: 'accounts' },
     ],
   },
   {
     id: 'enrichment',
     label: 'Enrichment',
     items: [
-      { to: '/metadata', label: 'Metadata', icon: ICONS.nav.metadata },
-      { to: '/lyrics', label: 'Lyrics', icon: ICONS.nav.lyrics },
+      { to: '/metadata', label: 'Metadata', icon: ICONS.nav.metadata, shortcut: 'Ctrl+9' },
+      { to: '/lyrics', label: 'Lyrics', icon: ICONS.nav.lyrics, shortcut: 'Ctrl+0' },
     ],
   },
 ]
 
 /** Destinos de la barra de estado: no están en la barra lateral del diseño. */
 export const UTILITY_ITEMS: NavItem[] = [
-  { to: '/logs', label: 'Logs', icon: ICONS.nav.logs, testid: 'nav-status-logs' },
-  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, testid: 'nav-sidebar-settings', tour: 'settings' },
+  { to: '/logs', label: 'Logs', icon: ICONS.nav.logs, shortcut: 'Ctrl+Shift+L', testid: 'nav-status-logs' },
+  { to: '/settings', label: 'Settings', icon: ICONS.nav.settings, shortcut: 'Ctrl+,', testid: 'nav-sidebar-settings', tour: 'settings' },
+]
+
+/** Single canonical list of all top-level views for CommandPalette and KeyboardShortcuts. */
+export const ALL_NAV_ITEMS: readonly NavItem[] = [
+  ...NAV_GROUPS.flatMap((g) => g.items),
+  ...UTILITY_ITEMS,
 ]
 
 /** Pestañas de la barra inferior en ventanas estrechas; «More» abre el menú completo. */
