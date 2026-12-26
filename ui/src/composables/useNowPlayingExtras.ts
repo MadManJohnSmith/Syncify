@@ -35,7 +35,19 @@ function asLyrics(value: unknown): Lyrics | null {
     return typeof candidate?.content === 'string' ? (candidate as Lyrics) : null;
 }
 
+/** PL-42: la misma letra releída no es una letra nueva. */
+function sameLyrics(a: Lyrics, b: Lyrics): boolean {
+    return a.id === b.id
+        && a.content === b.content
+        && a.format === b.format
+        && a.sync_level === b.sync_level
+        && a.source === b.source;
+}
+
 function storeLookup(key: string, lookup: LyricsLookup): void {
+    // Conservar el objeto ya pintado evita que los paneles vuelvan arriba.
+    const known = lookups.get(key)?.lyrics;
+    if (known && lookup.lyrics && sameLyrics(known, lookup.lyrics)) lookup = { ...lookup, lyrics: known };
     lookups.delete(key);
     lookups.set(key, lookup);
     for (const oldest of lookups.keys()) {
@@ -48,12 +60,13 @@ function storeLookup(key: string, lookup: LyricsLookup): void {
 function lyricsFromPayload(payload: LyricsResolutionPayload): Lyrics | null {
     const synced = typeof payload.synced_content === 'string' ? payload.synced_content : '';
     const plain = typeof payload.plain_text === 'string' ? payload.plain_text : '';
-    if (!synced && !plain) return null;
+    const instrumental = payload.is_instrumental === true;
+    if (!synced && !plain && !instrumental) return null;
     return {
         id: 0,
         track_id: 0,
-        format: synced ? 'lrc' : 'plain',
-        sync_level: synced ? 'line' : 'none',
+        format: instrumental && !synced && !plain ? 'instrumental' : synced ? 'lrc' : 'plain',
+        sync_level: synced ? (/<\d{1,3}:\d{2}/.test(synced) ? 'word' : 'line') : 'none',
         source: payload.provider || null,
         content: synced || plain,
         language: null,

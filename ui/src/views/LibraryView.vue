@@ -3908,11 +3908,13 @@ function getLyricsTypeIcon(type: string | null): { icon: string; class: string; 
   const kind = deriveActiveLyricsType({ lyricsType: type });
   switch (kind) {
     case 'synced':
-      return { icon: 'lyrics', class: 'text-accent-ink', title: 'Synced lyrics' };
+      return { icon: 'lyrics', class: 'text-accent-ink', title: 'Word-synced lyrics' };
     case 'timed':
-      return { icon: 'timer', class: 'text-info', title: 'Timed lyrics' };
+      return { icon: 'timer', class: 'text-info', title: 'Line-synced lyrics' };
     case 'plain':
       return { icon: 'notes', class: 'text-ink-2', title: 'Plain lyrics' };
+    case 'instrumental':
+      return { icon: 'music_note', class: 'text-ink-2', title: 'Instrumental' };
     default:
       return { icon: 'help', class: 'text-ink-3', title: 'Unknown lyrics (no active version)' };
   }

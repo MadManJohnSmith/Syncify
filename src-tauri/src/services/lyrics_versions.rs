@@ -940,7 +940,7 @@ fn candidates_sql(track_expr: Option<&str>) -> String {
 }
 
 /// Expresión SQL del tipo de letra de la Versión activa (`synced`, `timed`,
-/// `plain`, `none`). La usan las consultas de biblioteca, donde resolver la
+/// `plain`, `instrumental`, `none`). La usan las consultas de biblioteca, donde resolver la
 /// regla por fila en Rust sería un N+1. El Pin manda; después el Nivel de
 /// sincronía; a igual nivel, una candidata con contenido da un tipo más
 /// informativo que una instrumental vacía. El desempate por idioma/Fuente no
@@ -949,6 +949,8 @@ pub fn active_lyrics_type_sql(track_expr: &str) -> String {
     format!(
         r#"COALESCE((
             SELECT CASE
+                WHEN c.format = 'instrumental'
+                     OR LOWER(TRIM(c.content)) = '[instrumental]' THEN 'instrumental'
                 WHEN c.sync_level IN ('syllable', 'word') THEN 'synced'
                 WHEN c.sync_level = 'line' THEN 'timed'
                 WHEN c.content IS NOT NULL THEN 'plain'
@@ -957,6 +959,7 @@ pub fn active_lyrics_type_sql(track_expr: &str) -> String {
             FROM ({candidates}) c
             ORDER BY
                 (c.pinned_at IS NOT NULL) DESC,
+                (c.provider_id IN ('manual', 'manual_import')) DESC,
                 CASE c.sync_level
                     WHEN 'syllable' THEN 0
                     WHEN 'word' THEN 1

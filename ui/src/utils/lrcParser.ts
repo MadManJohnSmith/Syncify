@@ -111,6 +111,17 @@ function toLyricWords(segments: RawSegment[], lineStartSec: number): LyricWord[]
   return ordered ? words : [];
 }
 
+const OFFSET_TAG_RE = /^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$/im;
+
+/**
+ * The `[offset:±ms]` header in seconds. By the LRC convention a positive value
+ * makes the lyrics appear sooner: it is subtracted from every stamp.
+ */
+export function lrcOffsetSec(content: string): number {
+  const match = OFFSET_TAG_RE.exec(content ?? '');
+  return match ? parseInt(match[1], 10) / 1000 : 0;
+}
+
 /**
  * Parses LRC text content, extracting `[mm:ss.xx]` line timestamps.
  * If a line contains multiple line timestamps, they are expanded.
@@ -190,6 +201,21 @@ export function parseLrc(content: string): ParsedLyricLine[] {
 
     for (const t of startStamps) {
       out.push({ timeSec: t, label: formatClock(t), text: cleanText, words });
+    }
+  }
+
+  const offset = lrcOffsetSec(content);
+  if (offset !== 0) {
+    const shift = (sec: number) => Math.max(0, Math.round((sec - offset) * 1000) / 1000);
+    for (const line of out) {
+      line.timeSec = shift(line.timeSec);
+      line.label = formatClock(line.timeSec);
+      // Repeated line stamps share nothing to shift twice: words are copied.
+      line.words = line.words.map(word => ({
+        ...word,
+        startSec: shift(word.startSec),
+        ...(word.endSec === undefined ? {} : { endSec: shift(word.endSec) }),
+      }));
     }
   }
 

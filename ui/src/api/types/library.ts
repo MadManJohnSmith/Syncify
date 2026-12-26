@@ -11,7 +11,7 @@
 
 export type SourceAvailabilityStatus = 'available' | 'stale_404' | 'region_unavailable' | 'requires_auth' | 'unknown_unchecked';
 
-export type LyricsType = 'synced' | 'timed' | 'plain' | 'unsynced' | 'none';
+export type LyricsType = 'synced' | 'timed' | 'plain' | 'unsynced' | 'instrumental' | 'none';
 
 export interface TrackSourceAvailability {
     id: number;

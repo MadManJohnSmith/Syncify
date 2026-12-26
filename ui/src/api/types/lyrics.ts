@@ -31,7 +31,7 @@ export interface LyricsStats {
 export interface Lyrics {
     id: number;
     track_id: number;
-    format: 'ttml' | 'lrc' | 'plain';
+    format: 'ttml' | 'lrc' | 'plain' | 'instrumental';
     sync_level: 'syllable' | 'word' | 'line' | 'none' | null;
     source: string | null;
     content: string;

@@ -2192,6 +2192,36 @@ fn synced_string_keeps_the_enhanced_lrc_and_falls_back_to_line_timing() {
     );
 }
 
+/// PL-59: el fin de una línea que da la Fuente se guarda como marca vacía
+/// cuando deja una pausa de 5 s o más; sin ella no se inventa nada.
+#[test]
+fn line_lrc_keeps_the_end_of_a_line_before_a_pause() {
+    let line = |start_time_ms, words: &str, end_time_ms| LyricsLine {
+        start_time_ms,
+        words: words.into(),
+        end_time_ms,
+    };
+    let response = LyricsResponse {
+        lines: vec![
+            line(1_000, "before the solo", Some(3_000)),
+            line(8_000, "short gap", Some(9_000)),
+            line(13_999, "no end", None),
+            line(30_000, "last", Some(31_000)),
+        ],
+        sync_type: "LINE_SYNCED".into(),
+        instrumental: false,
+        plain_lyrics: None,
+        provider: "fixture".into(),
+        source: "fixture".into(),
+        elrc_content: None,
+        matched: None,
+    };
+    assert_eq!(
+        LyricsClient::to_lrc_string(&response),
+        "[00:01.00]before the solo\n[00:03.00]\n[00:08.00]short gap\n[00:14.00]no end\n[00:30.00]last\n"
+    );
+}
+
 // #792 — LyricsPlus: contrato V2 del backend de YouLy+ (fixture sintético).
 
 const LYRICSPLUS_V2_WORD_JSON: &str = r#"{

@@ -180,7 +180,7 @@ def _production_allow_sites() -> list[tuple[str, int]]:
 # Suelo medido el 2026-12-14 en `ui/src/__tests__/views/`. Es el proxy elegido
 # por el dueno (#259, decisiones cerradas 2026-12-04): cada `toContain` con una
 # cadena literal congela copy de la interfaz en un test.
-COPY_BASELINE = 500
+COPY_BASELINE = 499
 VIEWS_SPEC_DIR = REPO_ROOT / "ui" / "src" / "__tests__" / "views"
 COPY_PATTERN = re.compile(r"\.toContain\(\s*(?:'|\"|`)")
 

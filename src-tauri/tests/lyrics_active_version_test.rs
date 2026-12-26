@@ -257,3 +257,52 @@ async fn test_manual_edit_wins_over_provider_versions() {
     assert_eq!(active.provider_id, "manual");
     assert_eq!(active.content, "[00:01.00]my corrected line");
 }
+
+/// PL-61/PL-62: el tipo que ven las consultas de biblioteca nombra las
+/// instrumentales y respeta, como la regla en Rust, que la edición manual gana.
+#[tokio::test]
+async fn test_library_type_names_instrumentals_and_prefers_manual_edits() {
+    let pool = setup_db().await;
+    let instrumental = seed_track(&pool, "No voice").await;
+    seed_legacy(
+        &pool,
+        instrumental,
+        "instrumental",
+        "none",
+        "lrclib",
+        "en",
+        "",
+    )
+    .await;
+    let marked = seed_track(&pool, "Marked").await;
+    seed_legacy(
+        &pool,
+        marked,
+        "plain",
+        "none",
+        "lrclib",
+        "en",
+        "[Instrumental]",
+    )
+    .await;
+    let edited = seed_track(&pool, "Edited").await;
+    record(&pool, edited, "lrclib", "en", "lrc", "line", "[00:01.00]a").await;
+    record(&pool, edited, "manual", "en", "plain", "none", "my words").await;
+
+    let sql = format!(
+        "SELECT {} FROM tracks t WHERE t.id = ?",
+        syncify_tauri_lib::services::lyrics_versions::active_lyrics_type_sql("t.id")
+    );
+    for (track, expected) in [
+        (instrumental, "instrumental"),
+        (marked, "instrumental"),
+        (edited, "plain"),
+    ] {
+        let kind: String = sqlx::query_scalar(&sql)
+            .bind(track)
+            .fetch_one(&pool)
+            .await
+            .expect("tipo");
+        assert_eq!(kind, expected, "pista {track}");
+    }
+}
