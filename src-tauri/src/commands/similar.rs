@@ -13,6 +13,7 @@ use tauri::State;
 
 use crate::commands::library_query::library_membership_sql;
 use crate::commands::listening::ListeningTrack;
+use crate::services::streaming::ELIGIBLE_STREAMING_ACCOUNT_SQL;
 use crate::services::sync_quarantine::QuarantineFilter;
 use crate::services::track_duplicates::not_merged_sql;
 use crate::AppState;
@@ -25,8 +26,10 @@ const MAX_PER_ARTIST: usize = 3;
 const CANDIDATE_POOL: i64 = 400;
 
 /// Devuelve hasta `limit` pistas parecidas a `seed_id`, sin la semilla, sin
-/// `exclude` y sin repetir título y artista. Las pistas en cuarentena («ya no
-/// está», como en la biblioteca) no suenan. Primero las que comparten más;
+/// `exclude` y sin repetir título y artista. Solo las que pueden sonar: con
+/// descarga local, o con una fuente Qobuz/Tidal disponible (el mismo filtro
+/// que el streaming) y una cuenta apta de ese servicio. Las pistas en
+/// cuarentena («ya no está», como en la biblioteca) no suenan. Primero las que comparten más;
 /// dentro de cada nivel el orden varía entre llamadas.
 pub async fn perform_similar_tracks(
     pool: &SqlitePool,
@@ -78,9 +81,16 @@ pub async fn perform_similar_tracks(
          LEFT JOIN artists a ON a.id = {cand_artist} \
          WHERE t.id NOT IN (SELECT value FROM json_each(?2)) \
            AND t.is_preview = 0 AND {not_merged} AND NOT {gone} \
-           AND (EXISTS (SELECT 1 FROM track_sources s WHERE s.track_id = t.id) \
+           AND (EXISTS (SELECT 1 FROM track_sources ts \
+                        JOIN services s ON s.id = ts.service_id \
+                        JOIN accounts a ON a.service_id = s.id \
+                        WHERE ts.track_id = t.id AND LOWER(s.name) IN ('qobuz', 'tidal') \
+                          AND ts.available = 1 \
+                          AND ts.availability_status IN ('available', 'unknown_unchecked') \
+                          AND {ELIGIBLE_STREAMING_ACCOUNT_SQL}) \
                 OR EXISTS (SELECT 1 FROM downloads d \
-                           WHERE d.track_id = t.id AND d.missing_since IS NULL)) \
+                           WHERE d.track_id = t.id AND d.file_path IS NOT NULL \
+                             AND d.missing_since IS NULL)) \
          ORDER BY \
            COALESCE(a.id = seed.artist_id, 0) * 4 \
            + COALESCE(t.genre_family = seed.genre_family, 0) * 3 \

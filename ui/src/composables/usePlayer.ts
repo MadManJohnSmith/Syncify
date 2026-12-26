@@ -458,8 +458,30 @@ function storedAutoplay(): boolean {
 }
 
 const autoplay = ref(storedAutoplay());
-/** Entradas que puso el autoplay: ceden el sitio a lo que encole el usuario. */
+const AUTOPLAY_ENTRIES_STORAGE_KEY = 'syncify:autoplay-entry-ids';
+/**
+ * Entradas que puso el autoplay: ceden el sitio a lo que encole el usuario y,
+ * si fallan, se saltan. Las pendientes se guardan para sobrevivir al reinicio.
+ */
 const autoplayEntryIds = new Set<string>();
+
+function storedAutoplayEntryIds(): string[] {
+    try {
+        const ids: unknown = JSON.parse(localStorage.getItem(AUTOPLAY_ENTRIES_STORAGE_KEY) ?? '[]');
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function persistAutoplayEntryIds(): void {
+    const ids = queue.value.map(e => e.entryId).filter(id => autoplayEntryIds.has(id));
+    try {
+        localStorage.setItem(AUTOPLAY_ENTRIES_STORAGE_KEY, JSON.stringify(ids));
+    } catch {
+        /* sin almacenamiento: dura lo que la sesión */
+    }
+}
 let autoplayBusy = false;
 /** Reemplazos de cola en curso: mientras dure uno, el autoplay no escribe. */
 const queueReplacements = ref(0);
@@ -534,6 +556,9 @@ function dropAutoplayEntries(): void {
     }
     autoplayEntryIds.clear();
 }
+
+// Altas, bajas y vaciados pasan todos por reasignar la cola.
+watch(queue, persistAutoplayEntryIds);
 
 function setAutoplay(on: boolean): void {
     autoplay.value = on;
@@ -857,9 +882,11 @@ function bindEngineEvents(): void {
         if (failure.seq < engineSeq) return;
         isLoadingSource.value = false;
         awaitingNext.value = false;
-        if (skipFailedTracks && queue.value.length > 0) {
-            // #798: en una cola de «Reproducir desde aquí» la pista que no abrió
-            // se salta y la reproducción sigue con la siguiente.
+        const head = queue.value[0];
+        if (head && (skipFailedTracks || autoplayEntryIds.has(head.entryId))) {
+            // #798: en una cola de «Reproducir desde aquí», o ante una
+            // sugerencia del autoplay, la pista que no abrió se salta y la
+            // reproducción sigue con la siguiente.
             void skipPastBackendFailure(failure.error);
             return;
         }
@@ -1158,7 +1185,7 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
         error.value = null;
         const outcome = await resolveAndPlay(entry, transition);
         if (transition.aborted) return 'stopped';
-        if (outcome === 'failed' && skipFailedTracks) {
+        if (outcome === 'failed' && (skipFailedTracks || autoplayEntryIds.has(entry.entryId))) {
             // #798: la pista no se pudo abrir; se descarta de la cola y se
             // prueba la siguiente, con tope de fallos seguidos.
             const capReached = noteSkippedTrack(proj.title);
@@ -1243,6 +1270,9 @@ async function recoverLostBackendQueue(): Promise<void> {
                 const ids = await playbackQueueEnqueue(pending.map(e => e.trackId), false);
                 const renamed = new Map<string, string>();
                 pending.forEach((entry, i) => { if (ids[i]) renamed.set(entry.entryId, ids[i]); });
+                for (const [oldId, newId] of renamed) {
+                    if (autoplayEntryIds.delete(oldId)) autoplayEntryIds.add(newId);
+                }
                 queue.value = queue.value.map(entry => {
                     const id = renamed.get(entry.entryId);
                     return id ? { ...entry, entryId: id } : entry;
@@ -1850,8 +1880,13 @@ async function restoreFromPersistence(): Promise<void> {
         volume.value = 1;
         persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
     }
+    const storedSuggestions = new Set(storedAutoplayEntryIds());
     queue.value = pending.map(mapQueueEntry);
     baseOrder = pending.map(e => e.entry_id);
+    for (const { entryId } of queue.value) {
+        if (storedSuggestions.has(entryId)) autoplayEntryIds.add(entryId);
+    }
+    persistAutoplayEntryIds();
     history.value = historyRows.map(mapQueueEntry);
 
     if (!snap.current) return;

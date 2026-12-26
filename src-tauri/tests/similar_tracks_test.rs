@@ -48,16 +48,45 @@ async fn track(pool: &SqlitePool, title: &str, artist_id: i64, family: &str) -> 
     id
 }
 
-async fn playable(pool: &SqlitePool, track_id: i64) {
+async fn source(pool: &SqlitePool, track_id: i64, service: &str) {
     sqlx::query(
         "INSERT INTO track_sources (track_id, service_id, service_track_id) \
-         VALUES (?, (SELECT id FROM services ORDER BY id LIMIT 1), ?)",
+         VALUES (?, (SELECT id FROM services WHERE LOWER(name) = ?), ?)",
     )
     .bind(track_id)
-    .bind(format!("s{track_id}"))
+    .bind(service)
+    .bind(format!("{service}-{track_id}"))
     .execute(pool)
     .await
     .expect("fuente");
+}
+
+/// Cuenta apta para streaming; devuelve la que ya hubiera.
+async fn account(pool: &SqlitePool, service: &str) -> i64 {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT a.id FROM accounts a JOIN services s ON s.id = a.service_id \
+         WHERE LOWER(s.name) = ?",
+    )
+    .bind(service)
+    .fetch_optional(pool)
+    .await
+    .expect("buscar cuenta");
+    if let Some(id) = existing {
+        return id;
+    }
+    sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) \
+         VALUES ((SELECT id FROM services WHERE LOWER(name) = ?), 'Cuenta', 1) RETURNING id",
+    )
+    .bind(service)
+    .fetch_one(pool)
+    .await
+    .expect("cuenta")
+}
+
+async fn playable(pool: &SqlitePool, track_id: i64) {
+    account(pool, "qobuz").await;
+    source(pool, track_id, "qobuz").await;
 }
 
 #[tokio::test]
@@ -133,16 +162,10 @@ async fn una_pista_en_cuarentena_no_suena() {
     let seed = track(&pool, "Base", one, "rock").await;
     let alive = track(&pool, "Viva", one, "rock").await;
     let gone = track(&pool, "Retirada", one, "rock").await;
-    let account: i64 = sqlx::query_scalar(
-        "INSERT INTO accounts (service_id, display_name, is_active) \
-         VALUES ((SELECT id FROM services ORDER BY id LIMIT 1), 'Cuenta', 1) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("cuenta");
     for id in [seed, alive, gone] {
         playable(&pool, id).await;
     }
+    let account = account(&pool, "qobuz").await;
     favorite_membership(&pool, account, alive).await;
     let marked = favorite_membership(&pool, account, gone).await;
     sqlx::query("INSERT INTO sync_quarantine (membership_id) VALUES (?)")
@@ -190,4 +213,50 @@ async fn metadatos_vacios_y_titulos_no_ascii() {
 
     assert_eq!(ids, vec![other]);
     assert!(!ids.contains(&same_title));
+}
+
+#[tokio::test]
+async fn solo_sugiere_lo_que_puede_sonar() {
+    let pool = migrated_pool().await;
+    let one = artist(&pool, "Uno").await;
+    let seed = track(&pool, "Base", one, "rock").await;
+    let streamable = track(&pool, "Con cuenta", one, "rock").await;
+    let spotify_only = track(&pool, "Solo Spotify", one, "rock").await;
+    let spotify_downloaded = track(&pool, "Descargada", one, "rock").await;
+    let no_account = track(&pool, "Sin cuenta", one, "rock").await;
+    let unavailable = track(&pool, "No disponible", one, "rock").await;
+    playable(&pool, streamable).await;
+    playable(&pool, unavailable).await;
+    sqlx::query("UPDATE track_sources SET available = 0 WHERE track_id = ?")
+        .bind(unavailable)
+        .execute(&pool)
+        .await
+        .expect("fuente retirada");
+    account(&pool, "spotify").await;
+    source(&pool, spotify_only, "spotify").await;
+    source(&pool, spotify_downloaded, "spotify").await;
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, '/lib/x.flac')")
+        .bind(spotify_downloaded)
+        .execute(&pool)
+        .await
+        .expect("descarga");
+    source(&pool, no_account, "tidal").await;
+
+    let suggested = || async {
+        let mut ids: Vec<i64> = perform_similar_tracks(&pool, seed, &[], Some(10))
+            .await
+            .expect("parecidas")
+            .iter()
+            .map(|t| t.track_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(suggested().await, vec![streamable, spotify_downloaded]);
+
+    sqlx::query("UPDATE accounts SET credentials_invalid = 1")
+        .execute(&pool)
+        .await
+        .expect("sesión caducada");
+    assert_eq!(suggested().await, vec![spotify_downloaded]);
 }
