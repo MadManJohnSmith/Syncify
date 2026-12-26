@@ -358,7 +358,6 @@ Open Accounts to Sync
         :key="item.to"
         :href="item.to"
         :data-testid="item.testid"
-        :data-tour="item.tour"
         :aria-current="isUtilityActive(item) ? 'page' : undefined"
         :class="[
           'inline-flex items-center justify-center gap-2 h-8 px-3 rounded-full border text-xs font-semibold tracking-wide whitespace-nowrap transition-colors',
