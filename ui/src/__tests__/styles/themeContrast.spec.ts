@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { contrastRatio } from '@/utils/colorContrast'
 import { THEMES } from '@/composables/useTheme'
-import { resolveColor, resolveSurfaces } from '../helpers/themeTokens'
+import { resolveColor, resolveSurfaces, themeVars } from '../helpers/themeTokens'
 
 const NORMAL_TEXT = 4.5
 const LARGE_TEXT_OR_CONTROL = 3
@@ -69,6 +69,46 @@ describe('WCAG AA contrast of the themes (main.css)', () => {
       const accent = resolveColor(c.themeId, token, s.bg, c.overrides)
       expect(contrastRatio(onAccent, accent), `--on-accent over ${token}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
     }
+  })
+
+  // Eyebrows, chips and status messages are small text.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: accent ink and status colors as text ≥ 4.5:1', (_label, c) => {
+    const s = resolveSurfaces(c.themeId, c.overrides)
+    for (const token of ['--accent-ink', '--ok', '--warn', '--error', '--info']) {
+      for (const [name, bg] of Object.entries(s)) {
+        const color = resolveColor(c.themeId, token, bg, c.overrides)
+        expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(NORMAL_TEXT)
+      }
+    }
+  })
+
+  // WCAG 1.4.11: the favorite heart and the outline of a field are the only cue.
+  it.each(CASES.map((c) => [c.label, c] as const))('%s: heart and field borders ≥ 3:1', (_label, c) => {
+    const s = resolveSurfaces(c.themeId, c.overrides)
+    const surfaces = { ...s, lowest: resolveColor(c.themeId, '--surface-lowest', s.bg, c.overrides) }
+    for (const token of ['--heart', '--border-field']) {
+      for (const [name, bg] of Object.entries(surfaces)) {
+        const color = resolveColor(c.themeId, token, bg, c.overrides)
+        expect(contrastRatio(color, bg), `${token} over ${name}`).toBeGreaterThanOrEqual(LARGE_TEXT_OR_CONTROL)
+      }
+    }
+  })
+
+  // A theme that leaves these to the Chameleon block follows the playing cover.
+  it.each(THEMES.filter((t) => t.id !== 'camaleon').map((t) => t.id))('%s declares its own heart, glow and status colors', (id) => {
+    const vars = themeVars(id)
+    for (const token of ['--heart', '--glow', '--aura', '--ok', '--warn', '--error', '--info', '--border-field']) {
+      expect(`${token}: ${vars.get(token)}`).not.toContain('--tint-')
+    }
+    const resolve = (token: string) => resolveColor(id, token, undefined, { '--tint-h': '0' })
+    expect(resolve('--heart')).toEqual(resolveColor(id, '--heart', undefined, { '--tint-h': '180' }))
+  })
+})
+
+describe('form fields take the 3:1 outline (forms.css)', () => {
+  it('every input, select and textarea draws --border with --border-field', () => {
+    const forms = readFileSync(resolve(__dirname, '../../styles/forms.css'), 'utf8')
+    expect(forms).toMatch(/textarea\s*\{[^}]*--border:\s*var\(--border-field\)/)
   })
 })
 

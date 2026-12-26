@@ -22,7 +22,7 @@ export const DENSITY_ROW_HEIGHTS = {
   playlistTrack: { cozy: 56, compact: 44 },
   lyricsTrack: { cozy: 64, compact: 50 },
   metadataTrack: { cozy: 64, compact: 50 },
-  download: { cozy: 44, compact: 36 },
+  download: { cozy: 44, compact: 38 },
 } as const
 
 export const MODAL_SIZES = {

@@ -182,7 +182,8 @@ describe('design tokens: Tinta colors match the design system', () => {
   }
 
   it('the dynamic-accent mirror uses the same surfaces and ink', () => {
-    expect(THEME_PALETTES.tinta.surfaces(0)).toEqual([tinta.get('--bg-base'), tinta.get('--surface-1'), tinta.get('--surface-2')])
+    expect(THEME_PALETTES.tinta.surfaces(0).slice(0, 3)).toEqual([tinta.get('--bg-base'), tinta.get('--surface-1'), tinta.get('--surface-2')])
+    expect(THEME_PALETTES.tinta.surfaces(0).slice(3)).toEqual([tinta.get('--bg-shell'), tinta.get('--surface-highest')])
     expect(THEME_PALETTES.tinta.onAccent).toBe(tinta.get('--on-accent'))
   })
 })

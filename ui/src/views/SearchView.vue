@@ -286,6 +286,9 @@ import type {
 } from '@/api/types/catalogSearch'
 import type { Account, LibraryTrack } from '@/api/types'
 
+/** D-27: consulta con la que se abre el buscador. */
+const props = defineProps<{ initialQuery?: string; initialTab?: 'library' | 'providers' }>()
+
 const emit = defineEmits<{ close: [] }>()
 
 const router = useRouter()
@@ -930,6 +933,13 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(async () => {
   document.addEventListener('keydown', onKeydown)
+  const query = props.initialQuery?.trim()
+  if (query) {
+    searchQuery.value = query
+    activeTab.value = props.initialTab ?? 'library'
+    if (activeTab.value === 'providers') void performCatalogSearch(query)
+    else void performSearch(query)
+  }
   await nextTick()
   searchInput.value?.focus()
 })

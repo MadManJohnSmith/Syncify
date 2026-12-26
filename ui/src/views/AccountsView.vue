@@ -3631,6 +3631,11 @@ onMounted(async () => {
   await fetchData()
   await loadLibraryPaths()
 
+  // D-27: «Reconnect» de Descargas llega con el servicio que hay que arreglar.
+  const wanted = router?.currentRoute?.value?.query?.service
+  const linked = services.value.find(service => service.id === wanted)
+  if (linked) void openServiceSettings(linked)
+
   // S196: rehydrate the backend Spotify credential cache on every view mount
   // so a packaged app (no .env) can connect right after configuring the UI.
   await ensureSpotifyApiConfigLoaded()

@@ -10,6 +10,9 @@ import PathSelector from '@/components/settings/PathSelector.vue'
 import App from '@/App.vue'
 import { resetMocks, mockInvoke } from '../setup'
 import { open } from '@tauri-apps/plugin-dialog'
+import { getVersion } from '@tauri-apps/api/app'
+
+vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn().mockResolvedValue('0.0.0') }))
 
 describe('SplashScreen.vue & App.vue Startup Lifecycle (TASK-64)', () => {
   beforeEach(() => {
@@ -23,6 +26,13 @@ describe('SplashScreen.vue & App.vue Startup Lifecycle (TASK-64)', () => {
     vi.restoreAllMocks()
   })
 
+
+  it('S-78: shows the version of the running app', async () => {
+    vi.mocked(getVersion).mockResolvedValueOnce('9.8.7')
+    const wrapper = mount(SplashScreen)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="splash-version"]').text()).toBe('v9.8.7')
+  })
 
   describe('App.vue splash screen reactive lifecycle', () => {
 

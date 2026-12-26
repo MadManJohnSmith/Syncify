@@ -122,7 +122,12 @@
     <!-- Global Components -->
     <ToastNotifications />
     <CommandPalette v-model="showCommandPalette" @close="showCommandPalette = false" />
-    <SearchView v-if="showSearchModal" @close="closeSearchModal" />
+    <SearchView
+      v-if="showSearchModal"
+      :initial-query="searchRequest?.query"
+      :initial-tab="searchRequest?.tab"
+      @close="closeSearchModal"
+    />
     <KeyboardShortcuts @search="openSearchModal" @command-palette="showCommandPalette = true" />
     <OnboardingWizard
       v-if="showOnboarding"
@@ -148,6 +153,7 @@ import CommandPalette from './components/CommandPalette.vue'
 import KeyboardShortcuts from './components/KeyboardShortcuts.vue'
 import SearchView from './views/SearchView.vue'
 import OnboardingWizard from './components/OnboardingWizard.vue'
+import { OPEN_SEARCH_EVENT, type OpenSearchRequest } from './utils/searchEvents'
 
 // Composables & APIs
 import { useGlobalTasks } from './composables/useGlobalTasks'
@@ -407,7 +413,15 @@ watch(() => route?.path, () => {
   if (sidebarOverlay.value) sidebarOpenOnMobile.value = false
 })
 
+const searchRequest = ref<OpenSearchRequest | null>(null)
+
 function openSearchModal() {
+  searchRequest.value = null
+  showSearchModal.value = true
+}
+
+function onOpenSearch(event: Event) {
+  searchRequest.value = (event as CustomEvent<OpenSearchRequest>).detail
   showSearchModal.value = true
 }
 
@@ -538,6 +552,7 @@ onMounted(async () => {
   syncViewportMode()
   window.addEventListener('resize', handleViewportResize)
   window.addEventListener(NAVIGATE_EVENT, onNotificationNavigate)
+  window.addEventListener(OPEN_SEARCH_EVENT, onOpenSearch)
 
   // Listen for missing python dependencies
   try {
@@ -579,6 +594,7 @@ onUnmounted(() => {
   stopNotificationListening()
   window.removeEventListener('resize', handleViewportResize)
   window.removeEventListener(NAVIGATE_EVENT, onNotificationNavigate)
+  window.removeEventListener(OPEN_SEARCH_EVENT, onOpenSearch)
   window.removeEventListener('contextmenu', handleGlobalContextMenu)
   document.removeEventListener('keydown', handleKeydown)
   unregisterBeforeEach?.()

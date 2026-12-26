@@ -58,6 +58,8 @@ export type EnqueueDownloadsRequest =
     | { target: 'job'; request: DownloadJobRequest }
     | { target: 'catalog'; request: CreateCatalogDownloadJobRequest }
     | { target: 'url'; url: string }
+    /** A cancelled queue row again, with the options it was asked with. */
+    | { target: 'requeue'; queueId: number }
 
 export interface EnqueueTracksResult {
     jobId: number
@@ -114,6 +116,7 @@ export function enqueueDownloads(request: SelectionDownloadRequest): Promise<Lib
 export function enqueueDownloads(request: { target: 'job'; request: DownloadJobRequest }): Promise<CreateDownloadJobResponse>
 export function enqueueDownloads(request: { target: 'catalog'; request: CreateCatalogDownloadJobRequest }): Promise<CreateCatalogDownloadJobResponse>
 export function enqueueDownloads(request: { target: 'url'; url: string }): Promise<UrlParseResult>
+export function enqueueDownloads(request: { target: 'requeue'; queueId: number }): Promise<{ jobId: number }>
 export async function enqueueDownloads(request: EnqueueDownloadsRequest): Promise<unknown> {
     const wire =
         request.target === 'tracks' || request.target === 'redownload'
