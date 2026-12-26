@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::full_album::{
-    build_full_album_tracklist, perform_add_missing_album_tracks, AlbumCache, AlbumTrackRef,
-    FullAlbumTracklist,
+    build_full_album_tracklist, export_reference_list, perform_add_missing_album_tracks,
+    AlbumCache, AlbumTrackRef, FullAlbumTracklist,
 };
 use syncify_tauri_lib::commands::full_artist::{
     build_artist_discography, perform_add_missing_artist_album, ArtistCache,
 };
+use syncify_tauri_lib::services::album_editions::{save_preference, EditionPreference};
 use syncify_tauri_lib::services::catalog_search::{
     CatalogAlbum, CatalogAlbumTrack, CatalogArtist, CatalogPage, CatalogPageRequest,
     CatalogSearchError, CatalogSearchFuture, CatalogSearchGateway, CatalogSearchProvider,
@@ -564,4 +565,43 @@ async fn the_discography_says_when_the_result_cap_was_hit() {
     assert!(!load().await.unwrap().truncated);
     f.provider.0.lock().unwrap().endless = true;
     assert!(load().await.unwrap().truncated);
+}
+
+/// Con una edición base elegida, exportar numera con la lista de esa edición y
+/// no con la más completa que enseña la vista (0167).
+#[tokio::test]
+async fn an_export_is_numbered_by_the_chosen_base_edition() {
+    let f = fixture().await;
+    let deluxe = own_album(&f.db, f.artist, "Album (Deluxe)", "2002-06-01").await;
+    own_track(&f.db, f.artist, deluxe, "Four", "USAAA0000004").await;
+    {
+        let mut state = f.provider.0.lock().unwrap();
+        state
+            .albums
+            .push(release("q-deluxe", "Album (Deluxe)", 4, false));
+        let mut tracks = state.tracks[0].1.clone();
+        tracks.push(song("q4", "Four", "USAAA0000004", 4, false));
+        state.tracks.push(("q-deluxe".into(), tracks));
+    }
+    let base_cache = AlbumCache::default();
+    let numbering = || async {
+        export_reference_list(&f.db, &f.gateway, &f.albums, &base_cache, f.album)
+            .await
+            .unwrap()
+            .map(|list| list.len())
+    };
+    assert_eq!(numbering().await, Some(4), "the view's most complete list");
+
+    save_preference(
+        &f.db,
+        f.album,
+        &EditionPreference {
+            mode: "mixed".into(),
+            base_album_id: Some(f.album),
+            export_layout: "unified".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(numbering().await, Some(3), "the base edition's own list");
 }

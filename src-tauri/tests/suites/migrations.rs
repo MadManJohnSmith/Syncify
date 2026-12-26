@@ -8,6 +8,8 @@ mod account_external_user_id_0089_test;
 mod account_lifecycle_migration_test;
 #[path = "../account_profiles_migration_test.rs"]
 mod account_profiles_migration_test;
+#[path = "../album_edition_export_0167_test.rs"]
+mod album_edition_export_0167_test;
 #[path = "../apple_music_storefront_pagination_and_migration_test.rs"]
 mod apple_music_storefront_pagination_and_migration_test;
 #[path = "../bd_sql_column_alignment_test.rs"]

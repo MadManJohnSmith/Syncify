@@ -10,6 +10,7 @@
 //! cada consulta, así que una pista recién añadida sale encendida sin sync.
 
 use super::*;
+use crate::services::album_editions;
 use crate::services::catalog_search::{
     CatalogAlbum, CatalogAlbumTrack, CatalogPageRequest, CatalogSearchError,
     CatalogSearchErrorKind, CatalogSearchGateway, CatalogSearchRequest,
@@ -56,6 +57,12 @@ impl<T: Clone> TtlCache<T> {
             entries.insert(key, (Instant::now(), value));
         }
     }
+
+    pub fn remove(&self, key: i64) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(&key);
+        }
+    }
 }
 
 /// Lista de una edición tal como la dio el servicio.
@@ -68,7 +75,9 @@ pub struct RemoteTracklist {
 
 pub type AlbumCache = TtlCache<RemoteTracklist>;
 
-static ALBUM_CACHE: LazyLock<AlbumCache> = LazyLock::new(AlbumCache::default);
+pub(crate) static ALBUM_CACHE: LazyLock<AlbumCache> = LazyLock::new(AlbumCache::default);
+/// Listas de la edición base para exportar, aparte de las de la vista.
+pub(crate) static BASE_CACHE: LazyLock<AlbumCache> = LazyLock::new(AlbumCache::default);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +101,23 @@ pub struct FullAlbumTrack {
     pub service_track_id: Option<String>,
     pub isrc: Option<String>,
     pub explicit: Option<bool>,
+    /// Hueco de la lista (título comparable y repetición): la elección de
+    /// versión se guarda contra él.
+    pub slot_key: String,
+    /// Copias propias entre las que se puede cambiar; vacío si no hay otra.
+    pub versions: Vec<TrackVersion>,
+}
+
+/// Una copia propia que puede ocupar un hueco de la lista.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackVersion {
+    pub track_id: i64,
+    pub album_title: String,
+    pub title: String,
+    pub explicit: bool,
+    pub duration_ms: Option<i64>,
+    pub downloaded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -155,9 +181,9 @@ pub struct LocalAlbumTrack {
     pub explicit: bool,
 }
 
-struct AlbumIdentity {
-    title: String,
-    artist: Option<String>,
+pub(crate) struct AlbumIdentity {
+    pub(crate) title: String,
+    pub(crate) artist: Option<String>,
     qobuz_id: Option<String>,
     tidal_id: Option<String>,
 }
@@ -191,8 +217,8 @@ pub async fn add_missing_album_tracks(
     perform_add_missing_album_tracks(&state.db, &gateway, &ALBUM_CACHE, album_id, &tracks).await
 }
 
-/// Núcleo testeable: lee lo propio, pide la lista (o la saca de la caché) y las
-/// junta.
+/// Núcleo testeable: lee lo propio, pide la lista (o la saca de la caché), las
+/// junta y aplica la elección de edición guardada (0167).
 pub async fn build_full_album_tracklist(
     db: &DbPool,
     gateway: &CatalogSearchGateway,
@@ -202,47 +228,61 @@ pub async fn build_full_album_tracklist(
 ) -> Result<FullAlbumTracklist, String> {
     load_tracklist(db, gateway, cache, album_id, force_refresh)
         .await
-        .map(|(view, _)| view)
+        .map(|loaded| loaded.view)
 }
 
-/// La vista y, si la hubo, la lista del servicio de la que salió.
-async fn load_tracklist(
+pub(crate) struct LoadedTracklist {
+    pub(crate) view: FullAlbumTracklist,
+    /// La lista del servicio de la que salió, si la hubo.
+    pub(crate) remote: Option<RemoteTracklist>,
+    /// Álbum al que se añade lo que falta: el de la edición que se muestra.
+    pub(crate) target_album_id: i64,
+}
+
+pub(crate) async fn load_tracklist(
     db: &DbPool,
     gateway: &CatalogSearchGateway,
     cache: &AlbumCache,
     album_id: i64,
     force_refresh: bool,
-) -> Result<(FullAlbumTracklist, Option<RemoteTracklist>), String> {
-    let identity = album_identity(db, album_id).await?;
-    let local = local_edition_tracks(db, album_id, &identity).await?;
+) -> Result<LoadedTracklist, String> {
+    let editions = album_editions::load_context(db, album_id).await?;
+    let target = editions.shown_album_id();
+    // «Una edición» y «Separadas» piden esa edición, no la más completa.
+    let exact = editions.shows_one_edition();
+    let identity = album_identity(db, target).await?;
+    let mut local = local_edition_tracks(db, target, &identity).await?;
+    if exact {
+        local.retain(|track| track.album_id == target);
+    }
     let explicit = library_is_explicit(&identity.title, &local);
 
     // La biblioteca pudo volverse explícita después de guardar la lista.
     let cached = (!force_refresh)
-        .then(|| cache.get(album_id))
+        .then(|| cache.get(target))
         .flatten()
         .filter(|list| !(explicit && is_clean_edition(list)));
     let remote = match cached {
         Some(list) => Ok(list),
-        None => fetch_remote(gateway, &identity, explicit)
+        None => fetch_remote(gateway, &identity, explicit, exact)
             .await
             .map(|fetched| {
                 // Con un servicio conectado caído la lista puede no ser la
                 // más completa: no se guarda como tal.
                 if !fetched.partial {
-                    cache.put(album_id, fetched.list.clone());
+                    cache.put(target, fetched.list.clone());
                 }
                 fetched.list
             }),
     };
 
-    Ok(match remote {
+    let (mut view, remote) = match remote {
         Ok(list) => {
             let service_id = service_id(db, &list.service).await?;
             let view = FullAlbumTracklist {
                 album_id,
                 tracks: merge_tracklist(
-                    album_id,
+                    target,
                     &local,
                     &list.tracks,
                     Some((&list.service, service_id)),
@@ -258,7 +298,7 @@ async fn load_tracklist(
         Err(error) => {
             let view = FullAlbumTracklist {
                 album_id,
-                tracks: merge_tracklist(album_id, &local, &[], None),
+                tracks: merge_tracklist(target, &local, &[], None),
                 service: None,
                 service_album_id: None,
                 service_album_title: None,
@@ -267,7 +307,66 @@ async fn load_tracklist(
             };
             (view, None)
         }
+    };
+    view.tracks = editions.apply(std::mem::take(&mut view.tracks));
+    // Lo dudoso entre ediciones va a Reviews; nunca se junta solo.
+    if let Err(error) = editions.queue_doubtful_matches(db).await {
+        tracing::warn!(album_id, %error, "could not queue doubtful edition matches");
+    }
+    Ok(LoadedTracklist {
+        view,
+        remote,
+        target_album_id: target,
     })
+}
+
+/// La lista que numera una exportación: la de la edición base si se eligió una
+/// y el servicio la tiene; si no, la que enseña la vista.
+pub async fn export_reference_list(
+    db: &DbPool,
+    gateway: &CatalogSearchGateway,
+    cache: &AlbumCache,
+    base_cache: &AlbumCache,
+    album_id: i64,
+) -> Result<Option<Vec<CatalogAlbumTrack>>, String> {
+    let editions = album_editions::load_context(db, album_id).await?;
+    let loaded = load_tracklist(db, gateway, cache, album_id, false).await?;
+    let shown = loaded.remote.map(|list| list.tracks);
+    let one_edition = editions.shows_one_edition();
+    let reference = editions
+        .base_album_id()
+        .or_else(|| one_edition.then(|| editions.most_complete_edition()));
+    let Some(reference) = reference else {
+        return Ok(shown);
+    };
+    if one_edition && reference == loaded.target_album_id {
+        return Ok(shown);
+    }
+    let own = match base_cache.get(reference) {
+        Some(list) => Some(list),
+        None => {
+            let identity = album_identity(db, reference).await?;
+            let mut local = local_edition_tracks(db, reference, &identity).await?;
+            local.retain(|track| track.album_id == reference);
+            let explicit = library_is_explicit(&identity.title, &local);
+            match fetch_remote(gateway, &identity, explicit, true).await {
+                Ok(fetched) => {
+                    if !fetched.partial {
+                        base_cache.put(reference, fetched.list.clone());
+                    }
+                    Some(fetched.list)
+                }
+                Err(error) => {
+                    tracing::warn!(album_id, %error, "could not load the base edition tracklist");
+                    None
+                }
+            }
+        }
+    };
+    // En «una edición» o «separadas», la lista de otra edición no numera esta.
+    Ok(own
+        .map(|list| list.tracks)
+        .or_else(|| shown.filter(|_| !one_edition)))
 }
 
 pub async fn perform_add_missing_album_tracks(
@@ -279,7 +378,11 @@ pub async fn perform_add_missing_album_tracks(
 ) -> Result<AddAlbumTracksReport, String> {
     // La lista sale de la caché (o del servicio): la vista solo dice qué
     // pistas quiere, nunca con qué metadatos.
-    let (list, remote) = load_tracklist(db, gateway, cache, album_id, false).await?;
+    let LoadedTracklist {
+        view: list,
+        remote,
+        target_album_id,
+    } = load_tracklist(db, gateway, cache, album_id, false).await?;
     let Some(remote) = remote else {
         return Err(format!(
             "The album tracklist could not be loaded: {}",
@@ -323,7 +426,7 @@ pub async fn perform_add_missing_album_tracks(
             });
             continue;
         }
-        match add_album_track(db, album_id, service_id, account_id, track).await {
+        match add_album_track(db, target_album_id, service_id, account_id, track).await {
             Ok((track_id, added)) => {
                 if added {
                     report.added += 1;
@@ -572,7 +675,7 @@ pub(crate) async fn service_id(db: &DbPool, service: &str) -> Result<i64, String
         .ok_or_else(|| format!("Unknown service: {service}"))
 }
 
-async fn album_identity(db: &DbPool, album_id: i64) -> Result<AlbumIdentity, String> {
+pub(crate) async fn album_identity(db: &DbPool, album_id: i64) -> Result<AlbumIdentity, String> {
     let row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
         r#"
         SELECT al.title,
@@ -598,7 +701,7 @@ async fn album_identity(db: &DbPool, album_id: i64) -> Result<AlbumIdentity, Str
 /// Pistas propias: las que lista la ficha del álbum y las de sus otras
 /// ediciones (mismo título base, sin «(Deluxe)», «[Explicit]»…, y mismo
 /// artista principal).
-async fn local_edition_tracks(
+pub(crate) async fn local_edition_tracks(
     db: &DbPool,
     album_id: i64,
     identity: &AlbumIdentity,
@@ -724,12 +827,13 @@ async fn fetch_remote(
     gateway: &CatalogSearchGateway,
     identity: &AlbumIdentity,
     explicit: bool,
+    exact: bool,
 ) -> Result<FetchedTracklist, String> {
     let mut found: Vec<RemoteTracklist> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut partial = false;
     for service in TRACKLIST_SERVICES {
-        match remote_tracklist(gateway, service, identity, explicit).await {
+        match remote_tracklist(gateway, service, identity, explicit, exact).await {
             Ok(Some(list)) => found.push(list),
             Ok(None) => {}
             Err(failure) => {
@@ -766,6 +870,7 @@ async fn remote_tracklist(
     service: &str,
     identity: &AlbumIdentity,
     explicit: bool,
+    exact: bool,
 ) -> Result<Option<RemoteTracklist>, CatalogSearchError> {
     let title = identity.title.as_str();
     let artist = identity.artist.as_deref();
@@ -801,7 +906,11 @@ async fn remote_tracklist(
         upc: None,
         explicit: None,
     });
-    let album = match pick_album(&page.items, title, artist, explicit) {
+    let mut items = page.items;
+    if exact {
+        items.retain(|album| normalize(&album.title) == normalize(title));
+    }
+    let album = match pick_album(&items, title, artist, explicit) {
         Some(clean) if explicit && clean.explicit == Some(false) => {
             stored.filter(|own| own.id != clean.id).or(Some(clean))
         }
@@ -901,20 +1010,33 @@ pub fn merge_tracklist(
     }
     // Título idéntico y, si no, sin la marca de remasterización o reedición.
     // Una pista explícita y una limpia nunca se toman la una por la otra.
-    for same in [normalize as fn(&str) -> String, track_match_key] {
+    // Y, solo entre dos explícitas, sin el «(Explicit)» de una de ellas (#1009).
+    for (same, explicit_only) in [
+        (normalize as fn(&str) -> String, false),
+        (track_match_key, false),
+        (explicit_match_key, true),
+    ] {
         for (row, track) in remote.iter().enumerate() {
-            if matches[row].is_some() {
+            if matches[row].is_some() || (explicit_only && track.explicit != Some(true)) {
                 continue;
             }
             let wanted = same(&track.title);
-            let found = order.iter().copied().find(|&i| {
+            // Con títulos repetidos gana la que ocupa esa posición.
+            let elsewhere = |i: usize| {
+                local[i].track_number != track.track_number.map(i64::from)
+                    || local[i].disc_number.unwrap_or(1)
+                        != i64::from(track.disc_number.unwrap_or(1))
+            };
+            let candidates = order.iter().copied().filter(|&i| {
                 !used[i]
                     && same(&local[i].title) == wanted
+                    && (!explicit_only || local[i].explicit)
                     && !explicit_conflict(&local[i], track)
                     && local[i]
                         .duration_ms
                         .is_none_or(|d| (d - track.duration_ms).abs() <= DURATION_TOLERANCE_MS)
             });
+            let found = candidates.min_by_key(|&i| (local[i].album_id != album_id, elsewhere(i)));
             if let Some(i) = found {
                 used[i] = true;
                 matches[row] = Some((i, "title"));
@@ -939,6 +1061,8 @@ pub fn merge_tracklist(
             service_track_id: Some(track.id.clone()),
             isrc,
             explicit: track.explicit,
+            slot_key: String::new(),
+            versions: Vec::new(),
         };
         if let Some((i, how)) = found {
             let own = &local[i];
@@ -980,6 +1104,8 @@ pub fn merge_tracklist(
             service_track_id: None,
             isrc: own.isrc.clone(),
             explicit: Some(own.explicit),
+            slot_key: String::new(),
+            versions: Vec::new(),
         });
     }
     if remote.is_empty() {
@@ -1040,13 +1166,20 @@ fn is_reissue_suffix(words: &[&str]) -> bool {
 
 /// Título de pista sin la marca de remasterización o reedición. «Clean»,
 /// «Explicit», «Extended», «Live», «Remix»… siguen siendo otra pista.
-fn track_match_key(title: &str) -> String {
+pub(crate) fn track_match_key(title: &str) -> String {
     strip_suffixes(title, is_reissue_suffix)
+}
+
+/// Además sin «Explicit». «Clean» nunca se quita.
+fn explicit_match_key(title: &str) -> String {
+    strip_suffixes(title, |words| {
+        is_reissue_suffix(words) || matches!(words, ["explicit"] | ["explicit", "version"])
+    })
 }
 
 /// Además sin «Clean»/«Explicit»: para saber si dos pistas son la misma
 /// canción en sus dos versiones.
-fn unmarked_key(title: &str) -> String {
+pub(crate) fn unmarked_key(title: &str) -> String {
     strip_suffixes(title, |words| {
         is_reissue_suffix(words)
             || matches!(
@@ -1056,7 +1189,7 @@ fn unmarked_key(title: &str) -> String {
     })
 }
 
-fn normalize_isrc_text(isrc: &str) -> String {
+pub(crate) fn normalize_isrc_text(isrc: &str) -> String {
     isrc.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
@@ -1174,6 +1307,15 @@ mod tests {
         let rows = merge_tracklist(1, &[other], &[catalog("Song", true)], Some(("qobuz", 2)));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].library_track_id, None);
+    }
+
+    #[test]
+    fn an_explicit_marker_matches_only_between_explicit_tracks() {
+        assert!(matched("Song (Explicit)", true, "Song", true));
+        assert!(matched("Song [Explicit]", true, "Song", true));
+        assert!(!matched("Song (Explicit)", true, "Song", false));
+        assert!(!matched("Song (Explicit)", false, "Song", true));
+        assert!(!matched("Song (Clean)", true, "Song", true));
     }
 
     #[test]

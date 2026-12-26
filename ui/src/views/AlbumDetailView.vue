@@ -150,6 +150,49 @@
               </button>
             </div>
           </div>
+          <div class="flex flex-wrap items-center gap-3 mb-3">
+            <template v-if="editions && editions.editions.length > 1">
+              <label class="flex items-center gap-2 text-sm text-ink-2">
+                Editions
+                <select class="filter-field target-min text-sm" data-testid="album-edition-mode" :value="editions.mode" @change="chooseMode">
+                  <option value="unified_auto">Combined (automatic)</option>
+                  <option value="single_edition">Single edition</option>
+                  <option value="mixed">Mixed editions</option>
+                  <option value="separate">Separate albums</option>
+                </select>
+              </label>
+              <label v-if="editions.mode !== 'separate'" class="flex items-center gap-2 text-sm text-ink-2">
+                Base edition
+                <select
+                  class="filter-field target-min text-sm max-w-64"
+                  data-testid="album-base-edition"
+                  :value="editions.baseAlbumId === null ? '' : String(editions.baseAlbumId)"
+                  @change="chooseBase"
+                >
+                  <option v-if="editions.mode !== 'single_edition'" value="">Most complete</option>
+                  <option v-for="edition in editions.editions" :key="edition.albumId" :value="String(edition.albumId)">
+                    {{ edition.title }}{{ edition.explicit ? ' · Explicit' : '' }} ({{ edition.trackCount }})
+                  </option>
+                </select>
+              </label>
+            </template>
+            <button
+              v-if="editions"
+              type="button"
+              class="btn btn--secondary btn--compact target-min ml-auto"
+              data-testid="album-export-open"
+              @click="exportOpen = true"
+            >Export / organize…</button>
+          </div>
+          <AlbumExportModal
+            v-if="editions"
+            v-model:open="exportOpen"
+            :album-id="album.id"
+            :initial-layout="editions.mode === 'separate' ? 'by_edition' : editions.exportLayout"
+            :last-export="editions.lastExport"
+            @changed="loadAlbum({ silent: true })"
+            @layout="saveEditions({ exportLayout: $event })"
+          />
           <div
             v-if="fullError && !fullLoading"
             class="notice-banner mb-3"
@@ -208,6 +251,17 @@
                 <p class="font-medium text-ink truncate">{{ row.title }}</p>
                 <p v-if="row.artist_name" class="text-sm text-ink-2 truncate">{{ row.artist_name }}</p>
               </div>
+              <select
+                v-if="row.versions.length > 0"
+                class="filter-field target-min max-w-44 text-sm"
+                data-testid="album-track-version"
+                :aria-label="`Version of ${row.title}`"
+                :value="row.chosen ? String(row.ownId) : ''"
+                @change="chooseVersion(row, $event)"
+              >
+                <option value="">Automatic</option>
+                <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
+              </select>
               <AppBadge v-if="row.service" tone="neutral" data-testid="album-missing-service">{{ formatServiceName(row.service) }}</AppBadge>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
@@ -285,6 +339,17 @@
                 data-testid="album-track-edition"
                 :title="`This track is in your library from ${row.editionTitle}`"
               >{{ row.editionTitle }}</AppBadge>
+              <select
+                v-if="row.versions.length > 0"
+                class="filter-field target-min max-w-44 text-sm"
+                data-testid="album-track-version"
+                :aria-label="`Version of ${row.title}`"
+                :value="row.chosen ? String(row.ownId) : ''"
+                @change="chooseVersion(row, $event)"
+              >
+                <option value="">Automatic</option>
+                <option v-for="version in row.versions" :key="version.trackId" :value="String(version.trackId)">{{ versionLabel(version) }}</option>
+              </select>
               <span class="text-sm text-ink-2 tabular-nums">{{ formatTrackDuration(row.duration_ms) }}</span>
               <button
                 type="button"
@@ -327,7 +392,17 @@ import {
   hydrateStubAlbum,
   setFavorite,
   type FullAlbumTracklist,
+  type TrackVersion,
 } from '@/api/library'
+import {
+  getAlbumEditionSettings,
+  setAlbumEditionSettings,
+  setAlbumTrackVersion,
+  type AlbumEditionSettings,
+  type EditionMode,
+  type ExportLayout,
+} from '@/api/albumEditions'
+import AlbumExportModal from '@/components/AlbumExportModal.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
@@ -415,6 +490,10 @@ interface AlbumRow {
   serviceId: number | null
   serviceTrackId: string | null
   adding: boolean
+  slotKey: string
+  versions: TrackVersion[]
+  /** El usuario fijó la versión de este hueco. */
+  chosen: boolean
 }
 
 const fullList = ref<FullAlbumTracklist | null>(null)
@@ -430,8 +509,11 @@ const rows = computed<AlbumRow[]>(() => {
   const current = album.value
   if (!current) return []
   const list = fullList.value
-  // Sin lista del servicio mandan las pistas de la ficha.
-  if (list && list.albumId === current.id && list.service && list.tracks.length > 0) {
+  // Sin lista del servicio mandan las pistas de la ficha, salvo que haya una
+  // elección de edición que aplicar.
+  const usesEditions = (l: FullAlbumTracklist) =>
+    (editions.value !== null && editions.value.mode !== 'unified_auto') || l.tracks.some((t) => t.versions?.length)
+  if (list && list.albumId === current.id && list.tracks.length > 0 && (list.service || usesEditions(list))) {
     return list.tracks.map((t, i) => {
       const key = t.libraryTrackId !== null ? `own:${t.libraryTrackId}` : `svc:${t.service}:${t.serviceTrackId ?? i}`
       return {
@@ -447,6 +529,9 @@ const rows = computed<AlbumRow[]>(() => {
         serviceId: t.serviceId,
         serviceTrackId: t.serviceTrackId,
         adding: adding.value.has(key),
+        slotKey: t.slotKey ?? '',
+        versions: t.versions ?? [],
+        chosen: t.matchedBy === 'choice',
       }
     })
   }
@@ -463,6 +548,9 @@ const rows = computed<AlbumRow[]>(() => {
     serviceId: null,
     serviceTrackId: null,
     adding: false,
+    slotKey: '',
+    versions: [],
+    chosen: false,
   }))
 })
 const ownedRows = computed(() => rows.value.filter((r): r is AlbumRow & { ownId: number } => r.ownId !== null))
@@ -489,6 +577,56 @@ async function loadFullTracklist(forceRefresh = false) {
   } finally {
     if (request === fullRequest) fullLoading.value = false
   }
+}
+
+/** Elección de edición del álbum (0167); `null` mientras no llega. */
+const editions = ref<AlbumEditionSettings | null>(null)
+const exportOpen = ref(false)
+
+async function loadEditions() {
+  const albumId = albumIdRef.value
+  const settings = await getAlbumEditionSettings(albumId).catch(() => null)
+  if (albumId === albumIdRef.value) editions.value = settings?.editions ? settings : null
+}
+
+async function saveEditions(change: { mode?: EditionMode; baseAlbumId?: number | null; exportLayout?: ExportLayout }) {
+  const current = editions.value
+  if (!current) return
+  const next = { ...current, ...change }
+  try {
+    await setAlbumEditionSettings(current.albumId, next.mode, next.baseAlbumId, next.exportLayout)
+  } catch (e) {
+    toast.error('Could not save the edition choice', e instanceof Error ? e.message : String(e))
+  }
+  await loadEditions()
+  if (change.exportLayout === undefined) await loadFullTracklist()
+}
+
+function chooseMode(event: Event) {
+  const mode = (event.target as HTMLSelectElement).value as EditionMode
+  void saveEditions({ mode })
+}
+
+function chooseBase(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  void saveEditions({ baseAlbumId: value ? Number(value) : null })
+}
+
+async function chooseVersion(row: AlbumRow, event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  try {
+    await setAlbumTrackVersion(albumIdRef.value, row.slotKey, value ? Number(value) : null)
+  } catch (e) {
+    toast.error('Could not switch the version', e instanceof Error ? e.message : String(e))
+  }
+  await loadEditions()
+  await loadFullTracklist()
+}
+
+function versionLabel(version: TrackVersion): string {
+  const parts = [version.albumTitle, version.explicit ? 'Explicit' : 'Not explicit', formatTrackDuration(version.durationMs)]
+  if (!version.downloaded) parts.push('not downloaded')
+  return parts.join(' · ')
 }
 
 /** Escucha una pista que falta desde el servicio, sin importarla. */
@@ -729,6 +867,7 @@ async function loadAlbum({ silent = false }: { silent?: boolean } = {}) {
       isFavorite.value = result.is_favorite === true
       isLocalFavorite.value = result.favorite_local_only === true
       // Lo propio ya está en pantalla; lo que falta llega sin bloquear.
+      void loadEditions()
       void loadFullTracklist()
     } else {
       error.value = 'Failed to load album'
@@ -789,6 +928,8 @@ const eventBus = useEventBus()
 watch(albumIdRef, (next, prev) => {
   if (next === prev || (route.path && !route.path.startsWith('/album/'))) return
   album.value = null
+  editions.value = null
+  exportOpen.value = false
   fullList.value = null
   fullError.value = null
   fullRequest++

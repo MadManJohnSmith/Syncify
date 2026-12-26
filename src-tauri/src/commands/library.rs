@@ -2019,6 +2019,11 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_merges",
     "track_duplicate_dismissals",
     "empty_upc_album_decisions",
+    // 0167: elecciones de edición e historial de exportación de esta biblioteca.
+    "album_edition_preferences",
+    "album_edition_track_choices",
+    "album_export_items",
+    "album_export_operations",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
