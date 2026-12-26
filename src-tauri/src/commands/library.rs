@@ -1993,6 +1993,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_identity_reviews",
     "track_merge_items",
     "track_merges",
+    "track_duplicate_dismissals",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
@@ -3749,6 +3750,51 @@ pub struct AutoResolveResult {
     pub tracks_removed: u32,
 }
 
+/// Lo que una persona ya decidió sobre `loser` (señales, conflictos de
+/// metadatos, identidades, apariciones confirmadas, letras borradas o
+/// restauradas y «no es duplicado») sigue en `winner`. Lo pendiente se va con
+/// la pista plegada. Si ambas decidieron la misma señal, queda la de `winner`.
+async fn retain_resolved_track_decisions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    loser: i64,
+    winner: i64,
+) -> Result<(), String> {
+    for sql in [
+        "INSERT OR IGNORE INTO library_signal_decisions
+             (track_id, code, evidence, decision, decided_at)
+         SELECT ?1, code, evidence, decision, decided_at
+         FROM library_signal_decisions WHERE track_id = ?2",
+        "UPDATE metadata_reviews SET track_id = ?1
+         WHERE track_id = ?2 AND status <> 'pending'",
+        "UPDATE OR IGNORE track_identity_review_candidates SET track_id = ?1
+         WHERE track_id = ?2 AND review_id IN
+             (SELECT id FROM track_identity_reviews WHERE status <> 'pending')",
+        "UPDATE track_identity_reviews SET resolved_track_id = ?1
+         WHERE resolved_track_id = ?2",
+        "INSERT INTO edition_item_tracks (item_id, track_id, validation_status, provenance)
+         SELECT item_id, ?1, validation_status, provenance
+         FROM edition_item_tracks WHERE track_id = ?2 AND validation_status = 'verified'
+         ON CONFLICT (item_id, track_id) DO UPDATE SET validation_status = 'verified'",
+        "INSERT OR IGNORE INTO lyrics_deletion_marks (track_id, format)
+         SELECT ?1, m.format FROM lyrics_deletion_marks m
+         WHERE m.track_id = ?2
+           AND NOT EXISTS (SELECT 1 FROM lyrics l
+                           WHERE l.track_id = ?1 AND l.format = m.format)",
+        "INSERT OR IGNORE INTO lyrics_restored_formats (track_id, format)
+         SELECT ?1, format FROM lyrics_restored_formats WHERE track_id = ?2",
+    ] {
+        sqlx::query(sql)
+            .bind(winner)
+            .bind(loser)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| format!("Failed to keep resolved decisions of track {loser}: {e}"))?;
+    }
+    crate::services::track_duplicates::repoint_dismissals(tx, loser, winner)
+        .await
+        .map_err(|e| format!("Failed to keep dismissals of track {loser}: {e}"))
+}
+
 #[tauri::command]
 pub async fn auto_resolve_duplicates(
     state: tauri::State<'_, AppState>,
@@ -3880,7 +3926,24 @@ pub async fn auto_resolve_duplicates_inner(
         }
     }
 
+    // «Not duplicates» (#516) manda sobre cualquier regla: el grupo se reparte
+    // para no juntar un par descartado, ni a través de una tercera pista.
     async fn resolve_group(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        track_ids: Vec<i64>,
+        affected_albums: &mut std::collections::HashSet<i64>,
+    ) -> Result<u32, String> {
+        let apart = crate::services::track_duplicates::kept_apart(tx)
+            .await
+            .map_err(|e| format!("Failed to read dismissed duplicates: {e}"))?;
+        let mut removed = 0;
+        for part in apart.partition(track_ids) {
+            removed += fold_group(tx, part, affected_albums).await?;
+        }
+        Ok(removed)
+    }
+
+    async fn fold_group(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         track_ids: Vec<i64>,
         affected_albums: &mut std::collections::HashSet<i64>,
@@ -4413,6 +4476,10 @@ pub async fn auto_resolve_duplicates_inner(
                 )
                 .await;
             }
+
+            // DT-C: las decisiones humanas resueltas pasan al ganador antes de
+            // que el borrado de la pista las arrastre en cascada.
+            retain_resolved_track_decisions(tx, loser_id, winner_id).await?;
 
             // 12. Finally remove the loser track record
             sqlx::query("DELETE FROM tracks WHERE id = ?")

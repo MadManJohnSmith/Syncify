@@ -405,7 +405,20 @@ async fn a_merged_pair_that_diverges_below_threshold_is_separated() {
         .await
         .expect("recanonicalización");
 
-    assert!(review_statuses(&pool).await.is_empty());
+    // DT-C: la decisión se conserva, pero el par ya no se muestra ni se une.
+    assert_eq!(
+        review_statuses(&pool).await,
+        vec![(first, second, DUPLICATE_STATUS_MERGED.to_string())]
+    );
+    assert!(list_playlist_duplicates(&pool, first)
+        .await
+        .expect("pares")
+        .is_empty());
+    assert!(
+        decide_playlist_duplicate(&pool, first, second, PlaylistDuplicateDecision::Merge)
+            .await
+            .is_err()
+    );
     let membership = get_playlist_canonical_membership(&pool, second)
         .await
         .expect("membresía")

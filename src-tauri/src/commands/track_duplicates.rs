@@ -21,6 +21,8 @@
 //!   de identidad propone (#779), con la ficha de cada fila.
 //! - `apply_track_merge_proposals`: pliega los grupos confirmados, todos o
 //!   ninguno.
+//! - `dismiss_track_duplicates` / `undo_track_duplicate_dismissal` /
+//!   `list_track_duplicate_dismissals`: «no es duplicado», reversible (#516).
 //!
 //! Las consultas de facetas son tres para todo el lote (pistas, fuentes y
 //! cuentas); no hay una consulta por pista, fuente ni cuenta. Los ids viajan
@@ -34,7 +36,9 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::commands::library_query::{DOWNLOAD_QUALITY_SQL, DOWNLOAD_STATUS_SQL};
 use crate::services::identity_duplicates::{find_merge_groups, find_same_song_groups, MergeGroup};
-use crate::services::track_duplicates::{self, DuplicateCluster, TrackMerge, TrackMergeError};
+use crate::services::track_duplicates::{
+    self, DismissalGroup, DuplicateCluster, TrackDuplicateDismissal, TrackMerge, TrackMergeError,
+};
 use crate::services::track_identity::normalize_isrc;
 
 /// Fuente de una pista con la calidad que declara el proveedor.
@@ -736,6 +740,40 @@ pub async fn get_track_merges(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<TrackMerge>, String> {
     track_duplicates::list_merges(&state.db).await
+}
+
+/// «No es duplicado»: descarta todas las parejas de cada grupo y devuelve
+/// cuántos descartes nuevos se guardaron.
+#[tauri::command]
+pub async fn dismiss_track_duplicates(
+    state: tauri::State<'_, crate::AppState>,
+    groups: Vec<DismissalGroup>,
+) -> Result<usize, String> {
+    track_duplicates::dismiss_duplicates(&state.db, &groups)
+        .await
+        .map_err(merge_error)
+}
+
+/// Pares descartados, el más reciente primero.
+#[tauri::command]
+pub async fn list_track_duplicate_dismissals(
+    state: tauri::State<'_, crate::AppState>,
+    include_undone: bool,
+) -> Result<Vec<TrackDuplicateDismissal>, String> {
+    track_duplicates::list_dismissals(&state.db, include_undone)
+        .await
+        .map_err(merge_error)
+}
+
+/// Deshace un descarte y devuelve el par restaurado.
+#[tauri::command]
+pub async fn undo_track_duplicate_dismissal(
+    state: tauri::State<'_, crate::AppState>,
+    dismissal_id: i64,
+) -> Result<TrackDuplicateDismissal, String> {
+    track_duplicates::undo_dismissal(&state.db, dismissal_id)
+        .await
+        .map_err(merge_error)
 }
 
 /// Vista previa de las fusiones por identidad (#779).

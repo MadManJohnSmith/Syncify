@@ -1542,6 +1542,10 @@ fn main() {
             commands::get_track_merge_undo_blockers,
             commands::undo_track_merge,
             commands::get_track_merges,
+            // #516: «no es duplicado» y su deshacer
+            commands::dismiss_track_duplicates,
+            commands::list_track_duplicate_dismissals,
+            commands::undo_track_duplicate_dismissal,
             // #779: fusiones propuestas por la puerta de identidad
             commands::get_track_merge_proposals,
             commands::apply_track_merge_proposals,
