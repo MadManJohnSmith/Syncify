@@ -104,6 +104,64 @@ describe('StatusBar (FE-7 fake telemetry removal)', () => {
     expect(wrapper.text()).toContain('—')
   })
 
+  it('does not re-render StatusBar on download progress ticks while updating formatted speed inside the open network popover', async () => {
+    let statusBarUpdates = 0
+    const wrapper = mount(StatusBar, {
+      global: {
+        mixins: [{
+          updated() {
+            if (this.$?.type === StatusBar) {
+              statusBarUpdates += 1
+            }
+          },
+        }],
+      },
+    })
+    await flushPromises()
+    statusBarUpdates = 0
+
+    // Ticks while network popover is closed must not re-render StatusBar
+    for (let i = 1; i <= 5; i += 1) {
+      emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+        queue_id: i,
+        status: 'downloading',
+        progress_percent: i * 10,
+        instant_kbps: 200 * i,
+        terminal: false,
+      })
+      await nextTick()
+    }
+    expect(statusBarUpdates).toBe(0)
+
+    // Opening the network popover renders once and displays latest formatted speed (1000 KB/s)
+    await wrapper.find('[data-testid="status-bar-network"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('1000 KB/s')
+
+    // Reset counter after popover open; live speed ticks must not re-render StatusBar itself
+    statusBarUpdates = 0
+    emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+      queue_id: 2,
+      status: 'downloading',
+      progress_percent: 65,
+      instant_kbps: 2048,
+      terminal: false,
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('2.0 MB/s')
+    expect(statusBarUpdates).toBe(0)
+
+    // Terminal tick resets speed to em dash without re-rendering StatusBar
+    emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, {
+      queue_id: 2,
+      status: 'complete',
+      terminal: true,
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('—')
+    expect(statusBarUpdates).toBe(0)
+  })
+
   it('drives the sync error state from a real failed sync task with its real message', async () => {
     const wrapper = await mountStatusBar()
     const { addTask } = useGlobalTasks()
