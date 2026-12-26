@@ -640,6 +640,15 @@ pub async fn perform_update_folder_settings(
 ) -> Result<FolderSettings, String> {
     tracing::info!("update_folder_settings");
 
+    // S-11: la UI valida estos dos campos, pero cualquier otro guardado de la
+    // carpeta podía arrastrar un valor ya rechazado.
+    if settings.artist_separator.is_empty() {
+        return Err("The artist separator can't be empty".to_string());
+    }
+    if !(64..=1024).contains(&settings.max_path_length) {
+        return Err("Max path length must be between 64 and 1024".to_string());
+    }
+
     sqlx::query(
         "UPDATE folder_settings SET base_folder = ?, folder_template = ?, file_template = ?,
          artist_separator = ?, replace_spaces_with = ?, max_path_length = ?,

@@ -3581,6 +3581,14 @@ impl DownloadOrchestrator {
     /// login o un logout manuales.
     pub async fn is_service_available(&self, service: &str) -> bool {
         if let Some(ref db) = self.db {
+            // S-04: un servicio apagado en Ajustes no descarga, tenga cuenta o no.
+            match crate::download::resolver::disabled_download_services(db).await {
+                Ok(disabled) if disabled.contains(&service.to_ascii_lowercase()) => return false,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "[S-04] disabled download services unreadable");
+                }
+            }
             // Traemos el flag JUNTO con su edad en una sola fila por servicio.
             let rows: Result<Vec<(i64, Option<String>)>, _> = sqlx::query_as(
                 r#"

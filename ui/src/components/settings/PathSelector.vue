@@ -47,6 +47,7 @@
         :disabled="disabled"
         class="min-h-8 px-3 py-2 bg-surface border border-line hover:bg-elevated text-ink rounded-lg transition-colors disabled:opacity-50 shrink-0 flex items-center justify-center"
         title="Reset to Default Path"
+        aria-label="Reset to Default Path"
       >
         <span class="material-symbols-outlined text-[20px]">restart_alt</span>
       </button>

@@ -3055,6 +3055,7 @@ where
         // propaga el sello del proveedor, así que no puede saltarse el flag.
         let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
         apply_mp4_label_policy(&mut mp4_meta, &tag_prefs);
+        mp4_meta.multi_value_separator = Some(tag_prefs.multi_value_separator.clone());
 
         match file_io::tag_mp4(&staged_file_path, mp4_meta).await {
             Ok(report) => {

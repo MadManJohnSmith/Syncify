@@ -67,7 +67,7 @@
           >
             <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
             <span id="multi-value-separator-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
-              Separator character used when writing multi-value tags (for example, multiple artists or genres) into audio files.
+              Separates the values of a field that holds several (genres, labels, composers and other credits) in M4A and MP3 files. FLAC stores each value as its own field.
             </span>
           </span>
         </div>
@@ -184,7 +184,7 @@
           <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
             <span>Metadata Quality Scoring</span>
             <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-accent-soft text-accent-ink border border-accent/20">
-              Local &amp; Streaming Parity (SC-03)
+              Same score for local and streaming
             </span>
           </h3>
           <p class="text-xs text-ink-2 mt-0.5">Weights used to score metadata completeness (0-100%). Applies the same formula to downloads and to the local library.</p>
@@ -253,7 +253,7 @@
         <div class="p-3 bg-surface border border-line rounded-xl flex items-center justify-between text-xs">
           <div>
             <span class="font-medium text-ink block">Sample track simulation (Title + Artist + Album + Year + Cover + Genre)</span>
-            <span class="text-ink-2 text-[11px]">Resulting score: <strong>{{ simulatedScore }}%</strong> · Applies symmetrically to the local library and streaming (SC-03)</span>
+            <span class="text-ink-2 text-[11px]">Resulting score: <strong>{{ simulatedScore }}%</strong> · Applies the same way to the local library and streaming</span>
           </div>
           <div class="text-base font-bold text-accent-ink px-3 py-1 bg-accent-soft rounded-lg">
             {{ simulatedScore }}%
@@ -313,17 +313,25 @@
         </button>
         <button
           type="button"
-          @click="changeEnrichmentMode('selection')"
-          :class="[
-            'flex-1 min-h-8 py-1 px-3 rounded-lg text-xs font-medium transition-all text-center',
-            enrichment.selectedMode.value === 'selection'
-              ? 'bg-accent text-on-accent shadow-sm'
-              : 'text-ink-2 hover:text-ink'
-          ]"
+          disabled
+          aria-describedby="enrichment-selection-hint"
+          data-testid="enrichment-mode-selection"
+          class="flex-1 min-h-8 py-1 px-3 rounded-lg text-xs font-medium text-center text-ink-3 cursor-not-allowed"
         >
           Current Selection
         </button>
       </div>
+      <p id="enrichment-selection-hint" class="text-[11px] text-ink-2">
+        Settings has no track selection. To enrich specific tracks, select them in Library and use "Enrich Metadata".
+      </p>
+      <p
+        v-if="enrichment.errorMessage.value"
+        role="alert"
+        data-testid="enrichment-error"
+        class="p-3 rounded-lg border border-error/30 bg-error/10 text-xs text-ink break-words select-text"
+      >
+        {{ enrichment.errorMessage.value }}
+      </p>
 
       <!-- Preview Breakdown Card -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -347,8 +355,8 @@
         </div>
         <div class="p-3.5 rounded-xl bg-surface border border-line">
           <span class="text-[11px] font-medium text-ink-2 block">Available Sources</span>
-          <span class="text-xs font-medium text-ink mt-1 block truncate">
-            {{ (enrichment.preview.value?.availableSources ?? ['MusicBrainz', 'Qobuz', 'Spotify']).join(', ') }}
+          <span class="text-xs font-medium text-ink mt-1 block truncate" data-testid="enrichment-sources">
+            {{ enrichment.preview.value?.availableSources?.join(', ') || '—' }}
           </span>
         </div>
       </div>
@@ -412,7 +420,11 @@
             Last Execution Summary (Job {{ enrichment.jobSummary.value.jobId.slice(0, 8) }})
           </h4>
           <span class="text-[11px] text-ink-2">
-            Status: <strong class="text-ok uppercase">{{ enrichment.jobSummary.value.status }}</strong>
+            Status: <strong
+              data-testid="enrichment-status"
+              class="uppercase"
+              :class="enrichment.jobSummary.value.status === 'completed' ? 'text-ok' : enrichment.jobSummary.value.status === 'failed' ? 'text-error' : 'text-warn'"
+            >{{ enrichment.jobSummary.value.status }}</strong>
           </span>
         </div>
 
@@ -438,7 +450,7 @@
                 +{{ item.modifiedFields.join(', ') }}
               </span>
               <span v-else class="text-ink-2 text-[10px]">
-                {{ item.status }}
+                {{ item.status.replace(/_/g, ' ') }}
               </span>
             </div>
           </div>

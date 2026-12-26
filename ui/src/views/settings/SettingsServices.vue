@@ -64,6 +64,7 @@
              :statusType="getServiceStatusType(service.name)"
              :isIconText="getServiceConfig(service.name).isIconText"
              :enabled="isServiceDownloadEnabled(service.name)"
+             :download-supported="supportsDownload(service.name)"
              :autoImport="isServiceAutoImportEnabled(service.name)"
              @connect="handleConnect(service.id)" @disconnect="handleDisconnect(service.id)"
              @reauth="handleReauth(service.id)" @toggle-enabled="handleToggleEnabled"
@@ -132,7 +133,7 @@
                        aria-label="Remove account"
                        class="flex h-8 w-8 items-center justify-center rounded text-error hover:bg-error/10 transition-colors"
                        :data-testid="`settings-account-remove-${acct.id}`"
-                       @click="deleteAccount(acct.id)"
+                       @click="openRemoveDialog(acct)"
                      >
                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                      </button>
@@ -239,6 +240,12 @@
       v-model="showServiceModal" 
       @connected="handleServiceConnected"
     />
+    <RemoveAccountDialog
+      :account-label="accountToRemove?.label ?? null"
+      :busy="removingAccount"
+      @cancel="accountToRemove = null"
+      @confirm="confirmRemoveAccount"
+    />
   </div>
 </template>
 
@@ -258,8 +265,7 @@ import {
   startAccountLogin,
   cancelAccountLogin,
   logoutService,
-  removeAccount,
-  toggleAccountActive,
+  deleteAccount,
   setActiveAccount,
   getSpotifyApiConfig,
   getSoundCloudDownloadStatus,
@@ -269,11 +275,14 @@ import type { Service, Account, ServiceStatus } from '@/api/types'
 import {
   getServicePreferredAccounts,
   setServicePreferredAccount,
+  getSettingsByKeys,
+  saveSetting,
 } from '@/api/settings'
 import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
+import RemoveAccountDialog from '@/components/settings/RemoveAccountDialog.vue'
 
 const syncSettings = useSyncSettings()
 
@@ -343,7 +352,9 @@ const services = ref<Service[]>([])
 const accounts = ref<Account[]>([])
 const serviceStatuses = ref<ServiceStatus[]>([])
 const loadingAccounts = ref(true)
-const serviceDownloadEnabled = ref<Record<string, boolean>>({})
+// S-04: servicios con las descargas apagadas (KV compartida con el resolver).
+const DISABLED_DOWNLOADS_KEY = 'dl_disabled_services'
+const disabledDownloads = ref<string[]>([])
 // D09 (#121): service_name (minúsculas) -> account_id preferida.
 const preferredAccounts = ref<Record<string, number>>({})
 
@@ -541,16 +552,17 @@ function getAccountUserLabel(serviceName: string): string | undefined {
 
 // SP-05: Honor service download capability (Apple Music does not support downloads)
 function isServiceDownloadEnabled(serviceName: string): boolean {
-  const name = resolveServiceName(serviceName)
-  const svc = services.value.find(s => s.name.toLowerCase() === name)
-  if (svc && !svc.supports_download) {
-    return false
+  return supportsDownload(serviceName) && !disabledDownloads.value.includes(resolveServiceName(serviceName))
+}
+
+async function loadDisabledDownloads() {
+  try {
+    const values = await getSettingsByKeys([DISABLED_DOWNLOADS_KEY])
+    disabledDownloads.value = (values?.[DISABLED_DOWNLOADS_KEY] ?? '').split(',').filter(Boolean)
+  } catch (err) {
+    console.error('Failed to load the download switches:', err)
+    toast.error('Could not load the download switches', String(err))
   }
-  if (serviceDownloadEnabled.value[name] !== undefined) {
-    return serviceDownloadEnabled.value[name]
-  }
-  const acct = getCurrentAccount(name)
-  return acct ? acct.is_active : false
 }
 
 // SP-02: Autoimport defaults to true for all services
@@ -584,7 +596,7 @@ async function loadServicesAndAccounts() {
         pref.account_id,
       ])
     );
-    serviceDownloadEnabled.value = {};
+    await loadDisabledDownloads();
     void loadSoundCloudDownloadStatus();
   } catch (err) {
     console.error('Failed to load accounts:', err)
@@ -663,19 +675,32 @@ async function activateAccount(accountId: number) {
   }
 }
 
-async function deleteAccount(accountId: number) {
-  const confirmed = await askConfirm('Delete this account and its library and playlist data? This action cannot be undone.', {
-    title: 'Remove account',
-    variant: 'danger',
-    confirmLabel: 'Remove account',
-  })
-  if (!confirmed) return
+// S-30: mismo borrado que Accounts (`delete_account`): cancela descargas y
+// sync en curso de la cuenta y deja elegir si también se borra el audio.
+const accountToRemove = ref<{ id: number; label: string } | null>(null)
+const removingAccount = ref(false)
+
+function openRemoveDialog(account: Account) {
+  accountToRemove.value = { id: account.id, label: formatAccountLabel(account) }
+}
+
+async function confirmRemoveAccount(deleteAudio: boolean) {
+  if (!accountToRemove.value || removingAccount.value) return
+  removingAccount.value = true
   try {
-    await removeAccount(accountId)
+    const summary = await deleteAccount(accountToRemove.value.id, deleteAudio)
+    toast.success(
+      deleteAudio
+        ? `Account deleted; ${summary?.audio_files_deleted ?? 0} audio file(s) removed`
+        : 'Account deleted. Canonical tracks, sources and downloaded files were kept',
+    )
+    accountToRemove.value = null
     await loadServicesAndAccounts()
   } catch (err) {
     console.error('Failed to delete account:', err)
     toast.error('Could not remove the account', String(err))
+  } finally {
+    removingAccount.value = false
   }
 }
 
@@ -699,16 +724,17 @@ async function handleReauth(serviceIdOrName?: string | number) {
 
 async function handleToggleEnabled(serviceIdOrName: string | number, enabled: boolean) {
   const name = resolveServiceName(serviceIdOrName)
-  if (!name) return
+  if (!name || !supportsDownload(name)) return
 
-  const acct = getCurrentAccount(name)
-  if (!acct) return
+  const previous = disabledDownloads.value
+  const next = previous.filter(service => service !== name)
+  if (!enabled) next.push(name)
+  disabledDownloads.value = next
   try {
-    if (enabled) await setActiveAccount(acct.id)
-    else await toggleAccountActive(acct.id, false)
-    await loadServicesAndAccounts()
+    await saveSetting(DISABLED_DOWNLOADS_KEY, next.join(','))
   } catch (err) {
-    console.error(`Failed to toggle account active for ${name}:`, err)
+    disabledDownloads.value = previous
+    console.error(`Failed to save the download switch for ${name}:`, err)
     toast.error(`Could not ${enabled ? 'enable' : 'disable'} ${getServiceConfig(name).displayName}`, String(err))
   }
 }

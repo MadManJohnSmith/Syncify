@@ -231,18 +231,16 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     expect(removeCall).toBeUndefined()
   })
 
-  it('activates one account via set_active_account, never bulk toggle', async () => {
+  it('the download switch leaves account activation alone (S-04)', async () => {
     mockAccounts[0].is_active = false
     mockAccounts.push({ ...mockAccounts[0], id: 102, display_name: 'Other', is_active: false })
     const wrapper = mount(SettingsServices)
     await flushPromises()
-    const spotifyCard = wrapper.findAllComponents(ServiceCard)[0]
-    const enabledCheckbox = spotifyCard.find<HTMLInputElement>('[data-testid="service-card-enabled"]')
-    await enabledCheckbox.setValue(true)
+    const enabledCheckbox = wrapper.findAllComponents(ServiceCard)[0].find<HTMLInputElement>('[data-testid="service-card-enabled"]')
+    await enabledCheckbox.setValue(false)
     await flushPromises()
-    expect(invokedCommands.filter(c => c.command === 'set_active_account')).toEqual([
-      { command: 'set_active_account', args: { accountId: 101 } },
-    ])
-    expect(invokedCommands.some(c => c.command === 'toggle_account_active' && c.args?.isActive === true)).toBe(false)
+
+    expect(invokedCommands.find(c => c.command === 'save_setting')?.args).toEqual({ key: 'dl_disabled_services', value: 'spotify' })
+    expect(invokedCommands.some(c => c.command === 'set_active_account' || c.command === 'toggle_account_active')).toBe(false)
   })
 })
