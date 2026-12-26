@@ -184,18 +184,33 @@
                 class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                 @error="onAnimatedCoverError()"
               />
-              <video
-                v-else-if="hasAnimatedCover && coverViewMode === 'animated'"
-                :src="animatedCoverUrl!"
-                data-testid="animated-cover-video"
-                class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                autoplay
-                loop
-                muted
-                playsinline
-                preload="metadata"
-                @error="onAnimatedCoverError"
-              ></video>
+              <template v-else-if="hasAnimatedCover && coverViewMode === 'animated'">
+                <video
+                  ref="animatedCoverVideoRef"
+                  :src="animatedCoverUrl!"
+                  data-testid="animated-cover-video"
+                  class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  :autoplay="!reducedMotion"
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  @play="animatedCoverPaused = false"
+                  @pause="animatedCoverPaused = true"
+                  @error="onAnimatedCoverError"
+                ></video>
+                <button
+                  type="button"
+                  data-testid="toggle-animated-cover-playback"
+                  class="btn btn--secondary btn--icon target-min absolute bottom-2 right-2 z-10 rounded-full bg-shell/85 backdrop-blur-sm"
+                  :aria-label="animatedCoverPaused ? 'Play animated cover' : 'Pause animated cover'"
+                  :aria-pressed="animatedCoverPaused"
+                  :title="animatedCoverPaused ? 'Play animated cover' : 'Pause animated cover'"
+                  @click="toggleAnimatedCoverPlayback"
+                >
+                  <AppIcon :name="animatedCoverPaused ? ICONS.media.play : ICONS.media.pause" size="sm" />
+                </button>
+              </template>
               <template v-else>
                 <img
                   v-if="hdCoverUrl"
@@ -951,6 +966,7 @@ import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
+import { useReducedMotion } from '../../composables/useReducedMotion'
 import TrackCover from '../TrackCover.vue'
 import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
 import { ICONS } from '../../design/icons'
@@ -1222,14 +1238,45 @@ watch(heroDocked, () => {
   void glideElements(Array.from(overlay.querySelectorAll<HTMLElement>('[data-glide]')), nextTick())
 }, { flush: 'pre' })
 
-// Cover modes: animated vs hd
-const animatedBackdrop = ref(true)
-const coverViewMode = ref<'animated' | 'hd'>('animated')
+// Cover modes: animated vs hd (respects OS prefers-reduced-motion)
+const reducedMotion = useReducedMotion()
+const animatedBackdrop = ref(!reducedMotion.value)
+const coverViewMode = ref<'animated' | 'hd'>(reducedMotion.value ? 'hd' : 'animated')
 const hasAnimatedCover = ref(false)
 const animatedCoverUrl = ref<string | null>(null)
 const animatedCoverIsVideo = ref(false)
+const animatedCoverVideoRef = ref<HTMLVideoElement | null>(null)
+const animatedCoverPaused = ref(reducedMotion.value)
 const hdCoverUrl = ref<string | null>(null)
 const backdropArtUrl = computed(() => hdCoverUrl.value || current.value?.coverUrl || null)
+
+watch(reducedMotion, (reduced) => {
+  if (reduced) {
+    coverViewMode.value = 'hd'
+    animatedBackdrop.value = false
+    animatedCoverPaused.value = true
+  }
+})
+
+watch(coverViewMode, (mode) => {
+  if (mode === 'animated') {
+    animatedCoverPaused.value = reducedMotion.value
+  }
+})
+
+function toggleAnimatedCoverPlayback() {
+  const video = animatedCoverVideoRef.value
+  if (!video) return
+  if (animatedCoverPaused.value || video.paused) {
+    animatedCoverPaused.value = false
+    void video.play()?.catch?.(() => {
+      animatedCoverPaused.value = true
+    })
+  } else {
+    video.pause()
+    animatedCoverPaused.value = true
+  }
+}
 
 // Booklet
 const hasBooklet = ref(false)
@@ -1530,7 +1577,8 @@ async function showAnimatedCover(source: string | Promise<string | null>, isStal
   animatedCoverUrl.value = url
   animatedCoverIsVideo.value = isVideoPath(path)
   hasAnimatedCover.value = true
-  coverViewMode.value = 'animated'
+  coverViewMode.value = reducedMotion.value ? 'hd' : 'animated'
+  animatedCoverPaused.value = reducedMotion.value
 }
 
 /** Sidecar local primero; si no, la URL remota o la que ya traía la cola. */

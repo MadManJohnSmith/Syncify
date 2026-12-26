@@ -139,6 +139,30 @@ describe('design tokens: scales', () => {
     expect(MAIN).toMatch(/@import\s+['"]\.\/tokens\.css['"]/)
   })
 
+  it('main.css defines @media (prefers-reduced-motion: reduce) covering all 10 infinite animation classes and durations', () => {
+    const mediaMatch = MAIN.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/)
+    expect(mediaMatch, 'main.css must define @media (prefers-reduced-motion: reduce)').toBeTruthy()
+    const body = mediaMatch![1]
+    const infiniteClasses = [
+      '.animate-pulse',
+      '.animate-spin',
+      '.animate-bounce',
+      '.animate-ping',
+      '.animate-spin-slow',
+      '.animate-shine',
+      '.animate-shimmer',
+      '.animate-loading-bar',
+      '.progress-shine',
+      '.logo-container',
+    ]
+    for (const cls of infiniteClasses) {
+      expect(body, `missing ${cls} in prefers-reduced-motion`).toContain(cls)
+    }
+    expect(body).toMatch(/animation:\s*none\s*!important/)
+    expect(body).toMatch(/animation-duration:\s*0\.01ms\s*!important/)
+    expect(body).toMatch(/transition-duration:\s*0\.01ms\s*!important/)
+  })
+
   it('centralizes modal, drawer, toast, and workspace-split tokens', () => {
     const required = [
       '--modal-backdrop',

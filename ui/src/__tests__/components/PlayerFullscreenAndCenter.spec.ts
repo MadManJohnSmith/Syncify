@@ -833,3 +833,118 @@ describe('#735: el mini reproductor avisa de que no hay sonido y lo recupera', (
     wrapper.unmount()
   })
 })
+
+describe('Reduced motion & animated cover video controls (WCAG 2.2 SC 2.2.2 / 2.3.3)', () => {
+  const player = usePlayer()
+  const originalMatchMedia = window.matchMedia
+
+  function mockReducedMotion(reduced: boolean) {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: reduced && query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+  }
+
+  beforeEach(() => {
+    player.stop()
+    player.closeFullscreen()
+    mockInvoke((cmd: string, args: any) => {
+      if (cmd === 'get_track_metadata') {
+        const id = args?.trackId ?? args?.track_id ?? 101
+        return {
+          track_id: id,
+          title: id === 102 ? 'Blinding Lights' : 'Starboy',
+          artist_name: 'The Weeknd',
+          album_name: 'After Hours',
+          duration_ms: 200000,
+          cover_art_url: 'https://example.com/hd-cover.jpg',
+          animated_cover_path: `/music/track-${id}/cover.mp4`,
+          sources: [],
+        }
+      }
+      if (cmd === 'get_lyrics') return null
+      if (cmd === 'get_lyrics_versions') return []
+      return null
+    })
+  })
+
+  it('defaults coverViewMode to static HD on mount and track change when reduced motion is active, without autoplaying video', async () => {
+    mockReducedMotion(true)
+    try {
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = { ...sampleTrack, id: 101 }
+      player.openFullscreen()
+      await paint()
+
+      // Should default to Static HD even though animated cover exists
+      expect(docQuery('[data-testid="hd-cover-img"]')).not.toBeNull()
+      expect(docQuery('[data-testid="animated-cover-video"]')).toBeNull()
+      expect(docQuery('[data-testid="toggle-cover-hd"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(docQuery('[data-testid="toggle-cover-animated"]')?.getAttribute('aria-pressed')).toBe('false')
+
+      // Track change must keep Static HD instead of resetting to animated
+      player.current.value = { ...sampleTrack, id: 102, title: 'Blinding Lights' }
+      await paint()
+      expect(docQuery('[data-testid="hd-cover-img"]')).not.toBeNull()
+      expect(docQuery('[data-testid="animated-cover-video"]')).toBeNull()
+
+      // User can still manually opt into Animated; video does not have autoplay
+      ;(docQuery('[data-testid="toggle-cover-animated"]') as HTMLButtonElement).click()
+      await paint()
+      const video = docQuery('[data-testid="animated-cover-video"]') as HTMLVideoElement
+      expect(video).not.toBeNull()
+      expect(video.hasAttribute('autoplay')).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia })
+    }
+  })
+
+  it('provides a pause/play control on the animated cover video', async () => {
+    mockReducedMotion(false)
+    try {
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = { ...sampleTrack, id: 101 }
+      player.openFullscreen()
+      await paint()
+
+      const video = docQuery('[data-testid="animated-cover-video"]') as HTMLVideoElement
+      expect(video).not.toBeNull()
+      const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {})
+      const playSpy = vi.spyOn(video, 'play').mockImplementation(() => Promise.resolve())
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+
+      const toggleBtn = docQuery('[data-testid="toggle-animated-cover-playback"]') as HTMLButtonElement
+      expect(toggleBtn).not.toBeNull()
+      expect(toggleBtn.getAttribute('aria-label')).toBe('Pause animated cover')
+      expect(toggleBtn.getAttribute('aria-pressed')).toBe('false')
+
+      toggleBtn.click()
+      await paint()
+      expect(pauseSpy).toHaveBeenCalledTimes(1)
+      expect(toggleBtn.getAttribute('aria-label')).toBe('Play animated cover')
+      expect(toggleBtn.getAttribute('aria-pressed')).toBe('true')
+
+      toggleBtn.click()
+      await paint()
+      expect(playSpy).toHaveBeenCalledTimes(1)
+      expect(toggleBtn.getAttribute('aria-label')).toBe('Pause animated cover')
+      expect(toggleBtn.getAttribute('aria-pressed')).toBe('false')
+
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia })
+    }
+  })
+})
