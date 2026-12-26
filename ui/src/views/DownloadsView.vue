@@ -208,6 +208,15 @@
         <div class="queue-grid h-8 shrink-0 border-b border-line bg-lowest/60 text-label-sm font-semibold uppercase tracking-wider text-ink-2" aria-hidden="true">
           <span>Status</span><span>Track</span><span class="col-album">Album</span><span>Service</span><span class="col-requested">Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="downloads-reorder-status"
+        >
+          {{ downloadsReorderStatus }}
+        </div>
 
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
         <div v-if="loadError" class="flex flex-col items-center justify-center text-center py-12 px-6" data-testid="downloads-load-error" role="alert">
@@ -247,7 +256,7 @@
                 role="listitem"
                 :aria-current="selectedId === row.id ? 'true' : undefined"
                 :aria-label="rowAriaLabel(row)"
-                aria-keyshortcuts="Enter ArrowUp ArrowDown Home End Delete R Escape"
+                :aria-keyshortcuts="row.status === 'queued' ? 'Enter ArrowUp ArrowDown Alt+ArrowUp Alt+ArrowDown Home End Delete R Escape' : 'Enter ArrowUp ArrowDown Home End Delete R Escape'"
                 tabindex="0"
                 @click="selectedId = row.id"
                 @keydown="onRowKeydown($event, row)"
@@ -309,6 +318,16 @@
                     Queue again
                   </button>
                   <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
+                    <ReorderControls
+                      v-if="row.status === 'queued'"
+                      :item-label="row.title"
+                      :disable-prev="(queuedIndexById.get(row.id) ?? 0) === 0"
+                      :disable-next="(queuedIndexById.get(row.id) ?? 0) >= queuedItemsRaw.length - 1"
+                      :disabled="isReorderingQueue"
+                      :reveal-on-hover="false"
+                      @move-prev="moveQueuedRow(row, -1, 'prev')"
+                      @move-next="moveQueuedRow(row, 1, 'next')"
+                    />
                     <button v-if="row.status === 'complete'" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
                       <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
@@ -387,6 +406,13 @@ import { openSearch } from '@/utils/searchEvents'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useDensity } from '@/composables/useDensity'
+import {
+  computeAdjacentIndex,
+  moveItemInList,
+  resolveReorderFocusTarget,
+  useListReorder,
+  type ReorderDirection,
+} from '@/composables/useListReorder'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
 import MissingDownloadsNotice from '@/components/MissingDownloadsNotice.vue'
@@ -401,6 +427,7 @@ import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
+import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
@@ -1302,6 +1329,22 @@ function focusRowAt(index: number) {
 }
 
 function onRowKeydown(event: KeyboardEvent, row: DownloadRow) {
+  if (
+    row.status === 'queued' &&
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+  ) {
+    event.preventDefault()
+    const delta: -1 | 1 = event.key === 'ArrowUp' ? -1 : 1
+    const fromButton = (event.target as HTMLElement | null)?.closest('button[data-reorder-control]')
+    const focusMode: 'row' | ReorderDirection = fromButton
+      ? (delta < 0 ? 'prev' : 'next')
+      : 'row'
+    void moveQueuedRow(row, delta, focusMode)
+    return
+  }
   // Las teclas de un botón de la fila son del botón.
   if ((event.target as HTMLElement).closest('button') ) return
   const index = listItems.value.findIndex(item => item.id === row.id)
@@ -1359,8 +1402,80 @@ async function copyReport() {
   }
 }
 
-// Drag-and-drop de la cola: por id, así vale también con la lista filtrada.
+// Drag-and-drop y reordenación accesible de la cola: por id, así vale también con la lista filtrada.
 const draggedId = ref<number | null>(null)
+const isReorderingQueue = ref(false)
+const {
+  statusMessage: downloadsReorderStatus,
+  announceMove: announceQueueMove,
+  restoreFocus: restoreQueueRowFocus,
+} = useListReorder()
+
+const queuedIndexById = computed(() => {
+  const map = new Map<number, number>()
+  queuedItemsRaw.value.forEach((item, index) => {
+    map.set(item.id, index)
+  })
+  return map
+})
+
+function scrollRowIdIntoView(rowId: number) {
+  const idx = listItems.value.findIndex(item => item.id === rowId)
+  if (idx === -1) return
+  const container = listRef.value
+  if (!container) return
+  const top = idx * rowHeight.value
+  const view = container.clientHeight || INITIAL_VIEWPORT
+  if (top < container.scrollTop) scrollToOffset(top)
+  else if (top + rowHeight.value > container.scrollTop + view) scrollToOffset(top + rowHeight.value - view)
+}
+
+async function commitQueueReorder(
+  orderedIds: number[],
+  movedRowId: number,
+  movedTitle: string,
+  newQueuedIndex: number,
+  focusMode?: 'row' | ReorderDirection,
+) {
+  if (isReorderingQueue.value) return
+  isReorderingQueue.value = true
+  try {
+    await reorderQueue(orderedIds)
+    await fetchData()
+    toast.success('Queue order updated')
+    announceQueueMove(movedTitle, newQueuedIndex, orderedIds.length)
+    isReorderingQueue.value = false
+    if (focusMode) {
+      await restoreQueueRowFocus(
+        () => {
+          const rowEl = listRef.value?.querySelector<HTMLElement>(`[data-row-id="${movedRowId}"]`)
+          return focusMode === 'row'
+            ? rowEl
+            : resolveReorderFocusTarget(rowEl, focusMode)
+        },
+        { scrollIntoView: () => scrollRowIdIntoView(movedRowId) },
+      )
+    }
+  } catch (e) {
+    toast.error('Could not reorder the queue', String(e))
+  } finally {
+    isReorderingQueue.value = false
+  }
+}
+
+async function moveQueuedRow(
+  row: DownloadRow,
+  delta: -1 | 1,
+  focusMode: 'row' | ReorderDirection = delta < 0 ? 'prev' : 'next',
+) {
+  if (row.status !== 'queued' || isReorderingQueue.value) return
+  const orderedIds = queuedItemsRaw.value.map(item => item.id)
+  const from = orderedIds.indexOf(row.id)
+  const to = computeAdjacentIndex(from, orderedIds.length, delta)
+  if (to === null) return
+  const nextIds = moveItemInList(orderedIds, from, to)
+  await commitQueueReorder(nextIds, row.id, row.title, to, focusMode)
+}
 
 async function onDrop(target: DownloadRow) {
   const dragged = draggedId.value
@@ -1371,15 +1486,9 @@ async function onDrop(target: DownloadRow) {
   const from = orderedIds.indexOf(dragged)
   const to = orderedIds.indexOf(target.id)
   if (from === -1 || to === -1) return
-  orderedIds.splice(to, 0, ...orderedIds.splice(from, 1))
-
-  try {
-    await reorderQueue(orderedIds)
-    await fetchData()
-    toast.success('Queue order updated')
-  } catch (e) {
-    toast.error('Could not reorder the queue', String(e))
-  }
+  const draggedItem = queuedItemsRaw.value[from]
+  const nextIds = moveItemInList(orderedIds, from, to)
+  await commitQueueReorder(nextIds, dragged, draggedItem ? itemTitle(draggedItem) : target.title, to)
 }
 
 function applyQueueStats(stats: ExtendedQueueStats | null | undefined) {

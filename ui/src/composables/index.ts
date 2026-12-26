@@ -6,4 +6,5 @@ export * from './useEventBus';
 export * from './useAsyncState';
 export * from './useToast';
 export * from './useKeyboardShortcuts';
+export * from './useListReorder';
 export * from './useLogs';
