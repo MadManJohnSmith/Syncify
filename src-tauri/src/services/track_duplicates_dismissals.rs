@@ -1,12 +1,14 @@
 //! «No es duplicado» (DT-B, #516): descartes reversibles por par y clave.
 //!
 //! Las vistas de 0165 dejan de enlazar un par con descarte vigente, así que
-//! clústeres, filtro y contadores lo respetan sin reglas en Rust.
+//! clústeres, filtro y contadores lo respetan sin reglas en Rust. La
+//! resolución automática y las propuestas no leen esas vistas: preguntan por
+//! [`kept_apart`], que separa el par sea cual sea la clave.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 use super::{db_error, TrackMergeError};
 
@@ -157,4 +159,86 @@ pub async fn undo_dismissal(
         .fetch_one(pool)
         .await
         .map_err(db_error("duplicate dismissal lookup failed"))
+}
+
+/// Pares que una persona dijo que no son la misma canción.
+#[derive(Debug, Default)]
+pub struct KeptApart(HashSet<(i64, i64)>);
+
+impl KeptApart {
+    pub fn separates(&self, left: i64, right: i64) -> bool {
+        self.0.contains(&(left.min(right), left.max(right)))
+    }
+
+    /// Reparte un grupo para que ningún reparto junte un par descartado, ni a
+    /// través de una tercera pista. Cada pista va al primer reparto que la
+    /// admite, por orden de id.
+    pub fn partition(&self, mut track_ids: Vec<i64>) -> Vec<Vec<i64>> {
+        track_ids.sort_unstable();
+        let mut parts: Vec<Vec<i64>> = Vec::new();
+        for id in track_ids {
+            match parts
+                .iter_mut()
+                .find(|part| part.iter().all(|member| !self.separates(*member, id)))
+            {
+                Some(part) => part.push(id),
+                None => parts.push(vec![id]),
+            }
+        }
+        parts
+    }
+}
+
+/// Descartes vigentes, seguidos a través de las fusiones aplicadas: lo que
+/// no era A tampoco es la pista en la que A se plegó.
+pub async fn kept_apart(conn: &mut SqliteConnection) -> Result<KeptApart, sqlx::Error> {
+    let pairs: Vec<(i64, i64)> = sqlx::query_as(
+        "WITH RECURSIVE holder(origin, id) AS (
+             SELECT track_id, track_id FROM track_duplicate_dismissals WHERE undone_at IS NULL
+             UNION
+             SELECT linked_track_id, linked_track_id
+             FROM track_duplicate_dismissals WHERE undone_at IS NULL
+             UNION
+             SELECT holder.origin, m.target_track_id
+             FROM holder
+             JOIN track_merges m ON m.source_track_id = holder.id AND m.status = 'applied'
+         )
+         SELECT a.id, b.id
+         FROM track_duplicate_dismissals d
+         JOIN holder a ON a.origin = d.track_id
+         JOIN holder b ON b.origin = d.linked_track_id
+         WHERE d.undone_at IS NULL AND a.id <> b.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(KeptApart(
+        pairs
+            .into_iter()
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect(),
+    ))
+}
+
+/// Antes de borrar `loser` porque es `winner`: sus descartes vigentes pasan a
+/// `winner`, que hereda lo que la persona separó.
+pub async fn repoint_dismissals(
+    conn: &mut SqliteConnection,
+    loser: i64,
+    winner: i64,
+) -> Result<(), sqlx::Error> {
+    for sql in [
+        "UPDATE OR IGNORE track_duplicate_dismissals
+         SET track_id = MIN(?1, linked_track_id), linked_track_id = MAX(?1, linked_track_id)
+         WHERE track_id = ?2 AND linked_track_id <> ?1 AND undone_at IS NULL",
+        "UPDATE OR IGNORE track_duplicate_dismissals
+         SET track_id = MIN(track_id, ?1), linked_track_id = MAX(track_id, ?1)
+         WHERE linked_track_id = ?2 AND track_id <> ?1 AND undone_at IS NULL",
+    ] {
+        sqlx::query(sql)
+            .bind(winner)
+            .bind(loser)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }

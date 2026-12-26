@@ -43,7 +43,7 @@ cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 264 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
 ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 339 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 343 tests (2 skipped)
 
 ```
 

@@ -2,12 +2,18 @@
 //! Solo el reset explícito de la biblioteca puede hacerlo.
 
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::{auto_resolve_duplicates_inner, perform_reset_database};
+use syncify_tauri_lib::commands::{
+    auto_resolve_duplicates_inner, get_merge_proposals, perform_reset_database,
+};
+use syncify_tauri_lib::services::identity_duplicates::MergeGroup;
 use syncify_tauri_lib::services::playlist_canonical::{
     canonicalize_playlist, canonicalize_playlists, record_playlist_source_expansion,
 };
 use syncify_tauri_lib::services::playlist_duplicates::{
     decide_playlist_duplicate, PlaylistDuplicateDecision,
+};
+use syncify_tauri_lib::services::track_duplicates::{
+    dismiss_duplicates, merge_identity_groups, DismissalGroup,
 };
 use syncify_tauri_lib::services::track_identity::{record_review, IdentityRequest};
 
@@ -292,4 +298,140 @@ async fn only_the_explicit_library_reset_clears_resolved_decisions() {
         1,
         "the reset keeps the migration history"
     );
+}
+
+/// Misma canción a ojos de las reglas: título, artista y duración.
+async fn same_song(pool: &SqlitePool, id: i64, isrc: Option<&str>, fingerprint: &str) {
+    sqlx::query(
+        "INSERT INTO tracks (id, title, duration_ms, isrc, acoustid_fingerprint)
+         VALUES (?, 'Same Song', 200000, ?, ?)",
+    )
+    .bind(id)
+    .bind(isrc)
+    .bind(fingerprint)
+    .execute(pool)
+    .await
+    .expect("track");
+    run(
+        pool,
+        "INSERT OR IGNORE INTO artists (id, name) VALUES (1, 'Artist')",
+    )
+    .await;
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("artist");
+}
+
+async fn not_duplicates(pool: &SqlitePool, ids: [i64; 2]) {
+    dismiss_duplicates(
+        pool,
+        &[DismissalGroup {
+            track_ids: ids.to_vec(),
+            reason: "fingerprint".into(),
+            key_value: "print".into(),
+        }],
+    )
+    .await
+    .expect("dismiss");
+}
+
+async fn track_ids(pool: &SqlitePool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT id FROM tracks ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .expect("tracks")
+}
+
+#[tokio::test]
+async fn auto_resolve_never_folds_a_dismissed_pair_even_through_a_third_track() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool_with_foreign_keys().await;
+    same_song(&pool, 1, None, "print").await;
+    same_song(&pool, 2, None, "print").await;
+    not_duplicates(&pool, [1, 2]).await;
+
+    let result = auto_resolve_duplicates_inner(&pool).await.expect("resolve");
+    assert_eq!(result.tracks_removed, 0);
+    assert_eq!(track_ids(&pool).await, [1, 2]);
+
+    same_song(&pool, 3, None, "other").await;
+    let result = auto_resolve_duplicates_inner(&pool).await.expect("resolve");
+    assert_eq!(result.tracks_removed, 1);
+    let left = track_ids(&pool).await;
+    assert_eq!(left.len(), 2, "the dismissed pair stays two rows: {left:?}");
+    // El descarte sigue al superviviente: una segunda pasada no los junta.
+    let again = auto_resolve_duplicates_inner(&pool).await.expect("resolve");
+    assert_eq!(again.tracks_removed, 0);
+}
+
+#[tokio::test]
+async fn a_dismissed_pair_is_never_proposed_for_merge() {
+    for isrcs in [[None, None], [Some("AAAAA0000001"), Some("BBBBB0000002")]] {
+        let pool = syncify_tauri_lib::db::test_migrated_memory_pool_with_foreign_keys().await;
+        same_song(&pool, 1, isrcs[0], "print").await;
+        same_song(&pool, 2, isrcs[1], "print").await;
+        assert_eq!(get_merge_proposals(&pool).await.expect("before").len(), 1);
+
+        not_duplicates(&pool, [1, 2]).await;
+
+        assert!(
+            get_merge_proposals(&pool).await.expect("after").is_empty(),
+            "{isrcs:?}"
+        );
+        let stale = MergeGroup {
+            keep_track_id: 1,
+            merge_track_ids: vec![2],
+        };
+        assert!(merge_identity_groups(&pool, &[stale]).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn auto_resolve_moves_every_resolved_decision_to_the_surviving_track() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool_with_foreign_keys().await;
+    // La que tiene ISRC sobrevive (1); la 2 se pliega.
+    same_song(&pool, 1, Some("AAAAA0000001"), "a").await;
+    same_song(&pool, 2, None, "print").await;
+    // Otra canción, descartada como duplicado de la 2.
+    run(
+        &pool,
+        "INSERT INTO tracks (id, title, acoustid_fingerprint) VALUES (9, 'Other', 'print')",
+    )
+    .await;
+    not_duplicates(&pool, [2, 9]).await;
+    for sql in [
+        "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)
+         VALUES (1, 'filler', 'same', 'accepted'), (2, 'filler', 'same', 'dismissed')",
+        "INSERT INTO track_identity_reviews
+             (service_id, service_track_id, reason, status, resolved_track_id, resolved_at)
+         SELECT id, 'merged', 'r', 'resolved_merged', 2, CURRENT_TIMESTAMP FROM services LIMIT 1",
+        "INSERT INTO track_identity_review_candidates (review_id, track_id)
+         SELECT id, 2 FROM track_identity_reviews",
+        "INSERT INTO lyrics_deletion_marks (track_id, format) VALUES (2, '*')",
+        "INSERT INTO lyrics_restored_formats (track_id, format) VALUES (2, 'lrc')",
+        "INSERT INTO edition_provider_items (id, service_id, service_track_id, provenance)
+         SELECT 1, id, 'item', 'test' FROM services LIMIT 1",
+        "INSERT INTO edition_item_tracks (item_id, track_id, validation_status, provenance)
+         VALUES (1, 2, 'verified', 'test')",
+    ] {
+        run(&pool, sql).await;
+    }
+
+    let result = auto_resolve_duplicates_inner(&pool).await.expect("resolve");
+
+    assert_eq!(result.tracks_removed, 1);
+    assert_eq!(track_ids(&pool).await, [1, 9]);
+    for (sql, expected) in [
+        ("SELECT resolved_track_id FROM track_identity_reviews", 1),
+        ("SELECT track_id FROM track_identity_review_candidates", 1),
+        ("SELECT COUNT(*) FROM lyrics_deletion_marks WHERE track_id = 1 AND format = '*'", 1),
+        ("SELECT COUNT(*) FROM lyrics_restored_formats WHERE track_id = 1 AND format = 'lrc'", 1),
+        ("SELECT COUNT(*) FROM edition_item_tracks WHERE track_id = 1 AND validation_status = 'verified'", 1),
+        ("SELECT COUNT(*) FROM library_signal_decisions WHERE decision = 'accepted'", 1),
+        ("SELECT COUNT(*) FROM library_signal_decisions", 1),
+        ("SELECT COUNT(*) FROM track_duplicate_dismissals WHERE track_id = 1 AND linked_track_id = 9", 1),
+    ] {
+        assert_eq!(scalar(&pool, sql).await, expected, "{sql}");
+    }
 }

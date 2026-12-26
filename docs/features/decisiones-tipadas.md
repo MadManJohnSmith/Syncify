@@ -334,7 +334,8 @@ salvo `migration_review_decisions`, que se conserva.
 
 | Almacén (migración) | Positivo | Negativo | Neutro | Retención y avisos |
 |---|---|---|---|---|
-| `track_identity_reviews` (0115) | `resolved_merged` | `resolved_separate` | `dismissed` | El refresco solo toca la fila `pending`. La fila no cae con la pista |
+| `edition_item_tracks` (0097) | `verified` (aparición confirmada) | rechazarla borra el enlace: no queda fila | | `ON DELETE CASCADE` desde `tracks`. Las fusiones llevan `verified` al ganador |
+| `track_identity_reviews` (0115) | `resolved_merged` | `resolved_separate` | `dismissed` | El refresco solo toca la fila `pending`. La fila no cae con la pista y las fusiones repuntan `resolved_track_id` |
 | `track_identity_review_candidates` (0115) | la de su revisión | | | `ON DELETE CASCADE` desde `tracks`. La fusión automática de duplicados las pasa al ganador; un borrado explícito o una reparación las arrastra. La foto queda en `decision_log` |
 | `metadata_reviews` (0126) | `resolved_provider` | `resolved_local` | `dismissed` (también las pendientes que una fusión cierra sola) | `ON DELETE CASCADE` desde `tracks`. Fusión de identidad y automática pasan las resueltas al ganador |
 | `download_reviews` (0157) | `kept` | `rejected` | | Sin FK. `superseded` es del sistema y solo sale de `pending` |
@@ -342,10 +343,11 @@ salvo `migration_review_decisions`, que se conserva.
 | `playlist_conflict_reviews` (0120) | `resolved_provider` | `resolved_local` | `dismissed` | Solo se refresca `needs_review`. `ON DELETE CASCADE` al borrar la playlist o su cuenta, **sin** copia en `decision_log` |
 | `library_signal_decisions` (0158) | `accepted` | `dismissed` | | `ON DELETE CASCADE` desde `tracks`. La fusión automática las pasa al ganador y la de identidad se niega a borrar la pista que las tenga. Queda en `decision_log` |
 | `track_merges` + `track_merge_items` (0131, 0148) | `applied` | `undone` | | Sin FK a `tracks`; nada las poda |
-| `track_duplicate_dismissals` (0165) | | descarte vigente | deshecho (`undone_at`) | Sin FK; deshacer no borra la fila |
+| `track_duplicate_dismissals` (0165) | | descarte vigente | deshecho (`undone_at`) | Sin FK; deshacer no borra la fila. La fusión automática y las propuestas no juntan un par vigente; al plegar una pista, su descarte pasa al ganador |
 | `migration_review_decisions` (0128) | `match` | `skip` | | Sin FK. Solo la persona la cambia o la quita |
 | `favorite_local_overrides` (0163) | `is_favorite = 1` | `is_favorite = 0` | | Los triggers de 0163 la borran al borrarse la pista, el álbum o el artista, **también al fusionar**, sin copia en `decision_log` |
 | `lyrics_deletion_marks` (0098) | | marca presente | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian. Guardar o importar letra la quita (acción explícita) |
+| `lyrics_restored_formats` (0098) | formato restaurado | | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian |
 | `decision_log` (0164) | según familia | según familia | `undone`, `corrected` | Sin FK. Solo «Delete» de Settings y el reset la vacían |
 
 Riesgos que quedan: las cascadas marcadas arriba (quitarlas pide reconstruir

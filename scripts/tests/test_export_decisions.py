@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = REPO_ROOT / "src-tauri" / "migrations"
@@ -107,12 +108,15 @@ class ExportDecisionsTests(unittest.TestCase):
     def test_read_only_database_is_not_touched_and_output_is_private(self):
         build_db(self.db)
         self.db.chmod(0o444)
+        # Windows no borra un fichero de solo lectura al limpiar el directorio.
+        self.addCleanup(self.db.chmod, 0o644)
         before = (digest(self.db), self.db.stat().st_mtime_ns, sorted(os.listdir(self.root)))
         self.export()
         after_listing = sorted(name for name in os.listdir(self.root) if name != "state")
         self.assertEqual((digest(self.db), self.db.stat().st_mtime_ns, after_listing), before)
-        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.out.parent.stat().st_mode), 0o700)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.out.parent.stat().st_mode), 0o700)
 
     def test_wal_database_leaves_no_sidecars_and_reads_uncheckpointed_rows(self):
         build_db(self.db)
@@ -132,6 +136,69 @@ class ExportDecisionsTests(unittest.TestCase):
         )
         records, _ = self.export()
         self.assertIn("live", [r["payload"].get("evidence") for r in records])
+
+    def wal_database(self):
+        build_db(self.db)
+        writer = sqlite3.connect(self.db, isolation_level=None)
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.close()
+
+    def test_a_stale_empty_wal_does_not_create_shm(self):
+        self.wal_database()
+        Path(f"{self.db}-wal").touch()
+        self.export()
+        self.assertFalse(Path(f"{self.db}-shm").exists())
+
+    def test_a_database_written_during_an_immutable_read_is_read_again(self):
+        self.wal_database()
+        real, calls = EXPORT.collect, []
+
+        def app_starts_meanwhile(conn):
+            result = real(conn)
+            if not calls:
+                writer = sqlite3.connect(self.db, isolation_level=None)
+                writer.execute(
+                    "INSERT INTO library_signal_decisions (track_id, code, evidence, decision)"
+                    " VALUES (2, 'filler', 'late', 'accepted')"
+                )
+                writer.close()
+                os.utime(self.db, ns=(1, 1))
+            calls.append(1)
+            return result
+
+        with mock.patch.object(EXPORT, "collect", app_starts_meanwhile):
+            records, _ = self.export()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("late", [r["payload"].get("evidence") for r in records])
+
+    def test_the_default_directory_is_closed_even_if_it_existed(self):
+        build_db(self.db)
+        default = self.root / "default"
+        default.mkdir()
+        default.chmod(0o755)
+        with mock.patch.object(EXPORT, "DEFAULT_OUT_DIR", default):
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(EXPORT.main(["--db", str(self.db)]), 0)
+        self.assertEqual(len(list(default.glob("decisions-*.jsonl"))), 1)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(default.stat().st_mode), 0o700)
+
+    def test_confirmed_appearances_and_restored_lyrics_are_exported(self):
+        build_db(self.db)
+        conn = sqlite3.connect(self.db, isolation_level=None)
+        conn.execute("INSERT INTO lyrics_restored_formats (track_id, format) VALUES (1, 'lrc')")
+        conn.execute(
+            "INSERT INTO edition_item_tracks (item_id, track_id, validation_status, provenance)"
+            " VALUES (1, 1, 'verified', 't'), (2, 1, 'needs_review', 't')"
+        )
+        conn.close()
+        records, _ = self.export()
+        got = [(r["store"], r["decision"], r["polarity"]) for r in records
+               if r["store"] in ("lyrics_restored_formats", "edition_item_tracks")]
+        self.assertEqual(
+            got,
+            [("lyrics_restored_formats", "restored", "positive"), ("edition_item_tracks", "verified", "positive")],
+        )
 
     def test_older_schema_reports_missing_tables(self):
         build_db(self.db, through=158)

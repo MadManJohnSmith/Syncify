@@ -9,13 +9,15 @@ congelado, decisiones que también están en su cola: quien consuma el fichero
 filtra por ``store``.
 
 La BD se abre siempre en solo lectura (``mode=ro`` + ``query_only``). Abrir
-así una BD en WAL sin fichero ``-wal`` crearía ``-wal``/``-shm``; en ese caso,
-y solo en ese (no hay nada sin volcar), se añade ``immutable=1``. Con ``-wal``
-presente se usa ``mode=ro`` a secas para leer lo no volcado; si falta el
-``-shm`` y el directorio no admite escrituras, SQLite no puede abrirla.
+así una BD en WAL sin ``-wal`` (o con uno vacío) crearía ``-wal``/``-shm``; en
+ese caso, y solo en ese (no hay nada sin volcar), se añade ``immutable=1``, y
+si la BD cambia durante la lectura (se abrió la app) se repite. Con ``-wal``
+con datos se usa ``mode=ro`` a secas; si falta el ``-shm`` y el directorio no
+admite escrituras, SQLite no puede abrirla.
 
-El fichero lleva títulos y artistas de la biblioteca: se escribe 0600, y no se
-versiona ni se comparte.
+El fichero lleva títulos y artistas de la biblioteca: no se versiona ni se
+comparte. En POSIX se escribe 0600 y el directorio por defecto queda 0700; en
+Windows esos modos no existen y rigen los permisos del perfil.
 
 Uso: ``tools/export-decisions.sh [--db PATH] [--out-dir DIR | --out FILE]``.
 """
@@ -101,21 +103,51 @@ STORES: tuple[tuple[str, str, str, str, Callable[[Row], tuple[str, str]], Callab
      flag("is_favorite", "favorite", "not_favorite"), lambda r: r.get("updated_at")),
     ("lyrics_deletion_marks", "lyrics_deletion", "1", "track_id",
      lambda r: ("deleted", "negative"), lambda r: None),
+    ("lyrics_restored_formats", "lyrics_deletion", "1", "track_id",
+     lambda r: ("restored", "positive"), lambda r: None),
+    ("edition_item_tracks", "edition", "validation_status = 'verified'", "track_id",
+     lambda r: ("verified", "positive"), lambda r: None),
 )
 
 
-def open_readonly(db_path: Path) -> sqlite3.Connection:
+def open_readonly(db_path: Path) -> tuple[sqlite3.Connection, bool]:
+    """Conexión de solo lectura y si ignora el WAL (``immutable``)."""
     resolved = db_path.resolve()
     uri = f"file:{urllib.parse.quote(str(resolved))}?mode=ro"
     with resolved.open("rb") as handle:
         header = handle.read(20)
+    wal = Path(f"{resolved}-wal")
     wal_format = len(header) == 20 and header[18] == 2
-    if wal_format and not Path(f"{resolved}-wal").exists():
+    immutable = wal_format and (not wal.exists() or wal.stat().st_size == 0)
+    if immutable:
         uri += "&immutable=1"
     conn = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = 1")
-    return conn
+    return conn, immutable
+
+
+def stamp(db_path: Path) -> tuple[int, int, int]:
+    info = db_path.stat()
+    wal = Path(f"{db_path.resolve()}-wal")
+    return info.st_mtime_ns, info.st_size, wal.stat().st_size if wal.exists() else 0
+
+
+def read_decisions(db_path: Path) -> tuple[list[Row], dict[str, int], list[str]]:
+    for _ in range(2):
+        before = stamp(db_path)
+        conn, immutable = open_readonly(db_path)
+        try:
+            result = collect(conn)
+        except sqlite3.DatabaseError:
+            if not immutable or stamp(db_path) == before:
+                raise
+            continue
+        finally:
+            conn.close()
+        if not immutable or stamp(db_path) == before:
+            return result
+    raise sqlite3.OperationalError("la BD cambia mientras se lee; cierra Syncify y repite")
 
 
 def clean(row: Row) -> Row:
@@ -214,28 +246,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="BD de Syncify")
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    target.add_argument("--out-dir", type=Path, default=None, help=f"por defecto {DEFAULT_OUT_DIR}")
     target.add_argument("--out", type=Path, default=None, help="fichero de salida explícito")
     args = parser.parse_args(argv)
 
     if not args.db.is_file():
         print(f"export-decisions: no existe la BD {args.db}", file=sys.stderr)
         return 1
-    out = args.out or args.out_dir / f"decisions-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl"
+    out_dir = args.out_dir or DEFAULT_OUT_DIR
+    out = args.out or out_dir / f"decisions-{dt.datetime.now():%Y%m%d-%H%M%S}.jsonl"
     protected = [args.db, Path(f"{args.db}-wal"), Path(f"{args.db}-shm")]
     if out.resolve() in [p.resolve() for p in protected] or (out.exists() and os.path.samefile(out, args.db)):
         print("export-decisions: la salida no puede ser la BD", file=sys.stderr)
         return 1
     try:
-        conn = open_readonly(args.db)
-        try:
-            records, counts, missing = collect(conn)
-        finally:
-            conn.close()
+        records, counts, missing = read_decisions(args.db)
     except sqlite3.Error as error:
         print(f"export-decisions: no se pudo leer la BD en solo lectura: {error}", file=sys.stderr)
         return 1
     write_private(out, records)
+    # El directorio propio se cierra aunque ya existiera; uno elegido no se toca.
+    if out.parent == DEFAULT_OUT_DIR:
+        DEFAULT_OUT_DIR.chmod(0o700)
     summary = {"output": str(out), "total": len(records), "stores": counts, "missing_tables": missing}
     print(json.dumps(summary, ensure_ascii=False), file=sys.stderr)
     print(out)

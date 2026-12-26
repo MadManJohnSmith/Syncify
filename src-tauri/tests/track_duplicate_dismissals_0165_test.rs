@@ -105,6 +105,15 @@ async fn upgraded_database_dismisses_and_restores_strong_key_clusters() {
     );
     assert_eq!(clusters(&pool).await, vec![trio.to_vec()]);
     assert_eq!(log(&pool).await, vec!["dismissed"]);
+    let shown: (String, i64, i64, String) = sqlx::query_as(
+        "SELECT json_type(shown, '$.tracks'), json_extract(shown, '$.tracks[0]'),
+                json_extract(shown, '$.tracks[1]'), json_type(shown, '$.details')
+         FROM decision_log WHERE family = 'track_duplicate'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("shown");
+    assert_eq!(shown, ("array".into(), pair[0], pair[1], "array".into()));
     assert_eq!(
         dismiss_duplicates(&pool, &[pair_group])
             .await

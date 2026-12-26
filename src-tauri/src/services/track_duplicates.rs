@@ -51,7 +51,8 @@ mod identity;
 #[path = "track_duplicates_dismissals.rs"]
 mod dismissals;
 pub use dismissals::{
-    dismiss_duplicates, list_dismissals, undo_dismissal, DismissalGroup, TrackDuplicateDismissal,
+    dismiss_duplicates, kept_apart, list_dismissals, repoint_dismissals, undo_dismissal,
+    DismissalGroup, KeptApart, TrackDuplicateDismissal,
 };
 
 /// Predicado SQL «la pista `alias` no está plegada en otra»: una fila plegada
@@ -593,6 +594,27 @@ pub async fn merge_identity_groups(
             ));
         };
         rules.push(rule);
+    }
+    // Dos reglas pueden proponer la misma fila destino: lo que reciba junto no
+    // puede incluir un par que la persona separó.
+    let apart = kept_apart(&mut tx)
+        .await
+        .map_err(db_error("duplicate dismissal lookup failed"))?;
+    let mut joined: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for group in groups {
+        joined
+            .entry(group.keep_track_id)
+            .or_insert_with(|| vec![group.keep_track_id])
+            .extend(&group.merge_track_ids);
+    }
+    if joined
+        .into_values()
+        .any(|ids| apart.partition(ids).len() > 1)
+    {
+        return Err(TrackMergeError::Invalid(
+            "these merges would join tracks marked as not duplicates; merge one group at a time"
+                .to_string(),
+        ));
     }
     // Una fila no se pliega en otra y a la vez recibe una tercera: dos reglas
     // pueden proponer la misma fila con papeles distintos.

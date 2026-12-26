@@ -66,19 +66,21 @@ FROM reach
 GROUP BY track_id;
 
 -- Registro de decisiones (0164): descartar y deshacer son ejemplos negativos
--- y su retirada. `shown` guarda lo que identificaba a las dos pistas.
+-- y su retirada. `shown.tracks` son los dos ids; `shown.details`, lo que
+-- identificaba a las pistas (`json()` evita que el array viaje como texto).
 CREATE TRIGGER decision_log_track_dismissal AFTER INSERT ON track_duplicate_dismissals
 BEGIN
     INSERT INTO decision_log (family, subject_id, decision, shown)
     VALUES ('track_duplicate', NEW.track_id, 'dismissed', json_object(
         'reason', NEW.reason, 'key_value', NEW.key_value,
-        'tracks', (SELECT json_group_array(json_object('track_id', t.id, 'title', t.title,
+        'tracks', json_array(NEW.track_id, NEW.linked_track_id),
+        'details', json((SELECT json_group_array(json_object('track_id', t.id, 'title', t.title,
             'artist', (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                        WHERE ta.track_id = t.id
                        ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, a.name LIMIT 1),
             'album', (SELECT al.title FROM albums al WHERE al.id = t.album_id),
             'duration_ms', t.duration_ms, 'isrc', t.isrc))
-            FROM tracks t WHERE t.id IN (NEW.track_id, NEW.linked_track_id))));
+            FROM tracks t WHERE t.id IN (NEW.track_id, NEW.linked_track_id)))));
 END;
 
 CREATE TRIGGER decision_log_track_dismissal_undo
@@ -88,5 +90,5 @@ BEGIN
     INSERT INTO decision_log (family, subject_id, decision, shown)
     VALUES ('track_duplicate', NEW.track_id, 'undone', json_object(
         'reason', NEW.reason, 'key_value', NEW.key_value,
-        'track_id', NEW.track_id, 'linked_track_id', NEW.linked_track_id));
+        'tracks', json_array(NEW.track_id, NEW.linked_track_id)));
 END;
