@@ -8,10 +8,12 @@
  */
 
 import { invokeCommand } from './tauri';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { asArray, asBoolean, asNumber, asRecord, asString, pickArray } from './normalize';
 import type {
     DuplicateCluster,
     DuplicateClusterKey,
+    DuplicateDismissalGroup,
     DuplicateFieldDiff,
     DuplicateReason,
     DuplicateTrack,
@@ -19,6 +21,7 @@ import type {
     DuplicateTrackSource,
     MergeGroup,
     MergeProposal,
+    TrackDuplicateDismissal,
     TrackMerge,
     TrackMergeItem,
     TrackMergeItemAction,
@@ -219,4 +222,43 @@ export async function undoTrackMerge(mergeId: number): Promise<TrackMerge> {
 export async function getTrackMerges(): Promise<TrackMerge[]> {
     const raw = await invokeCommand<unknown>('get_track_merges');
     return asArray(raw).map(normalizeMerge);
+}
+
+function normalizeDismissal(raw: unknown): TrackDuplicateDismissal {
+    const rec = asRecord(raw) ?? {};
+    return {
+        id: asNumber(rec.id),
+        trackId: asNumber(rec.trackId ?? rec.track_id),
+        linkedTrackId: asNumber(rec.linkedTrackId ?? rec.linked_track_id),
+        reason: normalizeReason(rec.reason),
+        keyValue: asString(rec.keyValue ?? rec.key_value),
+        createdAt: asString(rec.createdAt ?? rec.created_at),
+        undoneAt: (rec.undoneAt ?? rec.undone_at ?? null) as string | null,
+        trackTitle: (rec.trackTitle ?? rec.track_title ?? null) as string | null,
+        trackArtist: (rec.trackArtist ?? rec.track_artist ?? null) as string | null,
+        linkedTrackTitle: (rec.linkedTrackTitle ?? rec.linked_track_title ?? null) as string | null,
+        linkedTrackArtist: (rec.linkedTrackArtist ?? rec.linked_track_artist ?? null) as string | null,
+    };
+}
+
+/** «Not duplicates»: descarta todas las parejas de cada grupo, todo o nada. */
+export async function dismissTrackDuplicates(groups: DuplicateDismissalGroup[]): Promise<number> {
+    const raw = await invokeCommand<unknown>('dismiss_track_duplicates', { groups });
+    invalidateLibraryPages('library-action');
+    return asNumber(raw);
+}
+
+/** Pares descartados, el más reciente primero. */
+export async function getTrackDuplicateDismissals(
+    includeUndone = false
+): Promise<TrackDuplicateDismissal[]> {
+    const raw = await invokeCommand<unknown>('list_track_duplicate_dismissals', { includeUndone });
+    return asArray(raw).map(normalizeDismissal);
+}
+
+/** Deshace un descarte: el par vuelve a los duplicados. */
+export async function undoTrackDuplicateDismissal(dismissalId: number): Promise<TrackDuplicateDismissal> {
+    const raw = await invokeCommand<unknown>('undo_track_duplicate_dismissal', { dismissalId });
+    invalidateLibraryPages('library-action');
+    return normalizeDismissal(raw);
 }

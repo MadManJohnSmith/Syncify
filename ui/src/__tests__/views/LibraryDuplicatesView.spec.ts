@@ -422,3 +422,70 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         expect(blockers.text()).toContain('library_entries 2 changed after the merge');
     });
 });
+
+describe('LibraryDuplicatesView — «Not duplicates» y deshacer (#516)', () => {
+    beforeEach(() => {
+        resetMocks()
+        resetLibraryTabCachesForTests()
+        document.body.innerHTML = ''
+    })
+
+    it('descarta todas las parejas del grupo y «Undo» restaura el par', async () => {
+        const tracks = [rawTrack(11), rawTrack(12), rawTrack(13)]
+        const cluster = {
+            clusterId: 11,
+            reasons: ['isrc'],
+            keys: tracks.map((track) => ({ trackId: track.id, reason: 'isrc', keyValue: 'USABC1234567' })),
+            tracks,
+        }
+        const dismissal = {
+            id: 7,
+            trackId: 11,
+            linkedTrackId: 12,
+            reason: 'isrc',
+            keyValue: 'USABC1234567',
+            createdAt: '2026-12-25 10:00:00',
+            undoneAt: null,
+            trackTitle: 'Song 11',
+            trackArtist: 'Artist',
+            linkedTrackTitle: null,
+            linkedTrackArtist: null,
+        }
+        let dismissed = false
+        const calls: Array<[string, unknown]> = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_track_duplicate_clusters') return dismissed ? [] : [cluster]
+            if (cmd === 'list_track_duplicate_dismissals') return dismissed ? [dismissal] : []
+            if (cmd === 'dismiss_track_duplicates') {
+                calls.push([cmd, args])
+                dismissed = true
+                return 3
+            }
+            if (cmd === 'undo_track_duplicate_dismissal') {
+                calls.push([cmd, args])
+                dismissed = false
+                return dismissal
+            }
+            return []
+        })
+
+        const { wrapper } = await mountView()
+        await wrapper.get('[data-testid="duplicate-dismiss"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(calls).toEqual([
+            ['dismiss_track_duplicates', { groups: [{ trackIds: [11, 12, 13], reason: 'isrc', keyValue: 'USABC1234567' }] }],
+        ])
+        expect(wrapper.findAll('[data-testid="duplicate-group"]')).toHaveLength(0)
+        expect(wrapper.findAll('[data-testid="duplicate-dismissal"]')).toHaveLength(1)
+
+        await wrapper.get('[data-testid="duplicate-dismissal-undo"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(calls[1]).toEqual(['undo_track_duplicate_dismissal', { dismissalId: 7 }])
+        expect(wrapper.findAll('[data-testid="duplicate-group"]')).toHaveLength(1)
+        expect(wrapper.findAll('[data-testid="duplicate-dismissal"]')).toHaveLength(0)
+    })
+})
