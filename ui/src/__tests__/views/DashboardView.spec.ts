@@ -401,7 +401,7 @@ describe('DashboardView.vue — listening', () => {
 
     await wrapper.get('[data-testid="listening-tab-artists"]').trigger('click')
     const artist = wrapper.get('[data-testid="top-artist"]')
-    expect(artist.findAll('p').map(p => p.text())).toEqual(['Ana', '13 plays · 2 tracks'])
+    expect(artist.findAll('p').map(p => p.text())).toEqual(['Ana', '13 plays · 2 tracks played'])
     await artist.trigger('click')
     expect(mockPush).toHaveBeenLastCalledWith('/artist/7')
   })
@@ -655,3 +655,99 @@ describe('DashboardView.vue — providers', () => {
   })
 })
 
+
+describe('DashboardView.vue — WP-24', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+    resetPlayer()
+  })
+
+  const albums = [1, 2, 3, 4].map(albumId => ({ albumId, title: `A${albumId}`, artistName: 'X', coverArtUrl: null }))
+
+  function counting(calls: string[], overrides: Record<string, unknown> = {}) {
+    const base = baseHandler(overrides)
+    return (cmd: string, args?: unknown) => {
+      calls.push(cmd)
+      return base(cmd, args)
+    }
+  }
+
+  it('L-06: download progress rereads only the queue; a finished one also the figures', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls: string[] = []
+      mockInvoke(counting(calls))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      calls.length = 0
+      for (let i = 0; i < 20; i++) emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'downloading' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+      expect([...new Set(calls)]).toEqual(['get_queue_stats'])
+
+      calls.length = 0
+      emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'completed', terminal: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flushPromises()
+      expect(new Set(calls)).toEqual(new Set(['get_queue_stats', 'get_dashboard_snapshot', 'get_storage_stats', 'query_library_counts']))
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('L-06: a background refresh keeps the random picks until Shuffle', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls: string[] = []
+      mockInvoke(counting(calls, {
+        query_library_albums: { albums, total: 4, hasMore: false },
+        query_library_artists: { artists: [], total: 0, hasMore: false },
+      }))
+      const wrapper = mount(DashboardView)
+      await flushPromises()
+
+      calls.length = 0
+      emitMockEvent('library-updated', {})
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushPromises()
+
+      // Solo «Recently added»: los cuatro álbumes al azar se quedan.
+      expect(calls.filter(c => c === 'query_library_albums')).toHaveLength(1)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('L-17: the confirm button names how many duplicates it resolves', async () => {
+    const track = (id: number) => ({ id, title: `T${id}`, artist: 'A', album: 'B', sources: [], accounts: [] })
+    mockInvoke(baseHandler({
+      get_duplicate_stats: 1,
+      get_track_merge_proposals: [{ rule: 'identity', keep: track(1), merge: [track(2), track(3)] }],
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="auto-resolve"]').trigger('click')
+    await flushPromises()
+    const { dialogQueue, resolveDialog } = useDialog()
+    expect(dialogQueue.value[0].confirmLabel).toMatch(/\b2\b/)
+    resolveDialog('cancel')
+  })
+
+  it('L-18: a chevron with nothing left on its side is disabled', async () => {
+    mockInvoke(baseHandler())
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="listening-prev"]').attributes('disabled')).toBeDefined()
+    const panel = wrapper.get('[data-testid="continue-listening"]')
+    Object.defineProperty(panel.element, 'scrollWidth', { value: 900, configurable: true })
+    Object.defineProperty(panel.element, 'clientWidth', { value: 300, configurable: true })
+    await panel.trigger('scroll')
+    expect(wrapper.get('[data-testid="listening-next"]').attributes('disabled')).toBeUndefined()
+  })
+})

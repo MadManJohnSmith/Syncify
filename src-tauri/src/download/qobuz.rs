@@ -4093,7 +4093,9 @@ fn qobuz_mp3_extra_tags(
 ) -> crate::download::id3_writer::Mp3Tags {
     let owned = |value: Option<&str>| value.filter(|v| !v.trim().is_empty()).map(str::to_string);
     let mut tags = crate::download::id3_writer::Mp3Tags {
-        genre: owned(genre),
+        genre: owned(genre).map(|g| {
+            crate::services::tag_writer::join_multi_value_genre(&g, &prefs.multi_value_separator)
+        }),
         label: owned(label).filter(|_| prefs.write_label),
         composer: owned(composer),
         musicbrainz_recording_id: owned(musicbrainz_recording_id)
@@ -4101,7 +4103,7 @@ fn qobuz_mp3_extra_tags(
         ..Default::default()
     };
     if let Some(performers) = track.performers.as_deref() {
-        tags = tags.with_credits(performers);
+        tags = tags.with_credits_separated(performers, Some(&prefs.multi_value_separator));
     }
     // Como en FLAC, `write_work_composer` gobierna el compositor venga de donde venga.
     if !prefs.write_work_composer {

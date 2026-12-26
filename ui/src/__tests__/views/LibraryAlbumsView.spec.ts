@@ -180,6 +180,7 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         });
 
         const { wrapper } = await mountAlbums();
+        await wrapper.find('[data-testid="filter-more"]').trigger('click');
         await wrapper.find('[data-testid="albums-filter-account"]').setValue('2');
         await flushPromises();
         await wrapper.find('[data-testid="albums-filter-service"]').setValue('1');

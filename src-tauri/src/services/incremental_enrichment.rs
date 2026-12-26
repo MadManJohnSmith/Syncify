@@ -227,7 +227,7 @@ impl IncrementalEnrichmentService {
         selection_ids: Option<Vec<i64>>,
     ) -> Result<EnrichmentPreview, String> {
         let total_tracks: usize = match (&mode, &selection_ids) {
-            (EnrichmentMode::Selection, Some(ids)) => ids.len(),
+            (EnrichmentMode::Selection, ids) => ids.as_ref().map_or(0, Vec::len),
             _ => {
                 let cnt: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks")
                     .fetch_one(db)
@@ -287,7 +287,7 @@ impl IncrementalEnrichmentService {
         F: FnMut(&EnrichmentJobSummary) + Send + 'static,
     {
         let total_tracks: usize = match (&mode, &selection_ids) {
-            (EnrichmentMode::Selection, Some(ids)) => ids.len(),
+            (EnrichmentMode::Selection, ids) => ids.as_ref().map_or(0, Vec::len),
             _ => {
                 let cnt: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks")
                     .fetch_one(db)
@@ -994,7 +994,9 @@ impl IncrementalEnrichmentService {
                     .await
                     .map_err(|e| format!("DB query failed: {}", e))?
             }
-            _ => {
+            // S-06: una selección vacía no es «toda la biblioteca».
+            (EnrichmentMode::Selection, _) => Vec::new(),
+            (EnrichmentMode::RevalidateAll, _) => {
                 let query = format!("{} ORDER BY t.id ASC", base_query);
                 sqlx::query_as::<_, CandidateTrackRow>(&query)
                     .fetch_all(db)

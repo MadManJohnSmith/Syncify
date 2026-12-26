@@ -1224,10 +1224,18 @@ async fn evaluate_track_preflight_inner(
         .unwrap_or_else(|| "unknown".to_string());
 
     // 5. Evaluate direct candidates on downloadable services
+    // S-04: un servicio apagado en Ajustes no se presenta como listo.
+    let disabled = crate::download::resolver::disabled_download_services_or_none(db).await;
+    let switched_off = |name: &str| disabled.contains(&name.to_ascii_lowercase());
+    let switched_off_source = all_sources
+        .iter()
+        .find(|c| c.supports_download == 1 && switched_off(&c.service_name))
+        .map(|c| c.service_name.clone());
     let downloadable_sources: Vec<CandSource> = all_sources
         .iter()
         .filter(|c| {
             c.supports_download == 1
+                && !switched_off(&c.service_name)
                 && c.available == 1
                 && c.service_track_id
                     .as_deref()
@@ -1441,11 +1449,12 @@ async fn evaluate_track_preflight_inner(
             .await
             .unwrap_or_default();
 
-            if !isrc_matches.is_empty() {
+            if isrc_matches.iter().any(|c| !switched_off(&c.service_name)) {
                 let with_active: Vec<CandSource> = isrc_matches
                     .into_iter()
                     .filter(|c| {
                         c.active_accounts > 0
+                            && !switched_off(&c.service_name)
                             && eff_svc_ref
                                 .is_none_or(|req| !c.service_name.eq_ignore_ascii_case(req))
                     })
@@ -1555,11 +1564,12 @@ async fn evaluate_track_preflight_inner(
             .await
             .unwrap_or_default();
 
-            if !mb_matches.is_empty() {
+            if mb_matches.iter().any(|c| !switched_off(&c.service_name)) {
                 let with_active: Vec<CandSource> = mb_matches
                     .into_iter()
                     .filter(|c| {
                         c.active_accounts > 0
+                            && !switched_off(&c.service_name)
                             && eff_svc_ref
                                 .is_none_or(|req| !c.service_name.eq_ignore_ascii_case(req))
                     })
@@ -1745,7 +1755,7 @@ async fn evaluate_track_preflight_inner(
         .await
         .unwrap_or_default();
 
-        if !loose_matches.is_empty() {
+        if loose_matches.iter().any(|c| !switched_off(&c.service_name)) {
             return Ok(TrackPreflightResult {
                 track_id,
                 title,
@@ -1765,6 +1775,23 @@ async fn evaluate_track_preflight_inner(
     }
 
     // 7. Determine reason for remaining unresolvable cases
+    if let Some(service) = switched_off_source {
+        return Ok(TrackPreflightResult {
+            track_id,
+            title,
+            artist,
+            album,
+            status: DownloadPreflightStatus::NoDownloadProvider,
+            is_eligible: false,
+            resolved_service_id: None,
+            resolved_service_name: None,
+            resolved_service_track_id: None,
+            resolved_quality: None,
+            reason: format!("Downloads are turned off for {service} in Settings › Services"),
+            match_method: None,
+            quality_decision: None,
+        });
+    }
     if let Some(err) = last_queue_failed_error {
         if err.contains("404") || err.contains("NotFound") || err.contains("StaleSource") {
             return Ok(TrackPreflightResult {
@@ -2530,9 +2557,10 @@ pub(crate) async fn resolve_original_release_source(
     None
 }
 
-/// Downloadable catalogues that can be searched, in the configured priority.
+/// Downloadable catalogues that can be searched, in the configured priority,
+/// without those switched off in Settings › Services (S-04).
 pub(crate) async fn catalog_services_by_priority(db: &crate::DbPool) -> Vec<(String, i64)> {
-    sqlx::query_as(
+    let mut services: Vec<(String, i64)> = sqlx::query_as(
         r#"
         SELECT LOWER(s.name), s.id
         FROM services s
@@ -2548,7 +2576,10 @@ pub(crate) async fn catalog_services_by_priority(db: &crate::DbPool) -> Vec<(Str
     .unwrap_or_else(|e| {
         tracing::warn!("[S197] Failed to read download services: {}", e);
         Vec::new()
-    })
+    });
+    let disabled = crate::download::resolver::disabled_download_services_or_none(db).await;
+    services.retain(|(name, _)| !disabled.contains(name));
+    services
 }
 
 /// Records `hit` for `track_id`. `track_sources` holds one track per provider

@@ -8,6 +8,8 @@
 import { ref, computed, readonly } from 'vue'
 import { useEventBus, TauriEvents } from './useEventBus'
 import { trayApi } from '@/api/tray'
+import { syncService } from '@/api/accounts'
+import { queueApi } from '@/api/queue'
 
 // Types
 export interface GlobalTask {
@@ -20,6 +22,8 @@ export interface GlobalTask {
     current?: number
     total?: number
     service?: string
+    /** Account of a sync run, so a retry targets the same one. */
+    accountId?: number | null
     phase?: string
     importedCount?: number
     favoriteCount?: number
@@ -257,6 +261,11 @@ export function useGlobalTasks() {
         }
     ): void {
         const task = tasks.value.get(id)
+        // X-31: a cancel is the user's choice, not a failure.
+        if (task && !success && /^cancell?ed\b/i.test(error ?? '')) {
+            removeTask(id)
+            return
+        }
         if (task) {
             // Sync callers always pass an explicit `requiresAuth` flag; trust
             // it instead of re-classifying error text. A provider item ID that
@@ -340,6 +349,53 @@ export function useGlobalTasks() {
         tasks.value = next
     }
 
+    /**
+     * X-31: runs a failed task again. Returns false when it cannot be retried
+     * from here (sign-in required, or a kind with no retry command).
+     */
+    async function retryTask(id: string): Promise<boolean> {
+        const task = tasks.value.get(id)
+        if (!task || task.status !== 'failed') return false
+
+        if (task.type === 'download') {
+            const queueId = Number(id.slice('download-'.length))
+            if (!Number.isInteger(queueId)) return false
+            try {
+                await queueApi.retryItem(queueId)
+            } catch (error) {
+                updateTask(id, { error: errorText(error) })
+                return false
+            }
+            removeTask(id)
+            return true
+        }
+
+        if (task.type === 'sync') {
+            const service = id.slice('sync-'.length)
+            startSyncTask(service)
+            try {
+                const result = await syncService(service, task.accountId)
+                if (tasks.value.get(id)?.status === 'running') {
+                    const failed = result?.success === false
+                    completeSyncTask(service, !failed, {
+                        error: failed ? result.errors?.join('; ') || 'Sync failed' : undefined,
+                    })
+                }
+                return result?.success !== false
+            } catch (error) {
+                const message = errorText(error)
+                failSyncTask(service, message, message.includes('RequiresAuth'))
+                return false
+            }
+        }
+
+        return false
+    }
+
+    function errorText(error: unknown): string {
+        return error instanceof Error ? error.message : String(error)
+    }
+
     // Helper to create common task types
     function startDownloadTask(trackName: string, queueId: number, service?: string): string {
         return addTask({
@@ -396,6 +452,7 @@ export function useGlobalTasks() {
             message?: string
             imported?: number
             favorites?: number
+            accountId?: number | null
         }
     ): void {
         const { rootService, phase: parsedPhase, formattedName } = parseServiceAndPhase(serviceName, data.phase)
@@ -439,6 +496,7 @@ export function useGlobalTasks() {
                 phase,
                 importedCount: data.imported,
                 favoriteCount: data.favorites,
+                accountId: data.accountId,
             })
         } else {
             const existing = tasks.value.get(taskId)!
@@ -446,6 +504,9 @@ export function useGlobalTasks() {
             next.set(taskId, {
                 ...existing,
                 status: 'running',
+                error: undefined,
+                requiresAuth: false,
+                ...(data.accountId != null && { accountId: data.accountId }),
                 progress: Math.min(100, Math.max(0, progress || existing.progress)),
                 ...(current !== undefined && { current }),
                 ...(total !== undefined && { total }),
@@ -529,6 +590,8 @@ export function useGlobalTasks() {
         const { imported, favorites } = readSyncCounters(payload)
 
         if (status === 'failed' || status === 'error' || requires_auth || status === 'stale_source' || status === 'rejected_quality') {
+            const failedId = generateTaskId('sync', parseServiceAndPhase(payload.service).rootService)
+            if (payload.account_id != null) updateTask(failedId, { accountId: payload.account_id })
             failSyncTask(payload.service, error || message || 'Sync failed', !!requires_auth)
             return
         }
@@ -550,6 +613,7 @@ export function useGlobalTasks() {
             message,
             imported,
             favorites,
+            accountId: payload.account_id,
         })
     }
 
@@ -604,7 +668,16 @@ export function useGlobalTasks() {
                 }
             }
 
-            if (status === 'complete' || status === 'completed') {
+            // X-31: the same queue item running again (a retry) is not failed.
+            const previous = tasks.value.get(taskId)?.status
+            const terminal = ['complete', 'completed', 'failed', 'stale_source', 'error', 'rejected_quality', 'cancelled', 'canceled']
+            if (previous === 'failed' && !terminal.includes(status)) {
+                updateTask(taskId, { status: 'running', error: undefined })
+            }
+
+            if (status === 'cancelled' || status === 'canceled') {
+                removeTask(taskId)
+            } else if (status === 'complete' || status === 'completed') {
                 completeTask(taskId, true)
             } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality') {
                 const errMsg = error || message || 'Download failed'
@@ -678,6 +751,8 @@ export function useGlobalTasks() {
                         total: pending || 100,
                         origin: 'auto'
                     })
+                } else if (tasks.value.get(taskId)?.status === 'failed') {
+                    updateTask(taskId, { status: 'running', description: message, error: undefined })
                 } else {
                     updateTask(taskId, { description: message })
                 }
@@ -750,6 +825,7 @@ export function useGlobalTasks() {
         resumeTask,
         clearCompleted,
         clearFailed,
+        retryTask,
 
         // Helpers
         startDownloadTask,

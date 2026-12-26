@@ -1,5 +1,6 @@
 import { nextTick, ref } from 'vue'
 import { invokeCommand } from '@/api/tauri'
+import { saveSetting } from '@/api/settings'
 import { motionMs } from '@/design/motion'
 import {
   DENSITY_MODES,
@@ -133,7 +134,7 @@ export function useDensity() {
     } catch {
       /* storage unavailable: density still applies for this session */
     }
-    void invokeCommand('save_setting', { key: DENSITY_STORAGE_KEY, value: mode }).catch((err) => {
+    void saveSetting(DENSITY_STORAGE_KEY, mode).catch((err) => {
       console.debug('[useDensity] Error saving density to backend:', err)
     })
   }

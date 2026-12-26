@@ -46,10 +46,16 @@
     </div>
 
     <div v-if="isConnected || hasAccount" class="mb-3 flex flex-wrap gap-x-4 gap-y-2">
-      <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
+      <label
+        class="flex items-center gap-2 text-xs text-ink-2"
+        :class="downloadSupported && !downloadLocked ? 'cursor-pointer' : 'cursor-not-allowed'"
+        :title="!downloadSupported ? 'This service does not offer downloads' : downloadLocked ? 'Download settings are not loaded' : 'Turns downloads from this service on or off. The account stays signed in and keeps syncing.'"
+      >
         <input
           type="checkbox"
-          :checked="enabled"
+          :checked="downloadSupported && enabled"
+          :indeterminate="downloadSupported && downloadLocked"
+          :disabled="!downloadSupported || downloadLocked"
           @change="onEnabledChange"
           data-testid="service-card-enabled"
           class="rounded accent-accent focus:ring-accent bg-elevated border-transparent cursor-pointer"
@@ -129,6 +135,10 @@ export interface ServiceCardProps {
   statusType?: 'success' | 'warning' | 'error'
   isIconText?: boolean
   enabled?: boolean
+  /** `services.supports_download`: sin descargas, el interruptor no se puede tocar. */
+  downloadSupported?: boolean
+  /** La lista de servicios apagados no está cargada: no se puede escribir. */
+  downloadLocked?: boolean
   autoImport?: boolean
   /** Servicio sin conectar ni cuentas: tarjeta de una línea (sección «Available»). */
   compact?: boolean
@@ -144,6 +154,8 @@ const props = withDefaults(defineProps<ServiceCardProps>(), {
   statusType: 'success',
   isIconText: false,
   enabled: true,
+  downloadSupported: true,
+  downloadLocked: false,
   autoImport: true,
   compact: false,
 })

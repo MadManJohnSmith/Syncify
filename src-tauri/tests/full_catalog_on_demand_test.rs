@@ -585,12 +585,16 @@ async fn an_export_is_numbered_by_the_chosen_base_edition() {
     }
     let base_cache = AlbumCache::default();
     let numbering = || async {
-        export_reference_list(&f.db, &f.gateway, &f.albums, &base_cache, f.album)
+        let list = export_reference_list(&f.db, &f.gateway, &f.albums, &base_cache, f.album)
             .await
-            .unwrap()
-            .map(|list| list.len())
+            .unwrap();
+        (list.tracks.map(|t| t.len()), list.warning.is_some())
     };
-    assert_eq!(numbering().await, Some(4), "the view's most complete list");
+    assert_eq!(
+        numbering().await,
+        (Some(4), false),
+        "the view's most complete list"
+    );
 
     save_preference(
         &f.db,
@@ -603,5 +607,14 @@ async fn an_export_is_numbered_by_the_chosen_base_edition() {
     )
     .await
     .unwrap();
-    assert_eq!(numbering().await, Some(3), "the base edition's own list");
+    assert_eq!(
+        numbering().await,
+        (Some(3), false),
+        "the base edition's own list"
+    );
+
+    // El servicio deja de tener la base: numera la otra, y se avisa.
+    f.provider.0.lock().unwrap().albums.remove(0);
+    base_cache.remove(f.album);
+    assert_eq!(numbering().await, (Some(4), true));
 }

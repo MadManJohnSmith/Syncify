@@ -633,7 +633,7 @@ async fn confirmed_copies_fold_into_a_slot_and_the_choice_persists() {
     let chosen = plan
         .items
         .iter()
-        .find(|i| i.old_path.contains("(Deluxe)/02 - Two"))
+        .find(|i| relative(&library, &i.old_path).contains("(Deluxe)/02 - Two"))
         .expect("chosen copy");
     assert_eq!(chosen.track_number, Some(2));
 
@@ -805,7 +805,7 @@ async fn a_slot_filled_from_another_edition_keeps_its_number_with_a_base_chosen(
     let number_of = |plan: &ExportPlan, folder: &str| {
         plan.items
             .iter()
-            .find(|i| i.kind == "audio" && i.old_path.contains(folder))
+            .find(|i| i.kind == "audio" && relative(&library, &i.old_path).contains(folder))
             .map(|i| relative(&library, &i.new_path))
     };
 

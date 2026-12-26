@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::commands::full_album::{export_reference_list, ALBUM_CACHE, BASE_CACHE};
+use crate::commands::full_album::{export_reference_list, ReferenceList, ALBUM_CACHE, BASE_CACHE};
 use crate::services::album_editions::{self, EditionAlbum, EditionPreference};
 use crate::services::album_export::{self, ExportOperation, ExportPlan, ExportResult};
-use crate::services::catalog_search::{CatalogAlbumTrack, CatalogSearchGateway};
+use crate::services::catalog_search::CatalogSearchGateway;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +79,7 @@ pub async fn set_album_track_version(
 async fn export_inputs(
     state: &State<'_, AppState>,
     album_id: i64,
-) -> Result<(PathBuf, Option<Vec<CatalogAlbumTrack>>), String> {
+) -> Result<(PathBuf, ReferenceList), String> {
     let paths = super::settings::resolve_effective_download_paths(&state.db).await?;
     let gateway = CatalogSearchGateway::new(state.db.clone());
     let list =
@@ -93,8 +93,14 @@ pub async fn preview_album_export(
     album_id: i64,
     layout: String,
 ) -> Result<ExportPlan, String> {
-    let (root, remote) = export_inputs(&state, album_id).await?;
-    album_export::plan_export(&state.db, album_id, &layout, &root, remote.as_deref()).await
+    let (root, list) = export_inputs(&state, album_id).await?;
+    let remote = list.tracks.as_deref();
+    let mut plan = album_export::plan_export(&state.db, album_id, &layout, &root, remote).await?;
+    // Los avisos no entran en la firma del plan.
+    if layout == "unified" {
+        plan.warnings.extend(list.warning);
+    }
+    Ok(plan)
 }
 
 #[tauri::command]
@@ -104,16 +110,9 @@ pub async fn apply_album_export(
     layout: String,
     token: String,
 ) -> Result<ExportResult, String> {
-    let (root, remote) = export_inputs(&state, album_id).await?;
-    album_export::apply_export(
-        &state.db,
-        album_id,
-        &layout,
-        &root,
-        remote.as_deref(),
-        &token,
-    )
-    .await
+    let (root, list) = export_inputs(&state, album_id).await?;
+    let remote = list.tracks.as_deref();
+    album_export::apply_export(&state.db, album_id, &layout, &root, remote, &token).await
 }
 
 #[tauri::command]

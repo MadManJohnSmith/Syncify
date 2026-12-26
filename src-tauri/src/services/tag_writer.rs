@@ -66,6 +66,28 @@ pub fn apply_tag_policy(meta: &mut FlacMetadata, prefs: &MetadataPreferences) {
     }
 }
 
+/// S-07: une los valores de un campo múltiple en los contenedores que guardan
+/// una sola cadena (M4A, MP3). El `;` de fábrica (o sin ajuste) se escribe como
+/// `; `; FLAC no lo usa: repite el campo, como manda Vorbis.
+pub fn join_multi_value(values: &[String], separator: Option<&str>) -> String {
+    let separator = match separator {
+        None | Some("") | Some(";") => "; ",
+        Some(other) => other,
+    };
+    values.join(separator)
+}
+
+/// S-07: un género MP3 con varios valores (`Rock; Pop`) se escribe con el
+/// separador elegido; con uno solo, la cadena queda como llega.
+pub fn join_multi_value_genre(raw: &str, separator: &str) -> String {
+    let genres = syncify_metadata_domain::fuse_genres(&[raw]);
+    if genres.len() < 2 {
+        raw.to_string()
+    } else {
+        join_multi_value(&genres, Some(separator))
+    }
+}
+
 /// Opciones del escritor derivadas de la política.
 pub fn tag_write_options(prefs: &MetadataPreferences) -> TagWriteOptions {
     TagWriteOptions {

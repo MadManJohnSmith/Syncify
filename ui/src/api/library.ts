@@ -462,9 +462,10 @@ export async function getMbDumpImportState(): Promise<MbDumpImportState | null> 
 export async function searchTracks(
     query: string,
     offset?: number,
-    limit?: number
+    limit?: number,
+    scope?: 'artist' | 'genre'
 ): Promise<SearchResult> {
-    return normalizeLibraryPage(await invokeCommand<unknown>('search_tracks', { query, offset, limit }), offset, limit);
+    return normalizeLibraryPage(await invokeCommand<unknown>('search_tracks', { query, offset, limit, scope }), offset, limit);
 }
 
 /**

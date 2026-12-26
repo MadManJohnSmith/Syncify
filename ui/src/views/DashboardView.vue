@@ -39,8 +39,8 @@
             Review {{ pendingReviews.total.toLocaleString() }}
           </button>
           <button type="button" class="btn btn--compact btn--primary" data-testid="sync-accounts" @click="goToAccounts">
-            <span class="material-symbols-outlined">sync</span>
-            Sync accounts
+            <span class="material-symbols-outlined">{{ ICONS.nav.accounts }}</span>
+            Open Accounts
           </button>
         </template>
       </PageHeader>
@@ -50,7 +50,7 @@
     <div class="page-body">
     <div class="w-full max-w-[1440px] flex flex-col gap-(--tp-gutter)">
       <!-- Loading -->
-      <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" aria-busy="true" data-testid="dashboard-loading">
+      <div v-if="loading" class="flex flex-col gap-(--tp-gutter)" :class="{ invisible: !showSkeleton }" aria-busy="true" data-testid="dashboard-loading">
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-(--tp-gutter)">
           <div v-for="n in 6" :key="n" class="h-[104px] rounded-[12px] bg-elevated animate-pulse"></div>
         </div>
@@ -69,7 +69,7 @@
           title="Failed to load dashboard"
           :message="error"
           retry-label="Try Again"
-          @retry="fetchData"
+          @retry="fetchData()"
         />
       </div>
 
@@ -245,10 +245,10 @@
                   >{{ tab.label }}</button>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
-                  <button type="button" class="tp-icon-btn" aria-label="Previous items" title="Previous items" @click="scrollActivePanel(-1)">
+                  <button type="button" class="tp-icon-btn" aria-label="Previous items" title="Previous items" data-testid="listening-prev" :disabled="atStart" @click="scrollActivePanel(-1)">
                     <span class="material-symbols-outlined text-[16px]">chevron_left</span>
                   </button>
-                  <button type="button" class="tp-icon-btn" aria-label="Next items" title="Next items" @click="scrollActivePanel(1)">
+                  <button type="button" class="tp-icon-btn" aria-label="Next items" title="Next items" data-testid="listening-next" :disabled="atEnd" @click="scrollActivePanel(1)">
                     <span class="material-symbols-outlined text-[16px]">chevron_right</span>
                   </button>
                 </div>
@@ -259,6 +259,7 @@
                 v-show="activeTab === 'continue'"
                 id="listening-panel-continue"
                 ref="continuePanel"
+                @scroll.passive="updateChevrons"
                 role="tabpanel"
                 aria-labelledby="listening-tab-continue"
                 class="tp-carousel"
@@ -273,7 +274,7 @@
                     data-testid="continue-item"
                     @click="playContinue(item)"
                   >
-                    <div class="relative w-12 h-12 shrink-0 rounded-[8px] overflow-hidden bg-elevated flex items-center justify-center">
+                    <div class="tp-media-art relative shrink-0 rounded-[8px] overflow-hidden bg-elevated flex items-center justify-center">
                       <img v-if="item.track.coverUrl" :src="item.track.coverUrl" alt="" class="w-full h-full object-cover" loading="lazy" />
                       <span v-else class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">music_note</span>
                     </div>
@@ -302,6 +303,7 @@
                 v-show="activeTab === 'tracks'"
                 id="listening-panel-tracks"
                 ref="tracksPanel"
+                @scroll.passive="updateChevrons"
                 role="tabpanel"
                 aria-labelledby="listening-tab-tracks"
                 class="tp-carousel"
@@ -317,7 +319,7 @@
                     @click="playListeningTrack(track)"
                   >
                     <span class="w-6 shrink-0 text-xs font-semibold tabular-nums text-ink-3">{{ String(index + 1).padStart(2, '0') }}</span>
-                    <div class="w-10 h-10 shrink-0 rounded-[8px] overflow-hidden bg-elevated">
+                    <div class="tp-media-art shrink-0 rounded-[8px] overflow-hidden bg-elevated">
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                     </div>
                     <div class="min-w-0 flex-1 text-left">
@@ -345,6 +347,7 @@
                 v-show="activeTab === 'artists'"
                 id="listening-panel-artists"
                 ref="artistsPanel"
+                @scroll.passive="updateChevrons"
                 role="tabpanel"
                 aria-labelledby="listening-tab-artists"
                 class="tp-carousel"
@@ -359,13 +362,13 @@
                     data-testid="top-artist"
                     @click="openArtist(artist.artist_id, $event)"
                   >
-                    <div class="w-10 h-10 shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
+                    <div class="tp-media-art shrink-0 rounded-full overflow-hidden bg-elevated flex items-center justify-center" data-shared-cover>
                       <img v-if="artist.image_url" :src="artist.image_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                       <span v-else class="material-symbols-outlined text-[18px] text-ink-3" aria-hidden="true">person</span>
                     </div>
                     <div class="min-w-0 flex-1 text-left">
                       <p class="text-sm font-medium text-ink truncate">{{ artist.name }}</p>
-                      <p class="text-xs text-ink-2 truncate">{{ playsLabel(artist.play_count) }} · {{ artist.track_count }} {{ artist.track_count === 1 ? 'track' : 'tracks' }}</p>
+                      <p class="text-xs text-ink-2 truncate">{{ playsLabel(artist.play_count) }} · {{ artist.track_count }} {{ artist.track_count === 1 ? 'track' : 'tracks' }} played</p>
                     </div>
                   </button>
                 </template>
@@ -484,7 +487,8 @@
                       <img v-if="track.cover_art_url" :src="track.cover_art_url" alt="" class="w-full h-full object-cover" loading="lazy" />
                     </div>
                     <p class="mt-2 text-xs font-medium text-ink truncate">{{ track.title }}</p>
-                    <p class="text-xs text-ink-2 truncate">{{ track.last_played ? formatTimeAgo(sqliteUtc(track.last_played)) : (track.artist_name || 'Unknown artist') }}</p>
+                    <p class="text-xs text-ink-2 truncate">{{ track.artist_name || 'Unknown artist' }}</p>
+                    <p v-if="track.last_played" class="text-xs text-ink-3 truncate" data-testid="recent-track-time">{{ formatTimeAgo(sqliteUtc(track.last_played)) }}</p>
                   </button>
                 </div>
                 <p v-else class="text-xs text-ink-2">Downloaded tracks you play show up here.</p>
@@ -669,7 +673,7 @@ import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DashboardView' })
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, type ComponentPublicInstance } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick, type ComponentPublicInstance } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { playFailureToast } from '@/utils/playFailure'
@@ -678,6 +682,7 @@ import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { confirm } from '@/composables/useToast'
 import { libraryApi, getTrackMetadata } from '@/api/library'
 import { queueApi } from '@/api/queue'
+import { isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
 import { accountsApi } from '@/api/accounts'
 import { dashboardApi, type ListeningOverview, type ListeningTrack } from '@/api/dashboard'
 import { getPendingTrackIdentityReviews } from '@/api/trackIdentityReviews'
@@ -1041,10 +1046,24 @@ function onTabKeydown(event: KeyboardEvent) {
   tabRefs.get(ids[next])?.focus()
 }
 
-function scrollActivePanel(direction: 1 | -1) {
-  const panel = activeTab.value === 'continue'
+function activeCarousel(): HTMLElement | null {
+  return activeTab.value === 'continue'
     ? continuePanel.value
     : activeTab.value === 'tracks' ? tracksPanel.value : artistsPanel.value
+}
+
+// L-18: a chevron with nothing left on its side is disabled.
+const atStart = ref(true)
+const atEnd = ref(true)
+
+function updateChevrons() {
+  const panel = activeCarousel()
+  atStart.value = !panel || panel.scrollLeft <= 1
+  atEnd.value = !panel || panel.scrollLeft + panel.clientWidth >= panel.scrollWidth - 1
+}
+
+function scrollActivePanel(direction: 1 | -1) {
+  const panel = activeCarousel()
   if (!panel || typeof panel.scrollBy !== 'function') return
   panel.scrollBy({ left: direction * Math.max(panel.clientWidth * 0.8, 200), behavior: 'smooth' })
 }
@@ -1272,15 +1291,18 @@ async function shuffleArtists() {
   }
 }
 
-async function loadDiscovery() {
+// L-06: a background refresh keeps the random picks under the cursor until Shuffle.
+async function loadDiscovery(keepPicks: boolean) {
   discoveryError.value = null
-  albumTotal.value = 0
-  artistTotal.value = 0
+  const keepAlbums = keepPicks && randomAlbums.value.length >= DISCOVERY_SIZE
+  const keepArtists = keepPicks && randomArtists.value.length >= DISCOVERY_SIZE
+  if (!keepAlbums) albumTotal.value = 0
+  if (!keepArtists) artistTotal.value = 0
   const results = await Promise.allSettled([
     libraryApi.queryLibraryAlbums({ ...RANDOM_ALBUM_QUERY, sort: 'dateAdded', direction: 'desc', limit: 3 })
       .then(r => { recentAlbums.value = r.albums }),
-    loadRandomAlbums(),
-    loadRandomArtists(),
+    keepAlbums ? Promise.resolve() : loadRandomAlbums(),
+    keepArtists ? Promise.resolve() : loadRandomArtists(),
   ])
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) discoveryError.value = `Could not load: ${messageOf(failed.reason)}`
@@ -1305,7 +1327,11 @@ async function handleAutoResolveDuplicates() {
       `Merge ${rows} duplicate ${rows === 1 ? 'row' : 'rows'} into ${proposals.length} ${proposals.length === 1 ? 'track' : 'tracks'}? `
         + 'Playlists, favorites, plays and downloads move to the track that stays, audio files are not touched, and you can undo each merge in Duplicates. '
         + 'Duplicates that may be different versions are left for review.',
-      { title: 'Auto-resolve Duplicates', variant: 'warning' }
+      {
+        title: 'Auto-resolve Duplicates',
+        variant: 'warning',
+        confirmLabel: `Resolve ${rows} ${rows === 1 ? 'duplicate' : 'duplicates'}`,
+      }
     )
     if (confirmed !== true) return
     const folded = await applyTrackMergeProposals(proposals.map(p => ({
@@ -1332,11 +1358,22 @@ const hasLoadedOnce = ref(false)
 
 // Los paneles secundarios cargan en paralelo con las cifras principales y
 // cada uno lleva su propio error: ninguno retrasa ni tumba el refresco.
-function loadSecondaryPanels(): Promise<unknown> {
-  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(), resolveHistoryTracks()])
+function loadSecondaryPanels(keepPicks: boolean): Promise<unknown> {
+  return Promise.allSettled([loadReviews(), loadListening(), loadProviders(), loadDiscovery(keepPicks), resolveHistoryTracks()])
 }
 
-async function fetchData() {
+// L-18: a fast load never flashes the skeleton.
+const SKELETON_DELAY_MS = 300
+const showSkeleton = ref(false)
+let skeletonDelayTimer: ReturnType<typeof setTimeout> | null = null
+watch(loading, (value) => {
+  if (skeletonDelayTimer) clearTimeout(skeletonDelayTimer)
+  skeletonDelayTimer = null
+  showSkeleton.value = false
+  if (value) skeletonDelayTimer = setTimeout(() => { showSkeleton.value = true }, SKELETON_DELAY_MS)
+}, { immediate: true })
+
+async function fetchData({ keepPicks = false }: { keepPicks?: boolean } = {}) {
   const background = hasLoadedOnce.value && !error.value
   let skeletonTimer: ReturnType<typeof setTimeout> | null = null
   if (background) {
@@ -1347,7 +1384,7 @@ async function fetchData() {
     loading.value = true
   }
   error.value = null
-  const secondary = loadSecondaryPanels()
+  const secondary = loadSecondaryPanels(keepPicks)
 
   try {
     // FE-PERF-04 (#51): los recuentos equivalentes del Dashboard van en UNA
@@ -1444,7 +1481,7 @@ async function refreshDashboardData() {
   dashboardStale.value = false
   lastBackgroundRefreshAt = Date.now()
   try {
-    await fetchData()
+    await fetchData({ keepPicks: true })
   } finally {
     dashboardRefreshing = false
   }
@@ -1462,6 +1499,70 @@ function markDashboardStale() {
   }
 }
 
+// L-06: download progress only moves the queue card. Only a finished download
+// changes library figures and disk use, and those are reread far less often.
+const QUEUE_REFRESH_GAP_MS = 2_000
+const FIGURES_REFRESH_GAP_MS = 30_000
+
+/** At most one run per `gap`; a call during the wait is served by a trailing run. */
+function throttled(gap: number, run: () => Promise<void>) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let lastRun = -gap
+  return {
+    request() {
+      if (timer) return
+      timer = setTimeout(() => {
+        timer = null
+        lastRun = Date.now()
+        void run()
+      }, Math.max(0, lastRun + gap - Date.now()))
+    },
+    cancel() {
+      if (timer) clearTimeout(timer)
+      timer = null
+    },
+  }
+}
+
+const queueRefresh = throttled(QUEUE_REFRESH_GAP_MS, async () => {
+  try {
+    queueStats.value = await queueApi.getQueueStats()
+  } catch (e) {
+    console.warn('[Dashboard] Could not refresh the queue:', e)
+  }
+})
+
+const figuresRefresh = throttled(FIGURES_REFRESH_GAP_MS, async () => {
+  try {
+    const [snapRead, storage, counts] = await Promise.all([
+      dashboardApi.getDashboardSnapshot(SNAPSHOT_DAYS),
+      getStorageStats(),
+      libraryApi.queryLibraryCounts(unfilteredLibraryQuery()),
+    ])
+    libraryStats.value = snapRead.stats
+    metadataStats.value = snapRead.metadata
+    snapshots.value = snapRead.snapshots
+    storageData.value = storage
+    libraryCounts.value = counts
+  } catch (e) {
+    console.warn('[Dashboard] Could not refresh the figures:', e)
+  }
+})
+
+let progressWhileHidden = false
+let downloadedWhileHidden = false
+
+function onDownloadProgress(payload: { status?: unknown; terminal?: unknown }) {
+  const finished = isTerminalDownloadEvent(payload)
+  if (!isDashboardActive.value) {
+    progressWhileHidden = true
+    downloadedWhileHidden ||= finished
+    return
+  }
+  queueRefresh.request()
+  if (finished) figuresRefresh.request()
+}
+
 // El historial del reproductor cambia sin evento de biblioteca: resuelve
 // solo las pistas nuevas que lleguen sin metadatos.
 watch(() => player.history.value.length, () => {
@@ -1475,6 +1576,16 @@ onActivated(() => {
     staleRefreshTimer = null
   }
   void refreshDashboardData()
+  // Progress seen while hidden was not tracked: reread what it may have moved.
+  if (progressWhileHidden) {
+    progressWhileHidden = false
+    queueRefresh.request()
+  }
+  if (downloadedWhileHidden) {
+    downloadedWhileHidden = false
+    figuresRefresh.request()
+  }
+  void nextTick(updateChevrons)
 })
 
 onDeactivated(() => {
@@ -1483,7 +1594,15 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   if (staleRefreshTimer) clearTimeout(staleRefreshTimer)
+  if (skeletonDelayTimer) clearTimeout(skeletonDelayTimer)
+  queueRefresh.cancel()
+  figuresRefresh.cancel()
+  window.removeEventListener('resize', updateChevrons)
 })
+
+watch([activeTab, continueItems, listening, loading], () => {
+  void nextTick(updateChevrons)
+}, { flush: 'post' })
 
 onMounted(async () => {
   void eventBus.on(TauriEvents.LIBRARY_UPDATED, markDashboardStale)
@@ -1491,12 +1610,12 @@ onMounted(async () => {
   void eventBus.on(TauriEvents.IMPORT_COMPLETE, markDashboardStale)
   // Cuentas añadidas o borradas: el checklist y Providers dependen de ellas.
   void eventBus.on(TauriEvents.AUTH_STATE_UPDATED, markDashboardStale)
-  void eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, markDashboardStale)
+  void eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, onDownloadProgress)
+  window.addEventListener('resize', updateChevrons)
 
   // FE-PERF-04 (#51): `get_dashboard_snapshot` escribe el snapshot del día
   // dentro de la misma llamada que trae los agregados.
   await fetchData()
-
 })
 </script>
 
@@ -1671,11 +1790,17 @@ onMounted(async () => {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  min-height: 52px;
-  padding: 8px;
+  /* L-18: 38px in Compact. */
+  min-height: var(--density-row-height);
+  padding: 0 8px;
   border-radius: 8px;
   border: 1px solid transparent;
   transition: background-color 150ms, border-color 150ms;
+}
+
+.tp-media-art {
+  width: calc(var(--density-row-height) - 8px);
+  height: calc(var(--density-row-height) - 8px);
 }
 
 .tp-media-row:hover {

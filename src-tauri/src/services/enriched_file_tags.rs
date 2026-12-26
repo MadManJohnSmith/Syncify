@@ -388,7 +388,10 @@ fn mp4_patch(
 ) -> Result<(Mp4Metadata, Vec<&'static str>), String> {
     let tag = mp4ameta::Tag::read_from_path(path)
         .map_err(|e| format!("Failed to read MP4 tags from {path:?}: {e}"))?;
-    let mut meta = Mp4Metadata::default();
+    let mut meta = Mp4Metadata {
+        multi_value_separator: Some(prefs.multi_value_separator.clone()),
+        ..Default::default()
+    };
     let mut fields = Vec::new();
     if let Some(v) = &values.genre {
         if tag.genre().is_none_or(|g| g.trim().is_empty()) {
@@ -513,13 +516,10 @@ fn mp3_patch(
             fields.push(name);
         }
     };
-    fill(
-        "genre",
-        &values.genre,
-        &existing.genre,
-        &mut tags.genre,
-        true,
-    );
+    let genre = values.genre.as_deref().map(|raw| {
+        crate::services::tag_writer::join_multi_value_genre(raw, &prefs.multi_value_separator)
+    });
+    fill("genre", &genre, &existing.genre, &mut tags.genre, true);
     fill(
         "label",
         &values.label,

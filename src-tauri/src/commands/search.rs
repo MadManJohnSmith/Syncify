@@ -81,7 +81,7 @@ pub async fn search_library(
     params: SearchLibraryParams,
 ) -> Result<UnifiedSearchResult, String> {
     let trimmed_query = params.query.trim().to_string();
-    let pattern = format!("%{}%", trimmed_query);
+    let pattern = crate::commands::library::like_contains(&trimmed_query);
     let offset = params.offset.unwrap_or(0);
     let limit = params.limit.unwrap_or(50);
     let entity_type = params.entity_type.as_deref().unwrap_or("all");
@@ -103,7 +103,9 @@ pub async fn search_library(
 
     // 1. Search Tracks
     if entity_type == "all" || entity_type == "tracks" {
+        let visible = crate::commands::library::search_visible_sql();
         let count_row: (i64,) = sqlx::query_as(
+            &format!(
             r#"
             SELECT COUNT(DISTINCT t.id)
             FROM tracks t
@@ -114,9 +116,9 @@ pub async fn search_library(
             LEFT JOIN services s ON s.id = ts.service_id
             LEFT JOIN downloads d ON d.track_id = t.id
             WHERE (
-                t.title LIKE ? OR t.display_title LIKE ? OR art.name LIKE ? OR al.title LIKE ? OR t.isrc LIKE ?
+                t.title LIKE ? ESCAPE '\' OR t.display_title LIKE ? ESCAPE '\' OR art.name LIKE ? ESCAPE '\' OR al.title LIKE ? ESCAPE '\' OR t.isrc LIKE ? ESCAPE '\'
             )
-            AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
+            AND {visible}
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             AND (? = 0 OR t.is_favorite = 1 OR t.favorite_at IS NOT NULL)
             AND (
@@ -125,14 +127,14 @@ pub async fn search_library(
                 (? = 'not_downloaded' AND d.file_path IS NULL)
             )
             "#
-        )
+        ))
         .bind(&pattern).bind(&pattern).bind(&pattern).bind(&pattern).bind(&pattern)
         .bind(service_filter).bind(service_filter)
         .bind(if only_fav { 1 } else { 0 })
         .bind(dl_filter).bind(dl_filter).bind(dl_filter)
         .fetch_one(&state.db)
         .await
-        .unwrap_or((0,));
+        .map_err(|e| format!("Search count error: {e}"))?;
 
         result.total_tracks = count_row.0;
 
@@ -151,6 +153,7 @@ pub async fn search_library(
             Option<String>,
             Option<String>,
         )> = sqlx::query_as(
+            &format!(
             r#"
             SELECT
                 t.id,
@@ -178,9 +181,9 @@ pub async fn search_library(
             LEFT JOIN services s ON s.id = ts.service_id
             LEFT JOIN downloads d ON d.track_id = t.id
             WHERE (
-                t.title LIKE ? OR t.display_title LIKE ? OR art.name LIKE ? OR al.title LIKE ? OR t.isrc LIKE ?
+                t.title LIKE ? ESCAPE '\' OR t.display_title LIKE ? ESCAPE '\' OR art.name LIKE ? ESCAPE '\' OR al.title LIKE ? ESCAPE '\' OR t.isrc LIKE ? ESCAPE '\'
             )
-            AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
+            AND {visible}
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             AND (? = 0 OR t.is_favorite = 1 OR t.favorite_at IS NOT NULL)
             AND (
@@ -192,7 +195,7 @@ pub async fn search_library(
             ORDER BY t.title ASC
             LIMIT ? OFFSET ?
             "#
-        )
+        ))
         .bind(&pattern).bind(&pattern).bind(&pattern).bind(&pattern).bind(&pattern)
         .bind(service_filter).bind(service_filter)
         .bind(if only_fav { 1 } else { 0 })
@@ -201,7 +204,7 @@ pub async fn search_library(
         .bind(offset)
         .fetch_all(&state.db)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Search error: {e}"))?;
 
         result.tracks = tracks_rows
             .into_iter()
@@ -250,7 +253,7 @@ pub async fn search_library(
             FROM albums al
             LEFT JOIN album_artists aa ON aa.album_id = al.id
             LEFT JOIN artists art ON art.id = aa.artist_id
-            WHERE (al.title LIKE ? OR art.name LIKE ?)
+            WHERE (al.title LIKE ? ESCAPE '\' OR art.name LIKE ? ESCAPE '\')
             AND (? = 0 OR al.favorite_at IS NOT NULL)
             "#,
         )
@@ -259,7 +262,7 @@ pub async fn search_library(
         .bind(if only_fav { 1 } else { 0 })
         .fetch_one(&state.db)
         .await
-        .unwrap_or((0,));
+        .map_err(|e| format!("Search count error: {e}"))?;
 
         result.total_albums = count_row.0;
 
@@ -284,7 +287,7 @@ pub async fn search_library(
             FROM albums al
             LEFT JOIN album_artists aa ON aa.album_id = al.id
             LEFT JOIN artists art ON art.id = aa.artist_id
-            WHERE (al.title LIKE ? OR art.name LIKE ?)
+            WHERE (al.title LIKE ? ESCAPE '\' OR art.name LIKE ? ESCAPE '\')
             AND (? = 0 OR al.favorite_at IS NOT NULL)
             GROUP BY al.id
             ORDER BY al.title ASC
@@ -298,7 +301,7 @@ pub async fn search_library(
         .bind(offset)
         .fetch_all(&state.db)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Search error: {e}"))?;
 
         result.albums = albums_rows
             .into_iter()
@@ -326,7 +329,7 @@ pub async fn search_library(
             r#"
             SELECT COUNT(*)
             FROM artists art
-            WHERE art.name LIKE ?
+            WHERE art.name LIKE ? ESCAPE '\'
             AND (? = 0 OR art.favorite_at IS NOT NULL OR art.is_favorite = 1)
             AND (
                 EXISTS (
@@ -343,7 +346,7 @@ pub async fn search_library(
         .bind(if only_fav { 1 } else { 0 })
         .fetch_one(&state.db)
         .await
-        .unwrap_or((0,));
+        .map_err(|e| format!("Search count error: {e}"))?;
 
         result.total_artists = count_row.0;
 
@@ -356,7 +359,7 @@ pub async fn search_library(
                 (SELECT COUNT(*) FROM track_artists WHERE artist_id = art.id) as track_count,
                 (SELECT COUNT(*) FROM album_artists WHERE artist_id = art.id) as album_count
             FROM artists art
-            WHERE art.name LIKE ?
+            WHERE art.name LIKE ? ESCAPE '\'
             AND (? = 0 OR art.favorite_at IS NOT NULL OR art.is_favorite = 1)
             AND (
                 EXISTS (
@@ -377,7 +380,7 @@ pub async fn search_library(
         .bind(offset)
         .fetch_all(&state.db)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("Search error: {e}"))?;
 
         result.artists = artists_rows
             .into_iter()
@@ -402,7 +405,7 @@ pub async fn search_library(
             LEFT JOIN accounts a ON a.id = p.account_id
             LEFT JOIN services s ON s.id = a.service_id
             WHERE p.deleted_at IS NULL
-            AND (p.name LIKE ? OR p.description LIKE ?)
+            AND (p.name LIKE ? ESCAPE '\' OR p.description LIKE ? ESCAPE '\')
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             "#,
         )
@@ -412,7 +415,7 @@ pub async fn search_library(
         .bind(service_filter)
         .fetch_one(&state.db)
         .await
-        .unwrap_or((0,));
+        .map_err(|e| format!("Search count error: {e}"))?;
 
         result.total_playlists = count_row.0;
 
@@ -429,7 +432,7 @@ pub async fn search_library(
             LEFT JOIN accounts a ON a.id = p.account_id
             LEFT JOIN services s ON s.id = a.service_id
             WHERE p.deleted_at IS NULL
-            AND (p.name LIKE ? OR p.description LIKE ?)
+            AND (p.name LIKE ? ESCAPE '\' OR p.description LIKE ? ESCAPE '\')
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             ORDER BY p.name ASC
             LIMIT ? OFFSET ?
@@ -443,7 +446,7 @@ pub async fn search_library(
             .bind(offset)
             .fetch_all(&state.db)
             .await
-            .unwrap_or_default();
+            .map_err(|e| format!("Search error: {e}"))?;
 
         result.playlists = playlists_rows
             .into_iter()
