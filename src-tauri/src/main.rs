@@ -1387,6 +1387,9 @@ fn main() {
             commands::catalog_search,
             commands::catalog_album_tracks,
             commands::get_full_album_tracklist,
+            commands::add_missing_album_tracks,
+            commands::get_full_artist_discography,
+            commands::add_missing_artist_album,
             commands::catalog_artist_albums,
             // P17 (#148): descarga de un resultado de catálogo como job D07.
             // Tidal

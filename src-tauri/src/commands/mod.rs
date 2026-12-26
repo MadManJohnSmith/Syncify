@@ -162,6 +162,8 @@ pub mod catalog_search_commands;
 pub use catalog_search_commands::*;
 pub mod full_album;
 pub use full_album::*;
+pub mod full_artist;
+pub use full_artist::*;
 
 /// P17 (#148): encolar la descarga de un resultado de catálogo. Materializa la
 /// identidad del proveedor en una pista con `track_source` y crea un job D07.

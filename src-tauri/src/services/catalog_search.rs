@@ -169,6 +169,8 @@ pub struct CatalogAlbumTrack {
     pub duration_ms: i64,
     pub track_number: Option<i32>,
     pub disc_number: Option<i32>,
+    /// Marca de contenido explícito del proveedor; `None` si no la publica.
+    pub explicit: Option<bool>,
 }
 
 /// Álbum de catálogo normalizado para la búsqueda.
@@ -181,6 +183,10 @@ pub struct CatalogAlbum {
     /// Marca temporal Unix que publica el proveedor; `None` si no la trae.
     pub released_at: Option<i64>,
     pub cover_url: Option<String>,
+    /// Código de barras de la edición; `None` si la búsqueda no lo trae.
+    pub upc: Option<String>,
+    /// Marca de contenido explícito de la edición.
+    pub explicit: Option<bool>,
 }
 
 /// Artista de catálogo normalizado para la búsqueda.
@@ -552,7 +558,10 @@ impl CatalogSearchGateway {
     /// No se excluyen las cuentas con `credentials_invalid`: el adaptador las
     /// convierte en `AuthExpired`, que es un fallo visible de esa cuenta y no
     /// una razón para ocultar el servicio.
-    async fn resolve_account_id(&self, service: &str) -> Result<Option<i64>, CatalogSearchError> {
+    pub(crate) async fn resolve_account_id(
+        &self,
+        service: &str,
+    ) -> Result<Option<i64>, CatalogSearchError> {
         let Some(db) = &self.db else {
             return Ok(None);
         };
@@ -1449,6 +1458,8 @@ fn parse_spotify_album_page(
                 .into_iter()
                 .map(|image| image.url)
                 .find(|url| !url.trim().is_empty()),
+            upc: None,
+            explicit: None,
         })
         .collect();
 
@@ -1942,7 +1953,15 @@ struct TidalTrackSearchEnvelope {
 #[derive(Debug, Deserialize)]
 struct TidalAlbumSearchEnvelope {
     #[serde(default)]
-    albums: Option<TidalSearchContainer<TidalAlbum>>,
+    albums: Option<TidalSearchContainer<TidalAlbumSearchItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalAlbumSearchItem {
+    #[serde(flatten)]
+    album: TidalAlbum,
+    #[serde(default)]
+    explicit: Option<bool>,
 }
 
 /// El artista de `/search/artists` trae `picture`; el `TidalArtist` compartido
@@ -1981,6 +2000,7 @@ fn parse_tidal_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, Catalo
             duration_ms: track.duration.saturating_mul(1000),
             track_number: track.track_number,
             disc_number: track.disc_number,
+            explicit: track.explicit,
         })
         .collect())
 }
@@ -2048,7 +2068,7 @@ fn parse_tidal_album_page(
     let items = container
         .items
         .into_iter()
-        .map(|album| {
+        .map(|TidalAlbumSearchItem { album, explicit }| {
             let artist = album
                 .artist
                 .as_ref()
@@ -2072,6 +2092,8 @@ fn parse_tidal_album_page(
                 track_count: album.total_tracks.map(i64::from),
                 released_at,
                 cover_url,
+                upc: album.upc.filter(|upc| !upc.trim().is_empty()),
+                explicit,
             }
         })
         .collect();
@@ -2584,6 +2606,8 @@ fn parse_deezer_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url,
+                upc: None,
+                explicit: None,
             }
         })
         .collect();
@@ -3094,6 +3118,8 @@ fn parse_soundcloud_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url: normalize_soundcloud_artwork_url(album.artwork_url.as_deref()),
+                upc: None,
+                explicit: None,
             }
         })
         .collect();
@@ -3712,6 +3738,8 @@ fn parse_apple_music_album_page(
                     .as_deref()
                     .and_then(release_date_timestamp),
                 cover_url: apple_music_artwork_url(attrs.artwork.as_ref()),
+                upc: None,
+                explicit: None,
             })
         })
         .collect();
@@ -3796,6 +3824,10 @@ struct QobuzAlbumSearchItem {
     released_at: Option<i64>,
     #[serde(default)]
     image: Option<QobuzImage>,
+    #[serde(default)]
+    upc: Option<String>,
+    #[serde(default)]
+    parental_warning: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -3841,7 +3873,21 @@ struct QobuzArtistSearchEnvelope {
 #[derive(Debug, Deserialize, Default)]
 struct QobuzAlbumGetEnvelope {
     #[serde(default)]
-    tracks: Option<QobuzTrackSearchContainer>,
+    tracks: Option<QobuzAlbumGetTracks>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct QobuzAlbumGetTracks {
+    #[serde(default)]
+    items: Vec<QobuzAlbumGetTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QobuzAlbumGetTrack {
+    #[serde(flatten)]
+    track: QobuzTrack,
+    #[serde(default)]
+    parental_warning: Option<bool>,
 }
 
 fn parse_qobuz_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, CatalogSearchError> {
@@ -3853,29 +3899,35 @@ fn parse_qobuz_album_tracks(body: &str) -> Result<Vec<CatalogAlbumTrack>, Catalo
         .unwrap_or_default()
         .items
         .into_iter()
-        .map(|track| {
-            let artist = track
-                .performer
-                .as_ref()
-                .and_then(|performer| performer.name.clone())
-                .or_else(|| track.performers.clone())
-                .unwrap_or_default();
-            let title = match track.version.as_deref().map(str::trim) {
-                Some(version) if !version.is_empty() => {
-                    format!("{} ({version})", track.title.unwrap_or_default())
+        .map(
+            |QobuzAlbumGetTrack {
+                 track,
+                 parental_warning,
+             }| {
+                let artist = track
+                    .performer
+                    .as_ref()
+                    .and_then(|performer| performer.name.clone())
+                    .or_else(|| track.performers.clone())
+                    .unwrap_or_default();
+                let title = match track.version.as_deref().map(str::trim) {
+                    Some(version) if !version.is_empty() => {
+                        format!("{} ({version})", track.title.unwrap_or_default())
+                    }
+                    _ => track.title.unwrap_or_default(),
+                };
+                CatalogAlbumTrack {
+                    id: track.id.to_string(),
+                    title,
+                    artist,
+                    isrc: track.isrc,
+                    duration_ms: track.duration.saturating_mul(1000),
+                    track_number: track.track_number,
+                    disc_number: track.media_number,
+                    explicit: parental_warning,
                 }
-                _ => track.title.unwrap_or_default(),
-            };
-            CatalogAlbumTrack {
-                id: track.id.to_string(),
-                title,
-                artist,
-                isrc: track.isrc,
-                duration_ms: track.duration.saturating_mul(1000),
-                track_number: track.track_number,
-                disc_number: track.media_number,
-            }
-        })
+            },
+        )
         .collect())
 }
 
@@ -3939,6 +3991,8 @@ fn parse_album_page(
             track_count: album.tracks_count,
             released_at: album.released_at,
             cover_url: album.image.and_then(|image| image.large.or(image.small)),
+            upc: album.upc.filter(|upc| !upc.trim().is_empty()),
+            explicit: album.parental_warning,
         })
         .collect();
 

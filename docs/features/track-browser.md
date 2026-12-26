@@ -289,19 +289,26 @@ El usuario puede tener, por ejemplo, la 1 y la 3 de la edición normal, la 2 y l
 
 ### Estado de la construcción
 
-Hecho (comando `get_full_album_tracklist`, `src-tauri/src/commands/full_album.rs`; vista
-`AlbumDetailView.vue`):
-- Lista completa pedida a Qobuz y Tidal al abrir el álbum, caché de 10 minutos en memoria;
-  se elige la edición más completa del mismo título base y artista.
+Hecho (`src-tauri/src/commands/full_album.rs` y `full_artist.rs`; vistas `AlbumDetailView.vue`
+y `ArtistDetailView.vue`):
+- La lista completa se pide sola a Qobuz y Tidal al abrir o cambiar de álbum; se elige la
+  edición más completa del mismo título base y artista, y con biblioteca explícita no se pasa a
+  una edición limpia. La lista del servicio se guarda 10 minutos en memoria; «Refresh Album» la
+  vuelve a pedir. Lo propio se relee en cada consulta.
 - Pistas propias al instante; las que faltan llegan después, atenuadas y con su servicio.
 - Pistas propias reconocidas por ISRC y luego por título y duración (±3 s), también desde
   otra edición del álbum, con una etiqueta que dice de cuál.
 - Sin conexión: solo las propias y un aviso pequeño con Retry.
-- «Play Album» reproduce solo las propias. El corazón en una pista atenuada la marca como
-  favorita en su servicio, sincroniza favoritas y recarga el álbum.
+- En cada pista que falta: Play (desde el servicio, sin importarla), Add (la enlaza a este
+  álbum) y el corazón (favorita en su servicio y sincroniza favoritas).
+- «Add all missing (N)» añade las que faltan y dice cuántas entraron, cuántas ya estaban y
+  cuáles fallaron con su motivo.
+- «Play Album» reproduce solo las propias.
+- La ficha del artista muestra, atenuados, los lanzamientos que faltan (casados por UPC, id del
+  proveedor o título base y año), con «Add» y «Add & open».
 
-Falta: cambiar de versión por pista, elección por álbum guardada, exportación junta con
-vista previa y deshacer, huella de audio y dudas a Reviews.
+Falta (ediciones mezcladas): cambiar de versión por pista, elección por álbum guardada,
+exportación junta con vista previa y deshacer, huella de audio y dudas a Reviews.
 
 ### Cómo está hoy (2026-12-25)
 
