@@ -1572,6 +1572,28 @@ static MATCH_CACHE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<MatchKey, (std::time::Instant, TrackMatch)>>,
 > = std::sync::LazyLock::new(Default::default);
 
+/// Keeps the match memory under `limit`: expired answers go first, then the
+/// oldest tenth, so a long migration never loses everything it just learned.
+fn evict_matches<K: std::hash::Hash + Eq, V>(
+    cache: &mut std::collections::HashMap<K, (std::time::Instant, V)>,
+    limit: usize,
+    ttl: std::time::Duration,
+) {
+    if cache.len() < limit {
+        return;
+    }
+    cache.retain(|_, (stored_at, _)| stored_at.elapsed() < ttl);
+    if cache.len() < limit {
+        return;
+    }
+    let mut ages: Vec<std::time::Instant> =
+        cache.values().map(|(stored_at, _)| *stored_at).collect();
+    let batch = (limit / 10).clamp(1, ages.len());
+    let (_, cutoff, _) = ages.select_nth_unstable(batch - 1);
+    let cutoff = *cutoff;
+    cache.retain(|_, (stored_at, _)| *stored_at > cutoff);
+}
+
 /// An explicit retry searches the provider again.
 fn forget_matches(account_id: Option<i64>) {
     if let Ok(mut cache) = MATCH_CACHE.lock() {
@@ -1886,9 +1908,7 @@ impl DestinationClients {
             if let (Some(key), Ok(mut cache)) =
                 (self.match_key(isrc, title, artist), MATCH_CACHE.lock())
             {
-                if cache.len() >= MATCH_CACHE_LIMIT {
-                    cache.clear();
-                }
+                evict_matches(&mut cache, MATCH_CACHE_LIMIT, MATCH_CACHE_TTL);
                 cache.insert(key, (std::time::Instant::now(), found.clone()));
             }
         }
@@ -5857,8 +5877,9 @@ pub async fn retry_failed_items<R: tauri::Runtime>(
     .await
     .map_err(|e| format!("Failed to load migration destination: {}", e))?
     .ok_or_else(|| format!("Migration job {} not found", job_id))?;
-    forget_matches(job.1);
     let clients = DestinationClients::for_destination(&state.db, &job.0, job.1).await;
+    // A job without a stored account searched with the resolved default one.
+    forget_matches(job.1.or(clients.account_id));
     retry_failed_items_with_gateway(&app, &state.db, &job_id, &clients).await
 }
 
@@ -6203,6 +6224,12 @@ pub async fn search_destination_track(
                 }
             }
         }
+        // A successful search returned above: reaching this point without a
+        // provider error means there was no token to search with.
+        provider_failure.get_or_insert_with(|| {
+            "Qobuz search failed: the account has no usable token. Reconnect it in Accounts."
+                .to_string()
+        });
     }
 
     // Fallback: Search our local library for tracks from the destination service
@@ -6554,6 +6581,20 @@ mod migration_tests {
         forget_matches(Some(915_001));
         clients.search_match(None, "Once Only", "M15").await;
         assert!(requests.load(Ordering::SeqCst) > after_first);
+    }
+
+    #[test]
+    fn a_full_match_memory_drops_expired_then_oldest_entries() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut cache: std::collections::HashMap<u32, (Instant, ())> = (0..20)
+            .map(|n| (n, (now - Duration::from_millis(100 - u64::from(n)), ())))
+            .collect();
+
+        evict_matches(&mut cache, 20, Duration::from_secs(60));
+
+        assert_eq!(cache.len(), 18);
+        assert!(!cache.contains_key(&0) && !cache.contains_key(&1));
     }
 
     // ===== M-18: speed after a resume =====

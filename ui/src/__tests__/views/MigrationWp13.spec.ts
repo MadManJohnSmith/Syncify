@@ -8,6 +8,12 @@ import MigrationView from '@/views/MigrationView.vue'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
+const confirmMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean>>())
+vi.mock('@/composables/useToast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/composables/useToast')>()
+  return { ...actual, confirm: confirmMock }
+})
+
 const stubs = { transition: true, teleport: true }
 
 const statuses = ['spotify', 'qobuz'].map(name => ({
@@ -111,11 +117,11 @@ describe('Migrate WP-13', () => {
 
     expect(wrapper.findAll('[data-testid="manual-match-result"]')).toHaveLength(0)
     expect(byTestId(wrapper, 'manual-match-search-error').text()).toMatch(/Qobuz search failed: 401/)
-    expect(wrapper.text()).not.toMatch(/No results for/)
+    expect(byTestId(wrapper, 'manual-match-no-results').exists()).toBe(false)
   })
 
   it('M-21: a manual match says nothing was written and offers Retry now', async () => {
-    backend({
+    const calls = backend({
       get_migration_history: () => [job()],
       get_migration_details: () => job(),
       get_migration_items_by_status: () => [skippedItem],
@@ -129,9 +135,11 @@ describe('Migrate WP-13', () => {
     await byTestId(wrapper, 'manual-match-apply').trigger('click')
     await flushPromises()
 
-    const toast = useToast().toasts.value.find(t => t.title === 'Match saved, not written yet')
-    expect(toast?.description).toMatch(/Nothing was written to Qobuz yet/)
-    expect(toast?.actions?.map(action => action.label)).toEqual(['Retry now'])
+    const toast = useToast().toasts.value.find(t => t.batchKey === 'migration:manual-match:7')
+    expect(toast?.type).toBe('info')
+    expect(toast?.actions).toHaveLength(1)
+    // Saving a match writes nothing on the destination by itself.
+    expect(calls.some(c => c.cmd === 'retry_failed_items' || c.cmd === 'start_migration')).toBe(false)
   })
 
   it('M-18: the banner takes the route from the job row and counts items per minute', async () => {
@@ -164,6 +172,44 @@ describe('Migrate WP-13', () => {
 
     expect(byTestId(wrapper, 'template-apply').attributes('disabled')).toBeDefined()
     expect(byTestId(wrapper, 'wizard-back').attributes('disabled')).toBeDefined()
+  })
+
+  it('M-20: a History retry locks navigation until it finishes', async () => {
+    let finish: (count: number) => void = () => {}
+    backend({
+      get_migration_history: () => [job({ failed_items: 1 })],
+      get_migration_templates: () => [{
+        id: 1, name: 'Preset', description: null, source_service: 'spotify',
+        destination_service: 'qobuz', options: '{}', created_at: '', updated_at: '2026-01-01 00:00:00',
+      }],
+      retry_failed_items: () => new Promise(resolve => { finish = resolve }),
+    })
+    const wrapper = await mountView()
+    const locked = () => ['template-apply', 'mode-multi-source']
+      .map(id => byTestId(wrapper, id).attributes('disabled') !== undefined)
+    expect(locked()).toEqual([false, false])
+
+    confirmMock.mockResolvedValueOnce(true)
+    await click(wrapper, 'Retry failed')
+    expect(locked()).toEqual([true, true])
+
+    finish(1)
+    await flushPromises()
+    expect(locked()).toEqual([false, false])
+  })
+
+  it('M-28: Show more counts only the lists that are open', async () => {
+    const skipped = Array.from({ length: 101 }, (_, n) => ({ ...skippedItem, id: n + 1 }))
+    backend({
+      get_migration_history: () => [job({ skipped_items: 101 })],
+      get_migration_details: () => job({ skipped_items: 101 }),
+      get_migration_items_by_status: () => skipped,
+    })
+    const wrapper = await mountView()
+    await click(wrapper, 'Details')
+    expect(byTestId(wrapper, 'details-show-more').exists()).toBe(false)
+    await click(wrapper, 'Skipped Tracks')
+    expect(byTestId(wrapper, 'details-show-more').exists()).toBe(true)
   })
 
   it('M-24: Next waits for the preflight and a cancelled check can be restarted', async () => {
@@ -202,7 +248,9 @@ describe('Migrate WP-13', () => {
 
     reject('Preview cancelled')
     await flushPromises()
-    expect(byTestId(wrapper, 'preview-error').text()).toMatch(/Preview cancelled\. Retry/)
+    expect(byTestId(wrapper, 'preview-error').exists()).toBe(true)
+    expect(byTestId(wrapper, 'retry-preview').exists()).toBe(true)
+    expect(byTestId(wrapper, 'cancel-comparison').exists()).toBe(false)
   })
 
   it('M-27: unmatched tracks are skipped by default, as in multi-source', async () => {
@@ -218,16 +266,18 @@ describe('Migrate WP-13', () => {
     backend()
     const wrapper = await mountView()
     await click(wrapper, 'How migration works')
-    await click(wrapper, 'One-time transfer')
 
-    expect(wrapper.text()).toMatch(/does not repeat on a schedule/)
-    expect(wrapper.text()).not.toMatch(/Scheduled sync/)
+    expect(byTestId(wrapper, 'info-item-one-time-transfer').exists()).toBe(true)
+    expect(byTestId(wrapper, 'info-item-scheduled-sync').exists()).toBe(false)
   })
 
   it('M-28: jobs beyond the first page can be loaded', async () => {
     const page = Array.from({ length: 50 }, (_, n) => job({ id: `job-${n}` }))
     const calls = backend({
-      get_migration_history: args => (args?.offset ? [job({ id: 'job-old' })] : page),
+      // 51 jobs on disk.
+      get_migration_history: args => (args?.offset
+        ? [job({ id: 'job-old' })]
+        : [...page, job({ id: 'job-old' })].slice(0, args?.limit as number)),
     })
     const wrapper = await mountView()
     while (byTestId(wrapper, 'history-load-more').exists()) {
@@ -239,6 +289,15 @@ describe('Migrate WP-13', () => {
 
     expect(calls.some(c => c.cmd === 'get_migration_history' && c.args?.offset === 50)).toBe(true)
     expect(wrapper.findAll('[data-testid="migration-status"]')).toHaveLength(51)
+    expect(byTestId(wrapper, 'history-load-older').exists()).toBe(false)
+
+    // A refresh with every job already loaded must not offer the button again.
+    emitMockEvent('migration-progress', {
+      job_id: 'job-0', current_item: 1, total_items: 1, current_track: '', status: 'completed',
+      completed_count: 1, failed_count: 0, skipped_count: 0, percent: 100, speed: 0, eta: '', current_action: '',
+    })
+    await flushPromises()
+    expect(calls.some(c => c.cmd === 'get_migration_history' && c.args?.limit === 52)).toBe(true)
     expect(byTestId(wrapper, 'history-load-older').exists()).toBe(false)
   })
 
@@ -279,6 +338,6 @@ describe('Migrate WP-13', () => {
     await click(wrapper, 'Next')
 
     expect(byTestId(wrapper, 'no-tracks-selected').exists()).toBe(true)
-    expect(wrapper.text()).not.toMatch(/No tracks found in your/)
+    expect(byTestId(wrapper, 'no-tracks-found').exists()).toBe(false)
   })
 })

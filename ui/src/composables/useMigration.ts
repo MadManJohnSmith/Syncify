@@ -148,8 +148,10 @@ export function useMigration() {
         try {
             // A refresh keeps the older pages the user already opened.
             const wanted = limit ?? Math.max(HISTORY_PAGE_SIZE, history.value.length);
-            history.value = await getMigrationHistory(wanted);
-            historyHasMore.value = history.value.length === wanted;
+            // One row past the window tells whether older jobs really exist.
+            const rows = await getMigrationHistory(wanted + 1);
+            history.value = rows.slice(0, wanted);
+            historyHasMore.value = rows.length > wanted;
             rehookRunningJobIfAny();
         } catch (e) {
             console.error('Failed to load migration history:', e);
@@ -163,10 +165,11 @@ export function useMigration() {
         if (isLoading.value) return;
         isLoading.value = true;
         try {
-            const older = await getMigrationHistory(HISTORY_PAGE_SIZE, history.value.length);
+            const rows = await getMigrationHistory(HISTORY_PAGE_SIZE + 1, history.value.length);
+            const older = rows.slice(0, HISTORY_PAGE_SIZE);
             const known = new Set(history.value.map(job => job.id));
             history.value = [...history.value, ...older.filter(job => !known.has(job.id))];
-            historyHasMore.value = older.length === HISTORY_PAGE_SIZE;
+            historyHasMore.value = rows.length > HISTORY_PAGE_SIZE;
         } catch (e) {
             console.error('Failed to load older migrations:', e);
         } finally {

@@ -125,7 +125,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'service'"
                 :tabindex="assistantMode === 'service' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -140,7 +140,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'transfer'"
                 :tabindex="assistantMode === 'transfer' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -155,7 +155,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'multi'"
                 :tabindex="assistantMode === 'multi' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -358,7 +358,7 @@
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
                     <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
                     <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.<template v-if="serviceCollections.length > 1"> Albums, artists and playlists are counted below.</template></p>
                   </div>
@@ -724,7 +724,7 @@
                     <p class="text-sm text-ink-2">This selection has no tracks to match. Albums and artists are counted below.</p>
                   </div>
 
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
                     <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
                     <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
@@ -934,7 +934,7 @@
 
         <Transition name="expand">
           <div v-if="showInfoPanel" class="mt-2 bg-surface border border-line rounded-xl overflow-hidden">
-            <div v-for="(item, index) in infoItems" :key="item.title" class="border-b border-line last:border-0">
+            <div v-for="(item, index) in infoItems" :key="item.title" :data-testid="`info-item-${item.id}`" class="border-b border-line last:border-0">
               <button
                 @click="toggleInfoItem(index)"
                 class="w-full flex items-center justify-between px-6 py-4 hover:bg-elevated transition-colors"
@@ -1347,6 +1347,7 @@
         <!-- Honest empty state -->
         <EmptyState
           v-else-if="manualSearchPerformed"
+          data-testid="manual-match-no-results"
           kind="filtered"
           compact
           :icon="ICONS.library.noResults"
@@ -1880,7 +1881,13 @@ const pendingMatches = computed<MigrationItem[]>(() =>
 // M-28: a 30k-item job must not render every row at once.
 const DETAILS_PAGE = 100
 const detailsLimit = ref(DETAILS_PAGE)
-const detailsHidden = computed(() => [failedTracks.value, skippedTracks.value, pendingMatches.value, migrationJournal.value]
+// Collapsed sections render no rows, so they have nothing to "show more" of.
+const detailsHidden = computed(() => [
+  showFailedTracks.value ? failedTracks.value : [],
+  showSkippedTracks.value ? skippedTracks.value : [],
+  pendingMatches.value,
+  migrationJournal.value,
+]
   .reduce((hidden, list) => hidden + Math.max(0, list.length - detailsLimit.value), 0)
 )
 
@@ -2262,6 +2269,7 @@ const transferRunning = computed(() =>
   migration.isStartingMigration.value
   || (transferStarted.value && !transferComplete.value)
   || (svcStarted.value && !svcComplete.value)
+  || retryingJobId.value !== null
 )
 
 // Navigation
@@ -2404,10 +2412,10 @@ const showInfoPanel = ref(false)
 const expandedInfo = ref<number[]>([])
 
 const infoItems = [
-  { title: 'Matching process', content: 'Syncify uses ISRC codes (International Standard Recording Code) for precise track matching. When ISRC is unavailable, we use fuzzy matching on title, artist, and album. Each match is assigned a confidence score from 0-100%.' },
-  { title: 'What happens to originals', content: 'Your source service library is never modified. Migration only adds content to your destination services. Original favorites, playlists, and follows remain untouched.' },
-  { title: 'Handling duplicates', content: 'If a track already exists in your destination library, nothing is written for it and the summary counts it as "Already there". Playlists only add tracks that are not already in the playlist.' },
-  { title: 'One-time transfer', content: 'A migration transfers what your source library holds when you start it. It does not repeat on a schedule: library sync only refreshes your library in Syncify. To move later additions, run the migration again; items already on the destination are not written twice.' },
+  { id: 'matching', title: 'Matching process', content: 'Syncify uses ISRC codes (International Standard Recording Code) for precise track matching. When ISRC is unavailable, we use fuzzy matching on title, artist, and album. Each match is assigned a confidence score from 0-100%.' },
+  { id: 'originals', title: 'What happens to originals', content: 'Your source service library is never modified. Migration only adds content to your destination services. Original favorites, playlists, and follows remain untouched.' },
+  { id: 'duplicates', title: 'Handling duplicates', content: 'If a track already exists in your destination library, nothing is written for it and the summary counts it as "Already there". Playlists only add tracks that are not already in the playlist.' },
+  { id: 'one-time-transfer', title: 'One-time transfer', content: 'A migration transfers what your source library holds when you start it. It does not repeat on a schedule: library sync only refreshes your library in Syncify. To move later additions, run the migration again; items already on the destination are not written twice.' },
 ]
 
 function toggleInfoItem(index: number) {

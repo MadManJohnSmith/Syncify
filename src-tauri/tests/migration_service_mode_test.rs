@@ -857,3 +857,26 @@ async fn test_failed_destination_search_is_not_reported_as_no_results() {
     let error = result.expect_err("the provider refused the search");
     assert!(error.starts_with("Qobuz search failed"), "{error}");
 }
+
+#[tokio::test]
+async fn test_qobuz_search_without_a_usable_token_is_an_error_not_no_results() {
+    let pool = setup_test_db().await;
+    let app = test_app(pool.clone());
+    sqlx::query(
+        "INSERT INTO accounts (service_id, email, credentials_json, is_active) VALUES (2, 'qobuz@test.dev', '{}', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let result = syncify_tauri_lib::commands::migration::search_destination_track(
+        app.state::<AppState>(),
+        "qobuz".to_string(),
+        "anything".to_string(),
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("there is no token to search with");
+    assert!(error.contains("no usable token"), "{error}");
+}

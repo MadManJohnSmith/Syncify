@@ -192,9 +192,17 @@ watch([selected, destinationId, () => ({ ...content })], () => {
 
 const dryRunComplete = computed(() => pairs.value.length > 0 && pairs.value.every(p => p.key in dryRuns))
 
+/** M-15: cancelar el dry run detiene el origen en curso y no arranca los siguientes. */
+const dryCancelRequested = ref(false)
+async function cancelDryRun(): Promise<void> {
+  dryCancelRequested.value = true
+  await props.migration.cancelPreview()
+}
+
 async function runDryRun(): Promise<void> {
   if (!destination.value || dryRunning.value) return
   invalidateRun()
+  dryCancelRequested.value = false
   dryRunning.value = true
   try {
     for (const pair of pairs.value) {
@@ -207,6 +215,10 @@ async function runDryRun(): Promise<void> {
         destination.value.id,
         pair.collections,
       )
+      if (dryCancelRequested.value) {
+        dryRunError.value = 'Dry run cancelled.'
+        return
+      }
       if (!result) {
         dryRunError.value = props.migration.previewFailure.value ?? `Could not preview ${formatAccountLabel(pair.account)}.`
         return
@@ -435,6 +447,9 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
     <footer class="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-4">
       <button type="button" class="btn btn--secondary" data-testid="multi-dry-run" :disabled="pairs.length === 0 || !!preflightBlock || dryRunning || running" @click="runDryRun">
         {{ dryRunning ? 'Running dry run…' : 'Dry run all sources' }}
+      </button>
+      <button v-if="dryRunning" type="button" class="btn btn--secondary" data-testid="multi-dry-cancel" :disabled="dryCancelRequested" @click="cancelDryRun">
+        {{ dryCancelRequested ? 'Cancelling…' : 'Cancel dry run' }}
       </button>
       <label class="flex items-center gap-2 text-sm text-ink">
         <input v-model="confirmed" type="checkbox" data-testid="multi-confirm" :disabled="!dryRunComplete">
