@@ -9,6 +9,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import AppHeader from '@/components/shell/AppHeader.vue'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 
 let mounted: VueWrapper<any> | null = null
@@ -65,6 +66,59 @@ describe('FilterBar "Filters" popover (C-54)', () => {
         await trigger.trigger('click')
         await bar.find('[data-testid="filter-more-clear"]').trigger('click')
         expect(bar.emitted('clear-more')).toHaveLength(1)
+    })
+})
+
+describe('Escape ownership', () => {
+    const escape = async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await nextTick()
+        await nextTick()
+    }
+
+    it('closes only the panel opened last, one per key press', async () => {
+        const header = mount(AppHeader, {
+            attachTo: document.body,
+            props: { overlay: false, navOpen: false },
+            global: { stubs: { RouterLink: true } },
+        })
+        const bell = header.find('.notification-button')
+        const bar = filterBar(0)
+        const filters = bar.find('[data-testid="filter-more"]')
+        // A keyboard activation is a click with no pointer press, so it
+        // opens the second panel without dismissing the first.
+        await filters.trigger('click')
+        await bell.trigger('click')
+        await nextTick()
+
+        await escape()
+        expect(bell.attributes('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(bell.element)
+        expect(filters.attributes('aria-expanded')).toBe('true')
+
+        await escape()
+        expect(filters.attributes('aria-expanded')).toBe('false')
+        header.unmount()
+    })
+})
+
+describe('Filters popover near a window edge', () => {
+    it('slides back inside the viewport', async () => {
+        const original = Element.prototype.getBoundingClientRect
+        // jsdom has no layout: a 280px popover hanging past a 1024px window.
+        Element.prototype.getBoundingClientRect = () => ({ left: 900, right: 1180 }) as DOMRect
+        Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1024 })
+        try {
+            const bar = filterBar(0)
+            await bar.find('[data-testid="filter-more"]').trigger('click')
+            await nextTick()
+            await nextTick()
+            const panel = bar.find('.popover-panel').element as HTMLElement
+            expect(panel.style.getPropertyValue('--popover-shift')).toBe('-164px')
+        } finally {
+            Element.prototype.getBoundingClientRect = original
+            delete (document.documentElement as { clientWidth?: number }).clientWidth
+        }
     })
 })
 

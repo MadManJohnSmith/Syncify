@@ -69,13 +69,35 @@ function onOutsidePointer(event: Event) {
   if (!moreRoot.value?.contains(event.target as Node)) moreOpen.value = false
 }
 
+// The popover hangs from one edge of its button, so near a window edge it
+// would be cut off: slide it back inside.
+const VIEWPORT_GUTTER_PX = 8
+const moreShift = ref(0)
+
+async function keepMoreInViewport() {
+  moreShift.value = 0
+  await nextTick()
+  const panel = moreRoot.value?.querySelector<HTMLElement>('.popover-panel')
+  if (!panel) return
+  const { left, right } = panel.getBoundingClientRect()
+  const overflow = right - (document.documentElement.clientWidth - VIEWPORT_GUTTER_PX)
+  // The left edge wins when the window is narrower than the popover.
+  moreShift.value = Math.max(VIEWPORT_GUTTER_PX - left, Math.min(0, -overflow))
+}
+
+function stopWatchingMore() {
+  document.removeEventListener('pointerdown', onOutsidePointer)
+  window.removeEventListener('resize', keepMoreInViewport)
+}
+
 watch(moreOpen, async (open) => {
   if (open) {
     document.addEventListener('pointerdown', onOutsidePointer)
-    await nextTick()
+    window.addEventListener('resize', keepMoreInViewport)
+    await keepMoreInViewport()
     moreRoot.value?.querySelector<HTMLElement>('.popover-body select, .popover-body input')?.focus()
   } else {
-    document.removeEventListener('pointerdown', onOutsidePointer)
+    stopWatchingMore()
     // Closing with the keyboard leaves focus on the body; give it back.
     if (document.activeElement === document.body || moreRoot.value?.contains(document.activeElement)) {
       moreTrigger.value?.focus()
@@ -83,7 +105,7 @@ watch(moreOpen, async (open) => {
   }
 })
 
-onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutsidePointer))
+onBeforeUnmount(stopWatchingMore)
 
 const selected = defineModel<string | string[]>({ default: '' })
 const query = defineModel<string>('query', { default: '' })
@@ -192,7 +214,7 @@ function tabIndexFor(value: string, index: number): number | undefined {
           <AppIcon :name="ICONS.library.filter" size="xs" />
           <span>{{ moreCount ? `Filters (${moreCount})` : 'Filters' }}</span>
         </button>
-        <PopoverPanel v-model:open="moreOpen" title="Filters" side="bottom" :align="moreAlign" close-label="Close filters">
+        <PopoverPanel v-model:open="moreOpen" title="Filters" side="bottom" :align="moreAlign" close-label="Close filters" :shift="moreShift">
           <div class="filter-more__fields">
             <slot name="more" />
           </div>

@@ -122,6 +122,7 @@
 
       <div class="relative">
         <button
+          ref="notificationTrigger"
           type="button"
           class="target-min notification-button notification-bell-btn relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-2 hover:bg-surface hover:text-ink transition-colors"
           title="Notifications"
@@ -233,6 +234,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '../../composables/useToast'
 import { useDensity } from '@/composables/useDensity'
+import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import { breadcrumbFor } from './navigation'
 
 defineProps<{
@@ -284,19 +286,17 @@ function handleOutsideClick(e: MouseEvent) {
   }
 }
 
-// X-68: Escape closes the notifications panel (and only that).
-function handleEscape(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || !showNotifications.value) return
-  e.stopPropagation()
+// X-68: Escape closes the notifications panel and returns focus to the bell.
+const notificationTrigger = ref<HTMLButtonElement | null>(null)
+useEscapeLayer(() => showNotifications.value, () => {
   showNotifications.value = false
-}
+  notificationTrigger.value?.focus()
+})
 
 onMounted(() => {
   document.addEventListener('click', handleOutsideClick)
-  document.addEventListener('keydown', handleEscape)
 })
 onUnmounted(() => {
   document.removeEventListener('click', handleOutsideClick)
-  document.removeEventListener('keydown', handleEscape)
 })
 </script>

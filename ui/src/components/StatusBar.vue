@@ -486,6 +486,7 @@ Open Accounts to Sync
 
 
 <script setup lang="ts">
+import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import { serviceConnectionState, SERVICE_CONNECTION_LABELS, type ServiceConnectionState } from '@/utils/serviceConnection'
 import { formatServiceName } from '@/composables/useGlobalTasks'
@@ -1024,13 +1025,14 @@ function handleOutsideClick(e: MouseEvent) {
 }
 
 // X-68: Escape closes the open panel (and only that).
-function handleEscape(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || !(showSyncPopover.value || showNetworkPopover.value || showStoragePopover.value)) return
-  e.stopPropagation()
-  showSyncPopover.value = false
-  showNetworkPopover.value = false
-  showStoragePopover.value = false
-}
+useEscapeLayer(
+  () => showSyncPopover.value || showNetworkPopover.value || showStoragePopover.value,
+  () => {
+    showSyncPopover.value = false
+    showNetworkPopover.value = false
+    showStoragePopover.value = false
+  },
+)
 
 // Check online status
 function checkOnline() {
@@ -1051,7 +1053,6 @@ onMounted(async () => {
   }
 
   document.addEventListener('click', handleOutsideClick)
-  document.addEventListener('keydown', handleEscape)
   window.addEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.addEventListener('online', checkOnline)
   window.addEventListener('offline', checkOnline)
@@ -1109,7 +1110,6 @@ onUnmounted(() => {
   statusBarHeightObserver?.disconnect()
   statusBarHeightObserver = null
   document.removeEventListener('click', handleOutsideClick)
-  document.removeEventListener('keydown', handleEscape)
   window.removeEventListener(OPEN_BACKGROUND_PROCESSES_EVENT, openBackgroundProcesses)
   window.removeEventListener('online', checkOnline)
   window.removeEventListener('offline', checkOnline)

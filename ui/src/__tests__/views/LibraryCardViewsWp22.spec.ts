@@ -188,6 +188,8 @@ describe('Library grid cards keep every piece of information (C-52)', () => {
         expect(open.element.tagName).toBe('BUTTON')
         expect(open.attributes('type')).toBe('button')
         expect(open.attributes('aria-label')).toBeTruthy()
+        // The card clips overflow, so the focus ring has to be drawn inside.
+        expect(open.element.classList.contains('focus-visible:-outline-offset-2')).toBe(true)
         await open.trigger('click')
         await flushPromises()
         expect(router.currentRoute.value.path).toBe(detail)

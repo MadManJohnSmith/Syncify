@@ -492,7 +492,7 @@ onDeactivated(() => {
                    its click bubbles to the card. -->
               <button
                 type="button"
-                class="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                class="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                 data-testid="artist-card-open"
                 :aria-label="`Open artist ${artist.name}`"
                 :title="`Open artist ${artist.name}`"
