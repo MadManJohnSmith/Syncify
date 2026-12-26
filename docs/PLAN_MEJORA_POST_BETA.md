@@ -46,11 +46,11 @@ migración #164, letras #176, ajustes/backup #195):
 - **A-07** parcial: búsqueda de catálogo #141–#146 y favoritos #147; falta el feed de novedades.
 - **A-08** parcial: capacidades tipadas #66–#68 y perfiles #69; falta la declaración en UI.
 - **B-01** → #135 (P04). **B-02** → #133 (P02) + verificación real #149 (P18). **B-03** → #138 (P07). **B-04** → #147 (P16). **B-05** → #141–#146 (P10–P15; S194 revocado en spec #130). **B-06** → #136–#140 (P05–P09) y #138.
-- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11, fuera del plan desde el 2026-12-24, ver la enmienda de ADR-0009), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** y **C-06** en espera (sus ajustes muertos quedan ocultos por #197).
+- **C-01** parcial: subsumida por la búsqueda de catálogo; el atajo por ítem no tiene ticket. **C-02** parcial: resolver por evidencia #116 (D04); la cascada ISRC explícita no tiene ticket. **C-03** parcial: Deezer #123 (D11, fuera del plan desde el 2026-12-24, ver la enmienda de ADR-0009), SoundCloud #124 (D12), Amazon parcial #125/#126; JioSaavn, YouTube Music y Apple Music Audio sin nada. **C-04** en espera. **C-05** en espera y **C-06** descartada por Alan el 2026-12-26 (sus ajustes muertos quedan ocultos por #197).
 - **D-01** y **D-02** en espera.
 - **E-01** parcial: GUI/audio/MPRIS #149 (P18), descargas reales #127 (D15), letras #178/#194; falta reducir la lista del README como tarea única. **E-02** en espera.
 
-**Espera post-beta real:** A-05, C-04, C-05, C-06, D-01, D-02, E-02, más los residuales
+**Espera post-beta real:** A-05, C-04, C-05, D-01, D-02, E-02, más los residuales
 parciales (disparadores A-04/A-06, feed A-07, declaración UI A-08, atajo C-01, cascada
 C-02, C-03 para JioSaavn/YouTube Music/Apple Music Audio).
 
@@ -317,9 +317,9 @@ proxy real que SpotiFLAC aplica en su política de red
 (módulo externo de SpotiFLAC rust_backend/crates/network/src/policy.rs). Pendiente de decidir si es deuda que se
 paga en beta (es ajuste visible que no hace nada) o va a este grupo.
 
-_C-06 · `en espera` · **Transcodificación de formato de salida.** No existe. Todos los
-ingredientes están (ffmpeg-kit-audio ya se enlaza en Android, y el pipeline de tagging
-acepta FLAC/MP4), pero no hay ruta que convierta el formato descargado.
+_C-06 · `descartado` · **Transcodificación de formato de salida.** Descartada por Alan el
+2026-12-26 (llamada: «no quiero conversión, quítala»). No se construye. Contexto que se
+tenía: no existía ruta que convirtiera el formato descargado.
 
 ---
 
