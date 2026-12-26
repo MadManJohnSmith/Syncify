@@ -527,6 +527,9 @@
             >
               <template v-if="queue.length > 0">
                 <div
+                  role="listbox"
+                  aria-label="Pending tracks"
+                  aria-multiselectable="true"
                   data-testid="queue-spacer"
                   :style="{ height: `${queueTotalHeight}px`, position: 'relative', width: '100%' }"
                 >
@@ -536,8 +539,10 @@
                       :key="row.entry.entryId"
                       data-testid="queue-row"
                       :data-absolute-index="row.absoluteIndex"
+                      role="option"
+                      tabindex="0"
                       :aria-selected="selectedQueueIds.has(row.entry.entryId)"
-                      :title="'Click to play now · Ctrl/Cmd+click or Shift+click to select · drag to reorder · right-click for more'"
+                      :title="'Click or Enter to play now · Ctrl/Cmd+click, Shift+click or Space to select · drag or Alt+arrows to reorder · right-click for more'"
                       draggable="true"
                       :class="[
                         'queue-row py-2.5 px-3 flex items-center justify-between gap-3 rounded-md transition-colors cursor-pointer select-none',
@@ -545,6 +550,7 @@
                         dragOverIndex === row.absoluteIndex ? 'queue-row--drop' : '',
                       ]"
                       @click="onQueueRowClick($event, row.entry.entryId, row.absoluteIndex)"
+                      @keydown.self="onQueueRowKeydown($event, row.entry, row.absoluteIndex)"
                       @contextmenu.prevent="openQueueMenu($event, row.entry)"
                       @dragstart="onQueueDragStart($event, row.entry.entryId)"
                       @dragover.prevent="dragOverIndex = row.absoluteIndex"
@@ -716,8 +722,18 @@
               </div>
             </div>
 
+            <EmptyState
+              v-if="!current"
+              data-testid="fullscreen-nothing-playing"
+              :icon="ICONS.media.musicOff"
+              title="Nothing playing"
+              hint="Pick a track from your library to start listening."
+              action-label="Go to Library"
+              @action="goToLibrary"
+            />
+
             <LyricsPane
-              v-if="lyricsDocument.quality !== 'none'"
+              v-else-if="lyricsDocument.quality !== 'none'"
               class="fullscreen-lyrics-stage"
               :lyrics-document="lyricsDocument"
               :position-sec="positionSec"
@@ -816,7 +832,7 @@
                 class="btn btn--ghost btn--icon target-min rounded-full"
                 :class="{ 'bg-accent-tint text-accent-ink': repeat !== 'off' }"
                 :title="repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'No repeat'"
-                aria-label="Repeat mode"
+                :aria-label="`Repeat mode: ${repeat === 'one' ? 'one track' : repeat === 'all' ? 'all' : 'off'}`"
                 :aria-pressed="repeat !== 'off'"
                 @click="cycleRepeat"
               >
@@ -833,6 +849,7 @@
                   class="btn btn--ghost btn--icon target-min rounded-full"
                   title="Previous track"
                   aria-label="Previous track"
+                  :disabled="!current"
                   @click="previous"
                 >
                   <AppIcon :name="ICONS.media.previous" size="lg" />
@@ -840,12 +857,19 @@
                 <button
                   type="button"
                   data-testid="fullscreen-toggle"
-                  class="w-11 h-11 rounded-full bg-accent hover:bg-accent-hover text-on-accent flex items-center justify-center transition-transform active:scale-95 shadow-card shrink-0"
-                  :title="isPlaying ? 'Pause' : 'Play'"
-                  :aria-label="isPlaying ? 'Pause' : 'Play'"
+                  class="w-11 h-11 rounded-full bg-accent hover:bg-accent-hover text-on-accent flex items-center justify-center transition-transform active:scale-95 shadow-card shrink-0 disabled:opacity-50"
+                  :title="toggleView.label"
+                  :aria-label="toggleView.label"
+                  :data-status="playbackStatus"
+                  :disabled="!current"
                   @click="toggle"
                 >
-                  <AppIcon :name="isPlaying ? ICONS.media.pause : ICONS.media.play" size="xl" active />
+                  <span
+                    v-if="toggleView.spinner"
+                    class="block h-5 w-5 border-2 border-current border-t-transparent rounded-full animate-spin"
+                    aria-hidden="true"
+                  ></span>
+                  <AppIcon v-else :name="toggleView.icon" size="xl" active />
                 </button>
                 <button
                   type="button"
@@ -853,6 +877,7 @@
                   class="btn btn--ghost btn--icon target-min rounded-full"
                   title="Next track"
                   aria-label="Next track"
+                  :disabled="!current && queue.length === 0"
                   @click="next"
                 >
                   <AppIcon :name="ICONS.media.next" size="lg" />
@@ -873,6 +898,8 @@
                 class="btn btn--ghost btn--icon target-min rounded-full"
                 :title="muted ? 'Unmute' : 'Mute'"
                 aria-label="Mute"
+                :aria-pressed="muted"
+                data-testid="fullscreen-mute"
                 @click="setMuted(!muted)"
               >
                 <AppIcon
@@ -888,7 +915,9 @@
                 :value="muted ? 0 : volume"
                 aria-label="Volume"
                 class="w-20 h-1 bg-elevated rounded-full cursor-pointer accent-accent"
+                data-testid="fullscreen-volume"
                 @input="onVolumeInput"
+                @change="onVolumeChange"
               />
               <span class="text-xs font-mono text-ink-2 tabular-nums w-10 text-right">{{ formatClockTime(durationSec) }}</span>
             </div>
@@ -914,6 +943,9 @@ import { invokeCommand } from '../../api/tauri'
 import { buildLyricsDocument } from '../../utils/lyricsPresentation'
 import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
 import LyricsPane from './LyricsPane.vue'
+import { describePlaybackStatus, type PlaybackStatus } from '../../composables/playerPlaybackStatus'
+import { isTypingTarget } from '../../composables/useKeyboardShortcuts'
+import { formatClock as formatClockTime } from '../../utils/clock'
 import ContextMenu from '../ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
@@ -981,6 +1013,14 @@ const cycleRepeat = player.cycleRepeat ?? (() => {})
 const removeEntry = player.removeEntry ?? (() => {})
 const moveEntry = player.moveEntry ?? (() => {})
 const clearQueue = player.clearQueue ?? (() => {})
+const playEntryNow = player.playEntryNow ?? (() => {})
+const playbackStatus = computed<PlaybackStatus>(() =>
+  player.playbackStatus?.value ?? (isPlaying.value ? 'playing' : 'paused'))
+// PL-28: el botón principal dice lo mismo que el del mini reproductor.
+const toggleView = computed(() => {
+  const view = describePlaybackStatus(playbackStatus.value, player.playbackStatusDetail?.value ?? null)
+  return { ...view, icon: (view.icon ?? ICONS.media.play) as typeof ICONS.media.play | 'error' | 'cloud_off' }
+})
 const autoplayOn = computed(() => player.autoplay?.value === true)
 const toggleAutoplay = () => player.setAutoplay?.(!autoplayOn.value)
 
@@ -991,11 +1031,6 @@ let lastQueueClickIndex: number | null = null
 const dragOverIndex = ref<number | null>(null)
 let draggedEntryId: string | null = null
 
-function playEntryNow(entryId: string) {
-  moveEntry(entryId, 0)
-  next()
-}
-
 function onQueueRowClick(event: MouseEvent, entryId: string, index: number) {
   if (event.shiftKey && lastQueueClickIndex !== null) {
     const [from, to] = [Math.min(lastQueueClickIndex, index), Math.max(lastQueueClickIndex, index)]
@@ -1005,16 +1040,52 @@ function onQueueRowClick(event: MouseEvent, entryId: string, index: number) {
     return
   }
   if (event.ctrlKey || event.metaKey) {
-    const ids = new Set(selectedQueueIds.value)
-    if (ids.has(entryId)) ids.delete(entryId)
-    else ids.add(entryId)
-    selectedQueueIds.value = ids
-    lastQueueClickIndex = index
+    toggleSelected(entryId, index)
     return
   }
   lastQueueClickIndex = index
   selectedQueueIds.value = new Set()
   playEntryNow(entryId)
+}
+
+function toggleSelected(entryId: string, index: number) {
+  const ids = new Set(selectedQueueIds.value)
+  if (ids.has(entryId)) ids.delete(entryId)
+  else ids.add(entryId)
+  selectedQueueIds.value = ids
+  lastQueueClickIndex = index
+}
+
+function focusQueueRow(index: number) {
+  void nextTick(() => {
+    queueContainerRef.value?.querySelector<HTMLElement>(`[data-absolute-index="${index}"]`)?.focus()
+  })
+}
+
+/** PL-56: la cola entera se maneja con el teclado. */
+function onQueueRowKeydown(event: KeyboardEvent, entry: QueueEntryLike, index: number) {
+  const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+  if (step) {
+    event.preventDefault()
+    const target = Math.max(0, Math.min(queue.value.length - 1, index + step))
+    if (event.altKey) moveEntry(entry.entryId, target)
+    focusQueueRow(target)
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    selectedQueueIds.value = new Set()
+    playEntryNow(entry.entryId)
+  } else if (event.key === ' ') {
+    event.preventDefault()
+    toggleSelected(entry.entryId, index)
+  } else if (event.key === 'Delete') {
+    event.preventDefault()
+    removeEntry(entry.entryId)
+    focusQueueRow(Math.max(0, Math.min(index, queue.value.length - 1)))
+  } else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+    event.preventDefault()
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    queueMenu.value = { x: rect.left + 16, y: rect.bottom, entry }
+  }
 }
 
 function onQueueDragStart(event: DragEvent, entryId: string) {
@@ -1113,6 +1184,10 @@ const heroDocked = computed(() => activeTab.value !== 'lyrics')
 // Se cierra el reproductor (con el vuelo de vuelta al mini reproductor) y se
 // navega con el router de la app: el Teleport conserva el contexto.
 const router = useRouter()
+function goToLibrary() {
+  closeFullscreen()
+  void router.push({ name: 'Library' })
+}
 function goToArtist() {
   const id = metadata.value?.artist_id
   if (!id) return
@@ -1174,21 +1249,15 @@ const lyricsVersions = ref<LyricsVersion[]>([])
 const lyricsSelection = computed(() => describeLyricsSelection(lyricsVersions.value))
 const lyricsDocument = computed(() => buildLyricsDocument(lyrics.value))
 
-const LYRICS_QUALITY_LABELS = {
-  syllable: ['Karaoke (syllable)', 'Syllable-by-syllable synchronized lyrics'],
-  word: ['Karaoke (word)', 'Word-by-word synchronized lyrics'],
-  line: ['Synchronized (LRC)', 'Line-synchronized lyrics'],
-} as const
+/** PL-62: los mismos nombres que el resto de vistas. */
+const LYRICS_SYNC_LABELS: Record<string, string> = {
+  syllable: 'Syllable',
+  word: 'Word',
+  line: 'Line',
+  plain: 'Plain',
+}
 
-const lyricsQualityLabel = computed(() => {
-  const quality = lyricsDocument.value.quality
-  return quality in LYRICS_QUALITY_LABELS ? LYRICS_QUALITY_LABELS[quality as keyof typeof LYRICS_QUALITY_LABELS][0] : ''
-})
-
-const lyricsQualityTitle = computed(() => {
-  const quality = lyricsDocument.value.quality
-  return quality in LYRICS_QUALITY_LABELS ? LYRICS_QUALITY_LABELS[quality as keyof typeof LYRICS_QUALITY_LABELS][1] : ''
-})
+const lyricsQualityTitle = computed(() => LYRICS_SYNC_LABELS[lyricsDocument.value.quality] ?? '')
 
 // Audio Quality formatted badge.
 // Streaming wins: the honest label reflects what the engine really decodes
@@ -1315,16 +1384,15 @@ function isVideoPath(path: string | null | undefined): boolean {
   return !!path && /\.(mp4|m4v|webm|mov)$/i.test(path)
 }
 
-function formatClockTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
-  return `${m}:${s.toString().padStart(2, '0')}`
+function onVolumeInput(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value)
+  setVolume(value, { persist: false })
+  // PL-32: subir el volumen quita el silencio.
+  if (muted.value && value > 0) setMuted(false)
 }
 
-function onVolumeInput(event: Event) {
-  const target = event.target as HTMLInputElement
-  setVolume(Number(target.value))
+function onVolumeChange(event: Event) {
+  setVolume(Number((event.target as HTMLInputElement).value))
 }
 
 function onAnimatedCoverError() {
@@ -1563,11 +1631,32 @@ async function runNativeFullscreenToggle() {
   }
 }
 
-function handleKeydown(e: KeyboardEvent) {
-  if (!isFullscreenOpen.value) return
-  if (e.key === 'Escape') {
-    closeFullscreen()
+/** Un menú montado pero oculto (`v-show`, `hidden`) no está encima de nada. */
+function isShown(element: Element): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (node.hasAttribute('hidden')) return false
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
   }
+  return true
+}
+
+/** X-22 / PL-31: Escape atiende primero a la capa que haya encima. */
+function handleKeydown(e: KeyboardEvent) {
+  if (!isFullscreenOpen.value || e.key !== 'Escape' || e.defaultPrevented) return
+  if (queueMenu.value) {
+    queueMenu.value = null
+    return
+  }
+  // Un modal o un menú encima: es suyo, lo cierre o no.
+  const layers = document.querySelectorAll('[aria-modal="true"], [role="menu"]')
+  if (Array.from(layers).some(layer => layer !== overlayRef.value && isShown(layer))) return
+  const target = e.target
+  if (target instanceof HTMLElement && isTypingTarget(target) && target.getAttribute('type') !== 'range') {
+    target.blur()
+    return
+  }
+  closeFullscreen()
 }
 
 // Watch track change or opening of player
