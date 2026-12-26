@@ -28,6 +28,7 @@ import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import FilterBar from '@/components/ui/FilterBar.vue'
+import ServicesSummary from '@/components/ServicesSummary.vue'
 import ViewModeToggle from '@/components/ui/ViewModeToggle.vue'
 import { chunkRows, useGridColumns, useViewMode } from '@/composables/useViewMode'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -63,9 +64,11 @@ const OVERSCAN = 8
 const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 const TEXT_DEBOUNCE_MS = 250
-/** C-52: card grid geometry per density. */
-const GRID_ROW_HEIGHTS = { cozy: 376, compact: 344 }
-const GRID_MIN_CARD_PX = 190
+/** C-52: card grid geometry per density, for a card with no download-state
+ * badges; each badge adds its own line so none is ever cut. */
+const GRID_ROW_HEIGHTS = { cozy: 346, compact: 314 }
+const GRID_STATE_LINE_PX = 26
+const GRID_MIN_CARD_PX = 210
 
 const ALBUM_SORT_VALUES: readonly LibraryAlbumSortKey[] = [
   'dateAdded',
@@ -137,9 +140,17 @@ function buildQuery(offset: number): LibraryAlbumQuery {
 const { density } = useDensity()
 const viewMode = useViewMode('library:albums')
 const columns = ref(1)
-const rowHeight = computed(() =>
-  viewMode.value === 'grid' ? GRID_ROW_HEIGHTS[density.value] : DENSITY_ROW_HEIGHTS.album[density.value],
-)
+const rowHeight = computed(() => DENSITY_ROW_HEIGHTS.album[density.value])
+
+function stateCount(album: LibraryAlbumRow): number {
+  return [album.queuedCount, album.downloadingCount, album.failedCount, album.notDownloadedCount]
+    .filter((count) => count > 0).length
+}
+
+/** A grid row is as tall as its card with the most badges. */
+function gridRowHeight(row: LibraryAlbumRow[]): number {
+  return GRID_ROW_HEIGHTS[density.value] + GRID_STATE_LINE_PX * Math.max(0, ...row.map(stateCount))
+}
 
 const albumPages = sharedAlbumPages
 useLibraryCacheInvalidation()
@@ -257,6 +268,7 @@ const {
   reset: resetVirtualScroll,
 } = useVirtualWindow(rows, {
   rowHeight,
+  rowHeightFor: (index) => (viewMode.value === 'grid' ? gridRowHeight(rows.value[index]!) : rowHeight.value),
   overscan: OVERSCAN,
   footerHeight: () => (hasMore.value ? 0 : END_OF_LIST_FOOTER_PX),
   scrollThrottleMs: SCROLL_THROTTLE_MS,
@@ -268,6 +280,9 @@ const {
 useGridColumns(containerRef, viewMode, columns, GRID_MIN_CARD_PX)
 watch(viewMode, () => resetVirtualScroll())
 const visibleAlbums = computed(() => visibleRows.value.flat())
+const cardHeights = computed(
+  () => new Map(visibleRows.value.flatMap((row) => row.map((album) => [album.albumId, gridRowHeight(row) - 12] as const))),
+)
 
 const scrollMemoryKey = computed(
   () => `/library/albums?${pageQueryKey(buildQuery(0))}${viewMode.value === 'grid' ? '&view=grid' : ''}`
@@ -524,44 +539,59 @@ onDeactivated(() => {
               :key="album.albumId"
               data-testid="album-card"
               :data-album-id="album.albumId"
-              tabindex="0"
-              :style="{ height: rowHeight - 12 + 'px', marginTop: '12px' }"
-              class="flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong focus-visible:outline-2 focus-visible:outline-accent"
+              :style="{ height: cardHeights.get(album.albumId) + 'px', marginTop: '12px' }"
+              class="relative flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong"
               @click="openAlbum(album.albumId, $event)"
-              @keydown.enter.self="openAlbum(album.albumId, $event)"
               @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
             >
+              <!-- The card's keyboard and screen-reader target (Enter and Space);
+                   its click bubbles to the card. -->
+              <button
+                type="button"
+                class="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                data-testid="album-card-open"
+                :aria-label="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+                :title="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+              />
               <TrackCover
                 :src="album.coverArtUrl"
                 :item-id="album.albumId"
                 :alt="album.title"
                 :size-class="density === 'compact' ? 'w-28 h-28' : 'w-36 h-36'"
                 rounded="rounded-lg"
+                class="shrink-0"
                 icon="album"
               />
-              <p class="w-full text-sm font-semibold text-ink truncate" :title="album.title">{{ album.title }}</p>
-              <p class="w-full text-xs text-ink-2 truncate">
-                {{ album.artistName || 'Unknown artist' }}<span v-if="album.releaseYear"> · {{ album.releaseYear }}</span>
+              <p class="w-full h-5 shrink-0 text-sm font-semibold text-ink truncate">{{ album.title }}</p>
+              <p class="flex justify-center w-full h-4 shrink-0 text-xs text-ink-2">
+                <span class="truncate">{{ album.artistName || 'Unknown artist' }}</span>
+                <span v-if="album.releaseYear" class="shrink-0">&nbsp;· {{ album.releaseYear }}</span>
               </p>
-              <p class="w-full text-xs text-ink-2 truncate">
-                {{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }} ·
-                <span data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</span>
+              <p class="w-full h-4 shrink-0 text-xs text-ink-2 truncate">
+                {{ formatAlbumTrackCount(album.trackCount, album.declaredTracks) }}
               </p>
-              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="album-download-states">
+              <p class="w-full h-4 shrink-0 text-xs text-ink-2 truncate" data-testid="album-downloaded-count">{{ album.downloadedCount }} downloaded</p>
+              <div
+                class="flex flex-col items-center gap-1 w-full shrink-0"
+                :style="{ height: stateCount(album) * GRID_STATE_LINE_PX + 'px' }"
+                data-testid="album-download-states"
+              >
                 <AppBadge v-if="album.queuedCount > 0" tone="warn" data-testid="album-state-queued">{{ album.queuedCount }} queued</AppBadge>
                 <AppBadge v-if="album.downloadingCount > 0" tone="accent" data-testid="album-state-downloading">{{ album.downloadingCount }} downloading</AppBadge>
                 <AppBadge v-if="album.failedCount > 0" tone="error" data-testid="album-state-failed">{{ album.failedCount }} failed</AppBadge>
                 <AppBadge v-if="album.notDownloadedCount > 0" tone="neutral" data-testid="album-state-not-downloaded">{{ album.notDownloadedCount }} not downloaded</AppBadge>
               </div>
-              <div class="w-full" data-testid="album-coverage">
+              <div class="w-full h-6 shrink-0" data-testid="album-coverage">
                 <ProgressBar :value="coveragePercent(album.coverage)" tone="ok" size="sm" :label="`Coverage for ${album.title}`" />
                 <p class="text-xs text-ink-2">{{ formatCoverage(album.coverage) }} downloaded</p>
               </div>
-              <div class="flex justify-center max-w-full min-w-0 shrink-0" data-testid="album-accounts">
-                <AccountsSummary :accounts="album.accounts" />
-              </div>
-              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="album-services">
-                <AppBadge v-for="service in album.services" :key="service.serviceId" tone="neutral">{{ service.serviceName }}</AppBadge>
+              <div class="relative z-10 flex items-center justify-center gap-1 w-full h-11 shrink-0 min-w-0">
+                <div class="flex justify-center min-w-0" data-testid="album-accounts">
+                  <AccountsSummary :accounts="album.accounts" />
+                </div>
+                <div class="flex justify-center shrink-0" data-testid="album-services">
+                  <ServicesSummary :services="album.services" />
+                </div>
               </div>
             </div>
           </div>

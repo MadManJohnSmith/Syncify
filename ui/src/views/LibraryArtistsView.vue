@@ -12,6 +12,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { artistMenu as buildArtistMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import AccountsSummary from '@/components/AccountsSummary.vue'
 import { rememberCoverOrigin, sharedCoverName } from '@/design/motion'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -20,6 +21,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ICONS } from '@/design/icons'
 import FilterBar from '@/components/ui/FilterBar.vue'
+import ServicesSummary from '@/components/ServicesSummary.vue'
 import ViewModeToggle from '@/components/ui/ViewModeToggle.vue'
 import { chunkRows, useGridColumns, useViewMode } from '@/composables/useViewMode'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -55,8 +57,8 @@ const SCROLL_THROTTLE_MS = 120
 const END_OF_LIST_FOOTER_PX = 48
 const TEXT_DEBOUNCE_MS = 250
 /** C-52: card grid geometry per density. */
-const GRID_ROW_HEIGHTS = { cozy: 308, compact: 276 }
-const GRID_MIN_CARD_PX = 190
+const GRID_ROW_HEIGHTS = { cozy: 310, compact: 278 }
+const GRID_MIN_CARD_PX = 210
 
 const ARTIST_SORT_VALUES: readonly LibraryArtistSortKey[] = [
   'name',
@@ -481,40 +483,44 @@ onDeactivated(() => {
               :key="artist.artistId"
               data-testid="artist-card"
               :data-artist-id="artist.artistId"
-              tabindex="0"
               :style="{ height: rowHeight - 12 + 'px', marginTop: '12px' }"
-              class="flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong focus-visible:outline-2 focus-visible:outline-accent"
+              class="relative flex flex-col items-center gap-1 min-w-0 overflow-hidden rounded-lg border border-line bg-surface p-3 text-center cursor-pointer hover:border-line-strong"
               @click="openArtist(artist.artistId, $event)"
-              @keydown.enter.self="openArtist(artist.artistId, $event)"
               @contextmenu.prevent="artistMenu = { x: $event.clientX, y: $event.clientY, row: artist }"
             >
+              <!-- The card's keyboard and screen-reader target (Enter and Space);
+                   its click bubbles to the card. -->
+              <button
+                type="button"
+                class="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                data-testid="artist-card-open"
+                :aria-label="`Open artist ${artist.name}`"
+                :title="`Open artist ${artist.name}`"
+              />
               <TrackCover
                 :src="artist.imageUrl"
                 :item-id="artist.artistId"
                 :alt="artist.name"
                 :size-class="density === 'compact' ? 'w-24 h-24' : 'w-32 h-32'"
                 rounded="rounded-full"
+                class="shrink-0"
                 icon="person"
               />
-              <p class="w-full text-sm font-semibold text-ink truncate" :title="artist.name">{{ artist.name }}</p>
-              <p class="w-full text-xs text-ink-2 line-clamp-2">
-                {{ artist.trackCount }} track{{ artist.trackCount === 1 ? '' : 's' }}
-                · {{ artist.albumCount }} album{{ artist.albumCount === 1 ? '' : 's' }}
-                · {{ artist.collaborationCount }} collaboration{{ artist.collaborationCount === 1 ? '' : 's' }}
-              </p>
-              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="artist-accounts">
-                <AppBadge
-                  v-for="account in artist.accounts"
-                  :key="account.accountId"
-                  tone="accent"
-                  class="truncate max-w-[8rem]"
-                  :title="account.serviceName"
-                >{{ account.displayName || 'Unknown account' }}</AppBadge>
+              <p class="w-full h-5 shrink-0 text-sm font-semibold text-ink truncate">{{ artist.name }}</p>
+              <div class="w-full h-12 shrink-0 text-xs text-ink-2" data-testid="artist-counts">
+                <p class="truncate">{{ artist.trackCount }} track{{ artist.trackCount === 1 ? '' : 's' }}</p>
+                <p class="truncate">{{ artist.albumCount }} album{{ artist.albumCount === 1 ? '' : 's' }}</p>
+                <p class="truncate">{{ artist.collaborationCount }} collaboration{{ artist.collaborationCount === 1 ? '' : 's' }}</p>
               </div>
-              <div class="flex justify-center gap-1 w-full h-6 shrink-0 overflow-hidden" data-testid="artist-services">
-                <AppBadge v-for="service in artist.services" :key="service.serviceId" tone="neutral">{{ service.serviceName }}</AppBadge>
+              <div class="relative z-10 flex items-center justify-center gap-1 w-full h-11 shrink-0 min-w-0">
+                <div class="flex justify-center min-w-0" data-testid="artist-accounts">
+                  <AccountsSummary :accounts="artist.accounts" />
+                </div>
+                <div class="flex justify-center shrink-0" data-testid="artist-services">
+                  <ServicesSummary :services="artist.services" />
+                </div>
               </div>
-              <span class="w-full truncate text-xs text-ink-2" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
+              <span class="w-full h-4 shrink-0 truncate text-xs text-ink-2" data-testid="artist-date-added">{{ artist.dateAdded || '' }}</span>
             </div>
           </div>
           <template v-else>

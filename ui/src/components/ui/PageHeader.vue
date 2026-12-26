@@ -67,10 +67,10 @@ withDefaults(
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
+  gap: var(--density-header-row-gap) var(--space-4);
   box-sizing: border-box;
   min-height: var(--density-header-h);
-  padding: var(--space-1) var(--density-panel-pad);
+  padding: var(--density-header-pad-y) var(--density-panel-pad);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
   border: 1px solid var(--border);
@@ -139,7 +139,7 @@ withDefaults(
   font-weight: 600;
 }
 /* C-62: several badges are plain text here; keep them apart. */
-.page-header__counts > :slotted(* + *)::before {
+.page-header__counts > :slotted(:not(:first-child))::before {
   content: '·';
   margin-right: var(--space-2);
   color: var(--text-3);
