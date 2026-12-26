@@ -1180,22 +1180,24 @@ struct AlbumRow {
     favorite_at: Option<String>,
 }
 
-/// Decisión local de corazón (0163) que sobrevive a la fusión de dos álbumes,
+/// Decisión local de corazón (0163) que sobrevive a la fusión de dos entidades,
 /// escrita ya en el destino para que sus disparadores la respeten. Lo elegido
 /// a mano manda sobre el estado del servicio; entre dos elecciones, la más
 /// reciente, y a igualdad la que enciende.
-async fn carry_album_favorite_choice(
+async fn carry_favorite_choice(
     conn: &mut SqliteConnection,
+    entity_type: &str,
     source: i64,
     target: i64,
 ) -> Result<Option<bool>, sqlx::Error> {
     let choice: Option<(bool, bool, String)> = sqlx::query_as(
         "SELECT is_favorite, local_only, updated_at FROM favorite_local_overrides \
-         WHERE entity_type = 'album' AND entity_id IN (?1, ?2) \
+         WHERE entity_type = ?3 AND entity_id IN (?1, ?2) \
          ORDER BY updated_at DESC, is_favorite DESC LIMIT 1",
     )
     .bind(source)
     .bind(target)
+    .bind(entity_type)
     .fetch_optional(&mut *conn)
     .await?;
     let Some((is_favorite, local_only, updated_at)) = choice else {
@@ -1204,11 +1206,12 @@ async fn carry_album_favorite_choice(
     sqlx::query(
         "INSERT INTO favorite_local_overrides \
              (entity_type, entity_id, is_favorite, local_only, updated_at) \
-         VALUES ('album', ?, ?, ?, ?) \
+         VALUES (?, ?, ?, ?, ?) \
          ON CONFLICT(entity_type, entity_id) DO UPDATE SET \
              is_favorite = excluded.is_favorite, local_only = excluded.local_only, \
              updated_at = excluded.updated_at",
     )
+    .bind(entity_type)
     .bind(target)
     .bind(is_favorite)
     .bind(local_only)
@@ -1216,6 +1219,34 @@ async fn carry_album_favorite_choice(
     .execute(&mut *conn)
     .await?;
     Ok(Some(is_favorite))
+}
+
+/// [`carry_favorite_choice`] y deja el destino en el estado elegido. La usan
+/// todas las fusiones que borran la fila de origen.
+pub(crate) async fn adopt_favorite_choice(
+    conn: &mut SqliteConnection,
+    entity_type: &str,
+    source: i64,
+    target: i64,
+) -> Result<(), sqlx::Error> {
+    let Some(is_favorite) = carry_favorite_choice(conn, entity_type, source, target).await? else {
+        return Ok(());
+    };
+    let table = match entity_type {
+        "track" => "tracks",
+        "album" => "albums",
+        _ => "artists",
+    };
+    sqlx::query(&format!(
+        "UPDATE {table} SET is_favorite = ?1, \
+             favorite_at = CASE WHEN ?1 = 1 THEN COALESCE(favorite_at, CURRENT_TIMESTAMP) END \
+         WHERE id = ?2"
+    ))
+    .bind(is_favorite)
+    .bind(target)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 async fn merge_album(
@@ -1233,9 +1264,6 @@ async fn merge_album(
     .fetch_one(&mut *conn)
     .await
     .map_err(db_error("album merge lookup failed"))?;
-    let favorite_choice = carry_album_favorite_choice(conn, source, target)
-        .await
-        .map_err(db_error("album merge favorite choice failed"))?;
 
     // Pistas, enlaces de fusiones, pertenencias y artistas pasan al destino.
     sqlx::query("UPDATE tracks SET album_id = ? WHERE album_id = ?")
@@ -1320,18 +1348,9 @@ async fn merge_album(
     .execute(&mut *conn)
     .await
     .map_err(db_error("album merge metadata failed"))?;
-    if let Some(is_favorite) = favorite_choice {
-        sqlx::query(
-            "UPDATE albums SET is_favorite = ?1, \
-                 favorite_at = CASE WHEN ?1 = 1 THEN COALESCE(favorite_at, CURRENT_TIMESTAMP) END \
-             WHERE id = ?2",
-        )
-        .bind(is_favorite)
-        .bind(target)
-        .execute(&mut *conn)
+    adopt_favorite_choice(conn, "album", source, target)
         .await
-        .map_err(db_error("album merge favorite failed"))?;
-    }
+        .map_err(db_error("album merge favorite choice failed"))?;
 
     // Lo que quede colgando de la fila vieja (enlaces repetidos, artistas ya
     // presentes) cae con ella por CASCADE.
@@ -1451,6 +1470,9 @@ async fn merge_artist(
     .execute(&mut *conn)
     .await
     .map_err(db_error("artist merge metadata failed"))?;
+    adopt_favorite_choice(conn, "artist", source, target)
+        .await
+        .map_err(db_error("artist merge favorite choice failed"))?;
 
     sqlx::query("DELETE FROM artists WHERE id = ?")
         .bind(source)

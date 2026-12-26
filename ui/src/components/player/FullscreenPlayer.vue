@@ -245,6 +245,7 @@
                   </span>
                 </p>
               </div>
+              <FavoriteButton v-if="current" :id="current.id" :name="current.title" :initial="current.isFavorite" />
             </div>
 
             <!-- Quality & Animated/Static HD toggle, always below the artwork (#864) -->
@@ -810,6 +811,7 @@
               >
                 {{ qualityBadge }}
               </AppBadge>
+              <FavoriteButton v-if="current" class="shrink-0" :id="current.id" :name="current.title" :initial="current.isFavorite" />
             </div>
             <!-- Left: Elapsed + Shuffle / Repeat -->
             <div class="flex items-center gap-2 shrink-0">
@@ -952,6 +954,7 @@ import { useEntityActions } from '../../composables/useEntityActions'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import { useFocusTrap } from '../../composables/useFocusTrap'
 import TrackCover from '../TrackCover.vue'
+import FavoriteButton from '../FavoriteButton.vue'
 import { AppBadge, AppIcon, EmptyState, SeekBar, ServiceLogo, ShellBanner } from '../ui'
 import { ICONS } from '../../design/icons'
 import { glideElements, morphSharedElements } from '../../design/motion'

@@ -544,6 +544,15 @@ async fn merge_provider_item_into(
 
     ensure_no_references_left(tx, source_track_id).await?;
 
+    crate::services::library_dedup::adopt_favorite_choice(
+        tx,
+        "track",
+        source_track_id,
+        target_track_id,
+    )
+    .await
+    .map_err(|e| format!("identity review favorite choice failed: {e}"))?;
+
     sqlx::query("DELETE FROM tracks WHERE id = ?")
         .bind(source_track_id)
         .execute(&mut **tx)

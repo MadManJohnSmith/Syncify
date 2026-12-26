@@ -37,7 +37,9 @@ pub const ORPHAN_ALBUM_SQL: &str = "\
     AND NULLIF(TRIM(COALESCE(a.spotify_id, '')), '') IS NULL \
     AND NULLIF(TRIM(COALESCE(a.tidal_id, '')), '') IS NULL \
     AND NULLIF(TRIM(COALESCE(a.qobuz_id, '')), '') IS NULL \
-    AND COALESCE(a.is_favorite, 0) = 0";
+    AND COALESCE(a.is_favorite, 0) = 0 \
+    AND NOT EXISTS (SELECT 1 FROM favorite_local_overrides o \
+                    WHERE o.entity_type = 'album' AND o.entity_id = a.id)";
 
 /// Cuántos álbumes cumplen el criterio (solo lee).
 pub async fn count_orphan_albums(db: &SqlitePool) -> Result<i64, String> {

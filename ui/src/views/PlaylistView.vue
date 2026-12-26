@@ -697,6 +697,7 @@
           <div class="w-40">Album</div>
           <div class="w-32">Added</div>
           <div class="w-10"></div>
+          <div class="w-8"></div>
           <div class="w-20 text-right">Duration</div>
           <div class="w-10"></div>
         </div>
@@ -804,6 +805,10 @@
                       />
                     </span>
                     <span v-else class="text-xs text-ink-3" title="Not downloaded">—</span>
+                  </div>
+
+                  <div class="w-8 flex justify-center">
+                    <FavoriteButton :id="Number(track.id)" :name="track.title" size="sm" />
                   </div>
 
                   <!-- Duration -->
@@ -1174,6 +1179,7 @@ import { useDensity } from '@/composables/useDensity'
 import { DENSITY_ROW_HEIGHTS, TOUCH_TARGET_PX } from '@/design/system'
 import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'

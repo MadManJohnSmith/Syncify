@@ -1187,12 +1187,12 @@
               <button
                 @click.stop="handleToggleFavorite(track)"
                 :aria-pressed="!!track.isFavorite"
-                :aria-label="track.isFavorite ? `Remove ${track.title} from local favorites` : `Add ${track.title} to local favorites`"
+                :aria-label="track.isFavorite ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`"
                 :class="[
                   'w-8 h-8 flex items-center justify-center rounded-[8px] transition-colors hover:bg-elevated',
                   track.isFavorite ? 'text-heart' : 'text-ink-3 hover:text-heart'
                 ]"
-                :title="track.isFavorite ? 'Remove from local favorites' : 'Add to local favorites'"
+                :title="track.isFavorite ? 'Remove from favorites' : 'Add to favorites'"
               >
                 <span :class="['material-symbols-outlined text-[18px]', track.isFavorite ? 'material-symbols-filled' : '']" aria-hidden="true">favorite</span>
               </button>
@@ -1692,6 +1692,7 @@ import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
 import { useEntityActions } from '@/composables/useEntityActions'
+import { useFavoriteToggle } from '@/composables/useFavoriteToggle'
 import { openExternal } from '@/utils/openExternal'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1751,6 +1752,7 @@ const router = useRouter()
 const entityActions = useEntityActions()
 const route = useRoute()
 const toast = useToast()
+const favorites = useFavoriteToggle()
 
 // TIDAL-QUAL: the download decision (top tier to ask for, and whether Tidal may
 // answer with a worse one) belongs to Settings, not to this view. `null` means
@@ -3395,9 +3397,15 @@ async function confirmBulkAction() {
     const recalculated = summary.recalculated
       ? ' The library changed while previewing; the summary was recalculated.'
       : ''
-    const message = `${details}.${reasons ? ` ${reasons}.` : ''}${recalculated}`
+    const sync = summary.favoriteSync
+    const services = sync
+      ? ` Services: ${sync.pushed} pushed, ${sync.failed} failed, ${sync.localOnly} local only.${sync.errors.length ? ` ${sync.errors.join(' · ')}.` : ''}`
+      : ''
+    const message = `${details}.${reasons ? ` ${reasons}.` : ''}${recalculated}${services}`
     if (summary.failed > 0) {
       toast.error('Batch action finished with failures', message)
+    } else if (sync && sync.failed > 0) {
+      toast.warning('Batch action finished, not on every service', message)
     } else {
       toast.success('Batch action finished', message)
     }
@@ -3651,8 +3659,8 @@ function selectionMenu(count: number): MenuItem[] {
     })
   }
   items.push(
-    { id: 'selection-favorite', label: `Add ${label} to local favorites`, icon: 'favorite', run: run(() => openBulkFavorite(true)) },
-    { id: 'selection-unfavorite', label: `Remove ${label} from local favorites`, icon: 'heart_minus', run: run(() => openBulkFavorite(false)) },
+    { id: 'selection-favorite', label: `Add ${label} to favorites`, icon: 'favorite', run: run(() => openBulkFavorite(true)) },
+    { id: 'selection-unfavorite', label: `Remove ${label} from favorites`, icon: 'heart_minus', run: run(() => openBulkFavorite(false)) },
     { id: 'selection-edit-metadata', label: `Edit metadata of ${label}…`, icon: 'edit', run: run(() => openBulkMetadataEdit()) },
   )
   if (!selectAllMatching.value) {
@@ -3712,22 +3720,11 @@ async function handleDownloadFromService(track: Track, service: string, tidalQua
 }
 
 async function handleToggleFavorite(track: Track) {
-  const previousState = track.isFavorite;
-  track.isFavorite = !previousState;
-
-  try {
-    const confirmedState = await libraryApi.toggleTrackFavorite(track.id);
-    track.isFavorite = confirmedState;
-    toast.success(
-      confirmedState ? 'Added to local favorites' : 'Removed from local favorites',
-      `"${track.title}"`
-    );
-  } catch (error) {
-    track.isFavorite = previousState;
-    toast.error('Failed to update local favorite', String(error));
-  } finally {
-    closeContextMenu();
-  }
+  const previousState = !!track.isFavorite
+  track.isFavorite = !previousState
+  closeContextMenu()
+  const result = await favorites.apply('track', track.id, !previousState, `"${track.title}"`)
+  track.isFavorite = result ? result.isFavorite : previousState
 }
 
 function isNonEmptySpotifyId(value: string | null | undefined): value is string {

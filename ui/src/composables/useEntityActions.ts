@@ -15,6 +15,8 @@ import { playlistsApi } from '@/api/playlists'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { defaultDownloadQuality } from '@/api/settings'
 import { openExternal } from '@/utils/openExternal'
+import { ensureFavorite, favoriteState } from './favoriteState'
+import { useFavoriteToggle } from './useFavoriteToggle'
 import type { CollectionMenuHandlers, TrackMenuHandlers, TrackMenuSubject } from '@/actions/contextMenu'
 
 const playlistCache = ref<Array<{ id: number; name: string }> | null>(null)
@@ -37,6 +39,7 @@ export function useEntityActions() {
     const player = usePlayer()
     const router = useRouter()
     const toast = useToast()
+    const favorites = useFavoriteToggle()
 
     async function goTo(trackId: number, kind: 'album' | 'artist', before?: () => void) {
         const meta = await libraryApi.getTrackMetadata(trackId).catch(() => null)
@@ -75,6 +78,7 @@ export function useEntityActions() {
      */
     function trackHandlers(track: TrackMenuSubject, options: { before?: () => void } = {}): TrackMenuHandlers {
         void loadPlaylistsOnce()
+        ensureFavorite('track', track.id)
         const pt = toPlayerTrack(track)
         return {
             playNow: () => player.play?.(pt),
@@ -109,14 +113,7 @@ export function useEntityActions() {
                     toast.error('Could not create the playlist', String(err))
                 }
             },
-            toggleFavorite: async () => {
-                try {
-                    const on = await libraryApi.toggleTrackFavorite(track.id)
-                    toast.success(on ? 'Added to local favorites' : 'Removed from local favorites', `"${track.title}"`)
-                } catch (err) {
-                    toast.error('Failed to update local favorite', String(err))
-                }
-            },
+            toggleFavorite: () => favorites.toggle('track', track.id, `"${track.title}"`, track.isFavorite),
             goToAlbum: () => goTo(track.id, 'album', options.before),
             goToArtist: () => goTo(track.id, 'artist', options.before),
             viewOnSpotify: () => openExternal(`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
@@ -195,8 +192,9 @@ export function useEntityActions() {
         }
     }
 
-    function albumHandlers(album: { id: number; artistId?: number | null }): CollectionMenuHandlers {
+    function albumHandlers(album: { id: number; artistId?: number | null; title?: string | null }): CollectionMenuHandlers {
         const load = () => albumTracks(album.id)
+        ensureFavorite('album', album.id)
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
@@ -204,22 +202,21 @@ export function useEntityActions() {
             download: () => downloadTracks(load, 'album'),
             open: () => router.push({ name: 'AlbumDetail', params: { id: String(album.id) } }),
             goToArtist: album.artistId ? () => router.push({ name: 'ArtistDetail', params: { id: String(album.artistId) } }) : undefined,
-            toggleFavorite: () => libraryApi.toggleAlbumFavorite(album.id)
-                .then(on => toast.success(on ? 'Album added to favorites' : 'Album removed from favorites'))
-                .catch(e => toast.error('Could not update the favorite', String(e))),
+            isFavorite: favoriteState('album', album.id),
+            toggleFavorite: () => favorites.toggle('album', album.id, album.title ? `"${album.title}"` : 'this album'),
         }
     }
 
     function artistHandlers(artist: { id: number; name: string }): CollectionMenuHandlers {
         const load = () => artistTracks(artist.id, artist.name)
+        ensureFavorite('artist', artist.id)
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
             download: () => downloadTracks(load, 'artist'),
             open: () => router.push({ name: 'ArtistDetail', params: { id: String(artist.id) } }),
-            toggleFavorite: () => libraryApi.toggleArtistFavorite(artist.id)
-                .then(on => toast.success(on ? 'Artist added to favorites' : 'Artist removed from favorites'))
-                .catch(e => toast.error('Could not update the favorite', String(e))),
+            isFavorite: favoriteState('artist', artist.id),
+            toggleFavorite: () => favorites.toggle('artist', artist.id, artist.name),
         }
     }
 

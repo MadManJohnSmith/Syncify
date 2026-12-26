@@ -67,6 +67,7 @@
           {{ formatTime(positionSec) }} / {{ formatTime(durationSec) }}
         </span>
         <div class="flex items-center gap-0.5">
+          <FavoriteButton :id="track.id" :name="track.title" :initial="track.isFavorite" size="sm" />
           <button
             type="button"
             class="w-8 h-8 rounded-md flex items-center justify-center transition-colors"
@@ -140,6 +141,7 @@ import NowPlayingNavButton from '../player/NowPlayingNavButton.vue'
 import SeekBar from '../ui/SeekBar.vue'
 import SidebarLyricsPeek from './SidebarLyricsPeek.vue'
 import ContextMenu from '../ui/ContextMenu.vue'
+import FavoriteButton from '../FavoriteButton.vue'
 import { trackMenu, type MenuItem } from '../../actions/contextMenu'
 import { useEntityActions } from '../../composables/useEntityActions'
 import { usePlayer, type PlayerTrack } from '../../composables/usePlayer'

@@ -6,6 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
+import { recordFavorite } from '@/composables/favoriteState';
 import { enqueueDownloads } from './downloadEnqueue';
 import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult } from './types';
@@ -113,6 +114,7 @@ export async function getFavoriteTracks(offset?: number, limit?: number): Promis
  */
 export async function toggleTrackFavorite(trackId: number): Promise<boolean> {
     const state = await invokeCommand<boolean>('toggle_favorite', { trackId });
+    recordFavorite('track', trackId, state);
     // L13 (#110): el favorito cambia la fila y el contador de la biblioteca.
     invalidateLibraryPages('favorite');
     return state;
@@ -123,6 +125,7 @@ export async function toggleTrackFavorite(trackId: number): Promise<boolean> {
  */
 export async function setTrackFavorite(trackId: number, isFavorite: boolean): Promise<boolean> {
     const state = await invokeCommand<boolean>('set_track_favorite', { trackId, isFavorite });
+    recordFavorite('track', trackId, state);
     invalidateLibraryPages('favorite');
     return state;
 }
@@ -654,6 +657,7 @@ export async function bulkRemoveTracks(trackIds: number[]): Promise<number> {
  */
 export async function toggleFavorite(trackId: number): Promise<boolean> {
     const state = await invokeCommand<boolean>('toggle_favorite', { trackId });
+    recordFavorite('track', trackId, state);
     invalidateLibraryPages('favorite');
     return state;
 }
@@ -778,8 +782,8 @@ export interface PushFavoriteResponse {
 /**
  * Get favorite tracks with optional service filter
  */
-export async function getFavoritesTracks(service?: string, offset?: number, limit?: number): Promise<FavoriteTrackItem[]> {
-    const raw = await invokeCommand<unknown>('get_favorites_tracks', { service, offset, limit });
+export async function getFavoritesTracks(service?: string, offset?: number, limit?: number, search?: string, sort?: string): Promise<FavoriteTrackItem[]> {
+    const raw = await invokeCommand<unknown>('get_favorites_tracks', { service, offset, limit, search, sort });
     return asArray<FavoriteTrackItem>(raw);
 }
 
@@ -789,16 +793,16 @@ export async function getFavoritesTracks(service?: string, offset?: number, limi
  * stubs hasta que su tracklist se expande; ocultarlos haría mentir la vista,
  * así que Favoritos los pide y marca los sin pistas.
  */
-export async function getFavoritesAlbums(service?: string, offset?: number, limit?: number, includeStubs?: boolean): Promise<FavoriteAlbumItem[]> {
-    const raw = await invokeCommand<unknown>('get_favorites_albums', { service, offset, limit, includeStubs });
+export async function getFavoritesAlbums(service?: string, offset?: number, limit?: number, includeStubs?: boolean, search?: string): Promise<FavoriteAlbumItem[]> {
+    const raw = await invokeCommand<unknown>('get_favorites_albums', { service, offset, limit, includeStubs, search });
     return asArray<FavoriteAlbumItem>(raw);
 }
 
 /**
  * Get favorite artists with optional service filter
  */
-export async function getFavoritesArtists(service?: string, offset?: number, limit?: number): Promise<FavoriteArtistItem[]> {
-    const raw = await invokeCommand<unknown>('get_favorites_artists', { service, offset, limit });
+export async function getFavoritesArtists(service?: string, offset?: number, limit?: number, search?: string): Promise<FavoriteArtistItem[]> {
+    const raw = await invokeCommand<unknown>('get_favorites_artists', { service, offset, limit, search });
     return asArray<FavoriteArtistItem>(raw);
 }
 
@@ -827,6 +831,7 @@ export async function setFavorite(
     isFavorite: boolean,
 ): Promise<SetFavoriteResult> {
     const result = await invokeCommand<SetFavoriteResult>('set_favorite', { entityType, entityId, isFavorite });
+    recordFavorite(entityType, entityId, result?.isFavorite ?? isFavorite);
     invalidateLibraryPages('favorite');
     return result;
 }
@@ -835,14 +840,20 @@ export async function setFavorite(
  * Toggle favorite status of an album
  */
 export async function toggleAlbumFavorite(albumId: number): Promise<boolean> {
-    return invokeCommand<boolean>('toggle_album_favorite', { albumId });
+    const state = await invokeCommand<boolean>('toggle_album_favorite', { albumId });
+    recordFavorite('album', albumId, state);
+    invalidateLibraryPages('favorite');
+    return state;
 }
 
 /**
  * Toggle favorite status of an artist
  */
 export async function toggleArtistFavorite(artistId: number): Promise<boolean> {
-    return invokeCommand<boolean>('toggle_artist_favorite', { artistId });
+    const state = await invokeCommand<boolean>('toggle_artist_favorite', { artistId });
+    recordFavorite('artist', artistId, state);
+    invalidateLibraryPages('favorite');
+    return state;
 }
 
 /**
@@ -1408,6 +1419,7 @@ export interface TrackMetadataWithSources {
     explicit: boolean | null;
     genre: string | null;
     bpm: number | null;
+    is_favorite?: boolean;
     musical_key: string | null;
     release_year: number | null;
     musicbrainz_id: string | null;

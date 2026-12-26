@@ -832,4 +832,25 @@ describe('#735: el mini reproductor avisa de que no hay sonido y lo recupera', (
 
     wrapper.unmount()
   })
+
+  it('C-39: barra de estado y pantalla completa muestran el mismo corazón', async () => {
+    mockInvoke((cmd: string) => {
+      if (cmd === 'get_favorite_ids') return []
+      if (cmd === 'set_favorite') {
+        return { entityType: 'track', entityId: 101, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] }
+      }
+      return null
+    })
+    const wrapper = await mountPlaying()
+    player.openFullscreen()
+    await paint()
+    const inBar = () => wrapper.find('[data-testid="status-bar-player"] [data-testid="favorite-button"]')
+    const inFullscreen = () => docQuery('[data-testid="fullscreen-player"] [data-testid="favorite-button"]')
+    expect(inBar().attributes('aria-pressed')).toBe('false')
+    inFullscreen()!.click()
+    await paint()
+    expect(inBar().attributes('aria-pressed')).toBe('true')
+    expect(inFullscreen()!.getAttribute('aria-pressed')).toBe('true')
+    player.closeFullscreen()
+  })
 })

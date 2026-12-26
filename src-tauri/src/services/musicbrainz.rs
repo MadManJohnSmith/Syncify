@@ -313,6 +313,18 @@ fn mb_gate() -> std::sync::MutexGuard<'static, MbGate> {
 }
 
 /// Abre el enfriamiento de la puerta como lo haría un 503/429 real.
+/// Decisión de corazón de una fila que se va a borrar, llevada a la que queda.
+async fn adopt_merged_favorite(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    entity_type: &str,
+    source: i64,
+    target: i64,
+) -> Result<(), sqlx::Error> {
+    let mut conn = db.acquire().await?;
+    crate::services::library_dedup::adopt_favorite_choice(&mut conn, entity_type, source, target)
+        .await
+}
+
 #[cfg(test)]
 pub(crate) fn force_busy_cooldown_for_tests() {
     mb_gate().observe(true, std::time::Instant::now());
@@ -1167,6 +1179,10 @@ impl MusicBrainzClient {
                 )
                 .await;
 
+                if let Err(error) = adopt_merged_favorite(db, "artist", ghost_id, target_id).await {
+                    tracing::warn!("resolve_ghost_artists: favorite choice lost: {}", error);
+                }
+
                 let _ = crate::db::write_or_log(
                     "resolve_ghost_artists",
                     sqlx::query("DELETE FROM artists WHERE id = ?")
@@ -1367,6 +1383,9 @@ impl MusicBrainzClient {
                         .execute(db),
                 )
                 .await;
+                if let Err(error) = adopt_merged_favorite(db, "album", stub_id, target_id).await {
+                    tracing::warn!("hydrate_stub_albums: favorite choice lost: {}", error);
+                }
                 let _ = crate::db::write_or_log(
                     "hydrate_stub_albums",
                     sqlx::query("DELETE FROM albums WHERE id = ?")

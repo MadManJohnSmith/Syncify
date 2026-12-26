@@ -37,4 +37,13 @@ describe('menú contextual central (#49)', () => {
     expect(ids(albumMenu({ play: () => {}, open: () => {} }))).toEqual(['play', 'open'])
     expect(ids(artistMenu({ play: () => {}, shuffle: () => {}, download: () => {} }))).toEqual(['play', 'shuffle', 'download'])
   })
+
+    it('C-39: álbum y artista dicen lo que hará el corazón', () => {
+        const label = (menu: ReturnType<typeof albumMenu>) => menu.find((i) => i.id === 'favorite')?.label
+        for (const menu of [albumMenu, artistMenu]) {
+            expect(label(menu({ toggleFavorite: () => {}, isFavorite: true }))).toBe('Remove from Favorites')
+            expect(label(menu({ toggleFavorite: () => {}, isFavorite: false }))).toBe('Add to Favorites')
+        }
+    })
+
 })

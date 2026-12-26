@@ -277,6 +277,7 @@
               </p>
             </div>
             <span v-if="track.role" class="text-xs text-ink-2 capitalize w-20 shrink-0">{{ track.role }}</span>
+            <FavoriteButton :id="track.id" :name="track.title" size="sm" />
             <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.duration_ms) }}</span>
           </div>
         </section>
@@ -359,6 +360,7 @@
                       tone="neutral"
                     >{{ source.serviceName }}</AppBadge>
                   </div>
+                  <FavoriteButton :id="track.id" :name="track.title" size="sm" />
                   <span class="text-sm text-ink-2 w-14 text-right tabular-nums">{{ formatTrackDuration(track.durationMs) }}</span>
                   <button
                     type="button"
@@ -407,6 +409,8 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { AppBadge, AppIcon, EmptyState, ErrorMessage, ShellBanner } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import TrackCover from '@/components/TrackCover.vue'
+import { favoriteState } from '@/composables/favoriteState'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import type { ArtistDetail, ArtistTrackRow } from '@/api/types'
 
 const TRACK_PAGE_SIZE = 100
@@ -712,6 +716,13 @@ async function downloadTrack(trackId: number, title: string) {
     }
   }
 }
+
+// El corazón de la cabecera sigue los cambios hechos en otro sitio.
+watch(() => favoriteState('artist', artistId.value), (value) => {
+  if (value === undefined || value === isFavorite.value) return
+  isFavorite.value = value
+  if (!value) isLocalFavorite.value = false
+})
 
 async function handleToggleFavorite() {
   const previousState = isFavorite.value
