@@ -520,7 +520,7 @@ async fn test_reconcile_downloads_from_storage_spawn_blocking_and_streaming_hash
     use sha2::Digest;
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(2)
+        .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .unwrap();

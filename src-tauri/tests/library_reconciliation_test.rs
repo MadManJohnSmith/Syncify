@@ -681,6 +681,10 @@ async fn test_reconcile_streaming_orphan_hash_and_unreadable_file_handling() {
         std::fs::set_permissions(&unreadable_orphan, std::fs::Permissions::from_mode(0o000))
             .unwrap();
 
+        // Under Linux `unshare -rn` (used by CI for network-isolated tests), the process
+        // maps to UID 0 with CAP_DAC_OVERRIDE, so mode 0o000 does not block File::open.
+        let unreadable_enforced = std::fs::File::open(&unreadable_orphan).is_err();
+
         let dry_report = perform_reconcile_library_physical_state(
             &pool,
             Some(ReconciliationOptions {
@@ -700,28 +704,31 @@ async fn test_reconcile_streaming_orphan_hash_and_unreadable_file_handling() {
         std::fs::set_permissions(&unreadable_orphan, std::fs::Permissions::from_mode(0o644))
             .unwrap();
 
-        assert_eq!(
-            dry_report.failures.len(),
-            1,
-            "Unreadable orphan must append one failure"
-        );
-        assert!(
-            dry_report.failures[0].contains("Failed to read file"),
-            "Failure message must preserve 'Failed to read file' prefix: {}",
-            dry_report.failures[0]
-        );
         assert!(
             dry_report
                 .ambiguous_orphans
                 .contains(&readable_orphan.to_str().unwrap().to_string()),
             "Scan must continue processing readable orphans after an unreadable file"
         );
-        assert!(
-            !dry_report
-                .ambiguous_orphans
-                .contains(&unreadable_orphan.to_str().unwrap().to_string()),
-            "Unreadable orphan must skip relink/ambiguous planning"
-        );
+
+        if unreadable_enforced {
+            assert_eq!(
+                dry_report.failures.len(),
+                1,
+                "Unreadable orphan must append one failure"
+            );
+            assert!(
+                dry_report.failures[0].contains("Failed to read file"),
+                "Failure message must preserve 'Failed to read file' prefix: {}",
+                dry_report.failures[0]
+            );
+            assert!(
+                !dry_report
+                    .ambiguous_orphans
+                    .contains(&unreadable_orphan.to_str().unwrap().to_string()),
+                "Unreadable orphan must skip relink/ambiguous planning"
+            );
+        }
     }
 }
 
