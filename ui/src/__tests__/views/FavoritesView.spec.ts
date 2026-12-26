@@ -261,8 +261,10 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         });
         const { wrapper, router } = await mountFavorites();
         const card = wrapper.find('[data-testid="favorites-album-card"]');
-        expect(card.attributes('tabindex')).toBe('0');
-        await card.trigger('keydown', { key: 'Enter' });
+        const trigger = card.find('button[type="button"]');
+        expect(trigger.exists()).toBe(true);
+        expect(trigger.attributes('aria-label')).toBe('Open album Album 5');
+        await trigger.trigger('click');
         await flushPromises();
         expect(router.currentRoute.value.fullPath).toBe('/album/5');
     });

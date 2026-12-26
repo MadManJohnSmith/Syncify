@@ -79,20 +79,21 @@
       <!-- Playlist Categories -->
       <div class="flex-1 overflow-y-auto custom-scrollbar">
         <!-- Favorites (System) -->
-        <div
+        <button
           v-if="(playlistKind === 'all' || playlistKind === 'local') && matchesSearch('Favorites')"
-          class="playlist-item p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border"
-          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
+          type="button"
+          class="playlist-item w-[calc(100%-1rem)] text-left appearance-none p-3 mx-2 mt-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 border focus-visible:outline-2 focus-visible:outline-accent"
+          :class="selectedPlaylist?.id === FAVORITES_PLAYLIST_ID ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated bg-transparent'"
           @click="selectPlaylist(favoritesPlaylist)"
         >
-          <div class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0">
+          <span class="w-10 h-10 rounded-lg bg-heart flex items-center justify-center shrink-0" aria-hidden="true">
             <AppIcon :name="ICONS.nav.favorites" size="md" active class="text-on-accent" />
-          </div>
-          <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-ink truncate">Favorites</p>
-            <p class="text-xs text-ink-2">{{ favoritesPlaylist.track_count }} tracks</p>
-          </div>
-        </div>
+          </span>
+          <span class="flex-1 min-w-0 block">
+            <span class="block text-sm font-medium text-ink truncate">Favorites</span>
+            <span class="block text-xs text-ink-2">{{ favoritesPlaylist.track_count }} tracks</span>
+          </span>
+        </button>
         
         <div v-if="playlistsLoadError" class="px-2 mt-4" data-testid="playlists-load-error">
           <ErrorMessage
@@ -129,7 +130,7 @@
                 v-for="playlist in filteredMyPlaylists" 
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
@@ -138,6 +139,7 @@
                 @dragover="onSidebarDragOver"
                 @drop="onSidebarDrop($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
                   :tiles="playlist.mosaicTiles"
@@ -151,7 +153,7 @@
                   <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks</p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -183,13 +185,14 @@
                 v-for="playlist in service.playlists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
                 @dragover="onSidebarDragOver"
                 @drop="onSidebarDrop($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :src="playlist.coverImageUrl"
                   :tiles="playlist.mosaicTiles"
@@ -216,7 +219,7 @@
                     </span>
                   </div>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -250,11 +253,12 @@
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
                 v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
-                class="playlist-item p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
+                class="playlist-item relative p-2 rounded-xl cursor-pointer transition-colors flex items-center gap-3 group border"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-accent-soft border-accent/50' : 'border-transparent hover:bg-elevated'"
                 @click="selectPlaylist(playlist)"
                 @contextmenu.prevent="openPlaylistMenu($event, playlist)"
               >
+                <StretchedButton :label="playlist.name" rounded-class="rounded-xl" />
                 <PlaylistCover
                   :tiles="playlist.mosaicTiles"
                   :item-id="playlist.id"
@@ -267,7 +271,7 @@
                   <p class="text-sm font-medium text-ink truncate" :title="playlist.name">{{ playlist.name }}</p>
                   <p class="text-xs text-ink-2">{{ playlist.track_count }} tracks · Auto-updates</p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="relative z-10 flex items-center gap-1">
                   <button type="button" class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink" aria-label="Play playlist" @click.stop="playPlaylist(playlist)">
                     <AppIcon :name="ICONS.media.play" size="sm" />
                   </button>
@@ -320,11 +324,18 @@
               <h2
                 v-if="!isEditingName"
                 data-testid="playlist-name-heading"
-                class="text-xl font-bold text-ink truncate cursor-pointer hover:text-accent-ink"
+                class="text-xl font-bold text-ink truncate"
                 :title="selectedPlaylist.name"
                 @click="startEditName"
               >
-                {{ selectedPlaylist.name }}
+                <button
+                  type="button"
+                  class="max-w-full truncate text-left appearance-none bg-transparent border-0 p-0 font-inherit text-inherit cursor-pointer hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent rounded"
+                  :aria-label="`Edit playlist name: ${selectedPlaylist.name}`"
+                  @click.stop="startEditName"
+                >
+                  {{ selectedPlaylist.name }}
+                </button>
               </h2>
               <input
                 v-else
@@ -395,14 +406,15 @@
               </template>
             </div>
 
-            <p
+            <button
               v-if="!isEditingDescription"
-              class="mt-1 text-xs text-ink-3 truncate cursor-pointer hover:text-accent-ink"
+              type="button"
+              class="mt-1 block max-w-full text-left appearance-none bg-transparent border-0 p-0 text-xs text-ink-3 truncate cursor-pointer hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent rounded"
               :title="selectedPlaylist.description || undefined"
               @click="startEditDescription"
             >
               {{ selectedPlaylist.description || 'Add description...' }}
-            </p>
+            </button>
             <textarea
               v-else
               ref="descriptionInput"
@@ -1136,6 +1148,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { clampContextMenuPosition, measureAndClampContextMenu } from '@/composables/useContextMenuPosition'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'

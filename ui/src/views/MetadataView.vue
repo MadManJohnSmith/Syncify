@@ -187,19 +187,23 @@
               @contextmenu.prevent="openActionMenu(track, $event)"
               :style="{ height: rowHeight + 'px' }"
               :class="[
-                'track-row flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
+                'track-row relative flex items-center gap-3 px-4 cursor-pointer transition-colors border-l-2 box-border',
                 density === 'compact' ? 'py-1' : 'py-3',
                 selectedTracks.includes(track.id) ? 'bg-accent-soft border-l-accent' :
                 track.issues > 0 ? 'border-l-warn hover:bg-elevated' :
                 'border-l-transparent hover:bg-elevated'
               ]"
             >
+              <StretchedButton
+                :label="`Select ${track.title} by ${track.artist}`"
+              />
               <!-- Checkbox -->
               <input
                 type="checkbox"
                 :checked="selectedTracks.includes(track.id)"
+                :aria-label="`Select ${track.title} for batch edit`"
                 @click.stop="handleCheckboxClick(track.id, $event)"
-                class="w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
+                class="relative z-10 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
               >
 
               <!-- Album Art -->
@@ -235,9 +239,9 @@
                 <AppBadge v-if="track.issues > 0" tone="error">{{ track.issues }}</AppBadge>
 
                 <!-- Inline Action Menu -->
-                <div class="relative group/menu">
-                  <button @click.stop="openActionMenu(track, $event)" class="p-1 hover:bg-highest rounded text-ink-3 hover:text-ink">
-                    <span class="material-symbols-outlined text-[20px]">more_vert</span>
+                <div class="relative z-10 group/menu">
+                  <button type="button" :aria-label="`Actions for ${track.title}`" @click.stop="openActionMenu(track, $event)" class="p-1 hover:bg-highest rounded text-ink-3 hover:text-ink">
+                    <span class="material-symbols-outlined text-[20px]" aria-hidden="true">more_vert</span>
                   </button>
                 </div>
               </div>
@@ -1172,7 +1176,16 @@
               :class="['hover:bg-elevated cursor-pointer', row.differs ? 'bg-warn/5' : '']"
               @click="adoptComparisonValue(row)"
             >
-              <td class="px-4 py-3 font-medium text-ink">{{ row.field }}</td>
+              <td class="px-4 py-3 font-medium text-ink">
+                <button
+                  type="button"
+                  class="w-full text-left font-medium text-ink hover:text-accent-ink appearance-none bg-transparent border-0 p-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
+                  :aria-label="`Adopt file value for ${row.field}`"
+                  @click.stop="adoptComparisonValue(row)"
+                >
+                  {{ row.field }}
+                </button>
+              </td>
               <td :class="['px-4 py-3', row.differs ? 'text-ink font-medium' : 'text-ink-2']">
                 {{ row.dbDisplay || '—' }}
                 <AppBadge v-if="row.adoptedFromFile" tone="accent" class="ml-2">from file</AppBadge>
@@ -1458,6 +1471,7 @@ import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'

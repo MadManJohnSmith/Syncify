@@ -28,6 +28,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ShellBanner from '@/components/ui/ShellBanner.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ICONS } from '@/design/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -880,15 +881,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               data-testid="favorites-album-card"
               :data-album-id="album.id"
               :class="viewMode === 'grid'
-                ? 'group cursor-pointer rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
-                : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
-              role="link"
-              tabindex="0"
-              :aria-label="`Open album ${album.title || 'Untitled album'}`"
+                ? 'relative group cursor-pointer rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
+                : 'relative group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openAlbum(album.id, $event)"
-              @keydown.enter.self="openAlbum(album.id, $event)"
-              @keydown.space.self.prevent="openAlbum(album.id, $event)"
             >
+              <StretchedButton
+                :label="`Open album ${album.title || 'Untitled album'}`"
+                :rounded-class="viewMode === 'grid' ? 'rounded-xl' : ''"
+              />
               <div :class="viewMode === 'grid' ? 'relative' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
                   :src="album.cover_art_url"
@@ -911,7 +911,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               </div>
               <div :class="viewMode === 'grid' ? 'flex items-center justify-between mt-2.5 pt-2 border-t border-line/60' : 'flex items-center gap-3 shrink-0'">
                 <FavoriteOriginLogos :origins="album.favorite_services" :service="album.service" :local-only="album.local_only" data-testid="favorites-album-service" />
-                <span class="flex items-center gap-1">
+                <span class="relative z-10 flex items-center gap-1">
                   <button
                     type="button"
                     data-testid="favorites-album-play"
@@ -1005,15 +1005,14 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => scheduleQuietR
               data-testid="favorites-artist-card"
               :data-artist-id="artist.id"
               :class="viewMode === 'grid'
-                ? 'group cursor-pointer text-center rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
-                : 'group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
-              role="link"
-              tabindex="0"
-              :aria-label="`Open artist ${artist.name || 'Unknown artist'}`"
+                ? 'relative group cursor-pointer text-center rounded-xl bg-surface border border-line fluid-card-pad hover:border-line-strong transition-colors'
+                : 'relative group cursor-pointer px-4 py-3 flex items-center justify-between gap-3 hover:bg-elevated transition-colors'"
               @click="openArtist(artist.id, $event)"
-              @keydown.enter.self="openArtist(artist.id, $event)"
-              @keydown.space.self.prevent="openArtist(artist.id, $event)"
             >
+              <StretchedButton
+                :label="`Open artist ${artist.name || 'Unknown artist'}`"
+                :rounded-class="viewMode === 'grid' ? 'rounded-xl' : ''"
+              />
               <div :class="viewMode === 'grid' ? '' : 'flex items-center gap-3 min-w-0 flex-1'">
                 <TrackCover
                   :src="artist.image_url"

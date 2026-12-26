@@ -19,6 +19,7 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ICONS } from '@/design/icons'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import ServicesSummary from '@/components/ServicesSummary.vue'
@@ -530,10 +531,15 @@ onDeactivated(() => {
             data-testid="artist-row"
             :data-artist-id="artist.artistId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['artist-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['artist-row relative page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openArtist(artist.artistId, $event)"
             @contextmenu.prevent="artistMenu = { x: $event.clientX, y: $event.clientY, row: artist }"
           >
+            <StretchedButton
+              data-testid="artist-row-open"
+              :label="`Open artist ${artist.name}`"
+              :title="`Open artist ${artist.name}`"
+            />
             <TrackCover
               :src="artist.imageUrl"
               :item-id="artist.artistId"

@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import axe from 'axe-core'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -185,5 +186,43 @@ describe('StatusBar (Tinta frame footer)', () => {
     await nextTick()
     expect(wrapper.find('.sync-status').attributes('aria-expanded')).toBe('true')
     wrapper.unmount()
+  })
+
+  it('uses native button elements with aria-expanded for network and storage popovers and passes axe-core', async () => {
+    const drawer = document.createElement('div')
+    drawer.id = 'app-nav-drawer'
+    document.body.appendChild(drawer)
+
+    const wrapper = mount(StatusBar, { attachTo: document.body })
+    await flushPromises()
+
+    const networkBtn = wrapper.get('[data-testid="status-bar-network"]')
+    const storageBtn = wrapper.get('[data-testid="status-bar-storage"]')
+
+    expect(networkBtn.element.tagName).toBe('BUTTON')
+    expect(networkBtn.attributes('type')).toBe('button')
+    expect(networkBtn.attributes('aria-haspopup')).toBe('dialog')
+    expect(networkBtn.attributes('aria-expanded')).toBe('false')
+
+    expect(storageBtn.element.tagName).toBe('BUTTON')
+    expect(storageBtn.attributes('type')).toBe('button')
+    expect(storageBtn.attributes('aria-haspopup')).toBe('dialog')
+    expect(storageBtn.attributes('aria-expanded')).toBe('false')
+
+    await networkBtn.trigger('click')
+    await nextTick()
+    expect(networkBtn.attributes('aria-expanded')).toBe('true')
+
+    await storageBtn.trigger('click')
+    await nextTick()
+    expect(storageBtn.attributes('aria-expanded')).toBe('true')
+    expect(networkBtn.attributes('aria-expanded')).toBe('false')
+
+    const results = await axe.run(wrapper.element as HTMLElement, {
+      runOnly: ['button-name', 'nested-interactive', 'aria-valid-attr', 'aria-valid-attr-value', 'aria-allowed-attr'],
+    })
+    expect(results.violations).toEqual([])
+    wrapper.unmount()
+    drawer.remove()
   })
 })

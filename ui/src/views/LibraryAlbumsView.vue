@@ -26,6 +26,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import StretchedButton from '@/components/ui/StretchedButton.vue'
 import { ICONS } from '@/design/icons'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import ServicesSummary from '@/components/ServicesSummary.vue'
@@ -602,10 +603,15 @@ onDeactivated(() => {
             data-testid="album-row"
             :data-album-id="album.albumId"
             :style="{ height: rowHeight + 'px' }"
-            :class="['album-row page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
+            :class="['album-row relative page-gutter flex items-center gap-3 border-b border-line box-border cursor-pointer hover:bg-surface', density === 'compact' ? 'py-1' : 'py-2']"
             @click="openAlbum(album.albumId, $event)"
             @contextmenu.prevent="albumMenu = { x: $event.clientX, y: $event.clientY, row: album }"
           >
+            <StretchedButton
+              data-testid="album-row-open"
+              :label="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+              :title="`Open album ${album.title} by ${album.artistName || 'Unknown artist'}`"
+            />
             <TrackCover
               :src="album.coverArtUrl"
               :item-id="album.albumId"

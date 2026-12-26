@@ -110,12 +110,15 @@
                 <div
                   v-for="(track, index) in tracks"
                   :key="track.id"
-                  class="flex items-center gap-4 px-4 py-2.5 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group"
+                  class="relative flex items-center gap-4 px-4 py-2.5 hover:bg-elevated transition-colors border-b border-line last:border-0 cursor-pointer group"
                   :class="{ 'bg-accent-tint': index === selectedIndex }"
                   data-testid="search-result-row"
                   :aria-current="index === selectedIndex ? 'true' : undefined"
                   @click="playTrack(track)"
                 >
+                  <StretchedButton
+                    :label="`Play ${track.title} by ${track.artist_name || 'Unknown Artist'}`"
+                  />
                   <!-- Index / Play icon -->
                   <div class="w-8 flex justify-center shrink-0">
                     <span class="text-sm text-ink-2 group-hover:hidden tabular-nums">{{ index + 1 }}</span>
@@ -134,9 +137,9 @@
                   <div class="flex-1 min-w-0">
                     <p class="font-medium text-ink truncate">{{ track.title }}</p>
                     <div class="flex items-center gap-1 text-sm text-ink-2 truncate">
-                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</span>
-                      <span>•</span>
-                      <span class="hover:text-accent hover:underline transition-colors cursor-pointer" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</span>
+                      <button type="button" class="relative z-10 appearance-none bg-transparent border-0 p-0 text-left hover:text-accent hover:underline transition-colors cursor-pointer truncate" @click.stop="goToArtist(track)">{{ track.artist_name || 'Unknown Artist' }}</button>
+                      <span aria-hidden="true">•</span>
+                      <button type="button" class="relative z-10 appearance-none bg-transparent border-0 p-0 text-left hover:text-accent hover:underline transition-colors cursor-pointer truncate" @click.stop="goToAlbum(track)">{{ track.album_name || 'Unknown Album' }}</button>
                     </div>
                   </div>
 
@@ -145,7 +148,7 @@
 
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Show in Library"
                     aria-label="Show in Library"
                     data-testid="search-show-in-library"
@@ -157,7 +160,7 @@
                   <!-- Download button -->
                   <button
                     type="button"
-                    class="btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     title="Download Track"
                     aria-label="Download Track"
                     @click.stop="downloadTrack(track)"
@@ -287,7 +290,7 @@ import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
-import { AppIcon, BaseModal, EmptyState, SegmentedTabs, ShellBanner, type SegmentedTabItem } from '@/components/ui'
+import { AppIcon, BaseModal, EmptyState, SegmentedTabs, ShellBanner, StretchedButton, type SegmentedTabItem } from '@/components/ui'
 import { ICONS } from '@/design/icons'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'

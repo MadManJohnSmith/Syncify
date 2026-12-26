@@ -160,10 +160,11 @@
           </div>
 
           <div v-else-if="artist.albums?.length" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 fluid-gap">
-            <div
+            <button
               v-for="album in artist.albums"
               :key="album.id"
-              class="group cursor-pointer"
+              type="button"
+              class="group cursor-pointer text-left appearance-none bg-transparent border-0 p-0 w-full rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               @click="navigateToAlbum(album.id, $event)"
             >
               <TrackCover
@@ -178,7 +179,7 @@
               <p class="text-xs text-ink-2">
                 {{ album.release_year || 'Year unknown' }} • {{ formatAlbumTrackCount(album.track_count, album.declared_tracks, album.is_stub) }}
               </p>
-            </div>
+            </button>
           </div>
 
           <!-- Discografía completa bajo pedido (2026-12-25): lo que falta, atenuado. -->
