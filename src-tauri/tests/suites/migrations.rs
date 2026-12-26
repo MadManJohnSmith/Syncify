@@ -88,3 +88,5 @@ mod services_download_capability_migration_test;
 mod sqlx_migrations_integrity_test;
 #[path = "../sync_run_schema_migration_test.rs"]
 mod sync_run_schema_migration_test;
+#[path = "../track_duplicate_dismissals_0165_test.rs"]
+mod track_duplicate_dismissals_0165_test;

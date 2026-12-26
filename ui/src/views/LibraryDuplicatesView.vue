@@ -10,7 +10,8 @@
  * y cuál queda, y nada se aplica sin confirmar, en conjunto o por grupo. En
  * los clústeres de clave fuerte la fusión es manual: se elige origen y
  * destino, se revisa el diff, se confirma en un diálogo y solo entonces se
- * llama al comando. Deshacer pregunta primero al backend si algo cambió después; si hay
+ * llama al comando. «Not duplicates» descarta las parejas del grupo y se deshace
+ * desde el registro (#516). Deshacer una fusión pregunta primero al backend si algo cambió después; si hay
  * bloqueos los muestra y no fuerza la restauración.
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -19,21 +20,26 @@ import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidatio
 import BaseModal from '@/components/ui/BaseModal.vue'
 import {
   applyTrackMergeProposals,
+  dismissTrackDuplicates,
   getTrackDuplicateClusters,
+  getTrackDuplicateDismissals,
   getTrackMergeProposals,
   getTrackDuplicateDiff,
   getTrackMergeUndoBlockers,
   getTrackMerges,
   mergeTrackDuplicates,
+  undoTrackDuplicateDismissal,
   undoTrackMerge,
 } from '@/api/trackDuplicates'
 import type {
   DuplicateCluster,
+  DuplicateDismissalGroup,
   DuplicateFieldDiff,
   DuplicateTrack,
   DuplicateTrackAccount,
   DuplicateTrackSource,
   MergeProposal,
+  TrackDuplicateDismissal,
   TrackMerge,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
@@ -52,6 +58,7 @@ defineOptions({ name: 'LibraryDuplicatesView' })
 const clusters = ref<DuplicateCluster[]>([])
 const merges = ref<TrackMerge[]>([])
 const proposals = ref<MergeProposal[]>([])
+const dismissals = ref<TrackDuplicateDismissal[]>([])
 /** Grupos que se están revisando en el diálogo de confirmación. */
 const proposalConfirmation = ref<MergeProposal[] | null>(null)
 const loading = ref(true)
@@ -229,6 +236,56 @@ async function confirmMerge(): Promise<void> {
   }
 }
 
+/** Una entrada por clave del clúster, con todas las pistas que la comparten. */
+function dismissalGroups(cluster: DuplicateCluster): DuplicateDismissalGroup[] {
+  const groups = new Map<string, DuplicateDismissalGroup>()
+  for (const key of cluster.keys) {
+    const id = `${key.reason}:${key.keyValue}`
+    const group = groups.get(id) ?? { trackIds: [], reason: key.reason, keyValue: key.keyValue }
+    group.trackIds.push(key.trackId)
+    groups.set(id, group)
+  }
+  return [...groups.values()]
+}
+
+async function runDismissalChange(change: () => Promise<string>): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  error.value = null
+  notice.value = null
+  let message: string | null = null
+  let failure: string | null = null
+  try {
+    message = await change()
+  } catch (e) {
+    failure = e instanceof Error ? e.message : String(e)
+  }
+  invalidateDuplicatesSnapshot()
+  await reload()
+  notice.value = message
+  if (failure) error.value = failure
+  busy.value = false
+}
+
+function dismissCluster(cluster: DuplicateCluster): Promise<void> {
+  return runDismissalChange(async () => {
+    await dismissTrackDuplicates(dismissalGroups(cluster))
+    return `Marked ${cluster.tracks.length} tracks as not duplicates. You can undo this below.`
+  })
+}
+
+function undoDismissal(dismissal: TrackDuplicateDismissal): Promise<void> {
+  return runDismissalChange(async () => {
+    await undoTrackDuplicateDismissal(dismissal.id)
+    return 'The pair counts as a duplicate again.'
+  })
+}
+
+function dismissedTrackLabel(id: number, title: string | null, artist: string | null): string {
+  if (title === null) return `Track ${id} (no longer in the library)`
+  return artist ? `${title} · ${artist}` : title
+}
+
 async function requestUndo(merge: TrackMerge): Promise<void> {
   if (busy.value) return
   busy.value = true
@@ -274,11 +331,13 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
   error.value = null
   loadFailed.value = false
   try {
-    const [nextClusters, nextMerges, nextProposals] = await Promise.all([
+    const [nextClusters, nextMerges, nextProposals, nextDismissals] = await Promise.all([
       getTrackDuplicateClusters(),
       getTrackMerges(),
       getTrackMergeProposals(),
+      getTrackDuplicateDismissals(),
     ])
+    dismissals.value = nextDismissals
     proposals.value = nextProposals
     clusters.value = nextClusters
     merges.value = nextMerges
@@ -286,6 +345,7 @@ async function reload(options?: { silent?: boolean }): Promise<void> {
     duplicatesSnapshot.clusters = nextClusters
     duplicatesSnapshot.merges = nextMerges
     duplicatesSnapshot.proposals = nextProposals
+    duplicatesSnapshot.dismissals = nextDismissals
     diffByCluster.value = {}
     for (const cluster of nextClusters) initializeSelection(cluster)
   } catch (e) {
@@ -335,6 +395,7 @@ onMounted(() => {
     clusters.value = duplicatesSnapshot.clusters
     merges.value = duplicatesSnapshot.merges
     proposals.value = duplicatesSnapshot.proposals
+    dismissals.value = duplicatesSnapshot.dismissals
     for (const cluster of clusters.value) initializeSelection(cluster)
     loading.value = false
     void reload({ silent: true })
@@ -596,6 +657,13 @@ onUnmounted(() => {
               :disabled="busy || !selectedPairIsValid(cluster)"
               @click="requestMerge(cluster)"
             >Merge manually…</button>
+            <button
+              type="button"
+              class="btn btn--secondary btn--compact target-min text-xs font-semibold"
+              data-testid="duplicate-dismiss"
+              :disabled="busy || loading"
+              @click="dismissCluster(cluster)"
+            >Not duplicates</button>
           </div>
 
           <div v-if="diffByCluster[cluster.clusterId]" data-testid="duplicate-diff">
@@ -688,6 +756,31 @@ onUnmounted(() => {
             </div>
           </li>
         </ul>
+        <div v-if="dismissals.length" class="border-t border-line" data-testid="duplicate-dismissals">
+          <h3 class="px-5 pt-4 text-sm font-semibold text-ink">Marked as not duplicates</h3>
+          <ul class="divide-y divide-line">
+            <li
+              v-for="dismissal in dismissals"
+              :key="dismissal.id"
+              class="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
+              data-testid="duplicate-dismissal"
+              :data-dismissal-id="dismissal.id"
+            >
+              <div class="text-xs text-ink-2">
+                {{ dismissedTrackLabel(dismissal.trackId, dismissal.trackTitle, dismissal.trackArtist) }}
+                ↔ {{ dismissedTrackLabel(dismissal.linkedTrackId, dismissal.linkedTrackTitle, dismissal.linkedTrackArtist) }}
+                · {{ reasonLabel(dismissal.reason) }} · {{ dismissal.createdAt }}
+              </div>
+              <button
+                type="button"
+                class="btn btn--secondary btn--compact target-min text-xs font-semibold"
+                data-testid="duplicate-dismissal-undo"
+                :disabled="busy"
+                @click="undoDismissal(dismissal)"
+              >Undo</button>
+            </li>
+          </ul>
+        </div>
       </section>
     </div>
 

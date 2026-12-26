@@ -13,6 +13,7 @@
 //! list_merges     —                          registro con lo movido
 //! undo_blockers   fusión                     qué impide deshacer (o nada)
 //! undo_merge      fusión                     restaura el origen
+//! dismiss/undo    pares y clave              «no es duplicado» (0165)
 //! ```
 //!
 //! Reglas que fija:
@@ -46,6 +47,12 @@ use crate::services::library_membership::refresh_track_library_added_at;
 
 #[path = "track_duplicates_identity.rs"]
 mod identity;
+
+#[path = "track_duplicates_dismissals.rs"]
+mod dismissals;
+pub use dismissals::{
+    dismiss_duplicates, list_dismissals, undo_dismissal, DismissalGroup, TrackDuplicateDismissal,
+};
 
 /// Predicado SQL «la pista `alias` no está plegada en otra»: una fila plegada
 /// se conserva como evidencia y para deshacer, pero ya no es una pista de
