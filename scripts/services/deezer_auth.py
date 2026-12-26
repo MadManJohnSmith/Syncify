@@ -10,6 +10,13 @@ import time
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
+from services._browser_auth_session import (
+    DEFAULT_CLOSED_MESSAGE,
+    PlaywrightNotInstalledError,
+    WEBDRIVER_INIT_SCRIPT,
+    open_browser_auth_session,
+)
+
 
 class DeezerAuth:
     """
@@ -71,106 +78,56 @@ class DeezerAuth:
         Returns:
             (success, arl_or_error_message)
         """
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
-            return False, "Playwright not installed. Run: pip install playwright && python -m playwright install chromium"
-
-        # System browser (owner decision 2026-08-25): never the
-        # downloadable Chromium from ms-playwright.
-        from services.browser_launcher import chrome_launch_kwargs
-        
         self._log("Starting browser login flow...")
-        
-        async with async_playwright() as p:
-            # Use a dedicated profile in user temp directory
-            import tempfile
-            profile_dir = Path(tempfile.gettempdir()) / "syncify_browser_profiles" / "deezer"
-            profile_dir.mkdir(parents=True, exist_ok=True)
-            user_data_dir = str(profile_dir)
-            
-            self._log("Launching Chrome...")
-            
-            # Try system Chrome first, fall back to Chromium
-            try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    channel="chrome",  # Use installed Chrome
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            except Exception as e:
-                # FIX 2026-08-25: the fallback no longer tries Playwright's
-                # managed Chromium (binary not downloaded → "Executable doesn't
-                # exist"); we ALWAYS resolve a system browser.
-                self._log(f"Chrome via channel failed ({e}); using system browser")
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    **chrome_launch_kwargs(),
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            
-            # Always create a new page to avoid issues with existing blank tabs
-            page = await context.new_page()
-            
-            # Anti-detection script
-            await page.add_init_script("""
-                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-            """)
-            
-            self._log("Navigating to Deezer login...")
-            await page.goto(self.DEEZER_URL, wait_until="domcontentloaded", timeout=30000)
-            
-            # Wait for user to log in and ARL cookie to appear
-            self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
-            
-            start_time = time.time()
-            arl = None
-            
-            # FIX: closed-window detection compatible with any
-            # Playwright version (events instead of is_closed()).
-            _window_closed = {"v": False}
-            context.on("close", lambda _: _window_closed.update(v=True))
-            
-            while time.time() - start_time < timeout_seconds:
-                if _window_closed["v"]:
-                    return False, "You closed the browser window before completing sign-in — please try connecting again."
 
-                cookies = await context.cookies()
-                
-                for cookie in cookies:
-                    if cookie["name"] == "arl" and cookie.get("value"):
-                        arl = cookie["value"]
-                        # ARL should be a long string (typically 192 chars)
-                        if len(arl) > 100:
-                            self._log("ARL cookie captured!")
-                            break
-                
-                if arl and len(arl) > 100:
-                    break
-                
-                await asyncio.sleep(2)
-            
-            await context.close()
-            
-            if arl and len(arl) > 100:
-                self.save_arl(arl)
-                return True, arl
-            else:
-                return False, "Login timed out or cancelled"
-        
-        return False, "Unknown error"
+        arl = None
+
+        try:
+            async with open_browser_auth_session(
+                profile_name="deezer",
+                use_chrome_channel_fallback=True,
+                ignore_default_args=["--enable-automation"],
+                init_script=WEBDRIVER_INIT_SCRIPT,
+                log_fn=self._log,
+                closed_message=DEFAULT_CLOSED_MESSAGE,
+            ) as session:
+                context = session.context
+                page = session.page
+
+                self._log("Navigating to Deezer login...")
+                await page.goto(self.DEEZER_URL, wait_until="domcontentloaded", timeout=30000)
+
+                # Wait for user to log in and ARL cookie to appear
+                self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
+
+                start_time = time.time()
+
+                while time.time() - start_time < timeout_seconds:
+                    if session.is_closed:
+                        return False, session.closed_message
+
+                    cookies = await context.cookies()
+
+                    for cookie in cookies:
+                        if cookie["name"] == "arl" and cookie.get("value"):
+                            arl = cookie["value"]
+                            # ARL should be a long string (typically 192 chars)
+                            if len(arl) > 100:
+                                self._log("ARL cookie captured!")
+                                break
+
+                    if arl and len(arl) > 100:
+                        break
+
+                    await asyncio.sleep(2)
+        except PlaywrightNotInstalledError as exc:
+            return False, str(exc)
+
+        if arl and len(arl) > 100:
+            self.save_arl(arl)
+            return True, arl
+        else:
+            return False, "Login timed out or cancelled"
     
     def get_status(self) -> Dict[str, Any]:
         """Get current Deezer connection status."""

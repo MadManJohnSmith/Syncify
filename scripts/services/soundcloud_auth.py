@@ -11,6 +11,31 @@ import time
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
+from services._browser_auth_session import (
+    DEFAULT_USER_AGENT,
+    PlaywrightNotInstalledError,
+    open_browser_auth_session,
+)
+
+# Anti-detection (FIX 2026-08-25 after the "You have been blocked" block):
+# we hide the classic webdriver signals.
+_SOUNDCLOUD_INIT_SCRIPT = """
+                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+                Object.defineProperty(navigator, 'languages', {get: () => ['es-MX', 'es', 'en']});
+                Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+                window.chrome = window.chrome || { runtime: {} };
+                const _pq = window.navigator.permissions.query;
+                window.navigator.permissions.query = (p) => (
+                    p && p.name === 'notifications'
+                        ? Promise.resolve({ state: Notification.permission })
+                        : _pq(p)
+                );
+            """
+
+_SOUNDCLOUD_CLOSED_MESSAGE = (
+    "You closed the browser window before completing sign-in — please try connecting again whenever you like."
+)
+
 
 class SoundCloudAuth:
     """
@@ -89,131 +114,100 @@ class SoundCloudAuth:
         """
         Open browser for user to log in and capture the OAuth token via network interception.
         """
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
-            return False, "Playwright not installed. Run: pip install playwright && python -m playwright install chromium"
-
-        from services.browser_launcher import chrome_launch_kwargs
-        
         self._log("Starting browser login flow (network interception method)...")
-        
+
         captured_token: Optional[str] = None
-        
-        async with async_playwright() as p:
-            self._log("Launching browser...")
-            browser = await p.chromium.launch(
-                **chrome_launch_kwargs(),
-                headless=False,
-                ignore_default_args=["--enable-automation"],  # FIX anti-bot-block
-                args=["--disable-blink-features=AutomationControlled", "--disable-infobars"],
-            )
-            context = await browser.new_context(
-                viewport={"width": 1280, "height": 800},
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            )
-            page = await context.new_page()
-            
-            # Anti-detection (FIX 2026-08-25 after the "You have been blocked" block):
-            # we hide the classic webdriver signals.
-            await page.add_init_script("""
-                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-                Object.defineProperty(navigator, 'languages', {get: () => ['es-MX', 'es', 'en']});
-                Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
-                window.chrome = window.chrome || { runtime: {} };
-                const _pq = window.navigator.permissions.query;
-                window.navigator.permissions.query = (p) => (
-                    p && p.name === 'notifications'
-                        ? Promise.resolve({ state: Notification.permission })
-                        : _pq(p)
-                );
-            """)
-            
-            # Setup network interception
-            async def on_request(request):
-                nonlocal captured_token
-                if captured_token: return
-                
-                headers = request.headers
-                auth = headers.get("authorization", "") or headers.get("Authorization", "")
-                
-                # SoundCloud uses OAuth usually
-                if auth and "OAuth" in auth and "api-v2.soundcloud.com" in request.url:
-                    self._log(f"Captured token from request to {request.url}")
-                    captured_token = auth
 
-            page.on("request", on_request)
-            
-            self._log("Navigating to SoundCloud...")
-            try:
-                await page.goto("https://soundcloud.com/signin", timeout=30000)
-            except:
-                pass
+        try:
+            async with open_browser_auth_session(
+                profile_name=None,
+                use_chrome_channel_fallback=False,
+                ignore_default_args=["--enable-automation"],
+                user_agent=DEFAULT_USER_AGENT,
+                init_script=_SOUNDCLOUD_INIT_SCRIPT,
+                log_fn=self._log,
+                closed_message=_SOUNDCLOUD_CLOSED_MESSAGE,
+            ) as session:
+                context = session.context
+                page = session.page
 
-            _window_closed = {"v": False}
-            browser.on("disconnected", lambda _: _window_closed.update(v=True))
+                # Setup network interception
+                async def on_request(request):
+                    nonlocal captured_token
+                    if captured_token:
+                        return
 
-            self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
-            start_time = time.time()
-            
-            while time.time() - start_time < timeout_seconds:
-                # FIX 2026-08-25: if the owner closes the window we exit
-                # immediately (disconnected event; is_closed() does not exist in
-                # Playwright 1.58's async API).
-                if _window_closed["v"]:
-                    self._log("Browser window closed by user")
-                    return False, "You closed the browser window before completing sign-in — please try connecting again whenever you like."
-                if captured_token:
-                    self._log("OAuth token captured successfully!")
-                    break
-                    
-                # Also check cookies
+                    headers = request.headers
+                    auth = headers.get("authorization", "") or headers.get("Authorization", "")
+
+                    # SoundCloud uses OAuth usually
+                    if auth and "OAuth" in auth and "api-v2.soundcloud.com" in request.url:
+                        self._log(f"Captured token from request to {request.url}")
+                        captured_token = auth
+
+                page.on("request", on_request)
+
+                self._log("Navigating to SoundCloud...")
                 try:
-                    cookies = await context.cookies()
-                    for cookie in cookies:
-                        if cookie['name'] == 'oauth_token':
-                            captured_token = f"OAuth {cookie['value']}"
-                            self._log("Captured token from cookies")
-                            break
-                except:
+                    await page.goto("https://soundcloud.com/signin", timeout=30000)
+                except Exception:
                     pass
 
-                if captured_token:
-                    break
+                self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
+                start_time = time.time()
 
-                # Also check localStorage as backup
-                try:
-                    token_data = await page.evaluate("""() => {
-                        const oauth = localStorage.getItem('V2::oauth::token');
-                        if (oauth) return oauth;
-                        return null;
-                    }""")
-                    if token_data:
-                        try:
-                            # It's usually JSON string: "{\"access_token\":\"...\"}"
-                            # But sometimes it's double encoded or just the object
-                            import json
-                            parsed = json.loads(token_data)
-                            if isinstance(parsed, dict) and 'access_token' in parsed:
-                                captured_token = f"OAuth {parsed['access_token']}"
-                                self._log("Captured token from localStorage")
+                while time.time() - start_time < timeout_seconds:
+                    if session.is_closed:
+                        self._log("Browser window closed by user")
+                        return False, session.closed_message
+                    if captured_token:
+                        self._log("OAuth token captured successfully!")
+                        break
+
+                    # Also check cookies
+                    try:
+                        cookies = await context.cookies()
+                        for cookie in cookies:
+                            if cookie['name'] == 'oauth_token':
+                                captured_token = f"OAuth {cookie['value']}"
+                                self._log("Captured token from cookies")
                                 break
-                        except:
-                            pass
-                except:
-                    pass
-                
-                await asyncio.sleep(1)
-            
-            await browser.close()
-            
-            if captured_token:
-                self.save_token(captured_token)
-                return True, captured_token
-            else:
-                return False, "Login timed out or cancelled"
-        
-        return False, "Unknown error"
+                    except Exception:
+                        pass
+
+                    if captured_token:
+                        break
+
+                    # Also check localStorage as backup
+                    try:
+                        token_data = await page.evaluate("""() => {
+                            const oauth = localStorage.getItem('V2::oauth::token');
+                            if (oauth) return oauth;
+                            return null;
+                        }""")
+                        if token_data:
+                            try:
+                                # It's usually JSON string: "{\"access_token\":\"...\"}"
+                                # But sometimes it's double encoded or just the object
+                                parsed = json.loads(token_data)
+                                if isinstance(parsed, dict) and 'access_token' in parsed:
+                                    captured_token = f"OAuth {parsed['access_token']}"
+                                    self._log("Captured token from localStorage")
+                                    break
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+
+                    await asyncio.sleep(1)
+        except PlaywrightNotInstalledError as exc:
+            return False, str(exc)
+
+        if captured_token:
+            self.save_token(captured_token)
+            return True, captured_token
+        else:
+            return False, "Login timed out or cancelled"
     
     def get_status(self) -> Dict[str, Any]:
         """Get current SoundCloud connection status."""

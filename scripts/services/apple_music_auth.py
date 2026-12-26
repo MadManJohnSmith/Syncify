@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Optional, Tuple
 import requests
 
+from services._browser_auth_session import (
+    DEFAULT_CLOSED_MESSAGE,
+    PlaywrightNotInstalledError,
+    open_browser_auth_session,
+)
+
 
 class AppleMusicAuth:
     """
@@ -286,170 +292,123 @@ class AppleMusicAuth:
         # Identity captured from the sign-in form; cleared on every attempt so a
         # retry can never persist a previous account's email.
         self._captured_apple_id = None
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
-            return False, "Playwright not installed. Run: pip install playwright && python -m playwright install chromium"
-
-        # System browser (owner decision 2026-08-25): never the
-        # downloadable Chromium from ms-playwright.
-        from services.browser_launcher import chrome_launch_kwargs
-        
         self._log("Starting browser login flow...")
-        
-        async with async_playwright() as p:
-            # Use a dedicated profile in user temp directory
-            import tempfile
-            profile_dir = Path(tempfile.gettempdir()) / "syncify_browser_profiles" / "apple"
-            profile_dir.mkdir(parents=True, exist_ok=True)
-            user_data_dir = str(profile_dir)
-            
-            self._log("Launching Chrome...")
-            
-            # Try system Chrome first, fall back to Chromium
-            try:
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    channel="chrome",
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            except Exception as e:
-                # FIX 2026-08-25: the fallback no longer tries Playwright's
-                # managed Chromium (binary not downloaded → "Executable doesn't
-                # exist"); we ALWAYS resolve a system browser.
-                self._log(f"Chrome via channel failed ({e}); using system browser")
-                context = await p.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    **chrome_launch_kwargs(),
-                    headless=False,
-                    args=[
-                        "--disable-blink-features=AutomationControlled",
-                        "--disable-infobars",
-                    ],
-                    viewport={"width": 1280, "height": 800},
-                    ignore_default_args=["--enable-automation"],
-                )
-            
-            # Always create a new page to avoid issues with existing blank tabs
-            page = await context.new_page()
-            
-            # Setup network interception to capture developer token
-            dev_token_found = None
-            async def on_request(request):
-                nonlocal dev_token_found
-                if dev_token_found: return
-                
-                headers = request.headers
-                auth = headers.get("authorization", "") or headers.get("Authorization", "")
-                
-                if auth and auth.startswith("Bearer eyJ"):
-                    self._log("Captured developer token from request")
-                    dev_token_found = auth.replace("Bearer ", "")
 
-            page.on("request", on_request)
+        token = None
+        captured_apple_id = None
 
-            # Navigate to Apple Music
-            self._log("Opening Apple Music...")
-            try:
-                await page.goto(self.APPLE_MUSIC_URL, wait_until="domcontentloaded", timeout=30000)
-            except:
-                pass
-            
-            # Wait for user to log in and token cookie to appear
-            self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
-            
-            start_time = time.time()
-            token = None
-            captured_apple_id = None
-            
-            # FIX: closed-window detection compatible with any
-            # Playwright version (events instead of is_closed()).
-            _window_closed = {"v": False}
-            context.on("close", lambda _: _window_closed.update(v=True))
-            
-            while time.time() - start_time < timeout_seconds:
-                if _window_closed["v"]:
-                    return False, "You closed the browser window before completing sign-in — please try connecting again."
+        try:
+            async with open_browser_auth_session(
+                profile_name="apple",
+                use_chrome_channel_fallback=True,
+                ignore_default_args=["--enable-automation"],
+                init_script=None,
+                log_fn=self._log,
+                closed_message=DEFAULT_CLOSED_MESSAGE,
+            ) as session:
+                context = session.context
+                page = session.page
 
-                # Check for the media-user-token cookie
-                cookies = await context.cookies()
-                for cookie in cookies:
-                    if cookie["name"] == self.TOKEN_COOKIE_NAME:
-                        token = cookie["value"]
-                        break
-                
-                if token:
-                    self._log("Token captured!")
-                    break
-                
-                # The Apple ID is typed in the sign-in form: capture it while
-                # the user is on that page so the account is not generic. Read
-                # on every poll and keep the LAST complete address seen: a
-                # value read mid-typing ("user@gmail.co") must not win over
-                # the final one ("user@gmail.com").
-                value = await self._read_typed_apple_id(context)
-                if value:
-                    captured_apple_id = value
+                # Setup network interception to capture developer token
+                dev_token_found = None
+                async def on_request(request):
+                    nonlocal dev_token_found
+                    if dev_token_found:
+                        return
 
-                # Wait a bit before checking again
-                await asyncio.sleep(1)
-            
-            # FIX 2026-08-25 (ordering): the close() used to come BEFORE the reload — with
-            # a remembered session the token appeared in ~1s, the browser closed,
-            # and the reload ran against a dead context. Now the reload
-            # happens FIRST (with a remembered session this gives the player the
-            # seconds it needs to emit its developer token) and the close
-            # happens at the end of each branch.
-            if token and not dev_token_found:
-                self._log("Developer token missing; reloading to force API calls…")
+                    headers = request.headers
+                    auth = headers.get("authorization", "") or headers.get("Authorization", "")
+
+                    if auth and auth.startswith("Bearer eyJ"):
+                        self._log("Captured developer token from request")
+                        dev_token_found = auth.replace("Bearer ", "")
+
+                page.on("request", on_request)
+
+                # Navigate to Apple Music
+                self._log("Opening Apple Music...")
                 try:
-                    await page.reload(wait_until="domcontentloaded", timeout=20000)
-                    deadline = time.time() + 15
-                    while time.time() < deadline and not dev_token_found:
-                        await asyncio.sleep(1)
-                except Exception as e2:
-                    self._log(f"Reload failed: {e2}")
+                    await page.goto(self.APPLE_MUSIC_URL, wait_until="domcontentloaded", timeout=30000)
+                except Exception:
+                    pass
 
-            if dev_token_found:
-                self._access_token = dev_token_found
+                # Wait for user to log in and token cookie to appear
+                self._log(f"Waiting for login (timeout: {timeout_seconds}s)...")
 
-            await context.close()
+                start_time = time.time()
 
-            # Never the value itself, only whether it could be captured: this
-            # distinguishes "typed but not read" from "never typed".
-            self._log("Apple ID email captured: " + ("yes" if captured_apple_id else "no"))
+                while time.time() - start_time < timeout_seconds:
+                    if session.is_closed:
+                        return False, session.closed_message
 
-            if token:
-                
-                # Validate the token
-                is_valid, result = self.validate_token(token)
-                if is_valid:
-                    self._captured_apple_id = captured_apple_id
-                    self.save_token(token, self._access_token)
-                    return True, token
-                elif is_valid is None:
-                    # A-2: the token was just captured from a real browser
-                    # session, so the API check is a verdict
-                    # on OUR verification, not on the token. Discarding it
-                    # would force repeating a login that did work (typical
-                    # when Apple returns a 5xx right then).
-                    # It is saved and the verification error is returned.
-                    self._captured_apple_id = captured_apple_id
-                    self.save_token(token, self._access_token)
-                    self._log(f"Token saved unverified: {result}")
-                    return True, token
-                else:
-                    return False, f"Token captured but invalid: {result}"
+                    # Check for the media-user-token cookie
+                    cookies = await context.cookies()
+                    for cookie in cookies:
+                        if cookie["name"] == self.TOKEN_COOKIE_NAME:
+                            token = cookie["value"]
+                            break
+
+                    if token:
+                        self._log("Token captured!")
+                        break
+
+                    # The Apple ID is typed in the sign-in form: capture it while
+                    # the user is on that page so the account is not generic. Read
+                    # on every poll and keep the LAST complete address seen: a
+                    # value read mid-typing ("user@gmail.co") must not win over
+                    # the final one ("user@gmail.com").
+                    value = await self._read_typed_apple_id(context)
+                    if value:
+                        captured_apple_id = value
+
+                    # Wait a bit before checking again
+                    await asyncio.sleep(1)
+
+                # FIX 2026-08-25 (ordering): the close() used to come BEFORE the reload — with
+                # a remembered session the token appeared in ~1s, the browser closed,
+                # and the reload ran against a dead context. Keeping the reload inside
+                # open_browser_auth_session guarantees it runs before context.close().
+                if token and not dev_token_found:
+                    self._log("Developer token missing; reloading to force API calls…")
+                    try:
+                        await page.reload(wait_until="domcontentloaded", timeout=20000)
+                        deadline = time.time() + 15
+                        while time.time() < deadline and not dev_token_found:
+                            await asyncio.sleep(1)
+                    except Exception as e2:
+                        self._log(f"Reload failed: {e2}")
+
+                if dev_token_found:
+                    self._access_token = dev_token_found
+        except PlaywrightNotInstalledError as exc:
+            return False, str(exc)
+
+        # Never the value itself, only whether it could be captured: this
+        # distinguishes "typed but not read" from "never typed".
+        self._log("Apple ID email captured: " + ("yes" if captured_apple_id else "no"))
+
+        if token:
+            # Validate the token
+            is_valid, result = self.validate_token(token)
+            if is_valid:
+                self._captured_apple_id = captured_apple_id
+                self.save_token(token, self._access_token)
+                return True, token
+            elif is_valid is None:
+                # A-2: the token was just captured from a real browser
+                # session, so the API check is a verdict
+                # on OUR verification, not on the token. Discarding it
+                # would force repeating a login that did work (typical
+                # when Apple returns a 5xx right then).
+                # It is saved and the verification error is returned.
+                self._captured_apple_id = captured_apple_id
+                self.save_token(token, self._access_token)
+                self._log(f"Token saved unverified: {result}")
+                return True, token
             else:
-                return False, "Login timed out or cancelled"
-                
-        return False, "Unknown error"
+                return False, f"Token captured but invalid: {result}"
+        else:
+            return False, "Login timed out or cancelled"
     
     def get_status(self) -> dict:
         """Get current Apple Music connection status."""
