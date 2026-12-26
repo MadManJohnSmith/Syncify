@@ -59,6 +59,11 @@ def build_db(path: Path, through: int = 10_000) -> None:
             "INSERT INTO track_duplicate_dismissals (track_id, linked_track_id, reason, key_value)"
             " VALUES (1, 2, 'isrc', 'K')"
         )
+    if through >= 166:
+        conn.execute(
+            "INSERT INTO empty_upc_album_decisions (album_id, upc_key, decision, reason)"
+            " VALUES (1, '1', 'kept', 'no_twin')"
+        )
     conn.close()
 
 
@@ -100,6 +105,8 @@ class ExportDecisionsTests(unittest.TestCase):
                 ("decision_log", "metadata", "resolved_provider", "positive"),
                 ("decision_log", "metadata", "resolved_local", "negative"),
                 ("decision_log", "track_duplicate", "dismissed", "negative"),
+                ("empty_upc_album_decisions", "empty_upc_album", "kept", "neutral"),
+                ("decision_log", "empty_upc_album", "kept", "neutral"),
             },
         )
         self.assertEqual(summary["stores"]["metadata_reviews"], 2)

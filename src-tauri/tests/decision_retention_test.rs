@@ -274,6 +274,12 @@ async fn only_the_explicit_library_reset_clears_resolved_decisions() {
     .await;
     run(
         &pool,
+        "INSERT INTO empty_upc_album_decisions (album_id, upc_key, decision, reason)
+         VALUES (1, '1', 'kept', 'no_twin')",
+    )
+    .await;
+    run(
+        &pool,
         "INSERT INTO migration_review_decisions
              (source_service, destination_service, source_external_id, action)
          VALUES ('spotify', 'tidal', 'x', 'skip')",
@@ -285,6 +291,7 @@ async fn only_the_explicit_library_reset_clears_resolved_decisions() {
     for table in [
         "playlist_duplicate_reviews",
         "track_duplicate_dismissals",
+        "empty_upc_album_decisions",
         "decision_log",
     ] {
         assert_eq!(

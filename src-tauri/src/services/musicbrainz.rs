@@ -1290,6 +1290,9 @@ impl MusicBrainzClient {
 
         report.total_processed = stub_albums.len();
 
+        // Copia verificada, una por pasada y solo si hay algo que ligar.
+        let mut backed_up: Option<bool> = None;
+
         for (stub_id, stub_title, rel_date, cover_url, spot_id, qob_id, tid_id, upc) in stub_albums
         {
             let clean_upc = upc
@@ -1297,8 +1300,28 @@ impl MusicBrainzClient {
                 .map(|u| u.trim_start_matches('0'))
                 .filter(|u| !u.is_empty());
 
-            let target_populated =
-                stub_merge_target(db, stub_id, &stub_title, clean_upc, only.is_some()).await;
+            // Un álbum con UPC nunca se une por título (ADR-0027 §6).
+            let has_upc = upc.as_deref().is_some_and(|u| !u.trim().is_empty());
+            let target_populated = if has_upc && only.is_none() {
+                match link_stub_by_upc(db, stub_id, &mut backed_up).await? {
+                    UpcStub::Linked => {
+                        report.duplicate_stubs_merged += 1;
+                        continue;
+                    }
+                    // Se queda como está: se decide en Reviews.
+                    UpcStub::LeftForReview => continue,
+                    UpcStub::NoTwin => None,
+                }
+            } else {
+                stub_merge_target(
+                    db,
+                    stub_id,
+                    &stub_title,
+                    clean_upc,
+                    only.is_some() || has_upc,
+                )
+                .await
+            };
 
             if let (Some((target_id,)), Some(_)) = (target_populated, only) {
                 report.same_album_id = Some(target_id);
@@ -1868,6 +1891,66 @@ mod mb_gate_tests {
     }
 }
 
+/// Qué pasó con un stub con UPC en la pasada de todos.
+#[derive(Debug, PartialEq, Eq)]
+enum UpcStub {
+    Linked,
+    LeftForReview,
+    NoTwin,
+}
+
+/// Liga un stub con UPC a su único gemelo seguro, solo con copia verificada de
+/// la base; en cualquier otro caso no lo toca.
+async fn link_stub_by_upc(
+    db: &sqlx::SqlitePool,
+    stub_id: i64,
+    backed_up: &mut Option<bool>,
+) -> Result<UpcStub, String> {
+    use crate::services::library_dedup::{self, DedupError, UpcTwinClass};
+    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside};
+
+    let candidate = {
+        let mut conn = db
+            .acquire()
+            .await
+            .map_err(|e| format!("DB query failed: {e}"))?;
+        library_dedup::empty_upc_candidates(&mut conn, Some(stub_id))
+            .await
+            .map_err(|e| format!("DB query failed: {e}"))?
+            .pop()
+    };
+    let Some(candidate) = candidate else {
+        return Ok(UpcStub::LeftForReview);
+    };
+    let twin = match (candidate.class, candidate.twins.first()) {
+        (UpcTwinClass::NoTwin, _) => return Ok(UpcStub::NoTwin),
+        (UpcTwinClass::Linkable, Some(twin)) => twin.id,
+        _ => return Ok(UpcStub::LeftForReview),
+    };
+    let safe = match *backed_up {
+        Some(done) => done,
+        None => {
+            let copied = match backup_path_beside(db, "stub_album_link").await {
+                Some(target) => backup_and_verify(db, &target).await,
+                None => Err("no database file to back up".to_string()),
+            };
+            if let Err(error) = &copied {
+                tracing::warn!(%error, "stub albums left unlinked: no verified backup");
+            }
+            *backed_up = Some(copied.is_ok());
+            copied.is_ok()
+        }
+    };
+    if !safe {
+        return Ok(UpcStub::LeftForReview);
+    }
+    match library_dedup::link_empty_upc_album(db, stub_id, twin).await {
+        Ok(()) => Ok(UpcStub::Linked),
+        Err(DedupError::Stale) => Ok(UpcStub::LeftForReview),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// El álbum con pistas al que se une un stub: por UPC, o por título igual
 /// cuando `upc_only` es falso (la pasada de todos los stubs). L-75.
 async fn stub_merge_target(
@@ -2061,6 +2144,120 @@ mod stub_album_link_tests {
             .unwrap();
         assert_eq!(report.total_processed, 1);
         assert_eq!(report.same_album_id, Some(populated));
+    }
+
+    async fn file_db(dir: &std::path::Path) -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(dir.join("library.db"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    async fn run(db: &sqlx::SqlitePool, sql: &str) {
+        sqlx::query(sql).execute(db).await.expect(sql);
+    }
+
+    async fn album_ids(db: &sqlx::SqlitePool) -> Vec<i64> {
+        sqlx::query_scalar("SELECT id FROM albums ORDER BY id")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+
+    /// Un favorito vacío con UPC y su gemelo con pistas (1 ← 2).
+    const UPC_PAIR: [&str; 3] = [
+        "INSERT INTO albums (id, title, upc) VALUES (1, 'Twin', '00123')",
+        "INSERT INTO tracks (title, album_id) VALUES ('t', 1)",
+        "INSERT INTO albums (id, title, upc, is_favorite) VALUES (2, 'Stub', '123', 1)",
+    ];
+
+    /// ADR-0027 §6: la pasada de todos liga un stub con UPC solo a su gemelo
+    /// exacto y después de copiar la base.
+    #[tokio::test]
+    async fn la_pasada_liga_por_upc_exacto_con_copia() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(dir.path()).await;
+        for sql in UPC_PAIR {
+            run(&db, sql).await;
+        }
+
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_albums(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(report.duplicate_stubs_merged, 1);
+        assert_eq!(album_ids(&db).await, [1]);
+        let favorite: bool = sqlx::query_scalar("SELECT is_favorite FROM albums WHERE id = 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(favorite);
+        let copies = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".db.bak"))
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[tokio::test]
+    async fn la_pasada_no_toca_un_upc_sin_copia_ni_ambiguo() {
+        // Sin archivo que copiar.
+        let memory = crate::db::test_migrated_memory_pool().await;
+        for sql in UPC_PAIR {
+            run(&memory, sql).await;
+        }
+        // Ids de proveedor en conflicto.
+        let dir = tempfile::tempdir().unwrap();
+        let conflict = file_db(dir.path()).await;
+        for sql in UPC_PAIR {
+            run(&conflict, sql).await;
+        }
+        run(&conflict, "UPDATE albums SET qobuz_id = 'q' || id").await;
+
+        for db in [&memory, &conflict] {
+            let report = MusicBrainzClient::new()
+                .hydrate_stub_albums(db)
+                .await
+                .unwrap();
+            assert_eq!(report.total_processed, 1);
+            assert_eq!(report.duplicate_stubs_merged, 0);
+            assert_eq!(album_ids(db).await, [1, 2]);
+        }
+    }
+
+    /// Mismo título y otro UPC: antes de ADR-0027 §6 se podía unir por título.
+    #[tokio::test]
+    async fn la_pasada_no_une_por_titulo_un_album_con_upc() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(dir.path()).await;
+        for sql in [
+            "INSERT INTO albums (id, title, upc) VALUES (1, 'Hits', '111')",
+            "INSERT INTO tracks (title, album_id) VALUES ('t', 1)",
+            "INSERT INTO albums (id, title, upc, is_favorite) VALUES (2, 'Hits', '222', 1)",
+            // Solo ceros: hay código escrito aunque no identifique nada.
+            "INSERT INTO albums (id, title, upc, is_favorite) VALUES (3, 'Hits', '000', 1)",
+        ] {
+            run(&db, sql).await;
+        }
+        // Sin red: MusicBrainz responde «ocupado» al momento.
+        super::force_busy_cooldown_for_tests();
+
+        let report = MusicBrainzClient::new()
+            .hydrate_stub_albums(&db)
+            .await
+            .unwrap();
+
+        assert_eq!(report.duplicate_stubs_merged, 0);
+        assert_eq!(album_ids(&db).await, [1, 2, 3]);
     }
 
     /// L-75: un álbum cuyas pistas están todas plegadas en otras (fusión

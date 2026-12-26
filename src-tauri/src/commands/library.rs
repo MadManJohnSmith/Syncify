@@ -1994,6 +1994,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_merge_items",
     "track_merges",
     "track_duplicate_dismissals",
+    "empty_upc_album_decisions",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
@@ -6501,13 +6502,44 @@ pub struct PurgeOrphanEmptyAlbumsReport {
 
 /// Transactional helper to purge empty orphan albums and orphan album_artists references (TASK-70).
 ///
-/// Never deletes a favorite album (it is imported without tracks on purpose, #817) nor an
-/// album that only keeps its tracks through a merge link (`track_album_links`, #779).
+/// Only albums matching `ORPHAN_ALBUM_SQL` (no tracks by any path, no UPC, no
+/// provider or MusicBrainz id, not favorite, no collection membership) that are
+/// not stubs. Nothing is deleted without a verified full copy of the database
+/// (ADR-0027 §6).
 pub async fn perform_purge_orphan_empty_albums(
     db: &sqlx::SqlitePool,
 ) -> Result<PurgeOrphanEmptyAlbumsReport, String> {
+    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside, ORPHAN_ALBUM_SQL};
+    let criterion = format!("{ORPHAN_ALBUM_SQL} AND COALESCE(a.is_stub, 0) != 1");
+    const DANGLING: &str = "album_id NOT IN (SELECT id FROM albums)";
+
+    // The ids are fixed before the copy, so every deleted row is in it.
+    let ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT a.id FROM albums a WHERE {criterion}"))
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Failed to list empty orphan albums: {}", e))?;
+    let dangling: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM album_artists WHERE {DANGLING}"
+    ))
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to count dangling album_artists: {}", e))?;
+    let backup = if ids.is_empty() && dangling == 0 {
+        None
+    } else {
+        let target = backup_path_beside(db, "orphan_album_purge")
+            .await
+            .ok_or_else(|| "nothing was purged: the database could not be backed up".to_string())?;
+        backup_and_verify(db, &target).await?;
+        Some(target)
+    };
+    let ids = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+    let doomed = format!(
+        "SELECT a.id FROM albums a WHERE a.id IN (SELECT value FROM json_each(?1)) AND {criterion}"
+    );
+
     let mut tx = db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Failed to begin transaction: {}", e))?;
 
@@ -6524,40 +6556,27 @@ pub async fn perform_purge_orphan_empty_albums(
     .await
     .map_err(|e| format!("Failed to count preserved stubs: {}", e))?;
 
-    // 2. Delete orphan album_artists corresponding to the empty orphan albums to be deleted,
-    // as well as any dangling album_artists pointing to non-existent albums.
-    let deleted_album_artists = sqlx::query(
-        r#"
-        DELETE FROM album_artists
-        WHERE album_id IN (
-            SELECT id FROM albums
-            WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-              AND (is_stub != 1 OR is_stub IS NULL)
-              AND is_favorite = 0
-              AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
-        )
-        OR album_id NOT IN (SELECT id FROM albums)
-        "#,
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to purge orphan album_artists: {}", e))?
-    .rows_affected();
+    let (mut deleted_albums, mut deleted_album_artists) = (0, 0);
+    if backup.is_some() {
+        // 2. Delete orphan album_artists of the albums to be deleted, as well as
+        // any dangling album_artists pointing to non-existent albums.
+        deleted_album_artists = sqlx::query(&format!(
+            "DELETE FROM album_artists WHERE album_id IN ({doomed}) OR {DANGLING}"
+        ))
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to purge orphan album_artists: {}", e))?
+        .rows_affected();
 
-    // 3. Delete empty orphan albums (excluding stubs with is_stub = 1)
-    let deleted_albums = sqlx::query(
-        r#"
-        DELETE FROM albums
-        WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-          AND (is_stub != 1 OR is_stub IS NULL)
-          AND is_favorite = 0
-          AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
-        "#,
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to purge empty orphan albums: {}", e))?
-    .rows_affected();
+        // 3. Delete the empty orphan albums
+        deleted_albums = sqlx::query(&format!("DELETE FROM albums WHERE id IN ({doomed})"))
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to purge empty orphan albums: {}", e))?
+            .rows_affected();
+    }
 
     // 4. Verify integrity and foreign keys before commit
     let fk_violations: Vec<(String, Option<i64>, String, i64)> =
@@ -6578,6 +6597,7 @@ pub async fn perform_purge_orphan_empty_albums(
         .map_err(|e| format!("Failed to commit transaction: {}", e))?;
 
     tracing::info!(
+        backup = ?backup,
         "purge_orphan_empty_albums: purged {} albums, {} album_artists links, preserved {} stubs",
         deleted_albums,
         deleted_album_artists,

@@ -1548,6 +1548,10 @@ fn main() {
             // #815/#816: álbumes y artistas repetidos (vista previa y fusión)
             commands::preview_library_dedup,
             commands::apply_library_dedup,
+            commands::list_empty_upc_albums,
+            commands::decide_empty_upc_album,
+            commands::undo_empty_upc_album_decision,
+            commands::link_empty_upc_album,
             // #81/#890: reparación de datos guardados (vista previa y aplicar)
             commands::preview_library_repair,
             commands::apply_library_repair,

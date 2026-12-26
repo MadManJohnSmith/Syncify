@@ -708,3 +708,112 @@ async fn una_parcial_no_entra_en_un_album_de_otro_ano_ni_con_otro_titulo_literal
 
     assert!(preview(&pool).await.expect("preview").albums.is_empty());
 }
+
+async fn choice(pool: &Pool<Sqlite>, id: i64, on: bool, at: &str) {
+    sqlx::query(
+        "INSERT INTO favorite_local_overrides (entity_type, entity_id, is_favorite, local_only, updated_at) \
+         VALUES ('album', ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(on)
+    .bind(on)
+    .bind(at)
+    .execute(pool)
+    .await
+    .expect("override");
+}
+
+/// (favorito del destino, decisiones de corazón de álbum que quedan).
+async fn merged_favorite(
+    pool: &Pool<Sqlite>,
+    source: i64,
+    target: i64,
+) -> (bool, Vec<(i64, bool)>) {
+    let mut conn = pool.acquire().await.expect("conn");
+    merge_album(&mut conn, source, target).await.expect("merge");
+    drop(conn);
+    let favorite = sqlx::query_scalar("SELECT is_favorite FROM albums WHERE id = ?")
+        .bind(target)
+        .fetch_one(pool)
+        .await
+        .expect("favorite");
+    let choices = sqlx::query_as(
+        "SELECT entity_id, is_favorite FROM favorite_local_overrides WHERE entity_type = 'album'",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("overrides");
+    (favorite, choices)
+}
+
+/// Corazones (0163): la decisión local del álbum que desaparece no se pierde
+/// por el disparador de borrado, y la del destino no la pisa una más vieja.
+#[tokio::test]
+async fn la_fusion_de_albumes_conserva_la_decision_local_de_corazon() {
+    const OLD: &str = "2026-01-01 00:00:00";
+    const NEW: &str = "2026-06-01 00:00:00";
+    // (favorito de origen y destino, decisión de cada uno, resultado)
+    type Case = (
+        (bool, bool),
+        Option<(bool, &'static str)>,
+        Option<(bool, &'static str)>,
+        bool,
+    );
+    let cases: [Case; 6] = [
+        // «Local favorite» del que desaparece.
+        ((true, false), Some((true, OLD)), None, true),
+        // Apagado a mano: gana al favorito del servicio del otro lado.
+        ((false, true), Some((false, OLD)), None, false),
+        ((true, false), None, Some((false, OLD)), false),
+        // Dos decisiones: la más reciente; a igualdad, la que enciende.
+        ((false, true), Some((false, NEW)), Some((true, OLD)), false),
+        ((true, false), Some((true, NEW)), Some((false, OLD)), true),
+        ((true, false), Some((true, OLD)), Some((false, OLD)), true),
+    ];
+    for (index, (flags, source_choice, target_choice, expected)) in cases.into_iter().enumerate() {
+        let pool = pool_through(None).await;
+        let who = artist(&pool, "Muse").await;
+        let source = album(&pool, "Drones", who, None).await;
+        let target = album(&pool, "Drones", who, None).await;
+        for (id, on) in [(source, flags.0), (target, flags.1)] {
+            if on {
+                favorite_album(&pool, id).await;
+            }
+        }
+        for (id, picked) in [(source, source_choice), (target, target_choice)] {
+            if let Some((on, at)) = picked {
+                choice(&pool, id, on, at).await;
+            }
+        }
+
+        let (favorite, choices) = merged_favorite(&pool, source, target).await;
+
+        assert_eq!(favorite, expected, "case {index}");
+        assert_eq!(choices, vec![(target, expected)], "case {index}");
+    }
+}
+
+#[tokio::test]
+async fn la_fusion_de_albumes_pasa_el_release_group() {
+    let pool = pool_through(None).await;
+    let who = artist(&pool, "Muse").await;
+    let source = album(&pool, "Drones", who, None).await;
+    let target = album(&pool, "Drones", who, None).await;
+    set(
+        &pool,
+        "UPDATE albums SET musicbrainz_release_group_id = ? WHERE id = ?",
+        "group",
+        source,
+    )
+    .await;
+
+    merged_favorite(&pool, source, target).await;
+
+    let group: Option<String> =
+        sqlx::query_scalar("SELECT musicbrainz_release_group_id FROM albums WHERE id = ?")
+            .bind(target)
+            .fetch_one(&pool)
+            .await
+            .expect("release group");
+    assert_eq!(group.as_deref(), Some("group"));
+}

@@ -18,6 +18,8 @@ mod display_title_mbid_cleanup_migration_test;
 mod download_jobs_schema_migration_test;
 #[path = "../downloads_missing_since_migration_upgrade_test.rs"]
 mod downloads_missing_since_migration_upgrade_test;
+#[path = "../empty_upc_album_reviews_0166_test.rs"]
+mod empty_upc_album_reviews_0166_test;
 #[path = "../enriched_tag_prefs_migration_test.rs"]
 mod enriched_tag_prefs_migration_test;
 #[path = "../isrc_raw_sanitization_0130_test.rs"]

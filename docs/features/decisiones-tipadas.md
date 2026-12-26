@@ -344,8 +344,9 @@ salvo `migration_review_decisions`, que se conserva.
 | `library_signal_decisions` (0158) | `accepted` | `dismissed` | | `ON DELETE CASCADE` desde `tracks`. La fusión automática las pasa al ganador y la de identidad se niega a borrar la pista que las tenga. Queda en `decision_log` |
 | `track_merges` + `track_merge_items` (0131, 0148) | `applied` | `undone` | | Sin FK a `tracks`; nada las poda |
 | `track_duplicate_dismissals` (0165) | | descarte vigente | deshecho (`undone_at`) | Sin FK; deshacer no borra la fila. La fusión automática y las propuestas no juntan un par vigente; al plegar una pista, su descarte pasa al ganador |
+| `empty_upc_album_decisions` (0166) | `kept` / `dismissed` (ambas neutras) | | deshecha (`undone_at`) | Sin FK; vale para el álbum y el UPC que se vieron. Ninguna borra el álbum. Queda en `decision_log` |
 | `migration_review_decisions` (0128) | `match` | `skip` | | Sin FK. Solo la persona la cambia o la quita |
-| `favorite_local_overrides` (0163) | `is_favorite = 1` | `is_favorite = 0` | | Los triggers de 0163 la borran al borrarse la pista, el álbum o el artista, **también al fusionar**, sin copia en `decision_log` |
+| `favorite_local_overrides` (0163) | `is_favorite = 1` | `is_favorite = 0` | | Los triggers de 0163 la borran al borrarse la pista, el álbum o el artista, **también al fusionar**, sin copia en `decision_log`. La fusión de álbumes duplicados pasa antes la decisión al álbum que queda |
 | `lyrics_deletion_marks` (0098) | | marca presente | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian. Guardar o importar letra la quita (acción explícita) |
 | `lyrics_restored_formats` (0098) | formato restaurado | | | `ON DELETE CASCADE` desde `tracks`; las fusiones la copian |
 | `decision_log` (0164) | según familia | según familia | `undone`, `corrected` | Sin FK. Solo «Delete» de Settings y el reset la vacían |

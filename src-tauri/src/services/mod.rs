@@ -12,6 +12,7 @@ pub mod decision_log;
 pub mod deezer;
 pub mod disambiguation_repair;
 pub mod download_replaygain;
+pub mod empty_upc_albums;
 pub mod enriched_file_tags;
 pub mod enrichment;
 pub mod favorite_collections;
