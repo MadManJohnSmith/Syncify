@@ -33,7 +33,7 @@
           type="button"
           :disabled="index === 1"
           :aria-label="`Move ${text} up`"
-          class="inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
+          class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
           @click.stop="$emit('move-up')"
         >
           <span class="material-symbols-outlined text-[16px]">keyboard_arrow_up</span>
@@ -42,7 +42,7 @@
           type="button"
           :disabled="index === total"
           :aria-label="`Move ${text} down`"
-          class="inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
+          class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded text-ink-2 hover:text-accent-ink hover:bg-elevated disabled:opacity-30 disabled:hover:text-ink-2"
           @click.stop="$emit('move-down')"
         >
           <span class="material-symbols-outlined text-[16px]">keyboard_arrow_down</span>

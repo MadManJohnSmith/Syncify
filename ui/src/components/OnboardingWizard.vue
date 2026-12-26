@@ -441,7 +441,7 @@
 
             <!-- Optional Features -->
             <div class="space-y-3 mb-10 text-left max-w-md mx-auto">
-              <label class="flex items-center gap-3 cursor-pointer">
+              <label class="flex items-center gap-3 min-h-6 cursor-pointer">
                 <input type="checkbox" v-model="takeTour" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
                 <span class="text-ink">Take a quick tour</span>
               </label>

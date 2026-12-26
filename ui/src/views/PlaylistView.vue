@@ -599,7 +599,7 @@
                 </div>
                 <label
                   v-if="selectedPushState.is_remote && !selectedPushState.read_only"
-                  class="flex items-center gap-2 text-xs text-ink shrink-0 cursor-pointer"
+                  class="flex items-center gap-2 min-h-6 text-xs text-ink shrink-0 cursor-pointer"
                   title="Marks the accounts that don't have your latest changes. It never sends them."
                 >
                   <input
@@ -658,7 +658,7 @@
                   <div class="flex items-center gap-3 shrink-0">
                     <label
                       v-if="source.linked && !selectedPushState.read_only"
-                      class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer"
+                      class="flex items-center gap-2 min-h-6 text-xs text-ink-2 cursor-pointer"
                       title="Flag unsent changes for this account"
                     >
                       <input

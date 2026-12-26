@@ -66,8 +66,8 @@
       <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Background Processes</span>
-          <button @click="showSyncPopover = false" class="p-1 hover:bg-elevated rounded">
-            <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
+          <button type="button" @click="showSyncPopover = false" class="icon-btn-target p-1 hover:bg-elevated rounded" aria-label="Close Background Processes">
+            <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">close</span>
           </button>
         </div>
 
@@ -166,8 +166,8 @@ Open Accounts to Sync
           <div v-if="showNetworkPopover" :style="networkPopoverStyle()" class="status-popover absolute z-[160] w-72 max-w-[calc(100vw-1.5rem)] bg-surface border border-line rounded-xl shadow-xl p-4">
             <div class="flex items-center justify-between mb-3">
               <span class="font-medium text-ink">Network Status</span>
-              <button @click="showNetworkPopover = false" class="p-1 hover:bg-elevated rounded">
-                <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
+              <button type="button" @click="showNetworkPopover = false" class="icon-btn-target p-1 hover:bg-elevated rounded" aria-label="Close Network Status">
+                <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">close</span>
               </button>
             </div>
 
@@ -265,7 +265,7 @@ Open Accounts to Sync
       <div class="flex items-center gap-0.5 shrink-0 lg:hidden">
         <button
           @click="previous"
-          class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="icon-btn-target p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           title="Previous track"
           aria-label="Previous track"
           data-testid="status-bar-prev"
@@ -274,7 +274,7 @@ Open Accounts to Sync
         </button>
         <button
           @click="toggle"
-          class="p-0.5 rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
+          class="icon-btn-target p-0.5 rounded hover:bg-elevated text-ink hover:text-accent transition-colors"
           :title="statusView.label"
           :aria-label="statusView.label"
           :data-status="playbackStatus"
@@ -295,7 +295,7 @@ Open Accounts to Sync
         </button>
         <button
           @click="next"
-          class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
+          class="icon-btn-target p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors"
           title="Next track"
           aria-label="Next track"
           data-testid="status-bar-next"
@@ -318,7 +318,7 @@ Open Accounts to Sync
       <button
         type="button"
         @click="toggleSilence"
-        class="flex items-center gap-1 p-0.5 rounded hover:bg-elevated transition-colors shrink-0"
+        class="icon-btn-target flex items-center gap-1 p-0.5 rounded hover:bg-elevated transition-colors shrink-0"
         :class="isSilent ? 'text-warn' : 'text-ink-2 hover:text-ink'"
         :title="isSilent ? 'No sound: click to restore it' : 'Mute'"
         :aria-label="isSilent ? 'Restore sound' : 'Mute'"
@@ -331,7 +331,7 @@ Open Accounts to Sync
       <!-- Explicit button to expand to fullscreen -->
       <button
         @click="openFullscreen"
-        class="p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
+        class="icon-btn-target p-0.5 rounded hover:bg-elevated text-ink-2 hover:text-ink transition-colors shrink-0"
         title="Fullscreen"
         aria-label="Fullscreen"
         data-testid="status-bar-expand-btn"
@@ -405,8 +405,8 @@ Open Accounts to Sync
       <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
         <div class="flex items-center justify-between mb-3">
           <span class="font-medium text-ink">Storage Details</span>
-          <button @click="showStoragePopover = false" class="p-1 hover:bg-elevated rounded">
-            <span class="material-symbols-outlined text-ink-2 text-sm">close</span>
+          <button type="button" @click="showStoragePopover = false" class="icon-btn-target p-1 hover:bg-elevated rounded" aria-label="Close Storage Details">
+            <span class="material-symbols-outlined text-ink-2 text-sm" aria-hidden="true">close</span>
           </button>
         </div>
         
