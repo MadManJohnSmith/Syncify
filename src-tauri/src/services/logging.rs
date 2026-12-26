@@ -881,31 +881,97 @@ pub fn install_panic_hook() {
     });
 }
 
-/// Sanitizes sensitive secrets such as Bearer tokens, JSON credentials, cookies, and passwords
-pub fn sanitize_log_message(msg: &str) -> String {
-    static SENSITIVE_REGEX: OnceLock<Vec<Regex>> = OnceLock::new();
-    let regexes = SENSITIVE_REGEX.get_or_init(|| {
+/// Redacts sensitive auth credentials and headers while preserving valid JSON structure.
+///
+/// Shared between `commands::auth::redact_auth_payload` and `sanitize_log_message` so every
+/// auth/error/log sink applies the same `OnceLock`-compiled redaction rules.
+pub fn redact_sensitive_payload(raw: &str) -> String {
+    static SHARED_REDACTION_RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let rules = SHARED_REDACTION_RULES.get_or_init(|| {
+        let key =
+            r"[\w-]*(?:token|secret|password|cookie)[\w-]*|session_id|sp_dc|sp_key|arl|api_key";
         vec![
-            // Bearer tokens
-            Regex::new(r"(?i)Bearer\s+[A-Za-z0-9_\-\.]{12,}").unwrap(),
-            // Generic token assignments, session cookies (sp_dc, sp_key, arl), and secrets
-            Regex::new(r#"(?i)(auth_token|user_auth_token|access_token|refresh_token|token|api_key|client_secret|password|secret|app_secret|user_token|sp_dc|sp_key|arl|session_token|session_id)["']?\s*[:=]\s*["']?[A-Za-z0-9_\-\.%+=]{8,}["']?"#).unwrap(),
-            // Credentials JSON blocks
-            Regex::new(r#"(?i)credentials_json\s*=\s*["'][^"']+["']"#).unwrap(),
-            // Basic Authorization
-            Regex::new(r"(?i)Authorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}").unwrap(),
-            // Signed URL and query parameters (Signature, Expires, Key-Pair-Id, token, sp_dc, sp_key, arl)
-            Regex::new(r"(?i)(Signature|Expires|Key-Pair-Id|token|api_key|code|sp_dc|sp_key|arl)=[A-Za-z0-9_\-\.%+=]+").unwrap(),
-            // Cookie and Set-Cookie headers
-            Regex::new(r#"(?i)["']?\b(?:set-)?cookie["']?\s*:\s*["']?[^"'\r\n]+["']?"#).unwrap(),
+            // Double-quoted JSON fields (including escaped quotes inside values)
+            (
+                Regex::new(&format!(r#"(?i)"({key})"\s*:\s*"(?:[^"\\]|\\.)+""#)).unwrap(),
+                r#""${1}": "[REDACTED]""#,
+            ),
+            // Escaped JSON strings embedded in error messages/logs (\"key\": \"value\")
+            (
+                Regex::new(&format!(
+                    r#"(?i)\\"({key})\\"\s*:\s*\\"(?:[^"\\]|\\\\|\\[^"\\])+\\""#
+                ))
+                .unwrap(),
+                r#"\"${1}\": \"[REDACTED]\""#,
+            ),
+            // Single-quoted Python dicts
+            (
+                Regex::new(&format!(r#"(?i)'({key})'\s*:\s*'(?:[^'\\]|\\.)+'"#)).unwrap(),
+                "'${1}': '[REDACTED]'",
+            ),
+            // Double-quoted key=value assignments (e.g. tracing fields)
+            (
+                Regex::new(&format!(r#"(?i)\b({key})\s*=\s*"(?:[^"\\]|\\.)+""#)).unwrap(),
+                r#"${1}="[REDACTED]""#,
+            ),
+            // Single-quoted key=value assignments
+            (
+                Regex::new(&format!(r#"(?i)\b({key})\s*=\s*'(?:[^'\\]|\\.)+'"#)).unwrap(),
+                "${1}='[REDACTED]'",
+            ),
+            // Unquoted key=value assignments and URL query parameters
+            (
+                Regex::new(&format!(r#"(?i)\b({key})\s*=\s*[^&\s"',;\[]+"#)).unwrap(),
+                "${1}=[REDACTED]",
+            ),
+            // Bearer and OAuth authorization headers/tokens
+            (
+                Regex::new(r"(?i)\b(OAuth|Bearer)\s+[A-Za-z0-9._~+/=-]{12,}").unwrap(),
+                "${1} [REDACTED]",
+            ),
+            // Basic authorization headers
+            (
+                Regex::new(r"(?i)\b(Authorization\s*:\s*Basic)\s+[A-Za-z0-9+/=]{8,}").unwrap(),
+                "${1} [REDACTED]",
+            ),
+            // Plain-text Cookie and Set-Cookie headers (stop before quotes/newlines to keep JSON valid)
+            (
+                Regex::new(r#"(?i)\b((?:set-)?cookie)\s*:\s*[^"'\r\n]+"#).unwrap(),
+                "${1}: [REDACTED]",
+            ),
         ]
     });
 
-    let mut result = msg.to_string();
-    for re in regexes {
-        result = re.replace_all(&result, "[REDACTED]").to_string();
-    }
-    result
+    rules
+        .iter()
+        .fold(raw.to_string(), |text, (re, replacement)| {
+            re.replace_all(&text, *replacement).into_owned()
+        })
+}
+
+/// Sanitizes sensitive secrets such as Bearer tokens, JSON credentials, cookies, and passwords
+pub fn sanitize_log_message(msg: &str) -> String {
+    static LOG_EXTRA_RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let extra_rules = LOG_EXTRA_RULES.get_or_init(|| {
+        vec![
+            // Credentials JSON blocks
+            (
+                Regex::new(r#"(?i)credentials_json\s*=\s*["'][^"']+["']"#).unwrap(),
+                "credentials_json=[REDACTED]",
+            ),
+            // Signed URL query parameters (Signature, Expires, Key-Pair-Id, code)
+            (
+                Regex::new(r"(?i)\b(Signature|Expires|Key-Pair-Id|code)=[A-Za-z0-9_\-\.%+=]+")
+                    .unwrap(),
+                "${1}=[REDACTED]",
+            ),
+        ]
+    });
+
+    let base = redact_sensitive_payload(msg);
+    extra_rules.iter().fold(base, |text, (re, replacement)| {
+        re.replace_all(&text, *replacement).into_owned()
+    })
 }
 
 /// Normalizes target/module paths to clean high-level categories
