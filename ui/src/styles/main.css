@@ -52,8 +52,8 @@
   /* Outline of inputs (forms.css): 3:1 on every surface (WCAG 1.4.11). */
   --border-field: oklch(0.62 calc(0.04 * var(--tint-k)) var(--tint-h));
   --text-1: oklch(0.95 0.012 var(--tint-h));
-  --text-2: oklch(0.72 0.03 var(--tint-h));
-  --text-3: oklch(0.5 0.025 var(--tint-h));
+  --text-2: oklch(0.76 0.03 var(--tint-h));
+  --text-3: oklch(0.65 0.025 var(--tint-h));
   --accent: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h));
   --accent-hover: oklch(0.71 calc(0.19 * var(--tint-k)) var(--tint-h));
   --accent-soft: oklch(0.66 calc(0.2 * var(--tint-k)) var(--tint-h) / 14%);
@@ -92,8 +92,8 @@
   --border-hover: #64748b;
   --border-strong: #7d8ba1;
   --text-1: #f8fafc;
-  --text-2: #a6b4c9;
-  --text-3: #7d8ba1;
+  --text-2: #b9c6da;
+  --text-3: #9faec5;
   --accent: #9781d9;
   --accent-hover: #a691e8;
   --accent-soft: rgba(128, 105, 191, 0.16);
@@ -129,8 +129,8 @@
   --border-hover: #6e6e78;
   --border-strong: #7d7d87;
   --text-1: #f2f2f5;
-  --text-2: #9b9ba4;
-  --text-3: #6e6e78;
+  --text-2: #b5b5be;
+  --text-3: #9999a3;
   --accent: #9cb0cc;
   --accent-hover: #b3c3da;
   --accent-soft: rgba(156, 176, 204, 0.14);
@@ -160,7 +160,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-1: #f2f2f4;
   --text-2: #9c9ca7;
-  --text-3: #5e5e69;
+  --text-3: #8a8a95;
   --accent: #ffb224;
   --accent-hover: #ffc24d;
   --accent-soft: rgba(255, 178, 36, 0.13);
@@ -191,8 +191,8 @@
   --border: rgba(27, 36, 56, 0.14);
   --border-strong: rgba(27, 36, 56, 0.34);
   --text-1: #1b2438;
-  --text-2: #576074;
-  --text-3: #6e7688;
+  --text-2: #434c61;
+  --text-3: #5f6678;
   --accent: #2f5bff;
   --accent-hover: #244ae0;
   --accent-ink: #244ae0;
@@ -200,7 +200,7 @@
   --on-accent: #fffaf0;
   --ok: #08703f;
   --warn: #b43b0b;
-  --error: #c81e1e;
+  --error: #b91c1c;
   --info: #244ae0;
   --quality-gold: #875000;
   --quality-silver: #334155;
@@ -220,7 +220,7 @@
 [data-theme="spotify"] {
   --bg-base: #101713; --bg-shell: #0b110e; --surface-1: #19241c;
   --surface-2: #263b2b; --border: #395440; --border-strong: #598466;
-  --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #829d89;
+  --text-1: #f2fff4; --text-2: #b2cdb8; --text-3: #8ba792;
   --accent: #1ed760; --accent-hover: #53ef85; --accent-soft: #1ed76025;
   --on-accent: #06120a; --prog: #1ed760;
   --border-field: #76a886;
@@ -231,7 +231,7 @@
 [data-theme="apple_music"] {
   --bg-base: #171014; --bg-shell: #110d11; --surface-1: #261a22;
   --surface-2: #382632; --border: #593b4c; --border-strong: #80546d;
-  --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #a0788c;
+  --text-1: #fff2f6; --text-2: #d0abbc; --text-3: #b1889c;
   --accent: #ff5574; --accent-hover: #ff8095; --accent-soft: #ff557426;
   --on-accent: #23070d; --prog: #ff5574;
   --border-field: #a87890;
@@ -242,7 +242,7 @@
 [data-theme="tidal"] {
   --bg-base: #071619; --bg-shell: #061012; --surface-1: #10272b;
   --surface-2: #1a3b40; --border: #30575e; --border-strong: #457b83;
-  --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #739fa5;
+  --text-1: #eeffff; --text-2: #a9d3d7; --text-3: #7ba8ae;
   --accent: #4bdbe6; --accent-hover: #83f0f3; --accent-soft: #4bdbe626;
   --on-accent: #042124; --prog: #4bdbe6;
   --border-field: #5f9ca4;
@@ -253,7 +253,7 @@
 [data-theme="qobuz"] {
   --bg-base: #0c1427; --bg-shell: #090f20; --surface-1: #172542;
   --surface-2: #22365d; --border: #3c5582; --border-strong: #5774a9;
-  --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8194b8;
+  --text-1: #f1f5ff; --text-2: #afbfdf; --text-3: #8ea2c6;
   --accent: #79a7ff; --accent-hover: #a4c5ff; --accent-soft: #79a7ff26;
   --on-accent: #081736; --prog: #79a7ff;
   --border-field: #7390c6;
@@ -264,7 +264,7 @@
 [data-theme="deezer"] {
   --bg-base: #181022; --bg-shell: #120c1b; --surface-1: #271a38;
   --surface-2: #392650; --border: #59406f; --border-strong: #80609a;
-  --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a087b1;
+  --text-1: #faf2ff; --text-2: #cdb4de; --text-3: #a78eb9;
   --accent: #c488f7; --accent-hover: #dcacff; --accent-soft: #c488f726;
   --on-accent: #220d32; --prog: #c488f7;
   --border-field: #9d7ebb;
@@ -275,7 +275,7 @@
 [data-theme="soundcloud"] {
   --bg-base: #20140e; --bg-shell: #180f0b; --surface-1: #302017;
   --surface-2: #493022; --border: #694832; --border-strong: #936447;
-  --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #aa8971;
+  --text-1: #fff6ed; --text-2: #d9bca4; --text-3: #ba9980;
   --accent: #ff8a3d; --accent-hover: #ffad73; --accent-soft: #ff8a3d26;
   --on-accent: #2c1105; --prog: #ff8a3d;
   --border-field: #b3836a;
