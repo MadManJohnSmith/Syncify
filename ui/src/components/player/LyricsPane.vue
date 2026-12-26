@@ -24,8 +24,8 @@
             role="img"
             aria-label="Instrumental break"
             data-testid="lyrics-break"
-            :data-state="itemState(i, activeIndex)"
-            :style="{ '--lyric-opacity': lyricOpacity(itemDistance(i, activeIndex)) }"
+            :data-state="itemState(i, activeIndex, firstActiveIndex)"
+            :style="{ '--lyric-opacity': lyricOpacity(distanceToActive(i)) }"
           >
             <span
               v-for="dot in 3"
@@ -43,9 +43,10 @@
             class="lyrics-line"
             :class="{ 'lyrics-line--words': item.line.words.length > 0 }"
             :data-testid="`lyric-line-${item.index}`"
-            :data-state="itemState(i, activeIndex)"
-            :aria-current="i === activeIndex ? 'true' : undefined"
-            :style="{ '--lyric-opacity': lyricOpacity(itemDistance(i, activeIndex)) }"
+            :data-state="itemState(i, activeIndex, firstActiveIndex)"
+            :aria-current="isActive(i) ? 'true' : undefined"
+            :dir="textDirection(item.line.text)"
+            :style="{ '--lyric-opacity': lyricOpacity(distanceToActive(i)) }"
             @click="emit('seek', item.line.timeSec)"
             @keydown.enter.prevent="emit('seek', item.line.timeSec)"
             @keydown.space.prevent="emit('seek', item.line.timeSec)"
@@ -70,7 +71,7 @@
       <!-- Plain text: stanzas, readable measure, no dump look -->
       <article v-else class="lyrics-plain select-text" data-testid="lyrics-plain">
         <p v-for="(stanza, sIdx) in stanzas" :key="sIdx" class="lyrics-plain__stanza" data-testid="lyrics-plain-stanza">
-          <span v-for="(text, lIdx) in stanza" :key="lIdx" class="lyrics-plain__line">{{ text }}</span>
+          <span v-for="(text, lIdx) in stanza" :key="lIdx" class="lyrics-plain__line" :dir="textDirection(text)">{{ text }}</span>
         </p>
       </article>
     </div>
@@ -100,6 +101,9 @@ import { findActiveWordIndex } from '../../utils/lrcParser'
 import {
   buildLyricsItems,
   findActiveItemIndex,
+  firstActiveItemIndex,
+  nextStartSec,
+  textDirection,
   findInstrumentalBreak,
   interpolatePosition,
   itemDistance,
@@ -139,6 +143,10 @@ let anchor: PositionAnchor = { positionSec: props.positionSec, atMs: nowMs() }
 const isSynced = computed(() => props.lyricsDocument.lines.length > 0)
 const items = computed(() => buildLyricsItems(props.lyricsDocument.lines))
 const activeIndex = computed(() => findActiveItemIndex(items.value, displayPos.value))
+const firstActiveIndex = computed(() => firstActiveItemIndex(items.value, activeIndex.value))
+const isActive = (index: number) => index >= firstActiveIndex.value && index <= activeIndex.value
+const distanceToActive = (index: number) =>
+  isActive(index) ? 0 : itemDistance(index, index < firstActiveIndex.value ? firstActiveIndex.value : activeIndex.value)
 const breakProgress = computed(() => findInstrumentalBreak(items.value, displayPos.value)?.progress ?? 0)
 const stanzas = computed(() => splitPlainStanzas(props.lyricsDocument.plainText))
 
@@ -150,7 +158,7 @@ function setItemRef(el: unknown, index: number) {
 const { paused, follow, resume, notifyUserScroll } = useLyricsAutoScroll({
   container: scroller,
   reducedMotion,
-  target: () => (activeIndex.value >= 0 ? itemElements[activeIndex.value] ?? null : null),
+  target: () => (activeIndex.value >= 0 ? itemElements[firstActiveIndex.value] ?? null : null),
 })
 
 function onUserGesture() {
@@ -170,7 +178,8 @@ function onScrollKey(event: KeyboardEvent) {
 watch(activeIndex, () => follow())
 
 // A different lyric (new track or a refreshed version) starts from the top.
-watch(() => props.lyricsDocument, () => {
+// PL-42: the same words read again (resume, queue edit) keep the reader's place.
+watch(() => JSON.stringify(props.lyricsDocument), () => {
   if (scroller.value) scroller.value.scrollTop = 0
   nextTick(follow)
 })
@@ -205,16 +214,20 @@ function frame() {
   if (!props.playing || reducedMotion.value || !isSynced.value) return
   const pos = interpolatePosition(anchor, nowMs(), true, props.playbackRate ?? 1)
   const line = findActiveItemIndex(items.value, pos)
-  const word = wordIndexAt(line, pos)
-  if (line !== activeIndex.value || word !== wordIndexAt(line, displayPos.value)) {
+  const group: number[] = []
+  for (let i = firstActiveItemIndex(items.value, line); i >= 0 && i <= line; i++) group.push(i)
+  if (line !== activeIndex.value || group.some(i => wordIndexAt(i, pos) !== wordIndexAt(i, displayPos.value))) {
     // Cambió la línea o la palabra: un único re-render pinta los nuevos estados.
     displayPos.value = pos
-  } else if (word >= 0) {
-    const item = items.value[line]
-    const el = itemElements[line]?.querySelector<HTMLElement>('.karaoke-word--active')
-    if (item?.kind === 'line' && el) {
-      const nextStart = items.value[line + 1]?.startSec ?? null
-      el.style.setProperty('--word-fill', `${wordFill(item.line.words, word, pos, nextStart, false, 2)}%`)
+  } else {
+    for (const i of group) {
+      const item = items.value[i]
+      const word = wordIndexAt(i, pos)
+      const el = itemElements[i]?.querySelector<HTMLElement>('.karaoke-word--active')
+      if (word >= 0 && item?.kind === 'line' && el) {
+        const nextStart = nextStartSec(items.value, i)
+        el.style.setProperty('--word-fill', `${wordFill(item.line.words, word, pos, nextStart, false, 2)}%`)
+      }
     }
   }
   frameHandle = requestAnimationFrame(frame)
@@ -241,14 +254,14 @@ onBeforeUnmount(stopFrames)
 
 /** Class of a word inside the active line: sung, being sung (wipe), or pending. */
 function wordClass(itemIndex: number, item: LyricsLineItem, wordIdx: number): string {
-  if (itemIndex !== activeIndex.value) return ''
+  if (!isActive(itemIndex)) return ''
   return `karaoke-word--${wordState(item.line.words, wordIdx, displayPos.value)}`
 }
 
 function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Record<string, string> | undefined {
-  if (itemIndex !== activeIndex.value) return undefined
+  if (!isActive(itemIndex)) return undefined
   if (wordState(item.line.words, wordIdx, displayPos.value) !== 'active') return undefined
-  const nextStart = items.value[itemIndex + 1]?.startSec ?? null
+  const nextStart = nextStartSec(items.value, itemIndex)
   const percent = wordFill(item.line.words, wordIdx, displayPos.value, nextStart, reducedMotion.value, 2)
   return { '--word-fill': `${percent}%` }
 }
@@ -271,7 +284,7 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   border-radius: 0.7em;
   cursor: pointer;
   user-select: text;
-  text-align: left;
+  text-align: start;
   font-family: var(--font-display);
   font-weight: 700;
   font-size: clamp(1.5rem, 1.05rem + 1.7vw, 2.6rem);
@@ -290,6 +303,11 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
     color 0.6s cubic-bezier(0.22, 1, 0.36, 1),
     filter 0.6s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, opacity;
+}
+
+/* PL-65: la línea de derecha a izquierda escala desde su borde de inicio. */
+.lyrics-line[dir='rtl'] {
+  transform-origin: right center;
 }
 
 /* #56: tres estados distintos. Lo ya cantado se ve en un tono apagado y algo
@@ -363,6 +381,15 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
   background-clip: text;
   color: transparent;
   filter: drop-shadow(0 0 0.28em color-mix(in srgb, var(--accent) 35%, transparent));
+}
+
+/* PL-65: el barrido sigue el sentido de lectura. */
+.lyrics-line[dir='rtl'] .karaoke-word--active {
+  background-image: linear-gradient(
+    270deg,
+    var(--accent) 0 max(0%, calc(var(--word-fill, 0%) - 3%)),
+    color-mix(in srgb, var(--text-1) 45%, transparent) min(100%, calc(var(--word-fill, 0%) + 3%)) 100%
+  );
 }
 
 /* Instrumental break: three dots that light up with the break's progress. */
@@ -454,8 +481,11 @@ function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Re
 
 /* Compact: the sidebar peek. Same karaoke and states, sidebar-sized type,
    room above/below scaled to its short height. */
+.lyrics-pane--compact {
+  container-type: size;
+}
 .lyrics-pane--compact .lyrics-scroll {
-  padding: 42% 0.25rem;
+  padding: 42cqh 0.25rem;
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 78%, transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 78%, transparent 100%);

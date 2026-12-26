@@ -175,19 +175,50 @@ export function projectMetadata(meta: TrackMetadataWithSources): PlayerTrack {
     };
 }
 
+/** Rechazo del backend a una carga que otra más reciente dejó sin efecto. */
+function isReplacedLoad(message: string): boolean {
+    return message.startsWith('carga reemplazada');
+}
+
 function isProviderEntry(entry: PlaybackQueueEntry): boolean {
     return entry.trackId === 0;
 }
 
+const PROVIDER_TRACKS_STORAGE_KEY = 'syncify:provider-tracks';
+const PROVIDER_TRACKS_LIMIT = 200;
+
+/**
+ * PL-22: el backend solo guarda la identidad de una entrada de catálogo; lo
+ * que la UI sabía de ella (título, artista, portada) se conserva aquí para el
+ * avance automático y el reinicio.
+ */
+function storedProviderTracks(): Record<string, PlayerTrack> {
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(PROVIDER_TRACKS_STORAGE_KEY) ?? '{}');
+        return stored && typeof stored === 'object' ? stored as Record<string, PlayerTrack> : {};
+    } catch {
+        return {};
+    }
+}
+
+function rememberProviderTrack(serviceId: number, serviceTrackId: string, track: PlayerTrack): void {
+    const key = `${serviceId}:${serviceTrackId}`;
+    const stored = storedProviderTracks();
+    delete stored[key];
+    stored[key] = track;
+    const kept = Object.entries(stored).slice(-PROVIDER_TRACKS_LIMIT);
+    try {
+        localStorage.setItem(PROVIDER_TRACKS_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
+    } catch {
+        /* sin almacenamiento: dura lo que la sesión */
+    }
+}
+
 /** Proyección honesta: una efímera no tiene todavía metadatos de biblioteca. */
 function providerProjection(entry: PlaybackQueueEntry): PlayerTrack {
-    return entry.track ?? {
-        id: 0,
-        title: entry.serviceTrackId ? `Provider item ${entry.serviceTrackId}` : 'Provider item',
-        artist: '',
-        album: null,
-        coverUrl: null,
-    };
+    return entry.track
+        ?? storedProviderTracks()[`${entry.serviceId}:${entry.serviceTrackId}`]
+        ?? { id: 0, title: 'Catalog track', artist: '', album: null, coverUrl: null };
 }
 
 function mapQueueEntry(dto: PlaybackQueueEntryDto): PlaybackQueueEntry {
@@ -317,9 +348,24 @@ interface Transition {
 
 let activeTransition: Transition | null = null;
 
+/** PL-24: saltos del avance manual que está cargando; `null` si no hay ninguno. */
+let advancingSkips: number | null = null;
+/**
+ * PL-23: pistas que «previous» devolvió a pendientes antes de que la carga
+ * confirmara, de la más antigua a la más reciente.
+ */
+let unconfirmedBacks: PlaybackQueueEntry[] = [];
+/**
+ * PL-29: una carga fallida deja sonando la pista anterior; si el backend ya
+ * publicó otra generación, sus ticks llegan con ella. Se reconoce por duración
+ * y posición.
+ */
+let survivingLoad: { positionSec: number; durationSec: number } | null = null;
+
 /** Abre una transición y deja sin efecto la anterior (si la hay). */
 function beginTransition(): Transition {
     playbackRequestSeq += 1;
+    advancingSkips = null;
     const transition: Transition = { aborted: false };
     if (activeTransition) activeTransition.aborted = true;
     activeTransition = transition;
@@ -421,20 +467,25 @@ async function topUpFromFeeder(): Promise<void> {
             void maybeAutoplay();
             return;
         }
+        // PL-21: con shuffle cada ventana entra barajada; el orden base sigue
+        // siendo el de la consulta.
+        const positions = more.map((_, i) => i);
+        const order = shuffle.value ? shuffled(positions) : positions;
+        const incoming = order.map(i => more[i]);
         let ids: string[] = [];
         try {
-            ids = await playbackQueueEnqueue(more.map(t => t.id), false);
+            ids = await playbackQueueEnqueue(incoming.map(t => t.id), false);
         } catch (err) {
             console.warn(`[player] queue window not persisted: ${messageOf(err)}`);
         }
         if (feeder !== queueFeeder) return;
-        const entries: PlaybackQueueEntry[] = more.map((track, i) => ({
+        const entries: PlaybackQueueEntry[] = incoming.map((track, i) => ({
             entryId: ids[i] ? ids[i] : uuidV4(),
             trackId: track.id,
             track,
         }));
         queue.value = [...queue.value, ...entries];
-        baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+        baseOrder = [...baseOrder, ...positions.map(i => entries[order.indexOf(i)].entryId)];
     } catch (err) {
         console.warn(`[player] could not load the next queue window: ${messageOf(err)}`);
     } finally {
@@ -575,6 +626,8 @@ watch(queue, persistAutoplayEntryIds);
 function setAutoplay(on: boolean): void {
     autoplay.value = on;
     autoplayHeldFor = null;
+    // Activarlo sobre una cola ya terminada la rellena, pero no arranca sola.
+    queueEndedSeq = null;
     try {
         localStorage.setItem(AUTOPLAY_STORAGE_KEY, on ? '1' : '0');
     } catch {
@@ -787,7 +840,16 @@ function bindEngineEvents(): void {
     bound = true;
     void onPlayerTick(tick => {
         // Stale events from an already replaced track are discarded.
-        if (tick.seq !== engineSeq) return;
+        if (tick.seq !== engineSeq) {
+            if (!isSurvivingTick(tick.seq, tick.positionSec, tick.durationSec)) return;
+            engineSeq = tick.seq;
+        }
+        // PL-29: la pista anterior sigue sonando; el error de la carga que
+        // falló ya se avisó y no describe lo que suena.
+        if (survivingLoad && !isLoadingSource.value && tick.state === 'playing') {
+            survivingLoad = null;
+            error.value = null;
+        }
         const wasPlaying = isPlaying.value;
         engineState = tick.state;
         // Pausa por buffer: el motor está pausado pero la intención del usuario
@@ -832,7 +894,11 @@ function bindEngineEvents(): void {
         console.warn(`[player] could not subscribe to player:stream-state: ${messageOf(err)}`);
     });
     void onPlayerEnded(seq => {
-        if (seq !== engineSeq) return;
+        if (seq !== engineSeq) {
+            if (!survivingLoad || isLoadingSource.value || seq < engineSeq) return;
+            engineSeq = seq;
+        }
+        survivingLoad = null;
         engineState = 'stopped';
         isPlaying.value = false;
         // #799: el final natural saca a la pista de «buffering/cargando». El
@@ -922,7 +988,10 @@ function bindEngineEvents(): void {
         // proyecta el modo persistido; si shuffle reordenó los pendientes, el
         // orden nuevo viaja en el evento para no divergir del agregado.
         shuffle.value = !!modes.shuffle;
-        if (isValidRepeat(modes.repeat)) repeat.value = modes.repeat;
+        if (isValidRepeat(modes.repeat) && modes.repeat !== repeat.value) {
+            queueEndedSeq = null;
+            repeat.value = modes.repeat;
+        }
         if (Array.isArray(modes.pendingEntryIds)) {
             const byId = new Map(queue.value.map(entry => [entry.entryId, entry]));
             const reordered = modes.pendingEntryIds
@@ -942,6 +1011,35 @@ function bindEngineEvents(): void {
 // ---------------------------------------------------------------------------
 // Playback core
 // ---------------------------------------------------------------------------
+
+function isSurvivingTick(seq: number, position: number, duration: number | null): boolean {
+    if (!survivingLoad || isLoadingSource.value || seq <= engineSeq) return false;
+    const sameLength = duration === null || survivingLoad.durationSec <= 0
+        || Math.abs(duration - survivingLoad.durationSec) < 0.5;
+    return sameLength && position >= survivingLoad.positionSec - 1;
+}
+
+/** PL-23: la carga falló; «previous» se deshace y la UI vuelve a lo que suena. */
+function undoUnconfirmedPrevious(): void {
+    const backs = unconfirmedBacks.reverse();
+    unconfirmedBacks = [];
+    if (backs.length === 0) return;
+    for (const back of backs) {
+        removePending(back.entryId);
+        if (currentEntry.value) pushHistory(currentEntry.value);
+        currentEntry.value = back;
+    }
+    persistCurrentEntries('undo-previous', backs.map(e => e.entryId));
+}
+
+/** Cada id pasa a actual por turno; la anterior queda archivada en el historial. */
+function persistCurrentEntries(what: string, entryIds: string[]): void {
+    const [first, ...rest] = entryIds;
+    persistQueueWrite(what, () => rest.reduce<Promise<unknown>>(
+        (chain, id) => chain.then(() => playbackQueueSetCurrentEntry(id)),
+        Promise.resolve(playbackQueueSetCurrentEntry(first)),
+    ));
+}
 
 function pushHistory(entry: PlaybackQueueEntry): void {
     history.value = [...history.value, { ...entry }].slice(-HISTORY_LIMIT);
@@ -971,9 +1069,13 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
     // #821: lo que la UI ya conoce de la entrada (cola o historial) se pinta ya;
     // esperar a `get_track_metadata` dejaba la pista anterior en pantalla (o
     // ninguna) mientras la nueva ya sonaba.
-    const knownTrack = [...queue.value, ...history.value]
+    // PL-33: en repeat one la entrada que avanza es la actual.
+    const knownTrack = [...queue.value, ...history.value, ...(previous ? [previous] : [])]
         .find(entry => entry.entryId === advanced.entryId)?.track;
     engineSeq = advanced.seq;
+    advancingSkips = null;
+    unconfirmedBacks = [];
+    survivingLoad = null;
     loadedPath = advanced.trackId > 0
         ? `backend:${advanced.trackId}`
         : `backend-entry:${advanced.entryId}`;
@@ -1022,7 +1124,7 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
         serviceTrackId: advanced.serviceTrackId ?? null,
     };
     if (isProviderEntry(nextEntry)) {
-        const track = providerProjection(nextEntry);
+        const track = knownTrack ?? providerProjection(nextEntry);
         currentEntry.value = { ...nextEntry, track };
         updateMediaSessionMetadata(track);
         return;
@@ -1135,6 +1237,7 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
     isLoadingSource.value = true;
     trackEnded.value = false;
     awaitingNext.value = false;
+    const previousQuality = streamQuality.value;
     streamQuality.value = null;
     streamError.value = null;
     isBuffering.value = false;
@@ -1157,6 +1260,8 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
             : null;
         engineState = 'playing';
         isPlaying.value = true;
+        unconfirmedBacks = [];
+        survivingLoad = null;
         consecutiveFailures = 0;
         setMediaSessionPlaybackState('playing');
         positionSec.value = 0;
@@ -1170,8 +1275,15 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
         updateMediaSessionMetadata(track);
         return 'played';
     } catch (err) {
-        if (transition.aborted) return 'aborted';
+        // Un avance del backend o de MPRIS pudo tomar el relevo sin abortar la
+        // transición de la UI: no es un fallo que contar.
+        if (transition.aborted || isReplacedLoad(messageOf(err))) return 'aborted';
         reportEngineFailure(err);
+        if (loadedPath !== null) {
+            survivingLoad = { positionSec: positionSec.value, durationSec: durationSec.value };
+            streamQuality.value = previousQuality;
+            undoUnconfirmedPrevious();
+        }
         return 'failed';
     } finally {
         if (!transition.aborted) isLoadingSource.value = false;
@@ -1180,14 +1292,39 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
 
 type AdvanceResult = 'played' | 'stopped' | 'empty';
 
+/** La entrada ya suena: ella (y las saltadas antes) salen de pendientes. */
+function commitAdvance(skippedIds: string[], entry: PlaybackQueueEntry, track: PlayerTrack): void {
+    const consumed = queue.value.filter(e => skippedIds.includes(e.entryId));
+    consumed.push({ ...entry, track });
+    for (const item of consumed) {
+        removePending(item.entryId);
+        if (currentEntry.value) pushHistory(currentEntry.value);
+        currentEntry.value = item;
+    }
+    // El agregado del backend hace cada transición completa de una vez: cabeza
+    // consumida, current anterior → historial y posición a 0.
+    persistCurrentEntries('set-current', consumed.map(e => e.entryId));
+    void topUpFromFeeder();
+}
+
+/** Un «next» o «previous» que no abrió no cambia nada: se dice por qué. */
+function noticeLoadFailure(): void {
+    if (loadedPath !== null) useToast().error('Could not play the track', error.value ?? undefined);
+}
+
 /**
  * Advances by consuming the head of the queue. The head is NOT removed until
  * resolution and startup succeed; IDs that disappeared are discarded on the
  * fly and an unclassifiable failure keeps the head and stops advancing.
+ *
+ * PL-24: `skips` son las pulsaciones de «next» acumuladas mientras la cabeza
+ * cargaba: se abre la entrada que hay esas posiciones más allá.
  */
-async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
+async function advanceFromHead(transition: Transition, skips = 0): Promise<AdvanceResult> {
     while (queue.value.length > 0) {
-        const entry = queue.value[0];
+        const index = Math.min(skips, queue.value.length - 1);
+        const entry = queue.value[index];
+        const skippedIds = queue.value.slice(0, index).map(e => e.entryId);
         const proj = await ensureProjection(entry);
         if (transition.aborted) return 'stopped';
         if (proj === 'dead') {
@@ -1200,7 +1337,7 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
         }
         error.value = null;
         const outcome = await resolveAndPlay(entry, transition);
-        if (transition.aborted) return 'stopped';
+        if (transition.aborted || outcome === 'aborted') return 'stopped';
         if (outcome === 'failed' && (skipFailedTracks || autoplayEntryIds.has(entry.entryId))) {
             // #798: la pista no se pudo abrir; se descarta de la cola y se
             // prueba la siguiente, con tope de fallos seguidos.
@@ -1213,17 +1350,37 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
             }
             continue;
         }
-        if (outcome !== 'played') return 'stopped';
-        removePending(entry.entryId);
-        if (currentEntry.value) pushHistory(currentEntry.value);
-        currentEntry.value = { ...entry, track: proj };
-        // El agregado del backend hace la transición completa de una vez:
-        // cabeza consumida, current anterior → historial y posición a 0.
-        persistQueueWrite('set-current', () => playbackQueueSetCurrentEntry(entry.entryId));
-        void topUpFromFeeder();
+        if (outcome !== 'played') {
+            noticeLoadFailure();
+            return 'stopped';
+        }
+        commitAdvance(skippedIds, entry, proj);
         return 'played';
     }
     return 'empty';
+}
+
+/** PL-55: «Play now» carga esa entrada sin reordenar la cola. */
+async function playEntryNow(entryId: string): Promise<void> {
+    const entry = queue.value.find(e => e.entryId === entryId);
+    if (!entry) return;
+    const transition = beginTransition();
+    bindEngineEvents();
+    const proj = await ensureProjection(entry);
+    if (transition.aborted) return;
+    if (proj === 'dead') {
+        removeEntry(entryId);
+        return;
+    }
+    if (proj === 'error') {
+        error.value = `Could not validate track ${entry.trackId} in the queue`;
+        return;
+    }
+    error.value = null;
+    const outcome = await resolveAndPlay(entry, transition);
+    if (transition.aborted) return;
+    if (outcome === 'played') commitAdvance([], entry, proj);
+    else if (outcome === 'failed') noticeLoadFailure();
 }
 
 /**
@@ -1255,11 +1412,13 @@ async function handleExhausted(transition: Transition): Promise<void> {
     // repeat off (or manual next() with no pending entries): no-op.
 }
 
-async function advanceTrack(): Promise<void> {
+async function advanceTrack(skips = 0): Promise<void> {
     const transition = beginTransition();
     bindEngineEvents();
-    const result = await advanceFromHead(transition);
+    advancingSkips = skips;
+    const result = await advanceFromHead(transition, skips);
     if (transition.aborted) return;
+    advancingSkips = null;
     flushSkippedNotice();
     if (result !== 'empty') return;
     await handleExhausted(transition);
@@ -1470,6 +1629,7 @@ async function enqueueProviderEntry(
         item.serviceTrackId,
         atFront,
     );
+    rememberProviderTrack(item.serviceId, item.serviceTrackId, providerEntryProjection(item));
     return {
         entryId,
         trackId: 0,
@@ -1493,6 +1653,8 @@ async function playProviderItem(item: ProviderPlayableItem): Promise<void> {
     }
     const outcome = await resolveAndPlay(entry, transition);
     if (transition.aborted) return;
+    // Reemplazada por un avance del backend: la efímera no queda pendiente.
+    if (outcome === 'aborted') persistQueueWrite('remove', () => playbackQueueRemove(entry.entryId));
     if (outcome === 'failed') {
         // El motor resuelve la efímera por su fila de cola: si no arrancó, la
         // entrada pendiente no debe quedarse huérfana.
@@ -1674,12 +1836,16 @@ function moveEntry(entryId: string, toIndex: number): void {
 function next(): void {
     // next() ignores repeat-one: it jumps to the pending entries; with the queue exhausted,
     // repeat 'all' rebuilds and plays, and 'off'/'one' are no-ops.
-    void advanceTrack();
+    // PL-24: con una carga de «next» en vuelo, cada pulsación salta una más.
+    void advanceTrack(advancingSkips === null
+        ? 0
+        : Math.min(advancingSkips + 1, Math.max(0, queue.value.length - 1)));
 }
 
 async function previous(): Promise<void> {
     bindEngineEvents();
-    if (currentEntry.value && positionSec.value > 3) {
+    // Con otro «previous» aún cargando, la posición es la de la pista anterior.
+    if (currentEntry.value && positionSec.value > 3 && unconfirmedBacks.length === 0) {
         seek(0);
         return;
     }
@@ -1698,6 +1864,7 @@ async function previous(): Promise<void> {
         // The track left behind returns to the front of the pending entries.
         if (currentEntry.value) {
             const back = currentEntry.value;
+            unconfirmedBacks.push(back);
             queue.value = [back, ...queue.value];
             baseOrder = [back.entryId, ...baseOrder.filter(id => id !== back.entryId)];
         }
@@ -1712,7 +1879,7 @@ async function previous(): Promise<void> {
             console.warn(`[player] persisting queue failed (previous): ${messageOf(err)}`);
         }
         if (transition.aborted) return;
-        await resolveAndPlay(entry, transition);
+        if (await resolveAndPlay(entry, transition) === 'failed') noticeLoadFailure();
         return;
     }
     // No history: back to the start of the loaded track. With nothing loaded
@@ -1775,6 +1942,8 @@ function stop(): void {
     history.value = [];
     trackEnded.value = false;
     awaitingNext.value = false;
+    unconfirmedBacks = [];
+    survivingLoad = null;
     resetSkipSession();
     clearMediaSession();
     isLoadingSource.value = false;
@@ -1786,6 +1955,7 @@ function seek(sec: number): void {
     const max = durationSec.value > 0 ? durationSec.value : Number.MAX_SAFE_INTEGER;
     const clamped = Math.min(Math.max(0, sec), max);
     positionSec.value = clamped;
+    if (survivingLoad) survivingLoad.positionSec = clamped;
     updateMediaSessionPosition();
     // Seek persistence is explicit here: the engine emits no 'seeked' event.
     void playerSeek(clamped)
@@ -1805,12 +1975,13 @@ function setRate(rate: number): void {
     });
 }
 
-function setVolume(v: number): void {
+/** `persist: false` mientras se arrastra el control: se guarda al soltar. */
+function setVolume(v: number, { persist = true }: { persist?: boolean } = {}): void {
     volume.value = clampVolume(v);
     void playerSetVolume(effectiveEngineVolume()).catch(() => {
         // Before the first load there is no engine yet; the load applies the volume.
     });
-    persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
+    if (persist) persistQueueWrite('volume', () => playbackStateSetVolume(volume.value, muted.value));
 }
 
 function setMuted(m: boolean): void {
@@ -1846,6 +2017,7 @@ function toggleShuffle(): void {
 }
 
 function cycleRepeat(): void {
+    queueEndedSeq = null;
     repeat.value = repeat.value === 'off' ? 'all' : repeat.value === 'all' ? 'one' : 'off';
     persistQueueWrite('modes', () => playbackStateSetModes(shuffle.value, repeat.value));
 }
@@ -1983,7 +2155,7 @@ export function usePlayer() {
         // Proveedor P10b (#409): entradas efímeras sin materializar biblioteca.
         playProviderItem, enqueueProvider,
         // New actions (phase 1)
-        enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry,
+        enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry, playEntryNow,
         next, previous, setVolume, setMuted, toggleShuffle, cycleRepeat,
         autoplay, setAutoplay, startRadio,
         restoreFromPersistence,

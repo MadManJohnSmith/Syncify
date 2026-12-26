@@ -12,6 +12,9 @@ import PlaylistView from '@/views/PlaylistView.vue';
 import { save } from '@tauri-apps/plugin-dialog';
 import { mockInvoke, resetMocks } from '../setup';
 import { useDialog } from '@/composables/useToast';
+import { DENSITY_ROW_HEIGHTS } from '@/design/system';
+
+const ROW = DENSITY_ROW_HEIGHTS.playlistTrack.cozy;
 
 describe('PlaylistView', () => {
     beforeEach(() => {
@@ -345,8 +348,8 @@ describe('PlaylistView', () => {
                     const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
                     const element = scroller.element as HTMLElement;
                     Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
-                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
-                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
+                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * ROW + 600, configurable: true });
+                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * ROW, writable: true, configurable: true });
                     await scroller.trigger('scroll');
                     await flushPromises();
                 }
@@ -399,8 +402,8 @@ describe('PlaylistView', () => {
                     const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
                     const element = scroller.element as HTMLElement;
                     Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
-                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
-                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
+                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * ROW + 600, configurable: true });
+                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * ROW, writable: true, configurable: true });
                     await scroller.trigger('scroll');
                     await flushPromises();
                 };

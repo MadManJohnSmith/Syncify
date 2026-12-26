@@ -592,6 +592,27 @@ async fn get_library_inner(
             t.bpm,
             t.musical_key,
             t.release_year,
+            -- PL-07: without it every row looked unidentified.
+            t.musicbrainz_id,
+            -- PL-08/PL-09/PL-12: same editor fields as `query_library`.
+            (SELECT a_al.name FROM album_artists aa_al
+             JOIN artists a_al ON a_al.id = aa_al.artist_id
+             WHERE aa_al.album_id = t.album_id
+             ORDER BY aa_al.is_primary DESC, aa_al.rowid LIMIT 1) as album_artist_name,
+            t.subgenre,
+            t.record_label,
+            (SELECT GROUP_CONCAT(a_cr.name, ', ') FROM track_credits tc_cr
+             JOIN artists a_cr ON a_cr.id = tc_cr.artist_id
+             WHERE tc_cr.track_id = t.id AND tc_cr.role = 'composer') as composer,
+            al.upc as album_upc,
+            COALESCE(al.musicbrainz_id, d.musicbrainz_release_id) as album_musicbrainz_id,
+            t.energy,
+            t.danceability,
+            t.valence,
+            d.file_format as file_format,
+            d.file_size_bytes as file_size_bytes,
+            d.bit_depth as file_bit_depth,
+            d.sample_rate as file_sample_rate,
             t.explicit,
             t.is_favorite,
             t.favorite_at,
@@ -1560,8 +1581,12 @@ pub async fn fetch_local_playlist_tracks_page(
             COALESCE(d.file_format, ts.format) as quality,
             CASE
                 WHEN d.file_path IS NOT NULL THEN 'downloaded'
-                WHEN dq.status = 'queued' OR dq.status = 'downloading' THEN 'queued'
-                ELSE 'not_downloaded'
+                ELSE COALESCE(
+                    (SELECT dq.status FROM download_queue dq
+                     WHERE dq.track_id = t.id AND dq.status IN ('downloading', 'queued', 'failed')
+                     ORDER BY CASE dq.status WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END
+                     LIMIT 1),
+                    'not_downloaded')
             END as download_status,
             {metadata_score} as metadata_score,
             {lyrics_type} as lyrics_type,
@@ -1587,7 +1612,6 @@ pub async fn fetch_local_playlist_tracks_page(
         LEFT JOIN services s ON s.id = ts.service_id
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id AND d.missing_since IS NULL
-        LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
         WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
         ORDER BY pt.position ASC
@@ -1994,6 +2018,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_merge_items",
     "track_merges",
     "track_duplicate_dismissals",
+    "empty_upc_album_decisions",
     "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
@@ -6501,13 +6526,44 @@ pub struct PurgeOrphanEmptyAlbumsReport {
 
 /// Transactional helper to purge empty orphan albums and orphan album_artists references (TASK-70).
 ///
-/// Never deletes a favorite album (it is imported without tracks on purpose, #817) nor an
-/// album that only keeps its tracks through a merge link (`track_album_links`, #779).
+/// Only albums matching `ORPHAN_ALBUM_SQL` (no tracks by any path, no UPC, no
+/// provider or MusicBrainz id, not favorite, no collection membership) that are
+/// not stubs. Nothing is deleted without a verified full copy of the database
+/// (ADR-0027 §6).
 pub async fn perform_purge_orphan_empty_albums(
     db: &sqlx::SqlitePool,
 ) -> Result<PurgeOrphanEmptyAlbumsReport, String> {
+    use crate::services::orphan_albums::{backup_and_verify, backup_path_beside, ORPHAN_ALBUM_SQL};
+    let criterion = format!("{ORPHAN_ALBUM_SQL} AND COALESCE(a.is_stub, 0) != 1");
+    const DANGLING: &str = "album_id NOT IN (SELECT id FROM albums)";
+
+    // The ids are fixed before the copy, so every deleted row is in it.
+    let ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT a.id FROM albums a WHERE {criterion}"))
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Failed to list empty orphan albums: {}", e))?;
+    let dangling: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM album_artists WHERE {DANGLING}"
+    ))
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Failed to count dangling album_artists: {}", e))?;
+    let backup = if ids.is_empty() && dangling == 0 {
+        None
+    } else {
+        let target = backup_path_beside(db, "orphan_album_purge")
+            .await
+            .ok_or_else(|| "nothing was purged: the database could not be backed up".to_string())?;
+        backup_and_verify(db, &target).await?;
+        Some(target)
+    };
+    let ids = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+    let doomed = format!(
+        "SELECT a.id FROM albums a WHERE a.id IN (SELECT value FROM json_each(?1)) AND {criterion}"
+    );
+
     let mut tx = db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Failed to begin transaction: {}", e))?;
 
@@ -6524,40 +6580,27 @@ pub async fn perform_purge_orphan_empty_albums(
     .await
     .map_err(|e| format!("Failed to count preserved stubs: {}", e))?;
 
-    // 2. Delete orphan album_artists corresponding to the empty orphan albums to be deleted,
-    // as well as any dangling album_artists pointing to non-existent albums.
-    let deleted_album_artists = sqlx::query(
-        r#"
-        DELETE FROM album_artists
-        WHERE album_id IN (
-            SELECT id FROM albums
-            WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-              AND (is_stub != 1 OR is_stub IS NULL)
-              AND is_favorite = 0
-              AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
-        )
-        OR album_id NOT IN (SELECT id FROM albums)
-        "#,
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to purge orphan album_artists: {}", e))?
-    .rows_affected();
+    let (mut deleted_albums, mut deleted_album_artists) = (0, 0);
+    if backup.is_some() {
+        // 2. Delete orphan album_artists of the albums to be deleted, as well as
+        // any dangling album_artists pointing to non-existent albums.
+        deleted_album_artists = sqlx::query(&format!(
+            "DELETE FROM album_artists WHERE album_id IN ({doomed}) OR {DANGLING}"
+        ))
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to purge orphan album_artists: {}", e))?
+        .rows_affected();
 
-    // 3. Delete empty orphan albums (excluding stubs with is_stub = 1)
-    let deleted_albums = sqlx::query(
-        r#"
-        DELETE FROM albums
-        WHERE id NOT IN (SELECT DISTINCT album_id FROM tracks WHERE album_id IS NOT NULL)
-          AND (is_stub != 1 OR is_stub IS NULL)
-          AND is_favorite = 0
-          AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = albums.id)
-        "#,
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to purge empty orphan albums: {}", e))?
-    .rows_affected();
+        // 3. Delete the empty orphan albums
+        deleted_albums = sqlx::query(&format!("DELETE FROM albums WHERE id IN ({doomed})"))
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to purge empty orphan albums: {}", e))?
+            .rows_affected();
+    }
 
     // 4. Verify integrity and foreign keys before commit
     let fk_violations: Vec<(String, Option<i64>, String, i64)> =
@@ -6578,6 +6621,7 @@ pub async fn perform_purge_orphan_empty_albums(
         .map_err(|e| format!("Failed to commit transaction: {}", e))?;
 
     tracing::info!(
+        backup = ?backup,
         "purge_orphan_empty_albums: purged {} albums, {} album_artists links, preserved {} stubs",
         deleted_albums,
         deleted_album_artists,

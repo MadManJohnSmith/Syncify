@@ -139,6 +139,7 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
 import { metadataApi } from '@/api/metadata'
+import { libraryApi } from '@/api/library'
 import type { LibraryTrack } from '@/api/types'
 
 // Types
@@ -224,11 +225,11 @@ async function applyMatch(match: MatchResult) {
   isApplying.value = true
   
   try {
-    await metadataApi.applyMusicBrainzMatch(props.track.id, match.recording_id)
-    emit('saved', { 
-      ...props.track, // Helper to return simplified logic, actual data reload is preferred
-      musicbrainz_id: match.recording_id // Update ID at least
-    })
+    const trackId = props.track.id
+    await metadataApi.applyMusicBrainzMatch(trackId, match.recording_id)
+    // The caller's row has its own shape: hand back the library row, re-read.
+    const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
+    if (fresh) emit('saved', fresh as unknown as LibraryTrack)
     emit('update:modelValue', false)
   } catch (error) {
     console.error('Failed to apply MusicBrainz match:', error)

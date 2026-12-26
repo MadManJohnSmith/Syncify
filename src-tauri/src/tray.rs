@@ -815,6 +815,13 @@ pub fn handle_menu_click<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
+/// Resultado de «Sync all»: cuántas cuentas terminaron y por qué fallaron las demás.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct SyncAllOutcome {
+    pub synced: usize,
+    pub failures: Vec<String>,
+}
+
 /// Run a full sync across every active service (tray 'Sync All Services').
 ///
 /// Uses the same engine as the `sync_service` Tauri command
@@ -828,7 +835,7 @@ pub fn handle_menu_click<R: Runtime>(app: &AppHandle<R>, id: &str) {
 /// and each account asks for its turn with `request_manual_turn`. A press that
 /// meets a running sync of the same service (scheduled or a previous press)
 /// is queued behind it instead of being dropped or running in parallel.
-pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<usize, String> {
+pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<SyncAllOutcome, String> {
     let db = app.state::<crate::AppState>().db.clone();
 
     let accounts = crate::sync::profile::active_participating_accounts(&db)
@@ -837,7 +844,7 @@ pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<usize, 
 
     if accounts.is_empty() {
         tracing::info!("Tray 'Sync All Services': no participating active accounts");
-        return Ok(0);
+        return Ok(SyncAllOutcome::default());
     }
 
     // Cada cuenta corre por separado: un fallo o un 401/403 detiene solo esa
@@ -858,12 +865,15 @@ pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<usize, 
     })
     .await;
 
-    let mut synced = 0usize;
+    let mut outcome = SyncAllOutcome::default();
     let mut reports = Vec::with_capacity(results.len());
     for (_account_id, service, result) in &results {
         match result {
-            Ok(_) => synced += 1,
-            Err(e) => tracing::warn!("Tray sync of '{}' failed: {}", service, e),
+            Ok(_) => outcome.synced += 1,
+            Err(e) => {
+                tracing::warn!("Tray sync of '{}' failed: {}", service, e);
+                outcome.failures.push(format!("{}: {}", service, e));
+            }
         }
         reports.push(AccountSyncReport::from_result(service, result));
     }
@@ -881,7 +891,7 @@ pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<usize, 
         let _ = app.emit("syncify:notification", &notification);
     }
 
-    Ok(synced)
+    Ok(outcome)
 }
 
 /// Update tray icon based on state

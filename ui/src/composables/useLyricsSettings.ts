@@ -197,6 +197,7 @@ export function useLyricsSettings() {
     const languageOptions = [
         { value: 'original', label: 'Original language (any)' },
         { value: 'en', label: 'English' },
+        { value: 'es', label: 'Spanish' },
         { value: 'match', label: 'Match track language' },
         { value: 'multi', label: 'Multi-language' },
     ]
@@ -211,6 +212,7 @@ export function useLyricsSettings() {
     // Retry frequency options for UI
     const retryFrequencyOptions = [
         { value: 'never', label: 'Never' },
+        { value: 'always', label: 'Always' },
         { value: 'hourly', label: 'Hourly' },
         { value: 'daily', label: 'Daily' },
         { value: 'weekly', label: 'Weekly' },

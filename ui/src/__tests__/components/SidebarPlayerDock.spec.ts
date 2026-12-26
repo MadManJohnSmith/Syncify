@@ -73,7 +73,7 @@ describe('SidebarPlayerDock', () => {
     const wrapper = mountDock()
     const bar = wrapper.find('[data-testid="sidebar-player-seek"]')
     ;(bar.element as HTMLInputElement).value = '75'
-    await bar.trigger('input')
+    await bar.trigger('change')
     expect(seek).toHaveBeenCalledWith(75)
   })
 

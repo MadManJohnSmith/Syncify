@@ -48,6 +48,65 @@ pub struct PlaylistConflictReviewEntry {
     /// Valores decodificados solo para `membership`; `None` en `name`.
     pub local_track_ids: Option<Vec<i64>>,
     pub provider_track_ids: Option<Vec<i64>>,
+    /// P-16: lo que «Use provider» añadiría y quitaría, con título. Vacíos en
+    /// `name` y cuando solo cambia el orden.
+    #[serde(default)]
+    pub provider_added: Vec<ConflictTrack>,
+    #[serde(default)]
+    pub provider_removed: Vec<ConflictTrack>,
+}
+
+/// Una pista del diff de un conflicto de pertenencia. `title` es `None` si la
+/// pista ya no está en la biblioteca.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictTrack {
+    pub track_id: i64,
+    pub title: Option<String>,
+    pub artist_name: Option<String>,
+}
+
+/// Ocurrencias de `from` que no están en `other`, contando repeticiones.
+fn occurrences_missing(from: &[i64], other: &[i64]) -> Vec<i64> {
+    let mut available = std::collections::HashMap::<i64, usize>::new();
+    for id in other {
+        *available.entry(*id).or_default() += 1;
+    }
+    from.iter()
+        .filter(|id| match available.get_mut(*id) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .copied()
+        .collect()
+}
+
+async fn describe_tracks(db: &SqlitePool, ids: &[i64]) -> Result<Vec<ConflictTrack>, String> {
+    let mut tracks = Vec::with_capacity(ids.len());
+    for &track_id in ids {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT COALESCE(NULLIF(t.display_title, ''), t.title),
+                    (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                     WHERE ta.track_id = t.id AND ta.role = 'primary' LIMIT 1)
+             FROM tracks t WHERE t.id = ?",
+        )
+        .bind(track_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Failed to describe conflict track {track_id}: {e}"))?;
+        let (title, artist_name) = match row {
+            Some((title, artist_name)) => (Some(title), artist_name),
+            None => (None, None),
+        };
+        tracks.push(ConflictTrack {
+            track_id,
+            title,
+            artist_name,
+        });
+    }
+    Ok(tracks)
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -92,6 +151,8 @@ impl ReviewRow {
             resolved_at: self.resolved_at,
             local_track_ids,
             provider_track_ids,
+            provider_added: Vec::new(),
+            provider_removed: Vec::new(),
         }
     }
 }
@@ -252,7 +313,22 @@ pub async fn list_playlist_conflict_reviews_core(
         .fetch_all(db)
         .await
         .map_err(|e| format!("Failed to list playlist conflict reviews: {e}"))?;
-    Ok(rows.into_iter().map(ReviewRow::into_entry).collect())
+    let mut entries: Vec<PlaylistConflictReviewEntry> =
+        rows.into_iter().map(ReviewRow::into_entry).collect();
+    for entry in &mut entries {
+        if let Some(provider) = &entry.provider_track_ids {
+            // Contra la pertenencia de ahora, que es la que «Use provider»
+            // reemplaza; `local_value` queda como evidencia del momento.
+            let current =
+                crate::services::playlist_canonical::read_playlist_track_ids(db, entry.playlist_id)
+                    .await?;
+            let added = occurrences_missing(provider, &current);
+            let removed = occurrences_missing(&current, provider);
+            entry.provider_added = describe_tracks(db, &added).await?;
+            entry.provider_removed = describe_tracks(db, &removed).await?;
+        }
+    }
+    Ok(entries)
 }
 
 /// Resuelve una revisión pendiente. Solo `provider` escribe el valor remoto;
@@ -263,6 +339,21 @@ pub async fn resolve_playlist_conflict_review_core(
     review_id: i64,
     resolution: &str,
 ) -> Result<PlaylistConflictReviewEntry, String> {
+    resolve_seen_conflict_review_core(db, review_id, resolution, None).await
+}
+
+const REVIEW_CHANGED: &str =
+    "This conflict changed since you opened it. Check the new values and choose again.";
+
+/// Como `resolve_playlist_conflict_review_core`, pero rechaza la decisión si un
+/// refresco cambió el valor del proveedor desde que el usuario lo vio: la
+/// revisión pendiente se actualiza bajo el mismo id.
+pub async fn resolve_seen_conflict_review_core(
+    db: &SqlitePool,
+    review_id: i64,
+    resolution: &str,
+    seen_provider_value: Option<&str>,
+) -> Result<PlaylistConflictReviewEntry, String> {
     let resolution = ReviewResolution::parse(resolution)?;
     let review = load_review_row(db, review_id)
         .await?
@@ -272,6 +363,10 @@ pub async fn resolve_playlist_conflict_review_core(
             "Playlist conflict review {review_id} is already {}",
             review.status
         ));
+    }
+
+    if seen_provider_value.is_some_and(|seen| review.provider_value.as_deref() != Some(seen)) {
+        return Err(REVIEW_CHANGED.to_string());
     }
 
     let mut tx = db
@@ -322,16 +417,17 @@ pub async fn resolve_playlist_conflict_review_core(
     let result = sqlx::query(
         "UPDATE playlist_conflict_reviews
          SET status = ?, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND status = 'needs_review'",
+         WHERE id = ? AND status = 'needs_review' AND provider_value IS ?",
     )
     .bind(resolution.status())
     .bind(review_id)
+    .bind(review.provider_value.as_deref())
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("Failed to resolve playlist conflict review: {e}"))?;
     if result.rows_affected() == 0 {
         return Err(format!(
-            "Playlist conflict review {review_id} was already resolved"
+            "Playlist conflict review {review_id} changed or was already resolved"
         ));
     }
 
@@ -483,6 +579,13 @@ pub async fn resolve_playlist_conflict_review(
     state: tauri::State<'_, crate::AppState>,
     review_id: i64,
     resolution: String,
+    seen_provider_value: Option<String>,
 ) -> Result<PlaylistConflictReviewEntry, String> {
-    resolve_playlist_conflict_review_core(&state.db, review_id, &resolution).await
+    resolve_seen_conflict_review_core(
+        &state.db,
+        review_id,
+        &resolution,
+        seen_provider_value.as_deref(),
+    )
+    .await
 }

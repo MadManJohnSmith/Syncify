@@ -27,7 +27,8 @@
 //! **La fusión no borra nada que el usuario haya marcado.** El favorito, las
 //! pertenencias de cuenta, los créditos, los enlaces de álbum y los ids de
 //! proveedor de la fila que desaparece pasan a la que queda; lo único que se
-//! retira son filas que ya estaban repetidas en el destino. Las pistas no se
+//! retira son filas que ya estaban repetidas en el destino. La decisión local
+//! de corazón del álbum (0163) también pasa a la que queda. Las pistas no se
 //! tocan (solo su `album_id` / crédito): la fusión de pistas es de
 //! `services::track_duplicates`.
 
@@ -581,7 +582,11 @@ fn group_albums(rows: &[AlbumFacts], positions: &HashMap<i64, Positions>) -> Vec
     groups
 }
 
-async fn album_facts(conn: &mut SqliteConnection) -> Result<Vec<AlbumFacts>, sqlx::Error> {
+/// Todos los álbumes, o solo los de un UPC ya normalizado (`upc_key`).
+async fn album_facts(
+    conn: &mut SqliteConnection,
+    upc_key: Option<&str>,
+) -> Result<Vec<AlbumFacts>, sqlx::Error> {
     let sql = format!(
         "SELECT al.id, al.title, \
                 NULLIF(LTRIM(TRIM(al.upc), '0'), '') AS upc, \
@@ -595,10 +600,11 @@ async fn album_facts(conn: &mut SqliteConnection) -> Result<Vec<AlbumFacts>, sql
                 (SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id \
                   WHERE aa.album_id = al.id \
                   ORDER BY aa.is_primary DESC, aa.artist_id LIMIT 1) AS artist \
-         FROM albums al",
+         FROM albums al \
+         WHERE ?1 IS NULL OR LTRIM(TRIM(al.upc), '0') = ?1",
         live = not_merged_sql("t"),
     );
-    sqlx::query_as(&sql).fetch_all(conn).await
+    sqlx::query_as(&sql).bind(upc_key).fetch_all(conn).await
 }
 
 async fn album_positions(
@@ -627,7 +633,7 @@ async fn album_positions(
 async fn find_album_groups(
     conn: &mut SqliteConnection,
 ) -> Result<(Vec<RawAlbumGroup>, Vec<AlbumFacts>), sqlx::Error> {
-    let facts = album_facts(&mut *conn).await?;
+    let facts = album_facts(&mut *conn, None).await?;
     let positions = album_positions(conn).await?;
     let groups = group_albums(&facts, &positions);
     Ok((groups, facts))
@@ -647,6 +653,130 @@ impl From<&AlbumFacts> for AlbumRef {
             is_stub: row.is_stub,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Álbumes vacíos con UPC (ADR-0027 §6)
+// ---------------------------------------------------------------------------
+
+/// Qué se puede hacer con un álbum vacío que tiene UPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpcTwinClass {
+    /// Un solo álbum con pistas y el mismo UPC, sin ids en conflicto.
+    Linkable,
+    /// Varios álbumes con pistas y ese UPC, o ids de proveedor en conflicto.
+    Ambiguous,
+    /// Ningún álbum con pistas tiene ese UPC.
+    NoTwin,
+}
+
+impl UpcTwinClass {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Linkable => "linkable",
+            Self::Ambiguous => "ambiguous",
+            Self::NoTwin => "no_twin",
+        }
+    }
+}
+
+/// Álbum sin pistas por ningún camino y con UPC, con sus gemelos con pistas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmptyUpcCandidate {
+    pub album: AlbumRef,
+    /// UPC sin ceros a la izquierda (tal cual si es todo ceros).
+    pub upc_key: String,
+    pub class: UpcTwinClass,
+    pub twins: Vec<AlbumRef>,
+}
+
+fn classify(album: &AlbumFacts, twins: &[&AlbumFacts]) -> UpcTwinClass {
+    match twins {
+        [] => UpcTwinClass::NoTwin,
+        [twin] if !album.ids_conflict(twin) => UpcTwinClass::Linkable,
+        _ => UpcTwinClass::Ambiguous,
+    }
+}
+
+/// Todos los álbumes vacíos con UPC, o solo `only`. No escribe.
+pub(crate) async fn empty_upc_candidates(
+    conn: &mut SqliteConnection,
+    only: Option<i64>,
+) -> Result<Vec<EmptyUpcCandidate>, sqlx::Error> {
+    let empty: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.id, TRIM(a.upc) FROM albums a \
+         WHERE (?1 IS NULL OR a.id = ?1) AND TRIM(COALESCE(a.upc, '')) <> '' \
+           AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id) \
+           AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = a.id)",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let Some((_, first_upc)) = empty.first() else {
+        return Ok(Vec::new());
+    };
+    // Con un solo álbum basta leer los de su UPC.
+    let filter = only
+        .map(|_| first_upc.trim_start_matches('0').to_string())
+        .filter(|key| !key.is_empty());
+    let facts = album_facts(conn, filter.as_deref()).await?;
+    let mut by_id: HashMap<i64, &AlbumFacts> = HashMap::new();
+    let mut populated: HashMap<&str, Vec<&AlbumFacts>> = HashMap::new();
+    for row in &facts {
+        by_id.insert(row.id, row);
+        if let (Some(upc), true) = (row.upc.as_deref(), row.track_count > 0) {
+            populated.entry(upc).or_default().push(row);
+        }
+    }
+    Ok(empty
+        .into_iter()
+        .filter_map(|(id, upc)| {
+            let row = *by_id.get(&id)?;
+            let twins = row
+                .upc
+                .as_deref()
+                .and_then(|key| populated.get(key))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut album = AlbumRef::from(row);
+            album.upc = Some(upc.clone());
+            Some(EmptyUpcCandidate {
+                album,
+                upc_key: row.upc.clone().unwrap_or(upc),
+                class: classify(row, twins),
+                twins: twins.iter().map(|twin| AlbumRef::from(*twin)).collect(),
+            })
+        })
+        .collect())
+}
+
+/// Liga un álbum vacío a su único gemelo seguro, con la fusión de siempre.
+/// Vuelve a clasificar dentro de la transacción; `Stale` si ya no es lo mismo.
+/// El llamador hace antes la copia verificada de la base.
+pub(crate) async fn link_empty_upc_album(
+    pool: &SqlitePool,
+    album_id: i64,
+    twin_id: i64,
+) -> Result<(), DedupError> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_error("empty album link transaction failed"))?;
+    let candidate = empty_upc_candidates(&mut tx, Some(album_id))
+        .await
+        .map_err(db_error("empty album lookup failed"))?
+        .pop();
+    let still_safe = candidate.is_some_and(|c| {
+        c.class == UpcTwinClass::Linkable && c.twins.first().is_some_and(|t| t.id == twin_id)
+    });
+    if !still_safe {
+        return Err(DedupError::Stale);
+    }
+    merge_album(&mut tx, album_id, twin_id).await?;
+    tx.commit()
+        .await
+        .map_err(db_error("empty album link commit failed"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,8 +1175,47 @@ struct AlbumRow {
     tidal_id: Option<String>,
     qobuz_id: Option<String>,
     musicbrainz_id: Option<String>,
+    musicbrainz_release_group_id: Option<String>,
     is_favorite: bool,
     favorite_at: Option<String>,
+}
+
+/// Decisión local de corazón (0163) que sobrevive a la fusión de dos álbumes,
+/// escrita ya en el destino para que sus disparadores la respeten. Lo elegido
+/// a mano manda sobre el estado del servicio; entre dos elecciones, la más
+/// reciente, y a igualdad la que enciende.
+async fn carry_album_favorite_choice(
+    conn: &mut SqliteConnection,
+    source: i64,
+    target: i64,
+) -> Result<Option<bool>, sqlx::Error> {
+    let choice: Option<(bool, bool, String)> = sqlx::query_as(
+        "SELECT is_favorite, local_only, updated_at FROM favorite_local_overrides \
+         WHERE entity_type = 'album' AND entity_id IN (?1, ?2) \
+         ORDER BY updated_at DESC, is_favorite DESC LIMIT 1",
+    )
+    .bind(source)
+    .bind(target)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((is_favorite, local_only, updated_at)) = choice else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "INSERT INTO favorite_local_overrides \
+             (entity_type, entity_id, is_favorite, local_only, updated_at) \
+         VALUES ('album', ?, ?, ?, ?) \
+         ON CONFLICT(entity_type, entity_id) DO UPDATE SET \
+             is_favorite = excluded.is_favorite, local_only = excluded.local_only, \
+             updated_at = excluded.updated_at",
+    )
+    .bind(target)
+    .bind(is_favorite)
+    .bind(local_only)
+    .bind(updated_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(Some(is_favorite))
 }
 
 async fn merge_album(
@@ -1057,13 +1226,16 @@ async fn merge_album(
     let row: AlbumRow = sqlx::query_as(
         "SELECT upc, release_date, label, cover_art_url, total_tracks, total_discs, \
                 animated_cover_path, spotify_id, tidal_id, qobuz_id, musicbrainz_id, \
-                is_favorite, favorite_at \
+                musicbrainz_release_group_id, is_favorite, favorite_at \
          FROM albums WHERE id = ?",
     )
     .bind(source)
     .fetch_one(&mut *conn)
     .await
     .map_err(db_error("album merge lookup failed"))?;
+    let favorite_choice = carry_album_favorite_choice(conn, source, target)
+        .await
+        .map_err(db_error("album merge favorite choice failed"))?;
 
     // Pistas, enlaces de fusiones, pertenencias y artistas pasan al destino.
     sqlx::query("UPDATE tracks SET album_id = ? WHERE album_id = ?")
@@ -1118,6 +1290,7 @@ async fn merge_album(
             animated_cover_path = COALESCE(animated_cover_path, ?), \
             spotify_id = COALESCE(spotify_id, ?), tidal_id = COALESCE(tidal_id, ?), \
             qobuz_id = COALESCE(qobuz_id, ?), musicbrainz_id = COALESCE(musicbrainz_id, ?), \
+            musicbrainz_release_group_id = COALESCE(musicbrainz_release_group_id, ?), \
             is_favorite = MAX(is_favorite, ?), \
             favorite_at = CASE WHEN favorite_at IS NULL THEN ? \
                                WHEN ? IS NULL THEN favorite_at \
@@ -1138,6 +1311,7 @@ async fn merge_album(
     .bind(&row.tidal_id)
     .bind(&row.qobuz_id)
     .bind(&row.musicbrainz_id)
+    .bind(&row.musicbrainz_release_group_id)
     .bind(row.is_favorite)
     .bind(&row.favorite_at)
     .bind(&row.favorite_at)
@@ -1146,6 +1320,18 @@ async fn merge_album(
     .execute(&mut *conn)
     .await
     .map_err(db_error("album merge metadata failed"))?;
+    if let Some(is_favorite) = favorite_choice {
+        sqlx::query(
+            "UPDATE albums SET is_favorite = ?1, \
+                 favorite_at = CASE WHEN ?1 = 1 THEN COALESCE(favorite_at, CURRENT_TIMESTAMP) END \
+             WHERE id = ?2",
+        )
+        .bind(is_favorite)
+        .bind(target)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_error("album merge favorite failed"))?;
+    }
 
     // Lo que quede colgando de la fila vieja (enlaces repetidos, artistas ya
     // presentes) cae con ella por CASCADE.

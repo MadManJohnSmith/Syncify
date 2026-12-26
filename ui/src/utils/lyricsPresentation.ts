@@ -46,7 +46,27 @@ function syncedQuality(lines: ParsedLyricLine[], declaredLevel: string | null | 
     return (declaredLevel ?? '').toLowerCase() === 'syllable' ? 'syllable' : 'word';
 }
 
+/** Texto con el que todas las vistas nombran una pista sin voz. */
+export const INSTRUMENTAL_LABEL = 'Instrumental';
+
+/**
+ * PL-61: el motor guarda `format: 'instrumental'` (a veces sin texto) y el
+ * diálogo de búsqueda guardaba `[Instrumental]` como texto plano.
+ */
+export function isInstrumentalLyrics(lyrics: { content?: string | null; format?: string | null } | null | undefined): boolean {
+    if (!lyrics) return false;
+    if (lyrics.format === 'instrumental') return true;
+    return (lyrics.content ?? '').trim().toLowerCase() === '[instrumental]';
+}
+
+/** PL-65: dirección según la primera letra fuerte (hebreo, árabe y afines van de derecha a izquierda). */
+export function textDirection(text: string): 'rtl' | 'ltr' {
+    const strong = /[\p{L}]/u.exec(text)?.[0];
+    return strong && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(strong) ? 'rtl' : 'ltr';
+}
+
 export function buildLyricsDocument(lyrics: LyricsContent | null | undefined): LyricsDocument {
+    if (isInstrumentalLyrics(lyrics)) return { quality: 'plain', lines: [], plainText: INSTRUMENTAL_LABEL };
     const content = lyrics?.content ?? '';
     if (content.trim() === '') return { quality: 'none', lines: [], plainText: '' };
 
@@ -168,9 +188,25 @@ export function findInstrumentalBreak(
 
 export type LyricsItemState = 'active' | 'past' | 'upcoming';
 
-export function itemState(itemIndex: number, activeIndex: number): LyricsItemState {
-    if (itemIndex === activeIndex) return 'active';
+export function itemState(itemIndex: number, activeIndex: number, firstActiveIndex = activeIndex): LyricsItemState {
+    if (itemIndex >= firstActiveIndex && itemIndex <= activeIndex) return 'active';
     return itemIndex < activeIndex ? 'past' : 'upcoming';
+}
+
+/**
+ * PL-67: las líneas que empiezan en el mismo instante que la activa (voces a la
+ * vez, traducción) están activas con ella. Devuelve la primera del grupo.
+ */
+export function firstActiveItemIndex(items: readonly LyricsItem[], activeIndex: number): number {
+    let first = activeIndex;
+    while (first > 0 && items[first - 1].kind === 'line' && items[first - 1].startSec === items[activeIndex].startSec) first--;
+    return first;
+}
+
+/** Inicio del primer elemento posterior a `itemIndex` que no empieza a la vez. */
+export function nextStartSec(items: readonly LyricsItem[], itemIndex: number): number | null {
+    const own = items[itemIndex]?.startSec;
+    return items.slice(itemIndex + 1).find(item => item.startSec > (own ?? 0))?.startSec ?? null;
 }
 
 /** Elementos entre este y el activo; antes de la primera línea cuenta desde el inicio. */

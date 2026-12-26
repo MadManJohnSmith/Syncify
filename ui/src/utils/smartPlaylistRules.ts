@@ -23,6 +23,8 @@ import type {
 export const SMART_PLAYLIST_MIN_LIMIT = 1;
 export const SMART_PLAYLIST_MAX_LIMIT = 10_000;
 export const SMART_PLAYLIST_PREVIEW_PAGE_SIZE = 20;
+/** P-21: el lector descarta grupos más hondos; el editor no los crea. */
+export const SMART_PLAYLIST_MAX_GROUP_DEPTH = 8;
 
 export type SmartFieldInput = 'text' | 'number' | 'boolean' | 'date' | 'datetime';
 
@@ -31,6 +33,8 @@ export interface SmartFieldOption {
     label: string;
     operators: SmartPlaylistOperator[];
     input: SmartFieldInput;
+    /** P-19: el backend compara tokens exactos; se eligen de una lista. */
+    choices?: readonly { value: string; label: string }[];
 }
 
 const TEXT_OPERATORS: SmartPlaylistOperator[] = ['contains', 'is', 'isNot'];
@@ -47,11 +51,28 @@ const BOOLEAN_OPERATORS: SmartPlaylistOperator[] = ['is', 'isNot'];
 /** Etiquetas y operadores válidos por campo (espejo de la lista blanca Rust). */
 export const SMART_FIELD_OPTIONS: readonly SmartFieldOption[] = [
     { value: 'genre', label: 'Genre', operators: TEXT_OPERATORS, input: 'text' },
-    { value: 'quality', label: 'Audio quality', operators: TEXT_OPERATORS, input: 'text' },
+    {
+        value: 'quality', label: 'Audio quality', operators: TEXT_OPERATORS, input: 'text',
+        choices: [
+            { value: 'hires', label: 'Hi-Res' },
+            { value: 'lossless', label: 'Lossless' },
+            { value: 'lossy', label: 'Lossy' },
+        ],
+    },
     { value: 'artist', label: 'Artist', operators: TEXT_OPERATORS, input: 'text' },
     { value: 'album', label: 'Album', operators: TEXT_OPERATORS, input: 'text' },
     { value: 'title', label: 'Title', operators: TEXT_OPERATORS, input: 'text' },
-    { value: 'service', label: 'Service', operators: TEXT_OPERATORS, input: 'text' },
+    {
+        value: 'service', label: 'Service', operators: TEXT_OPERATORS, input: 'text',
+        choices: [
+            { value: 'qobuz', label: 'Qobuz' },
+            { value: 'tidal', label: 'Tidal' },
+            { value: 'spotify', label: 'Spotify' },
+            { value: 'deezer', label: 'Deezer' },
+            { value: 'soundcloud', label: 'SoundCloud' },
+            { value: 'apple_music', label: 'Apple Music' },
+        ],
+    },
     { value: 'year', label: 'Release year', operators: ORDERED_OPERATORS, input: 'number' },
     { value: 'duration', label: 'Duration (seconds)', operators: ORDERED_OPERATORS, input: 'number' },
     { value: 'playCount', label: 'Play count', operators: ORDERED_OPERATORS, input: 'number' },
@@ -188,7 +209,17 @@ export function smartFieldOption(field: SmartPlaylistField): SmartFieldOption {
 }
 
 export function defaultSmartOperator(field: SmartPlaylistField): SmartPlaylistOperator {
-    return smartFieldOption(field).input === 'text' ? 'contains' : 'is';
+    const { input, choices } = smartFieldOption(field);
+    return input === 'text' && !choices ? 'contains' : 'is';
+}
+
+/** El backend omite en silencio las reglas sin valor. */
+export function isCompleteSmartRule(rule: SmartPlaylistRule): boolean {
+    return smartFieldOption(rule.field).input === 'boolean' || rule.value.trim() !== '';
+}
+
+export function hasSmartCondition(nodes: readonly SmartPlaylistRuleNode[]): boolean {
+    return nodes.some(node => ('rules' in node ? hasSmartCondition(node.rules) : isCompleteSmartRule(node)));
 }
 
 export function createSmartRule(field: SmartPlaylistField = 'genre'): SmartPlaylistRule {
@@ -226,7 +257,7 @@ function parseRuleNode(raw: unknown, depth: number): SmartPlaylistRuleNode | nul
 
     // Un objeto con `rules` es un grupo; el resto, una regla hoja.
     if (Array.isArray(record.rules)) {
-        if (depth >= 8) return null;
+        if (depth >= SMART_PLAYLIST_MAX_GROUP_DEPTH) return null;
         const rules: SmartPlaylistRuleNode[] = [];
         for (const child of record.rules) {
             const parsed = parseRuleNode(child, depth + 1);

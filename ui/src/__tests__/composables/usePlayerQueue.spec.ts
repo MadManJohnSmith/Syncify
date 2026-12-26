@@ -142,7 +142,7 @@ describe('usePlayer playback queue (FE-9)', () => {
         await flushPromises();
 
         expect(player.current.value?.id).toBe(0);
-        expect(player.current.value?.title).toBe('Provider item qobuz-9');
+        expect(player.current.value?.title).toBe('Catalog track');
         expect(player.history.value.map(entry => entry.entryId)).toHaveLength(1);
         expect(mockInvoke.mock.calls.some(([cmd]) => cmd === 'get_track_metadata')).toBe(false);
 

@@ -176,7 +176,8 @@ pub async fn perform_auto_import_after_login<E: SyncProgressEmitter>(
     {
         return Ok(None);
     }
-    let prefs = perform_get_service_import_preferences(db, &service).await?;
+    let mut prefs = perform_get_service_import_preferences(db, &service).await?;
+    crate::sync::profile::apply_account_collections(db, account_id, &mut prefs).await?;
     if !(prefs.favorite_tracks
         || prefs.favorite_albums
         || prefs.favorite_artists
@@ -215,7 +216,10 @@ pub async fn perform_sync_account_scope<E: SyncProgressEmitter>(
             ));
         }
     }
-    let base = perform_get_service_import_preferences(db, &service).await?;
+    let mut base = perform_get_service_import_preferences(db, &service).await?;
+    if scope == ManualSyncScope::Account {
+        crate::sync::profile::apply_account_collections(db, account_id, &mut base).await?;
+    }
     let prefs = scoped_preferences(base, scope);
     let mut result = run_or_queue(db, &service, account_id, prefs, emitter).await?;
     result.scope = Some(scope.as_str().to_string());
@@ -524,6 +528,180 @@ pub async fn perform_import_tidal_mix<E: SyncProgressEmitter>(
         changed: before.as_ref() != Some(&after),
         problems,
     })
+}
+
+/// Servicio e id de playlist de una URL de Spotify, Qobuz, Tidal o Deezer.
+/// Admite prefijos de idioma (`/intl-es/`, `/es-es/`) y el slug de la tienda de
+/// Qobuz (`/playlists/<nombre>/<id>`).
+pub fn parse_playlist_url(raw: &str) -> Result<(&'static str, String), String> {
+    const NOT_A_PLAYLIST: &str =
+        "This is not a playlist link. Use a Spotify, Qobuz, Tidal or Deezer playlist URL.";
+    let trimmed = raw.trim();
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = reqwest::Url::parse(&with_scheme).map_err(|_| NOT_A_PLAYLIST.to_string())?;
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let service = ["spotify", "qobuz", "tidal", "deezer"]
+        .into_iter()
+        .find(|name| host == format!("{name}.com") || host.ends_with(&format!(".{name}.com")))
+        .ok_or_else(|| NOT_A_PLAYLIST.to_string())?;
+    let segments: Vec<&str> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let marker = segments
+        .iter()
+        .position(|segment| matches!(*segment, "playlist" | "playlists"))
+        .ok_or_else(|| NOT_A_PLAYLIST.to_string())?;
+    let rest = &segments[marker + 1..];
+    let id = match service {
+        "qobuz" | "deezer" => rest
+            .iter()
+            .rev()
+            .find(|segment| segment.chars().all(|c| c.is_ascii_digit())),
+        _ => rest.first(),
+    }
+    .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    .ok_or_else(|| NOT_A_PLAYLIST.to_string())?;
+    Ok((service, id.to_string()))
+}
+
+/// Resultado de importar una playlist por URL.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PlaylistUrlImport {
+    pub playlist_id: i64,
+    pub name: String,
+    pub service: String,
+    pub account_id: i64,
+    pub account_name: String,
+    pub track_count: i64,
+    pub already_imported: bool,
+    pub changed: bool,
+    pub problems: Vec<String>,
+}
+
+/// Cuentas con las que probar: la pedida, o las activas del servicio empezando
+/// por la que ya tiene la playlist.
+async fn url_import_accounts(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    provider_playlist_id: &str,
+    account_id: Option<i64>,
+) -> Result<Vec<(i64, String)>, String> {
+    sqlx::query_as(
+        "SELECT a.id, COALESCE(NULLIF(a.display_name, ''), a.email, 'account ' || a.id)
+         FROM accounts a
+         JOIN services s ON s.id = a.service_id
+         WHERE LOWER(s.name) = ? AND a.is_active = 1 AND (? IS NULL OR a.id = ?)
+         ORDER BY EXISTS (SELECT 1 FROM playlist_sources ps
+                          WHERE ps.account_id = a.id AND ps.service_playlist_id = ?) DESC,
+                  a.id DESC",
+    )
+    .bind(service)
+    .bind(account_id)
+    .bind(account_id)
+    .bind(provider_playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Account lookup error: {}", e))
+}
+
+/// Importa SOLO la playlist de la URL, por la misma ruta que su refresco
+/// (`only_playlist_ids`). Importar la URL de una playlist borrada la recupera.
+pub async fn perform_import_playlist_url<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    url: &str,
+    account_id: Option<i64>,
+    emitter: Option<&E>,
+) -> Result<PlaylistUrlImport, String> {
+    use crate::services::playlist_canonical::read_playlist_track_ids;
+
+    let (service, source_id) = parse_playlist_url(url)?;
+    let service_name = match service {
+        "spotify" => "Spotify",
+        "qobuz" => "Qobuz",
+        "tidal" => "Tidal",
+        _ => "Deezer",
+    };
+    let accounts = url_import_accounts(db, service, &source_id, account_id).await?;
+    if accounts.is_empty() {
+        return Err(format!(
+            "Connect a {service_name} account in Accounts to import this playlist."
+        ));
+    }
+
+    let base = perform_get_service_import_preferences(db, service).await?;
+    let mut failures = Vec::new();
+    for (account, account_name) in accounts {
+        let before = match live_playlist_by_source(db, account, &source_id).await? {
+            Some((id, _)) => Some(read_playlist_track_ids(db, id).await?),
+            None => None,
+        };
+        // Pedir la URL de una playlist borrada es pedirla de vuelta; el sync
+        // la reabre solo si la cuenta la lista.
+        let prefs = ImportPreferences {
+            reopen_deleted_mixes: true,
+            ..playlist_preferences(base.clone(), vec![source_id.clone()])
+        };
+        let result = match run_or_queue(db, service, account, prefs, emitter).await {
+            Ok(result) => result,
+            Err(error) => {
+                failures.push(format!("{account_name}: {error}"));
+                continue;
+            }
+        };
+        let imported = live_playlist_by_source(db, account, &source_id).await?;
+        let (Some((playlist_id, name)), true) = (imported, result.playlists_total > 0) else {
+            failures.extend(
+                result
+                    .errors
+                    .iter()
+                    .map(|error| format!("{account_name}: {error}")),
+            );
+            continue;
+        };
+        let after = read_playlist_track_ids(db, playlist_id).await?;
+        let mut problems = result.errors;
+        problems.extend(result.warnings);
+        return Ok(PlaylistUrlImport {
+            playlist_id,
+            name,
+            service: service.to_string(),
+            account_id: account,
+            account_name,
+            track_count: after.len() as i64,
+            already_imported: before.is_some(),
+            changed: before.as_ref() != Some(&after),
+            problems,
+        });
+    }
+
+    Err(if !failures.is_empty() {
+        format!("{service_name} import failed. {}", failures.join("; "))
+    } else if service == "tidal" {
+        // `/users/{id}/playlists` solo lista las propias: seguirla no basta.
+        "No connected Tidal account owns this playlist. Syncify can only import Tidal playlists you created; copy its tracks into a playlist of yours and import that link.".to_string()
+    } else {
+        format!(
+            "No connected {service_name} account lists this playlist. Save or follow it in {service_name}, then import it again."
+        )
+    })
+}
+
+/// Importa una sola playlist desde su URL.
+#[tauri::command]
+pub async fn import_playlist_url(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    account_id: Option<i64>,
+) -> Result<PlaylistUrlImport, String> {
+    perform_import_playlist_url(&state.db, &url, account_id, Some(&app)).await
 }
 
 /// Importa un mix de Tidal desde su URL.

@@ -1308,8 +1308,10 @@ fn main() {
             commands::sync_account_scope,
             commands::refresh_playlist,
             commands::import_tidal_mix,
+            commands::import_playlist_url,
             commands::get_sync_profile,
             commands::update_sync_profile,
+            commands::sync_all_participating_accounts,
             // Scheduler de auto-sync (#464): estado, pausa y reanudación.
             commands::get_sync_scheduler_state,
             commands::pause_auto_sync,
@@ -1516,6 +1518,9 @@ fn main() {
             commands::scan_local_library_with_progress,
             // FE-6: detiene el watcher de auto-rescan de una ruta de biblioteca
             commands::stop_library_watcher_command,
+            commands::list_library_roots,
+            commands::add_library_root,
+            commands::remove_library_root,
             commands::batch_enrich_metadata,
             // Playlist Commands
             commands::get_playlist_tracks,
@@ -1548,6 +1553,10 @@ fn main() {
             // #815/#816: álbumes y artistas repetidos (vista previa y fusión)
             commands::preview_library_dedup,
             commands::apply_library_dedup,
+            commands::list_empty_upc_albums,
+            commands::decide_empty_upc_album,
+            commands::undo_empty_upc_album_decision,
+            commands::link_empty_upc_album,
             // #81/#890: reparación de datos guardados (vista previa y aplicar)
             commands::preview_library_repair,
             commands::apply_library_repair,

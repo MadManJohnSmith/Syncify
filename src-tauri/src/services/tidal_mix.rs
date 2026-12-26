@@ -282,10 +282,11 @@ impl TidalClient {
     }
 }
 
-/// Reabre la playlist de un mix que el usuario borró: el tombstone impide que
+/// Reabre una playlist (mix o no) que el usuario borró: el tombstone impide que
 /// un sync la recree sola, pero pegar otra vez su URL es pedirla de vuelta.
-/// Olvida la huella anterior para que el contenido se adopte como en una
-/// primera importación, sea cual sea el modo de conflicto.
+/// Olvida la huella de la fuente que la pide, para que su contenido se adopte
+/// como en una primera importación sea cual sea el modo de conflicto; las
+/// huellas de otras fuentes no se tocan.
 pub async fn reopen_deleted_mix(
     db: &SqlitePool,
     account_id: i64,
@@ -304,10 +305,15 @@ pub async fn reopen_deleted_mix(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(playlist_id) = reopened {
-        sqlx::query("UPDATE playlist_sources SET provider_track_ids = NULL WHERE playlist_id = ?")
-            .bind(playlist_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE playlist_sources SET provider_track_ids = NULL
+             WHERE playlist_id = ? AND account_id = ? AND service_playlist_id = ?",
+        )
+        .bind(playlist_id)
+        .bind(account_id)
+        .bind(service_playlist_id)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }

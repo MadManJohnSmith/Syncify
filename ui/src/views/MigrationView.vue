@@ -42,7 +42,7 @@
             @click="runSchemaAudit"
             :disabled="migration.isRunningAudit.value"
             data-testid="schema-audit-btn"
-            title="Verify database tables and credentials readiness for migration"
+            title="Check the migration database tables and list accounts flagged with invalid credentials"
             class="btn btn--compact btn--secondary"
           >
             <span :class="['material-symbols-outlined', migration.isRunningAudit.value && 'animate-spin']">{{ migration.isRunningAudit.value ? 'progress_activity' : 'fact_check' }}</span>
@@ -62,13 +62,13 @@
                 <span class="text-xs font-mono">v{{ migration.migrationAudit.value.schema_version }}</span>
               </div>
               <p class="mt-1 text-xs">
-                {{ migration.migrationAudit.value.schema_ok ? 'Verified all required database tables (services, accounts, jobs, items, templates) and credentials.' : 'Some required database tables are missing or require migration.' }}
+                {{ migration.migrationAudit.value.schema_ok ? 'All required database tables (services, accounts, jobs, items, templates) exist. Stored credentials were not tested against the providers.' : 'Some required database tables are missing or require migration.' }}
               </p>
               <div v-if="migration.migrationAudit.value.missing_tables.length > 0" class="mt-2 text-xs font-medium">
                 Missing tables: {{ migration.migrationAudit.value.missing_tables.join(', ') }}
               </div>
               <div v-if="migration.migrationAudit.value.legacy_services_detected.length > 0" class="mt-1 text-xs">
-                Legacy credentials detected: {{ migration.migrationAudit.value.legacy_services_detected.join(', ') }}
+                Accounts flagged with invalid credentials: {{ migration.migrationAudit.value.legacy_services_detected.join(', ') }}
               </div>
             </div>
     </div>
@@ -94,9 +94,9 @@
               </div>
               <p class="text-xs text-ink-2 mt-1">
                 {{ activeInFlightJob.source_service }} → {{ activeInFlightJob.destination_service }}:
-                {{ realProgress.total > 0 ? `${realProgress.current} / ${realProgress.total} tracks` : 'Awaiting track count' }}
+                {{ realProgress.total > 0 ? `${realProgress.current} / ${realProgress.total} items` : 'Awaiting item count' }}
                 <template v-if="realProgress.eta && realProgress.eta !== 'calculating...'"> · ETA: {{ realProgress.eta }}</template>
-                <template v-if="realProgress.speed && realProgress.speed !== '—'"> · Speed: {{ realProgress.speed }} tracks/s</template>
+                <template v-if="realProgress.speed && realProgress.speed !== '—'"> · Speed: {{ realProgress.speed }} items/min</template>
               </p>
             </div>
           </div>
@@ -108,13 +108,7 @@
             View Transfer
           </button>
         </div>
-        <!-- Progress bar line -->
-        <div class="w-full bg-elevated h-2 rounded-full mt-3 overflow-hidden">
-          <div
-            class="bg-accent h-full transition-all duration-300"
-            :style="{ width: `${realProgress.percent}%` }"
-          ></div>
-        </div>
+        <ProgressBar class="mt-3" :value="realProgress.percent" label="Active migration progress" />
       </div>
 
       <!-- Transfer Wizard Card -->
@@ -131,7 +125,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'service'"
                 :tabindex="assistantMode === 'service' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -146,7 +140,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'transfer'"
                 :tabindex="assistantMode === 'transfer' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -161,7 +155,7 @@
                 role="tab"
                 :aria-selected="assistantMode === 'multi'"
                 :tabindex="assistantMode === 'multi' ? 0 : -1"
-                :disabled="migration.isStartingMigration.value || transferStarted || svcStarted"
+                :disabled="transferRunning || transferStarted || svcStarted"
                 class="view-tab disabled:opacity-50"
               >
                 <span class="flex items-center gap-2">
@@ -215,7 +209,7 @@
               <!-- SERVICE → SERVICE MODE / STEP 1: Source -->
               <div v-if="assistantMode === 'service' && svcStep === 0" key="svc-source" class="wizard-step" data-testid="svc-source-step">
                 <h2 class="text-2xl font-bold text-ink mb-2">Select source service</h2>
-                <p class="text-ink-2 mb-8">Your saved tracks from this service are migrated to the destination you pick next</p>
+                <p class="text-ink-2 mb-8">Your saved library from this service is migrated to the destination you pick next</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
@@ -263,7 +257,7 @@
               <!-- SERVICE → SERVICE MODE / STEP 2: Destination -->
               <div v-else-if="assistantMode === 'service' && svcStep === 1" key="svc-destination" class="wizard-step" data-testid="svc-destination-step">
                 <h2 class="text-2xl font-bold text-ink mb-2">Transfer to...</h2>
-                <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds your saved tracks there</p>
+                <p class="text-ink-2 mb-8">Pick one destination service — the migration engine adds every collection it supports there</p>
 
                 <div class="service-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 fluid-gap">
                   <button
@@ -318,7 +312,7 @@
                 <p class="text-ink-2 mb-6">The preview really matches your {{ getServiceName(svcSource) }} tracks against {{ getServiceName(svcDestination) }} (ISRC and metadata search) without adding anything</p>
 
                 <!-- Preview loading -->
-                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
+                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" @cancel="migration.cancelPreview()" />
 
                 <!-- Preview error -->
                 <div v-else-if="svcPreviewError" data-testid="svc-preview-error">
@@ -364,9 +358,9 @@
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
                     <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
-                    <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.</p>
+                    <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.<template v-if="serviceCollections.length > 1"> Albums, artists and playlists are counted below.</template></p>
                   </div>
 
                   <!-- M04 (#169): dudosos y match manual antes de empezar -->
@@ -378,6 +372,7 @@
                     :destination-service="svcDestination"
                     :destination-account-id="svcDestinationAccount"
                     :options="migration.defaultOptions"
+                    @decided="applyReviewDecision"
                   />
 
                   <!-- Reviewable matches: real items of the last migration on this route -->
@@ -417,7 +412,10 @@
                           </div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
+                          <span v-if="item.status === 'matched' && item.match_method === 'manual'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
+                            Matched, not written yet
+                          </span>
+                          <span v-else-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
                             Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
                           </span>
                           <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
@@ -512,6 +510,7 @@
                   start-label="Start Transfer"
                   @start="startServiceMigration"
                   @cancel="cancelServiceMigration"
+                  :breakdown="transferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetServiceMode"
                 />
@@ -675,7 +674,7 @@
                 <p class="text-ink-2 mb-6" data-testid="preview-description">{{ previewDescription }}</p>
 
                 <!-- Preview loading -->
-                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" />
+                <MigrationPreviewIndicator v-if="migration.isPreviewing.value" :progress="migration.previewProgress.value" @cancel="migration.cancelPreview()" />
 
                 <!-- Preview error -->
                 <div v-else-if="previewError" data-testid="preview-error">
@@ -692,7 +691,7 @@
                         </div>
                         <div>
                           <p class="text-xl font-bold text-ink" data-testid="preview-total">{{ previewSummary.total.toLocaleString() }}</p>
-                          <p class="text-xs text-ink-2">Total Items</p>
+                          <p class="text-xs text-ink-2">Total Tracks</p>
                         </div>
                       </div>
                     </div>
@@ -721,7 +720,11 @@
                   </div>
 
                   <!-- Honest empty source library -->
-                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0 && !selectedCollections.includes('tracks')" class="rounded-xl border border-line bg-elevated p-6 text-center mb-6" data-testid="no-tracks-selected">
+                    <p class="text-sm text-ink-2">This selection has no tracks to match. Albums and artists are counted below.</p>
+                  </div>
+
+                  <div v-else-if="previewSummary.total !== null && previewSummary.total === 0" data-testid="no-tracks-found" class="rounded-xl border border-line bg-elevated p-8 text-center mb-6">
                     <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">library_music</span>
                     <p class="text-sm text-ink-2">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
@@ -735,6 +738,7 @@
                     :destination-service="destinationServices[0] || ''"
                     :destination-account-id="destinationAccounts[destinationServices[0]] ?? null"
                     :options="migration.defaultOptions"
+                    @decided="applyReviewDecision"
                   />
 
                   <!-- Playlist previews (real, from the backend preview) -->
@@ -788,7 +792,10 @@
 
                         <!-- Outcome -->
                         <div class="flex items-center gap-2 shrink-0">
-                          <span v-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
+                          <span v-if="item.status === 'matched' && item.match_method === 'manual'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
+                            Matched, not written yet
+                          </span>
+                          <span v-else-if="item.destination_track_id" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">
                             Matched<template v-if="item.match_confidence !== null"> {{ Math.round(item.match_confidence * 100) }}%</template>
                           </span>
                           <span v-else-if="item.status === 'skipped'" class="match-confidence px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">
@@ -879,6 +886,7 @@
                   :activity-log="activityLog"
                   @start="startTransfer"
                   @cancel="cancelTransfer"
+                  :breakdown="transferBreakdown"
                   @view-details="openCurrentJobDetails"
                   @reset="resetWizard"
                 />
@@ -892,6 +900,8 @@
             <button
               v-if="activeStepIndex > 0"
               @click="prevStep"
+              :disabled="transferRunning"
+              data-testid="wizard-back"
               class="btn btn--ghost"
             >
               <span class="material-symbols-outlined">arrow_back</span>
@@ -902,7 +912,7 @@
             <button
               v-if="activeStepIndex < activeSteps.length - 1"
               @click="nextStep"
-              :disabled="!canProceed"
+              :disabled="!canProceed || transferRunning"
               class="btn btn--primary"
             >
               Next
@@ -924,7 +934,7 @@
 
         <Transition name="expand">
           <div v-if="showInfoPanel" class="mt-2 bg-surface border border-line rounded-xl overflow-hidden">
-            <div v-for="(item, index) in infoItems" :key="item.title" class="border-b border-line last:border-0">
+            <div v-for="(item, index) in infoItems" :key="item.title" :data-testid="`info-item-${item.id}`" class="border-b border-line last:border-0">
               <button
                 @click="toggleInfoItem(index)"
                 class="w-full flex items-center justify-between px-6 py-4 hover:bg-elevated transition-colors"
@@ -950,8 +960,10 @@
         </div>
 
         <div class="bg-surface border border-line rounded-xl overflow-hidden">
+          <SkeletonRows v-if="combinedHistory.length === 0 && migration.isLoading.value" :count="4" label="Loading migration history…" />
+
           <!-- Empty State -->
-          <div v-if="combinedHistory.length === 0" class="empty-state flex flex-col items-center justify-center p-12 text-center" data-testid="migration-history-empty">
+          <div v-else-if="combinedHistory.length === 0" class="empty-state flex flex-col items-center justify-center p-12 text-center" data-testid="migration-history-empty">
             <span class="material-symbols-outlined text-5xl text-ink-3 mb-3">history</span>
             <h3 class="text-base font-medium text-ink-2 mb-1">No migration history</h3>
             <p class="text-sm text-ink-2 max-w-md">Completed and pending migrations will appear here. Detailed logs of matched, transferred, and skipped tracks will be recorded after running a transfer.</p>
@@ -1027,6 +1039,12 @@
               Load More ({{ combinedHistory.length - visibleHistoryCount }} remaining)
             </button>
           </div>
+          <!-- M-28: older jobs stay reachable past the first backend page. -->
+          <div v-else-if="migration.historyHasMore.value" class="px-4 py-3 border-t border-line text-center">
+            <button @click="loadOlderMigrations" :disabled="migration.isLoading.value" data-testid="history-load-older" class="btn btn--ghost btn--compact">
+              Load older migrations
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1044,7 +1062,8 @@
         </div>
 
         <!-- Empty State -->
-        <div v-if="backendTemplates.length === 0" class="bg-surface border border-line rounded-xl p-10 text-center">
+        <SkeletonRows v-if="backendTemplates.length === 0 && migration.isLoadingTemplates.value" :count="2" label="Loading presets…" />
+        <div v-else-if="backendTemplates.length === 0" class="bg-surface border border-line rounded-xl p-10 text-center">
           <span class="material-symbols-outlined text-4xl text-ink-3 mb-2">bookmark_border</span>
           <p class="text-sm text-ink-2">No presets yet. Set up a transfer in the wizard, then use Create Preset to keep it for one-click reuse.</p>
         </div>
@@ -1061,7 +1080,7 @@
                 <p class="text-xs text-ink-2 mt-0.5">Updated: {{ parseSqliteUtc(template.updated_at)?.toLocaleDateString() ?? '—' }}</p>
               </div>
               <div class="flex gap-1">
-                <button @click="editTemplate(template)" class="p-1 text-ink-3 hover:text-ink transition-colors">
+                <button @click="editTemplate(template)" :disabled="transferRunning" class="p-1 text-ink-3 hover:text-ink transition-colors">
                   <span class="material-symbols-outlined text-[16px]">edit</span>
                 </button>
                 <button @click="handleDeleteTemplate(template.id)" class="p-1 text-ink-3 hover:text-error transition-colors">
@@ -1077,7 +1096,7 @@
               <span class="text-xs text-ink-2 ml-1 truncate">{{ template.description || 'Migration preset' }}</span>
             </div>
 
-            <button data-testid="template-apply" @click="useTemplate(template)" class="btn btn--secondary btn--compact w-full justify-center">
+            <button data-testid="template-apply" :disabled="transferRunning" @click="useTemplate(template)" class="btn btn--secondary btn--compact w-full justify-center">
               Apply Preset
             </button>
           </div>
@@ -1137,7 +1156,7 @@
             <span :class="['material-symbols-outlined text-error transition-transform', showFailedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showFailedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
-            <div v-for="track in failedTracks" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
+            <div v-for="track in failedTracks.slice(0, detailsLimit)" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
@@ -1160,7 +1179,7 @@
             <span :class="['material-symbols-outlined text-ink-3 transition-transform', showSkippedTracks ? 'rotate-180' : '']">expand_more</span>
           </button>
           <div v-if="showSkippedTracks" class="mt-2 border border-line rounded-lg overflow-hidden">
-            <div v-for="track in skippedTracks" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
+            <div v-for="track in skippedTracks.slice(0, detailsLimit)" :key="track.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between">
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ track.source_track_title }}
@@ -1175,6 +1194,36 @@
             </div>
           </div>
         </div>
+
+        <!-- M-21: manual matches are saved, not written; list them so the
+             counts and the lists agree. -->
+        <div v-if="pendingMatches.length > 0" class="mt-4 rounded-lg border border-warn/40 bg-warn/5 px-4 py-3" data-testid="pending-manual-matches">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="font-medium text-ink">Matched, not written yet ({{ pendingMatches.length }})</p>
+              <p class="text-xs text-ink-2 mt-1">The next migration on this route writes them.</p>
+            </div>
+            <button
+              v-if="detailsRetryCard"
+              type="button"
+              data-testid="pending-retry-now"
+              class="btn btn--secondary btn--compact shrink-0"
+              :disabled="retryingJobId !== null"
+              @click="handleRetryMigration(detailsRetryCard)"
+            >Retry now</button>
+          </div>
+          <ul class="mt-2 text-xs text-ink-2">
+            <li v-for="track in pendingMatches.slice(0, detailsLimit)" :key="track.id" class="truncate">{{ track.source_track_title }} · {{ track.source_track_artist }}</li>
+          </ul>
+        </div>
+
+        <button
+          v-if="detailsHidden > 0"
+          type="button"
+          data-testid="details-show-more"
+          class="mt-3 btn btn--ghost btn--compact"
+          @click="detailsLimit += DETAILS_PAGE"
+        >Show more ({{ detailsHidden }} remaining)</button>
 
         <!-- Journal and best-effort undo (M07b #426) -->
         <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
@@ -1198,7 +1247,7 @@
             <p class="font-medium">Undo result: {{ undoReport.undone }} removed · {{ undoReport.failed }} not removed · {{ undoReport.unsupported }} not supported by the provider · {{ undoReport.skipped_preexisting + undoReport.skipped_unknown }} kept because they already existed.</p>
           </div>
           <div class="border border-line rounded-lg overflow-hidden">
-            <div v-for="entry in migrationJournal" :key="entry.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between" :data-testid="`journal-entry-${entry.id}`">
+            <div v-for="entry in migrationJournal.slice(0, detailsLimit)" :key="entry.id" class="px-4 py-3 border-b border-line last:border-0 flex items-center justify-between" :data-testid="`journal-entry-${entry.id}`">
               <div class="min-w-0">
                 <p class="text-sm font-medium text-ink">
                   {{ journalCollectionLabel(entry.collection) }}
@@ -1252,13 +1301,23 @@
         </div>
 
         <!-- Manual match feedback -->
-        <p v-if="manualMatchMessage" class="mb-3 text-sm" :class="manualMatchOk ? 'text-ok' : 'text-error'">{{ manualMatchMessage }}</p>
+        <p v-if="manualMatchMessage" class="mb-3 text-sm text-error">{{ manualMatchMessage }}</p>
 
         <!-- Loading -->
         <div v-if="migration.isSearching.value" class="flex items-center justify-center gap-2 py-8 text-ink-2">
           <AppIcon :name="ICONS.sync.sync" size="sm" class="animate-spin text-accent" />
           Searching {{ manualMatchService }}...
         </div>
+
+        <ErrorMessage
+          v-else-if="migration.searchError.value"
+          title="The search failed"
+          :message="migration.searchError.value"
+          retry-label="Retry"
+          retry-testid="manual-match-search-retry"
+          data-testid="manual-match-search-error"
+          @retry="runManualSearch"
+        />
 
         <!-- Results -->
         <div v-else-if="migration.searchResults.value.length > 0" class="max-h-[320px] overflow-y-auto rounded-xl border border-line">
@@ -1288,10 +1347,11 @@
         <!-- Honest empty state -->
         <EmptyState
           v-else-if="manualSearchPerformed"
+          data-testid="manual-match-no-results"
           kind="filtered"
           compact
           :icon="ICONS.library.noResults"
-          :title="`No results for &quot;${manualSearchQuery}&quot; on ${manualMatchService}.`"
+          :title="`No results for &quot;${lastManualQuery}&quot; on ${manualMatchService}.`"
           hint="Try a different query."
         />
 
@@ -1353,6 +1413,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
@@ -1411,6 +1473,7 @@ onMounted(async () => {
 
 // Cleanup event listener on unmount
 onUnmounted(() => {
+  void migration.cancelPreview()
   migration.cleanup()
 })
 
@@ -1483,15 +1546,24 @@ watch(() => migration.progress.status, (newStatus) => {
   if (newStatus === 'cancelled') {
     transferStarted.value = false
     svcStarted.value = false
-  } else if (newStatus === 'completed') {
+  } else if (newStatus === 'completed' || newStatus === 'failed') {
     transferComplete.value = true
     svcComplete.value = true
   }
 })
 
+// M-18: a job started here (wizard, multi-source, retry) is not in the loaded
+// history yet; read it so the banner shows the job's own route.
+watch(() => migration.progress.job_id, (jobId) => {
+  if (!jobId || migration.progress.status !== 'running') return
+  if (migration.history.value.some(j => j.id === jobId && j.status === 'running')) return
+  void migration.loadHistory()
+})
+
 // Active in-flight job for the persistent top banner (M-03 / M-04)
 const activeInFlightJob = computed(() => {
-  const job = migration.getActiveRunningJob()
+  const job = migration.history.value.find(j => j.id === migration.progress.job_id && j.status === 'running')
+    ?? migration.getActiveRunningJob()
   if (job) return job
   if (migration.progress.status === 'running' && migration.progress.job_id) {
     return {
@@ -1506,6 +1578,7 @@ const activeInFlightJob = computed(() => {
 function goToRunningTransfer(): void {
   if (assistantMode.value === 'service') {
     svcStarted.value = true
+    svcStep.value = 3
   } else {
     currentStep.value = 4
     transferStarted.value = true
@@ -1527,10 +1600,14 @@ const realProgress = computed(() => {
     skipped: p.skipped_count,
     currentAction: p.current_action || p.current_track || 'Processing...',
     currentKind: p.current_kind || '',
+    status: p.status,
     eta: p.eta || 'calculating...',
     speed: p.speed > 0 ? p.speed.toFixed(1) : '—'
   }
 })
+
+// M-19: what the finished job added, per collection.
+const transferBreakdown = ref<Record<string, number>>({})
 
 // Activity log built from real migration-progress events.
 const activityLog = ref<MigrationActivityEntry[]>([])
@@ -1563,6 +1640,7 @@ watch(() => migration.progress.current_item, () => {
 })
 
 function resetActivityLog(): void {
+  transferBreakdown.value = {}
   activityLog.value = []
   lastProgressCounts.failed = 0
   lastProgressCounts.skipped = 0
@@ -1583,6 +1661,11 @@ const visibleHistory = computed(() => combinedHistory.value.slice(0, visibleHist
 // Recent migrations dropdown: real, most recent history entries
 const showRecentDropdown = ref(false)
 const recentMigrations = computed(() => backendHistory.value.slice(0, 5))
+
+async function loadOlderMigrations(): Promise<void> {
+  await migration.loadOlderHistory()
+  visibleHistoryCount.value += historyPageSize
+}
 
 // Computed: Templates from backend (no mock fallback)
 const backendTemplates = computed(() => migration.templates.value)
@@ -1735,6 +1818,7 @@ async function handleUndoMigration(): Promise<void> {
 }
 
 function openMigrationDetails(mig: MigrationDetailsCard) {
+  detailsLimit.value = DETAILS_PAGE
   selectedMigration.value = mig
   showDetailsModal.value = true
   showFailedTracks.value = false
@@ -1774,6 +1858,7 @@ function openCurrentJobDetails(expandFailed: boolean): void {
   }
   selectedMigration.value = card
   showDetailsModal.value = true
+  detailsLimit.value = DETAILS_PAGE
   migrationJournal.value = []
   undoReport.value = null
   migration.loadJobDetails(String(jobId))
@@ -1788,6 +1873,30 @@ const failedTracks = computed<MigrationItem[]>(() =>
 const skippedTracks = computed<MigrationItem[]>(() =>
   migration.selectedJobItems.value.filter(i => i.status === 'skipped')
 )
+
+const pendingMatches = computed<MigrationItem[]>(() =>
+  migration.selectedJobItems.value.filter(i => i.status === 'matched' && i.match_method === 'manual')
+)
+
+// M-28: a 30k-item job must not render every row at once.
+const DETAILS_PAGE = 100
+const detailsLimit = ref(DETAILS_PAGE)
+// Collapsed sections render no rows, so they have nothing to "show more" of.
+const detailsHidden = computed(() => [
+  showFailedTracks.value ? failedTracks.value : [],
+  showSkippedTracks.value ? skippedTracks.value : [],
+  pendingMatches.value,
+  migrationJournal.value,
+]
+  .reduce((hidden, list) => hidden + Math.max(0, list.length - detailsLimit.value), 0)
+)
+
+/** History row of a finished job, which is what Retry needs. */
+function retryCardFor(jobId: string | number | undefined) {
+  const job = migration.history.value.find(j => String(j.id) === String(jobId))
+  return job && isTerminalMigration(job.status) ? migration.formatHistoryItem(job) : null
+}
+const detailsRetryCard = computed(() => retryCardFor(selectedMigration.value?.id))
 
 // Handler: Delete migration job
 async function handleDeleteMigration(jobId: string) {
@@ -1824,6 +1933,9 @@ async function handleRetryMigration(mig: { id: string | number; dest: string; de
     toast.error('Could not retry the migration', String((err as { message?: string })?.message ?? err))
   } finally {
     retryingJobId.value = null
+    if (showDetailsModal.value && String(selectedMigration.value?.id) === String(mig.id)) {
+      await migration.loadJobDetails(String(mig.id))
+    }
   }
 }
 
@@ -1843,7 +1955,7 @@ const assistantMode = ref<AssistantMode>('transfer')
 
 const assistantModeDescription = computed(() => {
   if (assistantMode.value === 'service') {
-    return 'Migrate your saved tracks directly from one service to another, with a real match preview.'
+    return 'Migrate your saved tracks, plus the albums, artists and playlists the destination supports, from one service to another with a real match preview.'
   }
   if (assistantMode.value === 'multi') {
     return 'Combine several source accounts into one destination: one dry-run-checked migration per source, run in series.'
@@ -1856,7 +1968,7 @@ const svcSource = ref('')
 const svcDestination = ref('')
 const svcSourceAccount = ref<number | null>(null)
 const svcDestinationAccount = ref<number | null>(null)
-const svcSkipNotFound = ref(false)
+const svcSkipNotFound = ref(migration.defaultOptions.skip_unmatched)
 const svcPreviewError = ref<string | null>(null)
 const svcStarted = ref(false)
 const svcComplete = ref(false)
@@ -1883,6 +1995,7 @@ function onModeKeydown(event: KeyboardEvent): void {
 function setAssistantMode(mode: AssistantMode): void {
   transferConfirmed.value = false
   if (mode !== assistantMode.value) {
+    void migration.cancelPreview()
     // M-04: la vista previa y la revisión son de un modo y un par; no se
     // muestran en otro. Al volver, el paso de revisión se calcula de nuevo.
     migration.previewResult.value = null
@@ -1979,21 +2092,27 @@ function preflightBlockReason(report: MigrationPreflightReport | null, error: st
   return reason === 'preflight passed' ? 'the preflight reported the migration as not ready' : reason
 }
 
-function onTransferPreflight(report: MigrationPreflightReport | null, error: string | null): void {
+const transferPreflightChecking = ref(false)
+const svcPreflightChecking = ref(false)
+const PREFLIGHT_CHECKING = 'The preflight check is still running.'
+
+function onTransferPreflight(report: MigrationPreflightReport | null, error: string | null, checking = false): void {
+  transferPreflightChecking.value = checking
   transferPreflight.value = report
   transferPreflightError.value = error
 }
 
-function onServicePreflight(report: MigrationPreflightReport | null, error: string | null): void {
+function onServicePreflight(report: MigrationPreflightReport | null, error: string | null, checking = false): void {
+  svcPreflightChecking.value = checking
   svcPreflight.value = report
   svcPreflightError.value = error
 }
 
 const transferPreflightBlock = computed(() =>
-  preflightBlockReason(transferPreflight.value, transferPreflightError.value)
+  transferPreflightChecking.value ? PREFLIGHT_CHECKING : preflightBlockReason(transferPreflight.value, transferPreflightError.value)
 )
 const servicePreflightBlock = computed(() =>
-  preflightBlockReason(svcPreflight.value, svcPreflightError.value)
+  svcPreflightChecking.value ? PREFLIGHT_CHECKING : preflightBlockReason(svcPreflight.value, svcPreflightError.value)
 )
 
 /** Destinations the paginated preview and preflight receive in wizard mode. */
@@ -2145,6 +2264,14 @@ watch([destinationServices, migration.capabilities], ([destinations]) => {
   selectedContent.value = contentSupportedByDestinations(destinations)
 }, { deep: true })
 
+/** M-20: while a job writes, the wizard stays where it is. */
+const transferRunning = computed(() =>
+  migration.isStartingMigration.value
+  || (transferStarted.value && !transferComplete.value)
+  || (svcStarted.value && !svcComplete.value)
+  || retryingJobId.value !== null
+)
+
 // Navigation
 const canProceed = computed(() => {
   if (assistantMode.value === 'service') {
@@ -2170,6 +2297,7 @@ const canProceed = computed(() => {
 })
 
 function nextStep() {
+  if (transferRunning.value) return
   if (assistantMode.value === 'service') {
     if (svcStep.value < svcSteps.length - 1 && canProceed.value) {
       stepDirection.value = 'slide-left'
@@ -2178,6 +2306,7 @@ function nextStep() {
         // The report from a previous review must not gate the new one.
         svcPreflight.value = null
         svcPreflightError.value = null
+        svcPreflightChecking.value = false
         loadServicePreview()
       }
     }
@@ -2190,12 +2319,16 @@ function nextStep() {
       // The report from a previous review must not gate the new one.
       transferPreflight.value = null
       transferPreflightError.value = null
+      transferPreflightChecking.value = false
       loadPreview()
     }
   }
 }
 
 function prevStep() {
+  if (transferRunning.value) return
+  // M-15: leaving the review step abandons its dry run.
+  void migration.cancelPreview()
   if (assistantMode.value === 'service') {
     if (svcStep.value > 0) {
       stepDirection.value = 'slide-right'
@@ -2279,10 +2412,10 @@ const showInfoPanel = ref(false)
 const expandedInfo = ref<number[]>([])
 
 const infoItems = [
-  { title: 'Matching process', content: 'Syncify uses ISRC codes (International Standard Recording Code) for precise track matching. When ISRC is unavailable, we use fuzzy matching on title, artist, and album. Each match is assigned a confidence score from 0-100%.' },
-  { title: 'What happens to originals', content: 'Your source service library is never modified. Migration only adds content to your destination services. Original favorites, playlists, and follows remain untouched.' },
-  { title: 'Handling duplicates', content: 'If a track already exists in your destination library, nothing is written for it and the summary counts it as "Already there". Playlists only add tracks that are not already in the playlist.' },
-  { title: 'Sync vs one-time transfer', content: 'One-time transfer migrates your current library state. Scheduled sync continuously monitors your source library and automatically transfers new additions to destinations.' },
+  { id: 'matching', title: 'Matching process', content: 'Syncify uses ISRC codes (International Standard Recording Code) for precise track matching. When ISRC is unavailable, we use fuzzy matching on title, artist, and album. Each match is assigned a confidence score from 0-100%.' },
+  { id: 'originals', title: 'What happens to originals', content: 'Your source service library is never modified. Migration only adds content to your destination services. Original favorites, playlists, and follows remain untouched.' },
+  { id: 'duplicates', title: 'Handling duplicates', content: 'If a track already exists in your destination library, nothing is written for it and the summary counts it as "Already there". Playlists only add tracks that are not already in the playlist.' },
+  { id: 'one-time-transfer', title: 'One-time transfer', content: 'A migration transfers what your source library holds when you start it. It does not repeat on a schedule: library sync only refreshes your library in Syncify. To move later additions, run the migration again; items already on the destination are not written twice.' },
 ]
 
 function toggleInfoItem(index: number) {
@@ -2299,7 +2432,7 @@ function toggleInfoItem(index: number) {
 // ========================
 
 const matchFilter = ref<'all' | 'matched' | 'review' | 'notfound'>('all')
-const skipNotFound = ref(false)
+const skipNotFound = ref(migration.defaultOptions.skip_unmatched)
 const previewError = ref<string | null>(null)
 const transferConfirmed = ref(false)
 const previewedPair = ref<string | null>(null)
@@ -2325,6 +2458,14 @@ const svcStartDisabledReason = computed(() => {
   if (!svcConfirmed.value) return 'Confirm the destination account above to start.'
   return undefined
 })
+/** M-22: a review decision moves one item between matched and unmatched. */
+function applyReviewDecision(matchedDelta: number): void {
+  const current = migration.previewResult.value
+  if (!current || matchedDelta === 0) return
+  const matched = Math.min(current.total_tracks, Math.max(0, current.matched_tracks + matchedDelta))
+  migration.previewResult.value = { ...current, matched_tracks: matched, unmatched_tracks: current.total_tracks - matched }
+}
+
 const visibleReviewCount = ref(25)
 
 const previewSummary = computed(() => {
@@ -2371,9 +2512,13 @@ const previewDescription = computed(() => {
 /** The preview failure shown next to the indicator: backend reason plus the usual hint. */
 function previewFailureText(): string {
   const detail = migration.previewFailure.value
+  if (detail === 'Preview cancelled') return 'Preview cancelled. Retry to compare the tracks again.'
   const hint = 'Check that the destination service is connected and try again.'
   return detail ? `Could not load the match preview: ${detail} ${hint}` : `Could not load the match preview. ${hint}`
 }
+
+/** Only the newest dry-run request may write the view's preview state. */
+let previewRequest = 0
 
 /** Load the real preview from the backend when the wizard reaches step 4. */
 async function loadPreview(): Promise<void> {
@@ -2388,7 +2533,9 @@ async function loadPreview(): Promise<void> {
     previewError.value = 'Choose valid accounts; same-service migrations require two explicit, distinct accounts.'
     return
   }
+  const request = ++previewRequest
   const result = await migration.preview(sourceService.value, destination, undefined, migration.defaultOptions, sourceAccount.value, destinationAccounts.value[destination] ?? null, selectedCollections.value)
+  if (request !== previewRequest) return
   if (!result) {
     previewError.value = previewFailureText()
     return
@@ -2408,7 +2555,9 @@ async function loadServicePreview(): Promise<void> {
   }
   svcPreviewedPair.value = null
   svcConfirmed.value = false
+  const request = ++previewRequest
   const result = await migration.preview(svcSource.value, svcDestination.value, undefined, migration.defaultOptions, svcSourceAccount.value, svcDestinationAccount.value, serviceCollections.value)
+  if (request !== previewRequest) return
   if (!result) {
     svcPreviewError.value = previewFailureText()
     return
@@ -2481,6 +2630,21 @@ const transferStarted = ref(false)
 const transferComplete = ref(false)
 const transferError = ref<string | null>(null)
 const completedJobIds = ref<string[]>([])
+
+watch(() => [transferComplete.value || svcComplete.value, completedJobIds.value.length] as const, async ([done, count]) => {
+  const jobId = completedJobIds.value[count - 1] ?? migration.progress.job_id
+  if (!done || !jobId) return
+  try {
+    const added = await getMigrationItemsByStatus(jobId, 'transferred')
+    transferBreakdown.value = added.reduce<Record<string, number>>((totals, item) => {
+      const kind = item.kind ?? 'track'
+      totals[kind] = (totals[kind] ?? 0) + 1
+      return totals
+    }, {})
+  } catch (e) {
+    console.error('Failed to read the migration breakdown:', e)
+  }
+})
 
 const readyTrackCount = computed(() => {
   const total = previewSummary.value.total
@@ -2640,6 +2804,7 @@ async function cancelServiceMigration(): Promise<void> {
 }
 
 function resetServiceMode(): void {
+  void migration.cancelPreview()
   svcPreviewedPair.value = null
   svcConfirmed.value = false
   svcStep.value = 0
@@ -2647,7 +2812,7 @@ function resetServiceMode(): void {
   svcDestination.value = ''
   svcSourceAccount.value = null
   svcDestinationAccount.value = null
-  svcSkipNotFound.value = false
+  svcSkipNotFound.value = migration.defaultOptions.skip_unmatched
   svcPreviewError.value = null
   svcStarted.value = false
   svcComplete.value = false
@@ -2661,6 +2826,7 @@ function resetServiceMode(): void {
 }
 
 function resetWizard() {
+  void migration.cancelPreview()
   currentStep.value = 0
   stepDirection.value = 'slide-left'
   sourceService.value = ''
@@ -2678,6 +2844,7 @@ function resetWizard() {
   reviewItems.value = []
   visibleReviewCount.value = 25
   previewError.value = null
+  skipNotFound.value = migration.defaultOptions.skip_unmatched
   resetActivityLog()
 }
 
@@ -2691,9 +2858,10 @@ const manualMatchAccountId = ref<number | null>(null)
 const manualMatchService = ref('')
 const manualSearchQuery = ref('')
 const manualSearchPerformed = ref(false)
+const lastManualQuery = ref('')
+
 const manualMatchBusy = ref(false)
 const manualMatchMessage = ref<string | null>(null)
-const manualMatchOk = ref(false)
 
 function openManualMatch(item: MigrationItem, service: string): void {
   const job = migration.history.value.find(j => j.id === item.job_id)
@@ -2704,7 +2872,7 @@ function openManualMatch(item: MigrationItem, service: string): void {
   manualMatchTarget.value = item
   manualMatchService.value = service || destinationServices.value[0] || ''
   manualSearchQuery.value = [item.source_track_title, item.source_track_artist].filter(Boolean).join(' ')
-  migration.searchResults.value = []
+  migration.resetSearch()
   manualSearchPerformed.value = false
   manualMatchMessage.value = null
   showManualMatchModal.value = true
@@ -2714,12 +2882,14 @@ function closeManualMatch(): void {
   showManualMatchModal.value = false
   manualMatchTarget.value = null
   manualMatchAccountId.value = null
-  migration.searchResults.value = []
+  migration.resetSearch()
 }
 
 async function runManualSearch(): Promise<void> {
-  if (!manualSearchQuery.value.trim() || !manualMatchService.value) return
+  if (!manualSearchQuery.value.trim() || !manualMatchService.value || migration.isSearching.value) return
   manualSearchPerformed.value = true
+  manualMatchMessage.value = null
+  lastManualQuery.value = manualSearchQuery.value.trim()
   // A historical item must never be searched with today's selected account.
   await migration.searchTracks(manualMatchService.value, manualSearchQuery.value, manualMatchAccountId.value)
 }
@@ -2738,9 +2908,17 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
   manualMatchBusy.value = false
 
   if (ok) {
-    manualMatchOk.value = true
-    manualMatchMessage.value = `"${manualMatchTarget.value.source_track_title}" matched to "${result.title}".`
-    toast.success('Track matched', `"${result.title}" attached to "${manualMatchTarget.value.source_track_title}"`)
+    // M-21: saving a match writes nothing on the destination; say so.
+    const jobId = manualMatchTarget.value.job_id
+    const card = retryCardFor(jobId)
+    toast.notify({
+      type: 'info',
+      category: 'system',
+      batchKey: `migration:manual-match:${manualMatchTarget.value.id}`,
+      title: 'Match saved, not written yet',
+      description: `"${result.title}" for "${manualMatchTarget.value.source_track_title}". Nothing was written to ${getServiceName(manualMatchService.value)} yet; the next migration on this route writes it.`,
+      actions: card ? [{ label: 'Retry now', primary: true, handler: () => handleRetryMigration(card) }] : undefined,
+    })
     // Refresh the real item lists so the new match shows up
     if (reviewJob.value) {
       reviewItems.value = await getMigrationItemsByStatus(reviewJob.value.id)
@@ -2748,10 +2926,8 @@ async function applyManualMatch(result: DestinationTrackMatch): Promise<void> {
     if (showDetailsModal.value && selectedMigration.value?.id) {
       await migration.loadJobDetails(String(selectedMigration.value.id))
     }
-    showManualMatchModal.value = false
-    manualMatchTarget.value = null
+    closeManualMatch()
   } else {
-    manualMatchOk.value = false
     manualMatchMessage.value = 'Could not save the match. Try again.'
   }
 }
@@ -2775,6 +2951,11 @@ function openSaveTemplateModal(): void {
 
 /** Load a real backend template into the wizard. */
 function useTemplate(template: MigrationTemplate): void {
+  if (transferRunning.value) return
+  void migration.cancelPreview()
+  // A finished run's summary does not belong to the loaded preset.
+  transferStarted.value = false
+  transferComplete.value = false
   let options: Partial<MigrationOptions> & { content?: unknown; destinations?: unknown; source_account_id?: unknown; destination_accounts?: unknown } = {}
   try {
     options = JSON.parse(template.options) || {}
@@ -2823,6 +3004,7 @@ function useTemplate(template: MigrationTemplate): void {
 
 /** Edit: load the template into the wizard and pre-fill the save dialog (same name updates it). */
 function editTemplate(template: MigrationTemplate): void {
+  if (transferRunning.value) return
   useTemplate(template)
   newTemplateName.value = template.name
   showSaveTemplateModal.value = true

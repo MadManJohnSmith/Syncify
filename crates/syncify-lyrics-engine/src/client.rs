@@ -30,7 +30,7 @@ use crate::types::LyricsResponse;
 use syncify_lyrics_domain::{
     censored_word_count, detect_language_heuristic, lyrics_query, ms_to_lrc_timestamp,
     restore_censored_words, wording, LyricsResolution, RecordingKind, SyncLevel, Wording,
-    KARAOKE_SYLLABLE_SYNC_FORMAT, MIN_MATCH_PERCENT,
+    INSTRUMENTAL_PAUSE_MS, KARAOKE_SYLLABLE_SYNC_FORMAT, MIN_MATCH_PERCENT,
 };
 
 /// Límites de una cascada automática: la calidad cuesta peticiones, así que el
@@ -709,11 +709,27 @@ impl LyricsClient {
     }
 
     /// Convert to LRC format string (line timestamps only)
+    ///
+    /// PL-59: cuando la Fuente dice dónde acaba una línea y hasta la siguiente
+    /// quedan [`INSTRUMENTAL_PAUSE_MS`] o más, el fin se guarda como una línea
+    /// vacía con su marca (la forma habitual en LRC), que los lectores pintan
+    /// como pausa. La línea `…` sigue siendo solo de las letras por palabra.
     pub fn to_lrc_string(lyrics: &LyricsResponse) -> String {
         let mut lrc = String::new();
-        for line in &lyrics.lines {
+        for (index, line) in lyrics.lines.iter().enumerate() {
             let timestamp = ms_to_lrc_timestamp(line.start_time_ms);
             lrc.push_str(&format!("{}{}\n", timestamp, line.words));
+            let next = lyrics.lines.get(index + 1);
+            if let Some(end) = line.end_time_ms.filter(|end| {
+                !line.words.is_empty()
+                    && *end > line.start_time_ms
+                    && next.is_some_and(|next| {
+                        next.start_time_ms.saturating_sub(*end) >= INSTRUMENTAL_PAUSE_MS
+                    })
+            }) {
+                lrc.push_str(&ms_to_lrc_timestamp(end));
+                lrc.push('\n');
+            }
         }
         lrc
     }

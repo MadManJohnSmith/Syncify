@@ -295,7 +295,11 @@ describe('PlaylistView conflict reviews (#410)', () => {
         await flushPromises();
 
         const resolveCall = calls.find(call => call.cmd === 'resolve_playlist_conflict_review');
-        expect(resolveCall?.args).toEqual({ reviewId: 11, resolution: 'provider' });
+        expect(resolveCall?.args).toEqual({
+            reviewId: 11,
+            resolution: 'provider',
+            seenProviderValue: NAME_REVIEW.provider_value,
+        });
         expect(document.body.querySelector('[data-testid="playlist-conflict-reviews-dialog"]')).toBeNull();
         expect(wrapper.find('[data-testid="playlist-conflicts-button"]').exists()).toBe(false);
     });

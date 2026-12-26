@@ -3,7 +3,8 @@
        lateral y el de pantalla completa. Es un `input range` nativo (teclado,
        lector de pantalla y arrastre gratis); el relleno de acento sale de
        `--seek-fill`. La variante `thin` es una línea de 3px cuyo tirador solo
-       aparece al pasar el cursor o con foco. -->
+       aparece al pasar el cursor o con foco. PL-54: solo busca al soltar; las
+       flechas saltan 5 s. -->
   <input
     type="range"
     class="seek-bar"
@@ -11,17 +12,25 @@
     min="0"
     :max="max"
     step="0.1"
-    :value="clampedValue"
+    :value="shownValue"
     :disabled="disabled || max <= 0"
     :aria-label="label"
     :aria-valuetext="valueText"
     :style="{ '--seek-fill': `${fillPct}%` }"
     @input="onInput"
+    @change="onChange"
+    @pointerup="onRelease"
+    @pointercancel="onRelease"
+    @touchend="onRelease"
+    @keydown="onKeydown"
+    @blur="dragValue = null"
   />
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { PLAYBACK_SEEK_STEP_SEC } from '@/composables/useKeyboardShortcuts'
+import { formatClock } from '@/utils/clock'
 
 const props = withDefaults(defineProps<{
   /** Posición actual en segundos. */
@@ -44,19 +53,47 @@ const clampedValue = computed(() => {
   if (!Number.isFinite(props.value) || max.value <= 0) return 0
   return Math.min(max.value, Math.max(0, props.value))
 })
-const fillPct = computed(() => (max.value > 0 ? (clampedValue.value / max.value) * 100 : 0))
-const valueText = computed(() => `${formatClock(clampedValue.value)} of ${formatClock(max.value)}`)
+/** Mientras se arrastra, el mando sigue a la mano y no a los ticks del motor. */
+const dragValue = ref<number | null>(null)
+const shownValue = computed(() => dragValue.value ?? clampedValue.value)
+const fillPct = computed(() => (max.value > 0 ? (shownValue.value / max.value) * 100 : 0))
+const valueText = computed(() => `${formatClock(shownValue.value)} of ${formatClock(max.value)}`)
 
-function onInput(event: Event) {
+function inputSeconds(event: Event): number | null {
   const sec = Number((event.target as HTMLInputElement).value)
-  if (Number.isFinite(sec)) emit('seek', sec)
+  return Number.isFinite(sec) ? sec : null
 }
 
-function formatClock(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
-  return `${m}:${s.toString().padStart(2, '0')}`
+function onInput(event: Event) {
+  dragValue.value = inputSeconds(event)
+}
+
+function onChange(event: Event) {
+  const sec = inputSeconds(event)
+  dragValue.value = null
+  if (sec !== null) emit('seek', sec)
+}
+
+/**
+ * Soltar donde empezó el arrastre puede no emitir `change`: el mando se libera
+ * igual. Se aplaza para que un `change` que sí llegue lea antes el valor.
+ */
+function onRelease() {
+  setTimeout(() => { dragValue.value = null })
+}
+
+const KEY_STEPS: Record<string, number> = {
+  ArrowLeft: -PLAYBACK_SEEK_STEP_SEC,
+  ArrowDown: -PLAYBACK_SEEK_STEP_SEC,
+  ArrowRight: PLAYBACK_SEEK_STEP_SEC,
+  ArrowUp: PLAYBACK_SEEK_STEP_SEC,
+}
+
+function onKeydown(event: KeyboardEvent) {
+  const step = KEY_STEPS[event.key]
+  if (step === undefined || event.ctrlKey || event.metaKey || event.altKey) return
+  event.preventDefault()
+  emit('seek', Math.min(max.value, Math.max(0, clampedValue.value + step)))
 }
 </script>
 

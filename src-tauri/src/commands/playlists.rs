@@ -248,30 +248,9 @@ pub async fn update_playlist_core(
         tracing::warn!(playlist_id = id, %error, "no se pudo encolar el push tras guardar");
     }
 
-    let updated = sqlx::query_as::<_, Playlist>(&format!(
-        r#"
-        SELECT
-            p.id,
-            p.name,
-            p.description,
-            p.owner_name,
-            p.track_count,
-            p.image_url,
-            s.name as service_name,
-            {MISSING_TRACKS_TOTAL_SQL} AS provider_track_total
-        FROM playlists p
-        LEFT JOIN accounts a ON a.id = p.account_id
-        LEFT JOIN services s ON s.id = a.service_id
-        WHERE p.id = ? AND p.deleted_at IS NULL
-        "#
-    ))
-    .bind(id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| format!("Failed to get playlist: {}", e))?
-    .ok_or_else(|| format!("Playlist {} not found after update", id))?;
-
-    Ok(updated)
+    // P-03: la UI mezcla esta fila sobre la que ya tiene, así que debe traer
+    // los mismos campos que el listado (smart, reglas, duración, servicios).
+    fetch_playlist_row(db, id).await
 }
 
 /// Delete a playlist and cascade delete its tracks associations
@@ -3289,6 +3268,15 @@ fn compile_smart_rule(
     Ok(Some(fragment))
 }
 
+/// «contains» busca el texto tal cual: `%` y `_` no son comodines.
+fn contains_pattern(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 fn compile_smart_text_rule(column: &str, op: SmartRuleOp, value: &str) -> SmartSqlFragment {
     let lower = value.to_lowercase();
     match op {
@@ -3296,7 +3284,10 @@ fn compile_smart_text_rule(column: &str, op: SmartRuleOp, value: &str) -> SmartS
         SmartRuleOp::Neq => {
             SmartSqlFragment::text(format!("({} IS NULL OR {} != ?)", column, column), lower)
         }
-        _ => SmartSqlFragment::text(format!("({} LIKE ?)", column), format!("%{}%", lower)),
+        _ => SmartSqlFragment::text(
+            format!("({} LIKE ? ESCAPE '\\')", column),
+            contains_pattern(&lower),
+        ),
     }
 }
 
@@ -3306,7 +3297,10 @@ fn compile_smart_artist_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment {
     match op {
         SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
         SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
-        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+        _ => SmartSqlFragment::text(
+            format!("EXISTS ({} LIKE ? ESCAPE '\\')", base),
+            contains_pattern(&lower),
+        ),
     }
 }
 
@@ -3316,7 +3310,10 @@ fn compile_smart_album_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment {
     match op {
         SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
         SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
-        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+        _ => SmartSqlFragment::text(
+            format!("EXISTS ({} LIKE ? ESCAPE '\\')", base),
+            contains_pattern(&lower),
+        ),
     }
 }
 
@@ -3326,7 +3323,10 @@ fn compile_smart_service_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment 
     match op {
         SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
         SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
-        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+        _ => SmartSqlFragment::text(
+            format!("EXISTS ({} LIKE ? ESCAPE '\\')", base),
+            contains_pattern(&lower),
+        ),
     }
 }
 
@@ -3782,28 +3782,11 @@ async fn replace_smart_playlist_tracks(
 }
 
 async fn fetch_playlist_row(pool: &sqlx::SqlitePool, playlist_id: i64) -> Result<Playlist, String> {
-    sqlx::query_as::<_, Playlist>(
-        r#"
-        SELECT
-            p.id,
-            p.name,
-            p.description,
-            p.owner_name,
-            p.track_count,
-            p.image_url,
-            s.name as service_name,
-            p.is_smart,
-            p.rules_json
-        FROM playlists p
-        LEFT JOIN accounts a ON a.id = p.account_id
-        LEFT JOIN services s ON s.id = a.service_id
-        WHERE p.id = ?
-        "#,
-    )
-    .bind(playlist_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| format!("Failed to fetch smart playlist {}: {}", playlist_id, e))
+    crate::commands::get_playlists_core(pool)
+        .await?
+        .into_iter()
+        .find(|playlist| playlist.id == playlist_id)
+        .ok_or_else(|| format!("Playlist {} not found", playlist_id))
 }
 
 pub async fn create_smart_playlist_core(

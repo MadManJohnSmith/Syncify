@@ -26,6 +26,8 @@ mod account_pause_ipc_test;
 mod account_reconnect_dedup_test;
 #[path = "../account_refresh_wiring_test.rs"]
 mod account_refresh_wiring_test;
+#[path = "../account_wp19_test.rs"]
+mod account_wp19_test;
 #[path = "../accounts_auth_status_test.rs"]
 mod accounts_auth_status_test;
 #[path = "../auth_bridge_json_error_preserved_test.rs"]

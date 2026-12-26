@@ -13,13 +13,16 @@ export const DENSITY_MODES = ['cozy', 'compact'] as const
 export type DensityMode = (typeof DENSITY_MODES)[number]
 export const DESIGN_SYSTEM_DEFAULT_DENSITY: DensityMode = 'cozy'
 
+/** `--target-touch` de tokens.css, para las alturas que calcula la virtualización. */
+export const TOUCH_TARGET_PX = 44
+
 export const DENSITY_ROW_HEIGHTS = {
   track: { cozy: 56, compact: 40 },
   trackGroup: { cozy: 52, compact: 40 },
   album: { cozy: 76, compact: 58 },
   artist: { cozy: 76, compact: 58 },
   artistTrack: { cozy: 64, compact: 48 },
-  playlistTrack: { cozy: 56, compact: 44 },
+  playlistTrack: { cozy: 52, compact: 38 },
   lyricsTrack: { cozy: 64, compact: 50 },
   metadataTrack: { cozy: 64, compact: 50 },
   download: { cozy: 44, compact: 38 },

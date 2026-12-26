@@ -8,11 +8,13 @@
 //! - una playlist se refresca sin barrer la cuenta: se lista, pero solo se
 //!   expande la pedida.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    perform_auto_import_after_login, perform_refresh_playlist, perform_sync_account_scope,
-    perform_update_advanced_settings, perform_update_service_preference,
-    upsert_playlist_and_source, ManualSyncScope, SyncProgressEmitter, SyncProgressEvent,
+    delete_playlist_core, perform_auto_import_after_login, perform_import_playlist_url,
+    perform_refresh_playlist, perform_sync_account_scope, perform_update_advanced_settings,
+    perform_update_service_preference, upsert_playlist_and_source, ManualSyncScope,
+    SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::models::AdvancedSettings;
@@ -21,6 +23,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 type Seen = Arc<Mutex<Vec<String>>>;
+
+/// Fallos que un test enciende en el proveedor simulado; `setup` los apaga.
+static FAIL_LISTING: AtomicBool = AtomicBool::new(false);
+static FAIL_EXPANSION: AtomicBool = AtomicBool::new(false);
 
 struct MockServer {
     base: String,
@@ -77,6 +83,38 @@ fn respond(target: &str) -> (String, u16, String) {
             let body = serde_json::json!({ kind: {"items": items, "total": 1} });
             (format!("{}?type={}", path, kind), 200, body.to_string())
         }
+        "playlist/getUserPlaylists" if FAIL_LISTING.load(Ordering::SeqCst) => (
+            path.to_string(),
+            400,
+            "{\"error\":\"listing down\"}".to_string(),
+        ),
+        "playlist/get" if FAIL_EXPANSION.load(Ordering::SeqCst) => (
+            path.to_string(),
+            400,
+            "{\"error\":\"expansion down\"}".to_string(),
+        ),
+        // Deezer: `init` (gw-light), listado y pistas públicas.
+        "" if query.contains("method=deezer.getUserData") => (
+            "deezer.getUserData".to_string(),
+            200,
+            serde_json::json!({"results": {"checkForm": "t", "USER": {"USER_ID": 4242, "BLOG_NAME": "f"}}})
+                .to_string(),
+        ),
+        "user/4242/playlists" => (
+            path.to_string(),
+            200,
+            serde_json::json!({"data": [{"id": 55, "title": "Deez", "nb_tracks": 1}], "total": 1})
+                .to_string(),
+        ),
+        "playlist/55/tracks" => (
+            path.to_string(),
+            200,
+            serde_json::json!({"data": [{
+                "id": 5501, "title": "Deezer Song", "duration": 200, "isrc": "QZSIM00005501",
+                "artist": {"name": "Simulated Artist"}, "album": {"title": "Simulated Sessions"}
+            }], "total": 1})
+            .to_string(),
+        ),
         "playlist/getUserPlaylists" => {
             let items = if offset == 0 {
                 serde_json::json!([
@@ -166,6 +204,8 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 }
 
 async fn setup() -> (sqlx::SqlitePool, i64) {
+    FAIL_LISTING.store(false, Ordering::SeqCst);
+    FAIL_EXPANSION.store(false, Ordering::SeqCst);
     let _ = crypto::init_crypto([42u8; 32]);
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
@@ -502,4 +542,134 @@ async fn reintentos_y_pausa_guardados_gobiernan_la_sincronizacion() {
     );
 
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
+}
+
+/// P-05: importar por URL trae solo esa playlist, de la cuenta que la lista, y
+/// pedir otra vez la URL de una borrada la recupera.
+#[tokio::test]
+async fn importar_por_url_trae_solo_esa_playlist() {
+    let _env = lock_env();
+    let (pool, account_id) = setup().await;
+    let mock = spawn_mock().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &mock.base,
+    );
+    let url = "https://play.qobuz.com/playlist/702";
+
+    let first = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect("import by URL");
+    assert_eq!(
+        (first.name.as_str(), first.account_id, first.track_count),
+        ("Dos", account_id, 1)
+    );
+    assert_eq!(first.account_name, "Simulated Qobuz");
+    assert!(!first.already_imported);
+    let paths = mock.paths();
+    assert!(
+        paths.iter().all(|p| p == "user/get"
+            || p == "playlist/getUserPlaylists"
+            || p == "playlist/get?playlist_id=702"),
+        "only the pasted playlist is expanded: {:?}",
+        paths
+    );
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM playlists")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(names, vec!["Dos".to_string()]);
+
+    delete_playlist_core(&pool, first.playlist_id)
+        .await
+        .expect("delete");
+    let again = perform_import_playlist_url::<Collector>(&pool, url, Some(account_id), None)
+        .await
+        .expect("re-import restores it");
+    assert_eq!(
+        (again.playlist_id, again.track_count),
+        (first.playlist_id, 1)
+    );
+
+    let missing = perform_import_playlist_url::<Collector>(
+        &pool,
+        "https://play.qobuz.com/playlist/999",
+        None,
+        None,
+    )
+    .await
+    .expect_err("not listed by the account");
+    assert!(missing.starts_with("No connected Qobuz account lists this playlist."));
+
+    // Borrada y con el listado caído: manda el error real y sigue borrada.
+    delete_playlist_core(&pool, first.playlist_id)
+        .await
+        .expect("delete again");
+    FAIL_LISTING.store(true, Ordering::SeqCst);
+    let down = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect_err("listing fails");
+    assert!(down.starts_with("Qobuz import failed."), "{down}");
+    let still_deleted: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM playlists WHERE id = ?")
+            .bind(first.playlist_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(still_deleted);
+
+    // Listada pero sin poder leer sus pistas: se recupera y se dice que falta.
+    FAIL_LISTING.store(false, Ordering::SeqCst);
+    FAIL_EXPANSION.store(true, Ordering::SeqCst);
+    let partial = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect("restored but incomplete");
+    assert!(
+        partial
+            .problems
+            .iter()
+            .any(|problem| problem.contains("Qobuz playlist 'Dos' is incomplete")),
+        "{:?}",
+        partial.problems
+    );
+}
+
+/// Deezer solo cuenta una playlist tras guardarla: la borrada también vuelve.
+#[tokio::test]
+async fn importar_por_url_recupera_una_playlist_de_deezer_borrada() {
+    let _env = lock_env();
+    let (pool, _) = setup().await;
+    let mock = spawn_mock().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::deezer::DEEZER_API_BASE_ENV,
+        &mock.base,
+    );
+    std::env::set_var(
+        syncify_tauri_lib::services::deezer::DEEZER_PUBLIC_API_BASE_ENV,
+        &mock.base,
+    );
+    sqlx::query(
+        "INSERT INTO accounts (service_id, display_name, credentials_json, is_active)
+         VALUES ((SELECT id FROM services WHERE name = 'deezer'), 'Simulated Deezer', ?, 1)",
+    )
+    .bind(crypto::encrypt(r#"{"arl":"simulated-arl"}"#).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let url = "https://www.deezer.com/en/playlist/55";
+
+    let first = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect("import by URL");
+    delete_playlist_core(&pool, first.playlist_id)
+        .await
+        .expect("delete");
+    let again = perform_import_playlist_url::<Collector>(&pool, url, None, None)
+        .await
+        .expect("re-import restores it");
+
+    assert_eq!(
+        (again.playlist_id, again.track_count),
+        (first.playlist_id, 1)
+    );
 }

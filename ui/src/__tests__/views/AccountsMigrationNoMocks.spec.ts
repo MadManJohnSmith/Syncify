@@ -119,12 +119,8 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
             serviceQualities: [],
           }
         }
-        if (cmd === 'get_library_stats') {
-          return {
-            total_tracks: 152,
-            total_artists: 12,
-            total_albums: 8,
-          }
+        if (cmd === 'list_library_roots') {
+          return [{ path: '/real/user/music/library', last_scan: null, tracks: 152 }]
         }
         return null
       })

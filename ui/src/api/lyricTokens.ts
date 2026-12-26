@@ -46,12 +46,20 @@ export function parseTokenDocument(content: string, level: 'word' | 'syllable'):
 export function validateTokenDocument(doc: TokenDocument): string | null {
     if (!doc.lines.some(line => line.tokens.length)) return 'No timed tokens found.';
     for (const [lineIndex, line] of doc.lines.entries()) {
+        let previous = -1;
         for (const [tokenIndex, token] of line.tokens.entries()) {
             const valid = token.kind === 'lrc'
                 ? /^(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?$/.exec(token.timestamp)
                 : /^(\d+),(\d+),(\d+)$/.exec(token.timestamp);
             if (!valid || (token.kind === 'lrc' && Number(valid[2]) >= 60))
                 return `Token ${tokenIndex + 1}, line ${lineIndex + 1}: invalid timestamp.`;
+            // PL-69: con marcas desordenadas el reproductor cae a resaltado por línea.
+            const at = token.kind === 'lrc'
+                ? Number(valid[1]) * 60 + Number(valid[2]) + Number(`0.${valid[3] ?? '0'}`)
+                : Number(valid[1]);
+            if (at < previous)
+                return `Token ${tokenIndex + 1}, line ${lineIndex + 1}: timestamp goes backwards.`;
+            previous = at;
         }
     }
     return null;

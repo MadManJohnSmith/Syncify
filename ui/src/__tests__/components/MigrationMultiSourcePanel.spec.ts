@@ -193,6 +193,35 @@ describe('MigrationMultiSourcePanel (Stitch 07)', () => {
     expect(wrapper.find('[data-testid="multi-run-error"]').exists()).toBe(true)
   })
 
+  it('M-15: Cancel dry run cancela el origen en curso y no arranca los siguientes', async () => {
+    const calls: Call[] = []
+    let reject: (reason: unknown) => void = () => {}
+    mockInvoke((cmd, args) => {
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> })
+      if (cmd === 'preflight_migration') return readyReport()
+      if (cmd === 'preview_migration') return new Promise((_resolve, r) => { reject = r })
+      return []
+    })
+    const { wrapper } = mountPanel()
+    await set(wrapper, 'multi-destination-3')
+    await set(wrapper, 'multi-source-1')
+    await set(wrapper, 'multi-source-2')
+    await wrapper.find('[data-testid="multi-dry-run"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="multi-dry-cancel"]').trigger('click')
+    await flushPromises()
+    reject('Preview cancelled')
+    await flushPromises()
+
+    const previews = calls.filter(c => c.cmd === 'preview_migration')
+    expect(previews).toHaveLength(1)
+    expect(calls.find(c => c.cmd === 'cancel_migration_preview')?.args.previewId).toBe(previews[0].args.previewId)
+    expect(wrapper.find('[data-testid="multi-dry-cancel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="multi-dry-run"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="multi-confirm"]').attributes('disabled')).toBeDefined()
+  })
+
   it('cambiar la selección invalida los dry runs y la confirmación', async () => {
     install([])
     const { wrapper } = mountPanel()

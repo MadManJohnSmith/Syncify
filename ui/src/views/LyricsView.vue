@@ -99,7 +99,7 @@
               <div class="flex flex-wrap items-center gap-2">
                 <!-- Fetch Dropdown -->
                 <div class="relative">
-                  <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-info text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
+                  <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-accent text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
                     <span class="material-symbols-outlined text-[14px]">download</span>
                     Fetch Lyrics
                     <span class="material-symbols-outlined text-[12px]">expand_more</span>
@@ -164,7 +164,7 @@
       </div>
 
       <!-- Empty Library -->
-      <div v-else-if="tracks.length === 0" class="flex-1 flex items-center justify-center">
+      <div v-else-if="tracks.length === 0 && !loadedQuery" class="flex-1 flex items-center justify-center">
         <EmptyState
           :icon="ICONS.nav.lyrics"
           title="No tracks in library"
@@ -231,9 +231,9 @@
               <div class="flex flex-col items-end gap-1 shrink-0">
                 <LyricsTypeBadge
                   size="xs"
-                  :sync-level="track.id === selectedTrackId ? activeLyrics?.sync_level ?? null : null"
-                  :lyrics-type="track.lyrics_type"
-                  :has-content="track.id === selectedTrackId && activeLyrics ? activeLyrics.content.trim().length > 0 : null"
+                  :sync-level="track.id === selectedTrackId && !isInstrumentalLyrics(activeLyrics) ? activeLyrics?.sync_level ?? null : null"
+                  :lyrics-type="track.id === selectedTrackId && isInstrumentalLyrics(activeLyrics) ? 'instrumental' : track.lyrics_type"
+                  :has-content="track.id === selectedTrackId && activeLyrics && !isInstrumentalLyrics(activeLyrics) ? activeLyrics.content.trim().length > 0 : null"
                 />
               </div>
             </div>
@@ -279,9 +279,9 @@
               <LyricsTypeBadge
                 size="sm"
                 data-testid="active-lyrics-type"
-                :sync-level="activeLyrics?.sync_level ?? null"
-                :lyrics-type="currentTrack?.lyrics_type ?? null"
-                :has-content="activeLyrics ? activeLyrics.content.trim().length > 0 : null"
+                :sync-level="isInstrumentalLyrics(activeLyrics) ? null : activeLyrics?.sync_level ?? null"
+                :lyrics-type="isInstrumentalLyrics(activeLyrics) ? 'instrumental' : currentTrack?.lyrics_type ?? null"
+                :has-content="activeLyrics && !isInstrumentalLyrics(activeLyrics) ? activeLyrics.content.trim().length > 0 : null"
               />
               <!-- #852: ninguna Fuente trae esta letra sin censura y no se pudo
                    descensurar por alineación; se conserva y se marca. -->
@@ -319,7 +319,7 @@
               </span>
             </div>
             <div class="flex items-center gap-1 shrink-0">
-              <button @click="startEditing" :class="[
+              <button @click="startEditing" :disabled="isLoadingLyrics" :class="[
                 'btn btn--icon',
                 isEditing ? 'btn--primary' : 'btn--ghost'
               ]" title="Edit">
@@ -435,8 +435,8 @@
             <div v-for="(line, lineIndex) in tokenDocument.lines" :key="lineIndex" class="mb-3">
               <div v-if="line.tokens.length" class="flex flex-wrap gap-2">
                 <label v-for="(token, tokenIndex) in line.tokens" :key="tokenIndex" class="flex gap-1 items-center">
-                  <input v-model="token.timestamp" :aria-label="`Timestamp token ${lineIndex + 1}-${tokenIndex + 1}`" class="w-24 p-1 border rounded text-xs font-mono" />
-                  <input v-model="token.text" :aria-label="`Text token ${lineIndex + 1}-${tokenIndex + 1}`" class="w-32 p-1 border rounded text-sm" />
+                  <input v-model="token.timestamp" :aria-label="`Timestamp token ${lineIndex + 1}-${tokenIndex + 1}`" class="w-24 p-1 bg-surface border border-line rounded text-xs font-mono text-ink" />
+                  <input v-model="token.text" :aria-label="`Text token ${lineIndex + 1}-${tokenIndex + 1}`" class="w-32 p-1 bg-surface border border-line rounded text-sm text-ink" />
                 </label>
               </div>
               <span v-else class="text-xs text-ink-2 whitespace-pre-wrap">{{ line.prefix }}</span>
@@ -453,7 +453,7 @@
                 <span class="text-xs font-mono text-ink-2 w-6 text-center">{{ idx + 1 }}</span>
                 <input
                   v-model="line.label"
-                  @change="updateFromVisualLines"
+                  @input="updateFromVisualLines"
                   type="text"
                   placeholder="00:00.00"
                   class="w-24 px-2 py-1 bg-surface border border-line rounded font-mono text-xs text-ink focus:outline-none focus:ring-1 focus:ring-accent"
@@ -535,7 +535,20 @@
         <!-- Viewer Mode -->
         <div v-else class="select-text lyrics-content flex-1 flex flex-col overflow-hidden">
           <!-- No Lyrics State -->
-          <div v-if="currentTrack?.lyricsStatus === 'none'" class="flex-1 flex flex-col items-center justify-center text-center p-8">
+          <div v-if="currentTrack?.lyricsStatus === 'loading'" class="flex-1 min-h-0">
+            <SkeletonRows :count="6" label="Loading lyrics…" />
+          </div>
+
+          <!-- PL-61: un solo estado «Instrumental» en todas las vistas. -->
+          <div v-else-if="currentTrack?.lyricsStatus === 'instrumental'" data-testid="lyrics-instrumental" class="flex-1 flex flex-col items-center justify-center text-center p-8">
+            <div class="h-16 w-16 rounded-full bg-elevated flex items-center justify-center mb-4">
+              <span class="material-symbols-outlined text-4xl text-ink-2">music_note</span>
+            </div>
+            <h3 class="text-lg font-semibold text-ink mb-2">{{ INSTRUMENTAL_LABEL }}</h3>
+            <p class="text-ink-2">This track has no vocal lyrics.</p>
+          </div>
+
+          <div v-else-if="currentTrack?.lyricsStatus === 'none'" class="flex-1 flex flex-col items-center justify-center text-center p-8">
             <div class="h-16 w-16 rounded-full bg-elevated flex items-center justify-center mb-4">
               <span class="material-symbols-outlined text-4xl text-ink-2">lyrics</span>
             </div>
@@ -561,9 +574,10 @@
                 :key="index"
                 :data-line-index="index"
                 :ref="el => setLineRef(el, index)"
+                :dir="textDirection(line.text)"
                 :class="[
                   'synced-line flex items-start gap-4 py-2 px-4 rounded-lg transition-colors cursor-pointer',
-                  activeLineIndex === index ? 'bg-accent-soft' : 'hover:bg-elevated'
+                  isActiveLine(index) ? 'bg-accent-soft' : 'hover:bg-elevated'
                 ]"
                 @click="seekToLine(index)"
               >
@@ -571,8 +585,8 @@
                 <span v-if="showTimestamps" class="timestamp text-xs font-mono text-ink-2 w-16 shrink-0 pt-1">{{ line.label }}</span>
                 <p :class="[
                   'text-lg transition-colors',
-                  activeLineIndex === index ? 'text-accent font-medium' : 'text-ink-2'
-                ]">{{ stripWordTimestamps(line.text) || '…' }}</p>
+                  isActiveLine(index) ? 'text-accent font-medium' : 'text-ink-2'
+                ]">{{ line.text || '…' }}</p>
               </div>
             </div>
           </div>
@@ -580,7 +594,7 @@
           <!-- Unsynced Lyrics Display -->
           <div v-else class="flex-1 overflow-y-auto custom-scrollbar fluid-panel-pad">
             <div class="max-w-2xl mx-auto">
-              <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
+              <p v-for="(paragraph, index) in unsyncedParagraphs" :key="index" dir="auto" class="text-lg text-ink-2 mb-6 leading-relaxed whitespace-pre-line">{{ paragraph }}</p>
             </div>
           </div>
           
@@ -652,7 +666,7 @@
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-medium text-ink">{{ result.source }}</span>
                 <AppBadge :tone="result.sync_type === 'WORD_SYNCED' ? 'accent' : result.sync_type === 'LINE_SYNCED' ? 'info' : 'neutral'">
-                  {{ result.sync_type === 'WORD_SYNCED' ? 'Word-synced' : result.sync_type === 'LINE_SYNCED' ? 'Synced' : 'Unsynced' }}
+                  {{ syncLevelLabel(result.sync_type === 'WORD_SYNCED' ? 'word' : result.sync_type === 'LINE_SYNCED' ? 'line' : 'none') }}
                 </AppBadge>
                 <AppBadge v-if="result.instrumental" tone="info">Instrumental</AppBadge>
                 <AppBadge v-if="result.album" tone="neutral" class="truncate max-w-[180px]">{{ result.album }}</AppBadge>
@@ -810,7 +824,7 @@
               <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
                 <span class="material-symbols-outlined text-info">download</span>
                 <span class="text-sm text-ink flex-1">Fetch lyrics for {{ reportData.none }} tracks without lyrics</span>
-                <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-2 bg-info text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
+                <button @click="runFetchMissing()" :disabled="reportData.none === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
               <div class="flex items-center gap-3 p-3 bg-accent-soft border border-accent/20 rounded-lg">
                 <span class="material-symbols-outlined text-accent">upgrade</span>
@@ -820,7 +834,7 @@
               <div class="flex items-center gap-3 p-3 bg-info/5 border border-info/20 rounded-lg">
                 <span class="material-symbols-outlined text-info">save</span>
                 <span class="text-sm text-ink flex-1">Embed {{ reportData.notEmbedded }} lyrics into their files</span>
-                <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-2 bg-info text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
+                <button @click="embedAllEligible()" :disabled="reportData.notEmbedded === 0 || isRunningAction" class="px-3 py-2 bg-accent text-on-accent rounded-lg text-xs font-medium hover:bg-accent-hover transition-colors disabled:opacity-40">Run</button>
               </div>
             </div>
           </div>
@@ -892,36 +906,25 @@
             <div>
               <label class="form-label">Preferred language</label>
               <select v-model="providerForm.preferred_language" class="form-field">
-                <option value="">Original</option>
-                <option value="en">English</option>
-                <option value="es">Spanish</option>
-                <option value="any">All Languages</option>
+                <option v-for="opt in lyricsSettingsOptions.languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
               <label class="form-label">Minimum sync level</label>
               <select v-model="providerForm.min_sync_level" class="form-field">
-                <option value="none">Any</option>
-                <option value="line">Line-level</option>
-                <option value="word">Word-level</option>
-                <option value="syllable">Syllable-level</option>
+                <option v-for="opt in lyricsSettingsOptions.syncLevelOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
               <label class="form-label">Storage format</label>
               <select v-model="providerForm.storage_format" class="form-field">
-                <option value="lrc">LRC file + embedded in tags</option>
-                <option value="embedded">Embedded in tags only (no .lrc file)</option>
-                <option value="database">Database only (no file is written)</option>
+                <option v-for="opt in lyricsSettingsOptions.storageFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
             <div>
               <label class="form-label">Retry failures</label>
               <select v-model="providerForm.retry_frequency" class="form-field" :disabled="!providerForm.retry_failed">
-                <option value="always">Always</option>
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="never">Never</option>
+                <option v-for="opt in lyricsSettingsOptions.retryFrequencyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
               </select>
             </div>
           </div>
@@ -938,6 +941,9 @@
         </div>
       </div>
       <template #footer>
+        <button type="button" class="btn btn--ghost" data-testid="open-lyrics-settings" @click="openLyricsSettings">
+          Open Settings &gt; Lyrics
+        </button>
         <button type="button" class="btn btn--secondary" @click="showProviderSettings = false">
           Cancel
         </button>
@@ -972,9 +978,9 @@
             </div>
           </div>
           
-          <!-- Waveform Display -->
-          <div class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer" @click="seekFromWaveform($event)">
-            <div class="absolute inset-x-0 top-0 bottom-6 flex items-end gap-0.5 px-2">
+          <!-- Timeline: las barras son decorativas, no la onda del audio (PL-69). -->
+          <div class="waveform-display h-32 bg-shell border-b border-line relative cursor-pointer" title="Click to seek. The bars are decorative, not the audio waveform." @click="seekFromWaveform($event)">
+            <div aria-hidden="true" class="absolute inset-x-0 top-0 bottom-6 flex items-end gap-0.5 px-2">
               <div v-for="(h, i) in waveformBars" :key="i" class="flex-1 bg-accent/40 rounded-t pointer-events-none" :style="{ height: h + '%' }"></div>
             </div>
             <!-- Timestamp markers -->
@@ -1125,7 +1131,7 @@
               <span class="text-sm font-medium text-ink truncate" :title="version.provider_id">
                 {{ versionSourceLabel(version) }}
               </span>
-              <AppBadge :tone="version.format === 'lrc' || version.format === 'ttml' ? 'info' : 'neutral'">{{ version.format }} · {{ version.sync_level }}</AppBadge>
+              <AppBadge :tone="version.format === 'lrc' || version.format === 'ttml' ? 'info' : 'neutral'">{{ version.format }} · {{ syncLevelLabel(version.sync_level) }}</AppBadge>
               <AppBadge tone="ok" class="uppercase" :title="version.language ?? 'und'">
                 {{ version.language ?? 'und' }}
               </AppBadge>
@@ -1278,7 +1284,7 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1292,6 +1298,10 @@ import { TauriEvents } from '@/api/tauri'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
+import { useLyricsSettings } from '../composables/useLyricsSettings'
+import { syncLevelLabel } from '../utils/lyricsType'
+import { lrcOffsetSec } from '../utils/lrcParser'
+import { buildLyricsDocument, INSTRUMENTAL_LABEL, isInstrumentalLyrics, textDirection } from '../utils/lyricsPresentation'
 import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 import { confirm, useToast } from '@/composables/useToast'
@@ -1433,16 +1443,11 @@ function formatClock(sec: number): string {
   return `${String(mm).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(Math.min(cents, 99)).padStart(2, '0')}`
 }
 
-// Word-level lyrics (enhanced LRC / KRC) keep a `<mm:ss.xx>` stamp glued to
-// every word. Those stamps are timing data, not words: in listening view only
-// the sane line stamp matters, so read them off. Editing keeps line.text
-// untouched — the raw form is what gets serialized back on save.
+/** Word timings (`<mm:ss.xx>`) of enhanced LRC. */
 const WORD_TIMESTAMP_RE = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g
-
-function stripWordTimestamps(text: string): string {
-  if (!text || !text.includes('<')) return text
-  return text.replace(WORD_TIMESTAMP_RE, '').replace(/[ \t]{2,}/g, ' ').trim()
-}
+/** LRC header tags (`[ar:…]`, `[offset:…]`): not lyrics, but saving keeps them. */
+// Solo las etiquetas conocidas: «[Chorus: All]» es parte de la letra.
+const HEADER_TAG_RE = /^\s*\[(?:ar|ti|al|au|by|offset|length|re|ve|tool|la|#):[^\]]*\]\s*$/i
 
 function stripTimestamps(content: string): string {
   return (content ?? '')
@@ -1507,20 +1512,14 @@ function safeFileName(s: string): string {
 const filteredTracks = computed(() => {
   let result = [...tracks.value]
   
-  if (searchQuery.value) {
-    const query = searchQuery.value.toLowerCase()
-    result = result.filter(t => 
-      t.title.toLowerCase().includes(query) || 
-      (t.artist_name?.toLowerCase().includes(query) ?? false)
-    )
-  }
-  
+  // X-10: el texto ya lo filtra el servidor (título, artista o álbum, sin
+  // acentos); repetirlo aquí quitaba aciertos válidos.
   switch (filterType.value) {
     case 'synced':
       result = result.filter(t => mapLyricsType(t.lyrics_type) === 'synced')
       break
     case 'unsynced':
-      result = result.filter(t => mapLyricsType(t.lyrics_type) === 'unsynced')
+      result = result.filter(t => ['unsynced', 'instrumental'].includes(mapLyricsType(t.lyrics_type)))
       break
     case 'none':
       result = result.filter(t => mapLyricsType(t.lyrics_type) === 'none')
@@ -1604,9 +1603,32 @@ const activeLyrics = computed<Lyrics | null>(() => (
     : null
 ))
 
+// PL-45: la fila elegida se recuerda aunque una recarga o una búsqueda la
+// dejen fuera de las páginas cargadas; la cabecera no se queda en blanco.
+const selectedRow = ref<LibraryTrack | null>(null)
+
+const isLoadingLyrics = ref(false)
+
+watch(tracks, (rows) => {
+  const row = rows.find(t => t.id === selectedTrackId.value)
+  if (row) selectedRow.value = row
+})
+
+// PL-37: lo que se pinta sale de la versión cargada (el mismo modelo que el
+// reproductor), no del `lyrics_type` de la fila, que puede estar atrasado.
+const lyricsDocument = computed(() => buildLyricsDocument(activeLyrics.value))
+
+const lyricsStatus = computed<'loading' | 'instrumental' | 'synced' | 'unsynced' | 'none'>(() => {
+  if (!activeLyrics.value) return isLoadingLyrics.value ? 'loading' : 'none'
+  if (isInstrumentalLyrics(activeLyrics.value)) return 'instrumental'
+  if (lyricsDocument.value.lines.length > 0) return 'synced'
+  return lyricsDocument.value.plainText ? 'unsynced' : 'none'
+})
+
 // Current track
 const currentTrack = computed(() => {
   const track = tracks.value.find(t => t.id === selectedTrackId.value)
+    ?? (selectedRow.value?.id === selectedTrackId.value ? selectedRow.value : null)
   if (!track) return null;
   
   // Map to expected format for template
@@ -1617,31 +1639,29 @@ const currentTrack = computed(() => {
     duration: formatDuration(track.duration_ms),
     filePath: track.file_path,
     coverUrl: track.cover_art_url,
-    lyricsStatus: mapLyricsType(track.lyrics_type),
-    syncLevel: currentLyrics.value?.sync_level ?? '',
-    source: currentLyrics.value?.source ?? '',
-    language: currentLyrics.value?.language ?? ''
+    lyricsStatus: lyricsStatus.value,
+    syncLevel: activeLyrics.value?.sync_level ?? '',
+    source: activeLyrics.value?.source ?? '',
+    language: activeLyrics.value?.language ?? ''
   }
 })
 
 // Parsed synced lyrics lines
-const syncedLyrics = computed<ParsedLine[]>(() => {
-  if (!currentLyrics.value || currentLyrics.value.format !== 'lrc') return []
-  return parseLrc(currentLyrics.value.content)
-})
+const syncedLyrics = computed<ParsedLine[]>(() => (
+  lyricsDocument.value.lines.map(l => ({ t: l.timeSec, label: l.label, text: l.text }))
+))
 
 // Unsynced lyrics paragraphs
 const unsyncedParagraphs = computed<string[]>(() => {
-  if (!currentLyrics.value) return []
-  if (currentLyrics.value.format === 'lrc') return []
-  const content = currentLyrics.value.format === 'ttml' ? extractTtmlText(currentLyrics.value.content) : currentLyrics.value.content
+  const content = lyricsDocument.value.plainText
+  if (!content) return []
   if (content.includes('\n\n')) {
     return content.split('\n\n').map(p => p.trim()).filter(Boolean)
   }
   return content.split('\n').map(l => l.trimEnd())
 })
 
-/** Minimal TTML → text extraction for viewing/editing fallback. */
+/** Minimal TTML → text extraction for the plain-text export. */
 function extractTtmlText(xml: string): string {
   return xml
     .replace(/<[^p][^>]*>/gi, '')
@@ -1685,6 +1705,12 @@ const activeLineIndex = computed(() => {
   return idx
 })
 
+/** PL-67: las líneas del mismo instante que la activa también lo están. */
+function isActiveLine(index: number): boolean {
+  const active = activeLineIndex.value
+  return active >= 0 && syncedLyrics.value[index]?.t === syncedLyrics.value[active]?.t
+}
+
 // Auto-scroll the active line into view
 const lineRefs = new Map<number, HTMLElement>()
 function setLineRef(el: unknown, index: number): void {
@@ -1693,7 +1719,7 @@ function setLineRef(el: unknown, index: number): void {
 watch(activeLineIndex, async (idx) => {
   if (!autoScroll.value || idx < 0) return
   await nextTick()
-  const el = lineRefs.get(idx)
+  const el = lineRefs.get(syncedLyrics.value.findIndex(line => line.t === syncedLyrics.value[idx]?.t))
   // jsdom (tests) does not implement scrollIntoView
   if (el && typeof el.scrollIntoView === 'function') {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1791,16 +1817,48 @@ async function fetchLyricsTracksPage(offset: number) {
   })
 }
 
+/** Texto de búsqueda con el que se pidió la lista cargada. */
+const loadedQuery = ref('')
+
 async function loadTracks() {
   const seq = ++tracksLoadSeq
+  const query = searchQuery.value.trim()
   isLoading.value = true
   try {
     const result = await fetchLyricsTracksPage(0)
     if (seq !== tracksLoadSeq) return
+    loadedQuery.value = query
     tracks.value = result.tracks
     tracksHasMore.value = result.tracks.length < result.total
   } catch (err) {
     console.error('Failed to load tracks:', err)
+  } finally {
+    if (seq === tracksLoadSeq) isLoading.value = false
+  }
+}
+
+/**
+ * PL-45: tras cambiar letras se releen las mismas páginas que ya había y se
+ * sustituyen de una vez; la pista elegida y el desplazamiento se conservan.
+ */
+async function refreshTracks() {
+  const seq = ++tracksLoadSeq
+  const wanted = Math.max(tracks.value.length, 1)
+  try {
+    let rows: LibraryTrack[] = []
+    let total = 0
+    do {
+      const result = await fetchLyricsTracksPage(rows.length)
+      if (seq !== tracksLoadSeq) return
+      if (result.tracks.length === 0) break
+      rows = rows.concat(result.tracks)
+      total = result.total
+    } while (rows.length < wanted && rows.length < total)
+    tracks.value = rows
+    tracksHasMore.value = rows.length < total
+    loadedQuery.value = searchQuery.value.trim()
+  } catch (err) {
+    console.error('Failed to refresh tracks:', err)
   } finally {
     if (seq === tracksLoadSeq) isLoading.value = false
   }
@@ -1857,41 +1915,70 @@ async function loadAllLyrics(): Promise<Lyrics[]> {
 /** Tracks already probed on disk this session (avoids re-reading files). */
 const diskProbedTracks = new Set<number>()
 
+/** PL-38: solo la carga más reciente puede pintar o rellenar el editor. */
+let lyricsLoadSeq = 0
+
 async function loadTrackLyrics(trackId: number) {
+  const seq = ++lyricsLoadSeq
+  const stale = () => seq !== lyricsLoadSeq || selectedTrackId.value !== trackId
+  if (currentLyrics.value?.track_id !== trackId) {
+    currentLyrics.value = null
+    editableLyrics.value = ''
+    trackVersions.value = []
+  }
+  isLoadingLyrics.value = true
   try {
-    currentLyrics.value = await lyricsApi.getLyrics(trackId)
+    let lyrics = await lyricsApi.getLyrics(trackId)
+    if (stale()) return
     // S200: nothing in the DB → probe the local file (embedded FLAC tags or a
     // sidecar next to the audio). Persists what it finds for next time.
     // Each track is probed at most once per session.
-    if (!currentLyrics.value && !diskProbedTracks.has(trackId)) {
+    let probedSource: string | null = null
+    if (!lyrics && !diskProbedTracks.has(trackId)) {
       diskProbedTracks.add(trackId)
       try {
         const probed = await lyricsApi.probeTrackLyrics(trackId)
         if (probed && probed.content) {
-          currentLyrics.value = probed
-          notify(
-            probed.source === 'sidecar'
-              ? 'Lyrics found as an .lrc file next to the audio'
-              : 'Lyrics found embedded in the file',
-            'success'
-          )
-          // Refresh the list so lyrics_type / coverage reflect the find.
-          await Promise.all([loadTracks(), loadLyricsStats()])
+          lyrics = probed
+          probedSource = probed.source ?? ''
         }
       } catch {
         /* no downloaded file or no local lyrics — silent */
       }
     }
-    if (currentLyrics.value) {
-      editableLyrics.value = currentLyrics.value.content
-    } else {
-      editableLyrics.value = ''
+    if (probedSource !== null) {
+      notify(
+        probedSource === 'sidecar'
+          ? 'Lyrics found as an .lrc file next to the audio'
+          : 'Lyrics found embedded in the file',
+        'success'
+      )
+      // Refresh the list so lyrics_type / coverage reflect the find.
+      void Promise.all([refreshTracks(), loadLyricsStats()])
     }
+    if (stale()) return
+    currentLyrics.value = lyrics
+    if (!isEditing.value) editableLyrics.value = lyrics?.content ?? ''
     await loadTrackVersions(trackId)
   } catch (err) {
     console.error('Failed to load lyrics for track:', trackId, err)
-    currentLyrics.value = null
+    if (!stale()) currentLyrics.value = null
+  } finally {
+    if (seq === lyricsLoadSeq) isLoadingLyrics.value = false
   }
+}
+
+/**
+ * Pinta `lyrics` solo si su pista sigue elegida. Anula cualquier carga en
+ * curso, que traería la versión de antes de esta escritura.
+ */
+function showSavedLyrics(trackId: number, lyrics: Lyrics | null): boolean {
+  if (selectedTrackId.value !== trackId) return false
+  lyricsLoadSeq++
+  isLoadingLyrics.value = false
+  currentLyrics.value = lyrics
+  editableLyrics.value = lyrics?.content ?? ''
+  return true
 }
 
 /** S200: sweep the disk for lyrics this app never saw (sidecars + embedded). */
@@ -1967,7 +2054,7 @@ async function scanDiskForLyrics() {
         : `Scan complete: no new lyrics in ${r.scanned} tracks`,
       found > 0 ? 'success' : 'info'
     )
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Harvest failed:', err)
     notify(err instanceof Error ? err.message : String(err), 'error')
@@ -2121,18 +2208,18 @@ async function cancelKaraokeRefetchAction(): Promise<void> {
 
 /** Direct auto-fetch (best-effort, first acceptable provider hit). */
 async function runAutoFetch() {
-  if (!selectedTrackId.value) return
+  const trackId = selectedTrackId.value
+  if (!trackId) return
   isFetching.value = true
   try {
-    const result = await lyricsApi.fetchLyrics(selectedTrackId.value)
+    const result = await lyricsApi.fetchLyrics(trackId)
     if (result) {
-      currentLyrics.value = result
-      editableLyrics.value = result.content
+      showSavedLyrics(trackId, result)
       notify(`Lyrics fetched from ${result.source ?? 'provider'}`, 'success')
     } else {
       notify('No provider has lyrics for this track.', 'error')
     }
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    await Promise.all([refreshTracks(), loadLyricsStats()])
   } catch (err) {
     console.error('Failed to fetch lyrics:', err)
     notify(err instanceof Error ? err.message : String(err), 'error')
@@ -2144,7 +2231,8 @@ async function runAutoFetch() {
 /** S192: associate an external .lrc / .txt file with the selected track. */
 const isImportingLyricsFile = ref(false)
 async function associateLyricsFile() {
-  if (!selectedTrackId.value || isImportingLyricsFile.value) return
+  const trackId = selectedTrackId.value
+  if (!trackId || isImportingLyricsFile.value) return
   try {
     const selection = await openDialog({
       multiple: false,
@@ -2153,11 +2241,9 @@ async function associateLyricsFile() {
     })
     if (!selection || Array.isArray(selection)) return
     isImportingLyricsFile.value = true
-    const result = await lyricsApi.importLyricsFile(selectedTrackId.value, selection)
-    currentLyrics.value = result
-    editableLyrics.value = result.content
-    isEditing.value = false
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    const result = await lyricsApi.importLyricsFile(trackId, selection)
+    if (showSavedLyrics(trackId, result)) isEditing.value = false
+    await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics file associated successfully', 'success')
   } catch (err) {
     console.error('Failed to associate lyrics file:', err)
@@ -2171,11 +2257,13 @@ async function associateLyricsFile() {
 /** Embed the current lyrics into the downloaded FLAC. */
 const isEmbeddingSingle = ref(false)
 async function embedSingleLyrics() {
-  if (!selectedTrackId.value || !currentLyrics.value || isEmbeddingSingle.value) return
+  const trackId = selectedTrackId.value
+  if (!trackId || !activeLyrics.value || isEmbeddingSingle.value) return
   isEmbeddingSingle.value = true
   try {
-    await lyricsApi.embedLyrics(selectedTrackId.value)
-    currentLyrics.value = await lyricsApi.getLyrics(selectedTrackId.value)
+    await lyricsApi.embedLyrics(trackId)
+    const embedded = await lyricsApi.getLyrics(trackId)
+    if (selectedTrackId.value === trackId) currentLyrics.value = embedded
     await loadLyricsStats()
     notify('Lyrics embedded and verified in the file', 'success')
   } catch (err) {
@@ -2189,25 +2277,25 @@ async function embedSingleLyrics() {
 /** Export the current lyrics in their native format (.lrc/.txt/.ttml). */
 async function exportCurrentLyrics() {
   const track = currentTrack.value
-  const lyr = currentLyrics.value
+  const lyr = activeLyrics.value
   if (!track || !lyr) return
   const libTrack = tracks.value.find(t => t.id === track.id) || (track as unknown as LibraryTrack)
   await exportLyricsRecords([{ track: libTrack, lyrics: lyr }], detectExportFormat(lyr.format))
 }
 
 function confirmDeleteTrackLyrics() {
-  if (!selectedTrackId.value || !currentLyrics.value) return
+  if (!selectedTrackId.value || !activeLyrics.value) return
   showDeleteConfirmModal.value = true
 }
 
 async function executeDeleteTrackLyrics() {
-  if (!selectedTrackId.value) return
+  const trackId = selectedTrackId.value
+  if (!trackId) return
   showDeleteConfirmModal.value = false
   try {
-    await lyricsApi.deleteLyrics(selectedTrackId.value)
-    currentLyrics.value = null
-    editableLyrics.value = ''
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    await lyricsApi.deleteLyrics(trackId)
+    showSavedLyrics(trackId, null)
+    await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics deleted (the music file and the track are kept)', 'success')
   } catch (err) {
     console.error('Failed to delete lyrics:', err)
@@ -2231,6 +2319,8 @@ const validationOk = ref(false)
 interface VisualLine {
   label: string
   text: string
+  /** A blank line came before it (stanza break): saving keeps it. */
+  blankBefore?: boolean
 }
 const visualLines = ref<VisualLine[]>([])
 const tokenDocument = ref<TokenDocument | null>(null)
@@ -2254,15 +2344,31 @@ function formatTimestampSec(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
 }
 
+/** Header tags of the text the visual lines were read from. */
+let visualHeader: string[] = []
+
 function parseVisualLines(content: string): VisualLine[] {
-  const parsed = parseLrc(content)
-  if (parsed.length > 0) {
-    return parsed.map(l => ({ label: l.label, text: l.text }))
+  const rows = (content || '').split(/\r?\n/)
+  visualHeader = rows.filter(row => HEADER_TAG_RE.test(row))
+  const timed = parseLrc(content).length > 0
+  const out: VisualLine[] = []
+  let blank = false
+  for (const row of rows) {
+    if (row.trim() === '') { blank = out.length > 0; continue }
+    if (HEADER_TAG_RE.test(row)) continue
+    let parsed = timed
+      ? parseLrc(row).map(l => ({ label: l.label, text: l.text }))
+      : [{ label: '00:00.00', text: row }]
+    // PL-40: una línea sin marcar (del editor de sincronía) se conserva.
+    if (parsed.length === 0) parsed = [{ label: '', text: row.trim() }]
+    out.push(...parsed.map((line, i) => ({ ...line, blankBefore: blank && i === 0 })))
+    blank = false
   }
-  return (content || '')
-    .split(/\r?\n/)
-    .filter(l => l.trim().length > 0)
-    .map(line => ({ label: '00:00.00', text: line }))
+  if (!timed) return out
+  // Repeated stamps on one row expand into several lines: keep time order.
+  // Unmarked rows stay where they are.
+  const stamped = out.filter(l => l.label).sort((a, b) => parseTimestampSec(a.label) - parseTimestampSec(b.label))
+  return out.map(l => (l.label ? stamped.shift()! : l))
 }
 
 function updateVisualLinesFromText() {
@@ -2271,12 +2377,11 @@ function updateVisualLinesFromText() {
 
 function updateTextFromVisualLines() {
   if (visualLines.value.length === 0) return
-  editableLyrics.value = visualLines.value
-    .map(l => {
-      const cleanLabel = l.label.replace(/[\[\]]/g, '').trim()
-      return `[${cleanLabel}] ${l.text}`
-    })
-    .join('\n')
+  const body = visualLines.value.map(l => {
+    const cleanLabel = l.label.replace(/[\[\]]/g, '').trim()
+    return `${l.blankBefore ? '\n' : ''}${cleanLabel ? `[${cleanLabel}] ` : ''}${l.text}`
+  })
+  editableLyrics.value = [...visualHeader, ...body].join('\n')
 }
 
 function updateFromVisualLines() {
@@ -2298,8 +2403,6 @@ function switchEditorMode(mode: 'visual' | 'text') {
     }
   } else if (mode === 'visual') {
     updateVisualLinesFromText()
-  } else {
-    updateTextFromVisualLines()
   }
   editorMode.value = mode
 }
@@ -2315,13 +2418,14 @@ function nudgeVisualLine(idx: number, delta: number) {
 function setVisualLineFromPlayer(idx: number) {
   const line = visualLines.value[idx]
   if (!line || !requireSelectedPlaying()) return
-  const t = player.positionSec.value || 0
+  // The editor shows stored stamps; `[offset:]` is applied on top when playing.
+  const t = (player.positionSec.value || 0) + lrcOffsetSec(editableLyrics.value)
   line.label = formatTimestampSec(t)
   updateTextFromVisualLines()
 }
 
 function insertVisualLineAfter(idx: number) {
-  const prevLine = visualLines.value[idx]
+  const prevLine = visualLines.value.slice(0, idx + 1).reverse().find(l => l.label)
   const newTime = prevLine ? parseTimestampSec(prevLine.label) + 2.0 : 0
   visualLines.value.splice(idx + 1, 0, {
     label: formatTimestampSec(newTime),
@@ -2336,7 +2440,7 @@ function deleteVisualLine(idx: number) {
 }
 
 function addVisualLine() {
-  const last = visualLines.value[visualLines.value.length - 1]
+  const last = [...visualLines.value].reverse().find(l => l.label)
   const newTime = last ? parseTimestampSec(last.label) + 3.0 : 0
   visualLines.value.push({
     label: formatTimestampSec(newTime),
@@ -2397,30 +2501,33 @@ async function saveLyricsEdit() {
     if (error) { validationOk.value = false; validationMessage.value = error; return }
     editableLyrics.value = tokenDocumentChanged(tokenDocument.value)
       ? serializeTokenDocument(tokenDocument.value) : tokenDocument.value.original
-  } else if (editorMode.value === 'visual') {
-    updateTextFromVisualLines()
   }
   if (tokenDocument.value && editorMode.value === 'text') {
     const parsed = parseTokenDocument(editableLyrics.value, currentLyrics.value?.sync_level === 'syllable' ? 'syllable' : 'word')
     const error = validateTokenDocument(parsed)
     if (error) { validationOk.value = false; validationMessage.value = error; return }
   }
-  if (!selectedTrackId.value || !editableLyrics.value.trim()) return
+  const trackId = selectedTrackId.value
+  const content = editableLyrics.value
+  const previous = activeLyrics.value
+  if (!trackId || !content.trim() || isLoadingLyrics.value) return
   isSavingEdit.value = true
   try {
-    const fmt = currentLyrics.value?.format ?? detectFormat(editableLyrics.value)
-    const prevSync = currentLyrics.value?.sync_level
+    const timedTokens = tokenDocument.value?.lines.some(line => line.tokens.length)
+    const { format, syncLevel } = timedTokens && previous
+      ? { format: previous.format === 'instrumental' ? 'lrc' as const : previous.format, syncLevel: previous.sync_level ?? 'word' }
+      : describeContent(content, previous?.sync_level)
     const result = await lyricsApi.saveLyrics({
-      trackId: selectedTrackId.value,
-      format: fmt,
-      content: editableLyrics.value,
-      syncLevel: prevSync ?? (fmt === 'plain' ? 'none' : 'line'),
-      source: currentLyrics.value?.source === 'manual' ? 'manual' : (currentLyrics.value?.source ?? 'manual'),
-      language: currentLyrics.value?.language ?? undefined,
+      trackId,
+      format,
+      content,
+      syncLevel,
+      // PL-41: un texto cambiado es una edición manual y gana a la del proveedor.
+      source: previous && previous.content === content ? previous.source ?? 'manual' : 'manual',
+      language: previous?.language ?? undefined,
     })
-    currentLyrics.value = result
-    isEditing.value = false
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    if (showSavedLyrics(trackId, result)) isEditing.value = false
+    await Promise.all([refreshTracks(), loadLyricsStats()])
     notify('Lyrics saved', 'success')
   } catch (err) {
     console.error('Failed to save lyrics:', err)
@@ -2430,10 +2537,23 @@ async function saveLyricsEdit() {
   }
 }
 
+/** PL-39: formato y Nivel salen de lo que se guarda, no de la versión anterior. */
+function describeContent(content: string, previousLevel: Lyrics['sync_level'] | undefined): { format: 'lrc' | 'plain' | 'ttml'; syncLevel: NonNullable<Lyrics['sync_level']> } {
+  const ttml = isTtml(content)
+  const doc = buildLyricsDocument({ content, format: ttml ? 'ttml' : 'lrc', sync_level: previousLevel ?? null })
+  if (doc.lines.length === 0) return { format: ttml ? 'ttml' : 'plain', syncLevel: 'none' }
+  return {
+    format: ttml ? 'ttml' : 'lrc',
+    syncLevel: doc.quality === 'word' || doc.quality === 'syllable' ? doc.quality : 'line',
+  }
+}
+
 function onGlobalKeydown(e: KeyboardEvent): void {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     if (showSyncEditor.value) {
       e.preventDefault()
+      // A time field commits on `change`, which only fires on leaving it.
+      ;(document.activeElement as HTMLElement | null)?.blur()
       void saveSyncEditor()
     } else if (isEditing.value) {
       e.preventDefault()
@@ -2461,23 +2581,27 @@ function openFetchDialog() {
   void runLyricsSearch()
 }
 
+let lyricsSearchSeq = 0
+
 async function runLyricsSearch() {
   const track = currentTrack.value
   if (!track) return
+  const seq = ++lyricsSearchSeq
   isSearching.value = true
   searchError.value = null
   try {
-    lyricsResults.value = await lyricsApi.searchLyrics({
+    const results = await lyricsApi.searchLyrics({
       title: track.title,
       artist: track.artist,
       album: track.album === 'Unknown Album' ? undefined : track.album,
       durationMs: track.duration_ms ?? undefined,
     })
+    if (seq === lyricsSearchSeq) lyricsResults.value = results
   } catch (err) {
     console.error('Lyrics search failed:', err)
-    searchError.value = err instanceof Error ? err.message : String(err)
+    if (seq === lyricsSearchSeq) searchError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    isSearching.value = false
+    if (seq === lyricsSearchSeq) isSearching.value = false
   }
 }
 
@@ -2488,37 +2612,37 @@ function resultPreview(result: LyricsSearchResult): string {
 }
 
 async function applySearchResult(result: LyricsSearchResult) {
-  if (!selectedTrackId.value || isApplyingResult.value) return
+  const trackId = selectedTrackId.value
+  if (!trackId || isApplyingResult.value) return
   isApplyingResult.value = true
   try {
     const content = result.synced_lyrics || result.plain_lyrics || ''
     if (!content) {
       if (result.instrumental) {
         const saved = await lyricsApi.saveLyrics({
-          trackId: selectedTrackId.value,
+          trackId,
           format: 'plain',
           content: '[Instrumental]',
           syncLevel: 'none',
           source: result.source,
         })
-        currentLyrics.value = saved
+        showSavedLyrics(trackId, saved)
       } else {
         notify('The result contains no usable content.', 'error')
         return
       }
     } else {
       const saved = await lyricsApi.saveLyrics({
-        trackId: selectedTrackId.value,
+        trackId,
         format: result.synced_lyrics ? 'lrc' : 'plain',
         content,
         syncLevel: result.sync_type === 'WORD_SYNCED' ? 'word' : result.synced_lyrics ? 'line' : 'none',
         source: result.source,
       })
-      currentLyrics.value = saved
+      showSavedLyrics(trackId, saved)
     }
-    editableLyrics.value = currentLyrics.value?.content ?? ''
-    showFetchDialog.value = false
-    await Promise.all([loadTracks(), loadLyricsStats()])
+    if (selectedTrackId.value === trackId) showFetchDialog.value = false
+    await Promise.all([refreshTracks(), loadLyricsStats()])
     notify(`Lyrics applied from ${result.source}`, 'success')
   } catch (err) {
     console.error('Failed to apply search result:', err)
@@ -2669,7 +2793,7 @@ async function batchFetchSelectedLyrics(mode: FetchMode = 'prefer_synced') {
 }
 
 async function refreshAfterBatch() {
-  await Promise.all([loadTracks(), loadLyricsStats()])
+  await Promise.all([refreshTracks(), loadLyricsStats()])
   if (selectedTrackId.value) await loadTrackLyrics(selectedTrackId.value)
 }
 
@@ -2978,7 +3102,7 @@ async function autoFixAll() {
   isRunningAction.value = true
   try {
     const fetched = await lyricsApi.fetchMissingLyrics(50)
-    await loadTracks()
+    await refreshTracks()
     const upgraded = await runUpgradeUnsyncedQuiet(50)
     await loadAllLyrics()
     await loadLyricsStats()
@@ -3010,6 +3134,16 @@ async function runUpgradeUnsyncedQuiet(cap: number): Promise<number> {
 // PROVIDER SETTINGS (real backend config)
 // ==============================================
 
+// PL-63: las mismas opciones que Settings > Lyrics, para que un valor guardado
+// en un sitio no salga en blanco (ni se pise) en el otro.
+const lyricsSettingsOptions = useLyricsSettings()
+const router = useRouter()
+
+function openLyricsSettings(): void {
+  showProviderSettings.value = false
+  void router?.push({ path: '/settings', query: { tab: 'lyrics' } })
+}
+
 const providers = ref<LyricsProviderSetting[]>([])
 const providerForm = ref<LyricsConfig | null>(null)
 const testingProviderId = ref<string | null>(null)
@@ -3020,11 +3154,11 @@ function defaultConfig(): LyricsConfig {
   return {
     id: 1,
     min_sync_level: 'none',
-    preferred_language: '',
+    preferred_language: 'original',
     storage_format: 'lrc',
     auto_fetch_on_import: false,
     retry_failed: false,
-    retry_frequency: 'always',
+    retry_frequency: 'weekly',
   }
 }
 
@@ -3040,6 +3174,8 @@ async function loadProviderSettings() {
     providerForm.value = {
       ...defaultConfig(),
       ...cfg,
+      // '' y «any» eran del diálogo antiguo y valen lo mismo que «original».
+      preferred_language: ['', 'any'].includes(cfg.preferred_language ?? '') ? 'original' : cfg.preferred_language,
       // Mismos valores que Ajustes → Letras (#761); los antiguos «ttml»/«plain» se guardaban como LRC.
       storage_format: ['lrc', 'embedded', 'database'].includes(cfg.storage_format) ? cfg.storage_format : 'lrc',
     }
@@ -3188,9 +3324,16 @@ async function unpinVersion(version: LyricsVersion) {
 // ADVANCED SYNC EDITOR
 // ==============================================
 
-interface SyncLine { t: number | null; text: string }
+interface SyncLine {
+  t: number | null
+  text: string
+  /** Stored line time the word timings belong to: they move with the line. */
+  wordsAt?: number
+}
 interface MarkedSyncEntry { line: SyncLine & { t: number }; index: number }
 const syncLines = ref<SyncLine[]>([])
+let syncHeader: string[] = []
+let syncTrackId: number | null = null
 const syncSelectedIdx = ref(0)
 const shiftSeconds = ref(0)
 const isSavingSync = ref(false)
@@ -3217,17 +3360,46 @@ function linePct(sec: number): number {
   return Math.min(100, Math.max(0, (sec / dur) * 100))
 }
 
-function openSyncEditor() {
-  if (!currentTrack.value) return
-  const existing = syncedLyrics.value
-  if (existing.length > 0) {
-    syncLines.value = existing.map(l => ({ t: l.t, text: l.text }))
-  } else {
-    const source = editableLyrics.value.trim().length > 0
-      ? stripTimestamps(editableLyrics.value).split('\n')
-      : ['']
-    syncLines.value = source.map(l => ({ t: null, text: l }))
+/**
+ * Every row of the stored text, timed or not. Times are shown as they play
+ * (`[offset:]` applied), so that tag is not written back.
+ */
+function readSyncLines(content: string): SyncLine[] {
+  if (isTtml(content)) {
+    syncHeader = []
+    return readTtmlLines(content)
   }
+  const rows = content.split(/\r?\n/)
+  syncHeader = rows.filter(row => HEADER_TAG_RE.test(row) && !/^\s*\[offset:/i.test(row))
+  const offset = lrcOffsetSec(content)
+  const lines: SyncLine[] = []
+  for (const row of rows) {
+    if (HEADER_TAG_RE.test(row)) continue
+    const stamped = parseLrc(row)
+    if (stamped.length === 0) {
+      if (row.trim()) lines.push({ t: null, text: row.trim() })
+      continue
+    }
+    for (const line of stamped) {
+      lines.push({ t: Math.max(0, line.t - offset), text: line.text, wordsAt: line.t })
+    }
+  }
+  // Rows with several stamps expand out of order; untimed rows stay where they are.
+  const timed = lines.filter(line => line.t !== null).sort((a, b) => (a.t ?? 0) - (b.t ?? 0))
+  return lines.map(line => (line.t === null ? line : timed.shift()!))
+}
+
+function readTtmlLines(content: string): SyncLine[] {
+  return buildLyricsDocument({ content, format: 'ttml', sync_level: null })
+    .lines.map(line => ({ t: line.timeSec, text: line.text }))
+}
+
+function openSyncEditor() {
+  if (!currentTrack.value || isLoadingLyrics.value) return
+  const source = editableLyrics.value.trim() ? editableLyrics.value : activeLyrics.value?.content ?? ''
+  syncLines.value = readSyncLines(source)
+  if (syncLines.value.length === 0) syncLines.value = [{ t: null, text: '' }]
+  syncTrackId = selectedTrackId.value
   syncSelectedIdx.value = 0
   showSyncEditor.value = true
 }
@@ -3347,31 +3519,58 @@ function seekFromWaveform(e: MouseEvent) {
   onSeekPercent(ratio * 100)
 }
 
+/** Stored form of the editor rows: unmarked ones keep their place, without a stamp. */
+function buildSyncContent(): string {
+  // Marked lines go in time order into the marked slots.
+  const timed = [...markedSyncEntries.value].map(e => e.line).sort((a, b) => a.t - b.t)
+  const body = syncLines.value.flatMap(line => {
+    if (line.t === null) {
+      const text = line.text.replace(WORD_TIMESTAMP_RE, '').trim()
+      return text ? [text] : []
+    }
+    const next = timed.shift()!
+    const delta = next.wordsAt === undefined ? 0 : next.t - next.wordsAt
+    const text = delta === 0 ? next.text : next.text.replace(WORD_TIMESTAMP_RE, (_, m, sec, frac = '') => (
+      `<${formatClock(parseInt(m, 10) * 60 + parseInt(sec, 10) + Number(`0.${frac || 0}`) + delta)}>`
+    ))
+    return [`[${formatClock(next.t)}]${text}`]
+  })
+  return [...syncHeader, ...body].join('\n')
+}
+
 async function saveSyncEditor() {
-  if (!selectedTrackId.value || isSavingSync.value) return
-  const marked = markedSyncEntries.value
-  if (marked.length === 0) {
+  const trackId = selectedTrackId.value
+  if (!trackId || trackId !== syncTrackId || isSavingSync.value) return
+  const marked = markedSyncEntries.value.length
+  if (marked === 0) {
     notify('Mark at least one line before saving', 'info')
     return
   }
+  const previous = activeLyrics.value
   isSavingSync.value = true
   try {
-    const ordered = [...marked].sort((a, b) => a.line.t - b.line.t)
-    const content = ordered.map(e => `[${formatClock(e.line.t)}]${e.line.text}`).join('\n')
+    const content = buildSyncContent()
+    const unmarked = syncLines.value.filter(line => line.t === null && line.text.trim()).length
+    const { syncLevel } = describeContent(content, previous?.sync_level)
     const result = await lyricsApi.saveLyrics({
-      trackId: selectedTrackId.value,
+      trackId,
       format: 'lrc',
       content,
-      syncLevel: currentLyrics.value?.sync_level ?? 'line',
+      syncLevel,
       source: 'manual',
-      language: currentLyrics.value?.language ?? undefined,
+      language: previous?.language ?? undefined,
     })
-    currentLyrics.value = result
-    editableLyrics.value = result.content
-    showSyncEditor.value = false
-    isEditing.value = false
-    await Promise.all([loadTracks(), loadLyricsStats()])
-    notify(`Sync saved: ${ordered.length} marked lines`, 'success')
+    if (showSavedLyrics(trackId, result)) {
+      showSyncEditor.value = false
+      isEditing.value = false
+    }
+    await Promise.all([refreshTracks(), loadLyricsStats()])
+    notify(
+      unmarked > 0
+        ? `Sync saved: ${marked} marked lines. ${unmarked} unmarked kept in the text.`
+        : `Sync saved: ${marked} marked lines`,
+      'success'
+    )
   } catch (err) {
     console.error('Failed to save sync:', err)
     notify(err instanceof Error ? err.message : String(err), 'error')
@@ -3384,10 +3583,24 @@ async function saveSyncEditor() {
 // SELECTION + HELPERS
 // ==============================================
 
+// PL-38: nada de la pista anterior sigue abierto ni se puede guardar en la nueva.
 function selectTrack(track: LibraryTrack) {
-  selectedTrackId.value = track.id
+  if (selectedTrackId.value !== track.id) {
+    selectedTrackId.value = track.id
+    tokenDocument.value = null
+    validationMessage.value = null
+    importError.value = null
+    lyricsResults.value = []
+    lyricsSearchSeq++
+    isSearching.value = false
+    showFetchDialog.value = false
+    showSyncEditor.value = false
+    showLyricsHistory.value = false
+    showDeleteConfirmModal.value = false
+  }
+  selectedRow.value = track
   isEditing.value = false
-  loadTrackLyrics(track.id)
+  void loadTrackLyrics(track.id)
 }
 
 function toggleTrackSelection(trackId: number) {
@@ -3429,7 +3642,8 @@ function handleCheckboxClick(trackId: number, event: MouseEvent) {
   ;(event.target as HTMLInputElement).checked = selectedTracks.value.includes(trackId)
 }
 
-function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'none' {
+function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'instrumental' | 'none' {
+  if (type === 'instrumental') return 'instrumental'
   if (type === 'synced' || type === 'timed' || type === 'lrc' || type === 'ttml') return 'synced'
   if (type === 'plain') return 'unsynced'
   return 'none'
@@ -3439,13 +3653,6 @@ function formatDuration(ms: number | null): string {
   if (!ms) return '0:00'
   return formatDurationSec(ms / 1000)
 }
-
-// Watch for track selection to load lyrics
-watch(selectedTrackId, (newId) => {
-  if (newId) {
-    loadTrackLyrics(newId)
-  }
-})
 
 // Initialize
 onMounted(async () => {
@@ -3498,12 +3705,12 @@ onUnmounted(() => {
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.3);
+  background: var(--border);
   border-radius: 4px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.5);
+  background: var(--border-strong);
 }
 
 /* Fade transition */

@@ -149,7 +149,7 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
         const badge = wrapper.find('[data-testid="active-lyrics-type"]');
         expect(badge.attributes('data-lyrics-type')).toBe('synced');
-        expect(badge.text()).toContain('Synced');
+        expect(badge.text()).toBe(level === 'word' ? 'lyricsWord' : 'lyricsSyllable');
         expect(wrapper.text()).not.toContain('Synced · line');
         await wrapper.find('button[title="Edit"]').trigger('click');
         expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true);

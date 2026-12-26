@@ -67,15 +67,91 @@ fn create_test_flac_file() -> TestFlacFile {
     TestFlacFile { path }
 }
 
-async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
-    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+/// La purga exige una copia verificada, así que la base tiene que ser un
+/// archivo. El directorio se borra al soltarlo.
+async fn create_test_db() -> (tempfile::TempDir, sqlx::Pool<sqlx::Sqlite>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(dir.path().join("purge.db"))
+                .create_if_missing(true),
+        )
+        .await
+        .expect("Connect to file DB");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("Migrate file DB");
+    (dir, pool)
+}
 
-    pool
+fn backups(dir: &tempfile::TempDir) -> usize {
+    std::fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".db.bak"))
+        .count()
+}
+
+/// ADR-0027 §6: ni un stub ni un álbum normal con UPC o con ID se purga.
+#[tokio::test]
+async fn test_purge_never_deletes_an_album_with_identity_and_backs_up_first() {
+    let (dir, pool) = create_test_db().await;
+    for sql in [
+        "INSERT INTO albums (id, title, upc, is_stub) VALUES (1, 'Upc', '123', 0)",
+        "INSERT INTO albums (id, title, upc, is_stub) VALUES (2, 'Upc stub', '456', 1)",
+        "INSERT INTO albums (id, title, spotify_id) VALUES (3, 'Spotify', 's')",
+        "INSERT INTO albums (id, title, tidal_id) VALUES (4, 'Tidal', 't')",
+        "INSERT INTO albums (id, title, qobuz_id) VALUES (5, 'Qobuz', 'q')",
+        "INSERT INTO albums (id, title, musicbrainz_id) VALUES (6, 'Release', 'm')",
+        "INSERT INTO albums (id, title, musicbrainz_release_group_id) VALUES (7, 'Group', 'g')",
+        "INSERT INTO albums (id, title, is_favorite) VALUES (8, 'Favorite', 1)",
+        "INSERT INTO albums (id, title) VALUES (9, 'Collected')",
+        "INSERT INTO accounts (id, service_id, display_name) SELECT 1, id, 'a' FROM services LIMIT 1",
+        "INSERT INTO tracks (id, title) VALUES (1, 'Elsewhere')",
+        "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id) \
+         VALUES (1, 1, 'album', 9)",
+        "INSERT INTO albums (id, title, upc) VALUES (10, 'Empty without identity', '  ')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect(sql);
+    }
+
+    let report = perform_purge_orphan_empty_albums(&pool).await.unwrap();
+
+    assert_eq!(report.purged_albums_count, 1);
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM albums ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, (1..=9).collect::<Vec<i64>>());
+    assert_eq!(backups(&dir), 1);
+    // Sin nada que borrar no hace copia.
+    perform_purge_orphan_empty_albums(&pool).await.unwrap();
+    assert_eq!(backups(&dir), 1);
+}
+
+#[tokio::test]
+async fn test_purge_deletes_nothing_without_a_backup() {
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
+    sqlx::query("INSERT INTO albums (title) VALUES ('Empty')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(perform_purge_orphan_empty_albums(&pool).await.is_err());
+
+    let albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(albums, 1);
 }
 
 #[tokio::test]
 async fn test_purge_keeps_favorite_albums_without_tracks_and_albums_kept_by_a_merge_link() {
-    let pool = create_test_db().await;
+    let (_dir, pool) = create_test_db().await;
     let favorite: i64 = sqlx::query_scalar(
         "INSERT INTO albums (title, is_favorite, is_stub) VALUES ('Saved Before Its Tracks', 1, 0) RETURNING id",
     )
@@ -120,7 +196,7 @@ async fn test_purge_keeps_favorite_albums_without_tracks_and_albums_kept_by_a_me
 
 #[tokio::test]
 async fn test_purge_orphan_empty_albums_preserves_stubs_and_cleans_album_artists() {
-    let pool = create_test_db().await;
+    let (_dir, pool) = create_test_db().await;
 
     // 1. Insert test artists
     let artist1_id: i64 =
@@ -334,7 +410,7 @@ async fn test_purge_orphan_empty_albums_preserves_stubs_and_cleans_album_artists
 
 #[tokio::test]
 async fn test_purge_cleans_dangling_album_artists_without_album() {
-    let pool = create_test_db().await;
+    let (_dir, pool) = create_test_db().await;
 
     let artist_id: i64 =
         sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Dangling Artist') RETURNING id")

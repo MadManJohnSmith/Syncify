@@ -93,6 +93,8 @@ export interface TrackTags {
     disc_total?: number | null;
     bpm?: number | null;
     initial_key?: string | null;
+    /** One `ARTIST` value each; without it the writer derives them from `artist`. */
+    artists?: string[] | null;
 }
 
 export interface TrackTagsSnapshot {
@@ -339,10 +341,15 @@ export async function matchMusicBrainz(params: {
 /**
  * Apply a MusicBrainz match to a track
  */
-export async function applyMusicBrainzMatch(trackId: number, recordingId: string): Promise<boolean> {
+export async function applyMusicBrainzMatch(
+    trackId: number,
+    recordingId: string,
+    options: { onlyIfMissing?: boolean } = {},
+): Promise<boolean> {
     const applied = await invokeCommand<boolean>('apply_musicbrainz_match', {
         trackId,
-        recordingId
+        recordingId,
+        ...options
     });
     invalidateLibraryPages('metadata');
     return applied;

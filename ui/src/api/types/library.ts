@@ -11,7 +11,7 @@
 
 export type SourceAvailabilityStatus = 'available' | 'stale_404' | 'region_unavailable' | 'requires_auth' | 'unknown_unchecked';
 
-export type LyricsType = 'synced' | 'timed' | 'plain' | 'unsynced' | 'none';
+export type LyricsType = 'synced' | 'timed' | 'plain' | 'unsynced' | 'instrumental' | 'none';
 
 export interface TrackSourceAvailability {
     id: number;
@@ -78,6 +78,20 @@ export interface LibraryTrack {
     display_title?: string | null;
     source_title?: string | null;
     file_disambiguator?: string | null;
+    // Metadata editor fields (`get_library`, `query_library`, track detail).
+    album_artist_name?: string | null;
+    subgenre?: string | null;
+    record_label?: string | null;
+    composer?: string | null;
+    album_upc?: string | null;
+    album_musicbrainz_id?: string | null;
+    energy?: number | null;
+    danceability?: number | null;
+    valence?: number | null;
+    file_format?: string | null;
+    file_size_bytes?: number | null;
+    file_bit_depth?: number | null;
+    file_sample_rate?: number | null;
     // L09 (#457): la pista tiene alguna pertenencia en cuarentena (directa o
     // por una fuente de playlist ausente). `quarantineReason` es el motivo
     // estable más reciente y `quarantineLastSeenAt` la fecha de la evidencia.
