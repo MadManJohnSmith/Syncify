@@ -271,7 +271,11 @@ Decidido por Alan en llamada el 2026-12-25; se construye antes de cerrar la beta
 - «Play all» reproduce solo las pistas propias.
 - Una pista agregada se enciende en el momento, sin nueva sincronización. El corazón en una pista atenuada también la agrega a la biblioteca.
 - Las pistas propias se reconocen aunque vengan de otra edición del álbum.
-- No aprobado todavía: escuchar o agregar cada pista que falta desde la fila, «Add all missing», edición estándar por defecto, lo mismo para la discografía de un artista y cargar solo en vez de «Refresh Album».
+- Cada pista que falta se puede escuchar (stream o preview) o agregar directamente desde su fila.
+- La cabecera del álbum tiene un botón «Add all missing».
+- La lista completa se carga sola al abrir el álbum, sin depender de «Refresh Album»; «Refresh Album» se queda para forzar la recarga a mano (no se quita ninguna función).
+- La misma vista de catálogo completo bajo pedido se extiende a la discografía de un artista (`ArtistDetailView.vue`).
+- No aprobado todavía: edición estándar por defecto (la edición más completa sigue siendo la de por defecto).
 
 ### Ediciones mezcladas, por pista
 
