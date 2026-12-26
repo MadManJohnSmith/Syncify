@@ -16,6 +16,10 @@
  *
  * Merge is a two-step action (select a candidate → confirm) because it deletes
  * the imported track row after moving its data.
+ *
+ * Kind `album` (ADR-0027 §6): empty albums with a barcode. Keep / Dismiss only
+ * take the album out of the queue and can be undone; linking to its single
+ * twin is the two-step library merge. No action deletes an album on its own.
  */
 import PageHeader from '@/components/ui/PageHeader.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -39,6 +43,14 @@ import {
   type IdentityReviewResolution,
   type TrackIdentityReview,
 } from '@/api/trackIdentityReviews'
+import {
+  decideEmptyUpcAlbum,
+  linkEmptyUpcAlbum,
+  listEmptyUpcAlbums,
+  undoEmptyUpcAlbumDecision,
+  type EmptyUpcAlbum,
+  type EmptyUpcAlbumChoice,
+} from '@/api/emptyUpcAlbums'
 import { TauriError } from '@/api/tauri'
 
 defineOptions({ name: 'IdentityReviewsView' })
@@ -48,16 +60,17 @@ const reviews = ref<TrackIdentityReview[]>([])
 
 // Cola unificada (Stitch 05): identidades se resuelven aquí; el resto de tipos
 // se listan y se resuelven en su pantalla, que ya trae sus acciones.
-type ReviewKind = 'all' | 'identity' | 'download' | 'conflict' | 'duplicate' | 'metadata' | 'quality'
+type ReviewKind = 'all' | 'identity' | 'download' | 'conflict' | 'duplicate' | 'metadata' | 'album' | 'quality'
 interface QueueItem {
   key: string
   kind: Exclude<ReviewKind, 'all' | 'identity' | 'download' | 'quality'>
   title: string
   detail: string
+  album?: EmptyUpcAlbum
 }
 // C-15: el Dashboard y los avisos abren la bandeja en la pestaña que toca (?tab=).
 const route = useRoute()
-const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'download', 'conflict', 'duplicate', 'metadata', 'quality']
+const REVIEW_KINDS: readonly ReviewKind[] = ['all', 'identity', 'download', 'conflict', 'duplicate', 'metadata', 'album', 'quality']
 function kindFromQuery(value: unknown): ReviewKind {
   return typeof value === 'string' && (REVIEW_KINDS as readonly string[]).includes(value) ? value as ReviewKind : 'all'
 }
@@ -65,7 +78,16 @@ const kind = ref<ReviewKind>(kindFromQuery(route?.query?.tab))
 watch(() => route?.query?.tab, (tab) => { kind.value = kindFromQuery(tab) })
 const queueItems = ref<QueueItem[]>([])
 const identityFailed = ref(false)
-const queueSources = ref({ conflict: true, duplicate: true, metadata: true, download: true })
+const queueSources = ref({ conflict: true, duplicate: true, metadata: true, download: true, album: true })
+// La cola de álbumes puede tener miles de filas: se pide por páginas.
+const ALBUM_PAGE = 100
+const albumLimit = ref(ALBUM_PAGE)
+const albumTotal = ref(0)
+const albumShown = ref(0)
+const decidedCount = ref(0)
+const decidedAlbums = ref<EmptyUpcAlbum[]>([])
+const showDecided = ref(false)
+const linkingAlbumId = ref<number | null>(null)
 // #939: descargas que esperan Keep anyway / Reject; se resuelven aquí mismo.
 const downloadReviews = ref<DownloadReview[]>([])
 // Señales de calidad: se aceptan o descartan aquí mismo.
@@ -87,11 +109,13 @@ const KIND_LABEL: Record<QueueItem['kind'], string> = {
   conflict: 'Playlist conflict',
   duplicate: 'Duplicate',
   metadata: 'Metadata',
+  album: 'Empty album',
 }
 const KIND_ROUTE: Record<QueueItem['kind'], { name: string; label: string }> = {
   conflict: { name: 'Playlists', label: 'Resolve in Playlists' },
   duplicate: { name: 'LibraryDuplicates', label: 'Resolve in Duplicates' },
   metadata: { name: 'Metadata', label: 'Resolve in Metadata' },
+  album: { name: 'AlbumDetail', label: 'Open album' },
 }
 const countOf = (k: QueueItem['kind']): number => queueItems.value.filter(i => i.kind === k).length
 const tabs = computed(() => [
@@ -101,6 +125,7 @@ const tabs = computed(() => [
   { id: 'conflict' as const, label: 'Playlist conflicts', count: countOf('conflict') },
   { id: 'duplicate' as const, label: 'Duplicates', count: countOf('duplicate') },
   { id: 'metadata' as const, label: 'Metadata', count: countOf('metadata') },
+  { id: 'album' as const, label: 'Albums', count: albumTotal.value },
   { id: 'quality' as const, label: 'Quality', count: signalTotal.value },
 ])
 const showSignals = computed(() => (kind.value === 'all' || kind.value === 'quality') && signals.value.length > 0)
@@ -110,7 +135,7 @@ const visibleQueue = computed(() =>
   kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
 )
 const partial = computed(
-  () => identityFailed.value || signalsFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download,
+  () => identityFailed.value || signalsFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download || !queueSources.value.album,
 )
 const emptyTitle = computed(() => {
   switch (kind.value) {
@@ -118,20 +143,104 @@ const emptyTitle = computed(() => {
     case 'conflict': return 'No playlist conflicts'
     case 'duplicate': return 'No duplicates'
     case 'metadata': return 'No metadata reviews'
+    case 'album': return 'No empty albums waiting for a decision'
     case 'quality': return 'No quality signals'
     case 'all': return 'No pending reviews'
     default: return 'No ambiguous identities'
   }
 })
+const hasMoreAlbums = computed(
+  () => (kind.value === 'all' || kind.value === 'album') && albumTotal.value > albumShown.value,
+)
+const showAlbumFooter = computed(
+  () => hasMoreAlbums.value || (kind.value === 'album' && decidedCount.value > 0),
+)
 const nothingVisible = computed(
-  () => !showIdentity.value && !showDownloads.value && !showSignals.value && visibleQueue.value.length === 0,
+  () => !showIdentity.value && !showDownloads.value && !showSignals.value && visibleQueue.value.length === 0
+    && !showAlbumFooter.value,
 )
 const totalPending = computed(
-  () => reviews.value.length + downloadReviews.value.length + queueItems.value.length + signalTotal.value,
+  () => reviews.value.length + downloadReviews.value.length + signalTotal.value + albumTotal.value
+    + queueItems.value.filter(i => i.kind !== 'album').length,
 )
 
 function openQueueItem(item: QueueItem): void {
-  void router.push({ name: KIND_ROUTE[item.kind].name })
+  void router.push({
+    name: KIND_ROUTE[item.kind].name,
+    ...(item.album ? { params: { id: String(item.album.album.id) } } : {}),
+  })
+}
+
+function albumDetail(row: EmptyUpcAlbum): string {
+  const facts = [row.album.artist, row.album.upc ? `barcode ${row.album.upc}` : null]
+  if (row.album.isFavorite) facts.push('favorite')
+  const [twin] = row.twins
+  if (row.class === 'linkable' && twin) {
+    facts.push(`same barcode as “${twin.title}” (${twin.trackCount} tracks)`)
+  } else if (row.class === 'no_twin') {
+    facts.push('no album with tracks has this barcode')
+  } else {
+    facts.push(row.twins.length > 1
+      ? `${row.twins.length} albums with tracks share this barcode`
+      : 'service ids conflict with the album sharing this barcode')
+  }
+  return facts.filter(Boolean).join(' · ')
+}
+
+async function runAlbumAction(action: () => Promise<void>, message: string): Promise<void> {
+  if (resolving.value) return
+  resolving.value = true
+  resolutionError.value = null
+  notice.value = null
+  try {
+    await action()
+    notice.value = message
+  } catch (cause) {
+    resolutionError.value = errorMessage(cause)
+  } finally {
+    linkingAlbumId.value = null
+    await loadQueue()
+    resolving.value = false
+  }
+}
+
+function decideAlbum(row: EmptyUpcAlbum, choice: EmptyUpcAlbumChoice): Promise<void> {
+  return runAlbumAction(
+    () => decideEmptyUpcAlbum(row.album.id, choice),
+    `“${row.album.title}” ${choice}. The album was not changed; you can undo this in Albums.`,
+  )
+}
+
+function linkAlbum(row: EmptyUpcAlbum): Promise<void> | void {
+  const [twin] = row.twins
+  if (!twin) return
+  if (linkingAlbumId.value !== row.album.id) {
+    linkingAlbumId.value = row.album.id
+    return
+  }
+  return runAlbumAction(
+    () => linkEmptyUpcAlbum(row.album.id, twin.id),
+    `“${row.album.title}” linked to “${twin.title}”. A copy of the database was saved first.`,
+  )
+}
+
+function undoAlbum(row: EmptyUpcAlbum): Promise<void> | void {
+  const decision = row.decision
+  if (!decision) return
+  return runAlbumAction(
+    () => undoEmptyUpcAlbumDecision(decision.id),
+    `“${row.album.title}” is waiting for a review again.`,
+  )
+}
+
+async function toggleDecided(): Promise<void> {
+  showDecided.value = !showDecided.value
+  await loadQueue()
+}
+
+async function showMoreAlbums(): Promise<void> {
+  albumLimit.value += ALBUM_PAGE
+  await loadQueue()
 }
 
 async function loadSignals(): Promise<void> {
@@ -163,11 +272,12 @@ async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<voi
 
 /** Cada fuente falla por separado: una caída no esconde las demás colas. */
 async function loadQueue(): Promise<void> {
-  const [conflicts, duplicates, metadata, downloads] = await Promise.allSettled([
+  const [conflicts, duplicates, metadata, downloads, albums] = await Promise.allSettled([
     listPlaylistConflictReviews(),
     getTrackDuplicateClusters(),
     listMetadataReviews('pending'),
     listDownloadReviews(),
+    listEmptyUpcAlbums(showDecided.value, albumLimit.value),
   ])
   const items: QueueItem[] = []
   queueSources.value = {
@@ -175,7 +285,13 @@ async function loadQueue(): Promise<void> {
     duplicate: duplicates.status === 'fulfilled',
     metadata: metadata.status === 'fulfilled',
     download: downloads.status === 'fulfilled',
+    album: albums.status === 'fulfilled',
   }
+  const albumList = albums.status === 'fulfilled' ? albums.value : null
+  albumTotal.value = albumList?.totalPending ?? 0
+  albumShown.value = albumList?.albums.length ?? 0
+  decidedCount.value = albumList?.decidedCount ?? 0
+  decidedAlbums.value = albumList?.decided ?? []
   downloadReviews.value = downloads.status === 'fulfilled' ? downloads.value : []
   if (conflicts.status === 'fulfilled') {
     for (const c of conflicts.value) {
@@ -206,6 +322,15 @@ async function loadQueue(): Promise<void> {
         detail: `${m.service_name}: “${m.provider_value}” vs local “${m.local_value}”`,
       })
     }
+  }
+  for (const row of albumList?.albums ?? []) {
+    items.push({
+      key: `album-${row.album.id}`,
+      kind: 'album',
+      title: row.album.title,
+      detail: albumDetail(row),
+      album: row,
+    })
   }
   queueItems.value = items
 }
@@ -706,9 +831,92 @@ onMounted(load)
             <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
             <p class="text-xs text-ink-2 truncate">{{ item.detail }}</p>
           </div>
+          <template v-if="item.album">
+            <button
+              v-if="item.album.class === 'linkable'"
+              type="button"
+              class="btn btn--compact"
+              :class="linkingAlbumId === item.album.album.id ? 'btn--primary' : 'btn--secondary'"
+              :data-testid="`reviews-album-link-${item.album.album.id}`"
+              :data-confirming="linkingAlbumId === item.album.album.id"
+              :disabled="resolving"
+              @click="linkAlbum(item.album)"
+            >
+              {{ linkingAlbumId === item.album.album.id ? 'Confirm link' : 'Link to twin' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn--compact btn--secondary"
+              :data-testid="`reviews-album-keep-${item.album.album.id}`"
+              :disabled="resolving"
+              @click="decideAlbum(item.album, 'kept')"
+            >
+              Keep
+            </button>
+            <button
+              type="button"
+              class="btn btn--compact btn--ghost"
+              :data-testid="`reviews-album-dismiss-${item.album.album.id}`"
+              :disabled="resolving"
+              @click="decideAlbum(item.album, 'dismissed')"
+            >
+              Dismiss
+            </button>
+          </template>
           <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
             {{ KIND_ROUTE[item.kind].label }}
           </button>
+        </div>
+      </section>
+      <section v-if="showAlbumFooter" class="mt-3 space-y-2" aria-label="Empty albums">
+        <div v-if="hasMoreAlbums" class="flex items-center gap-3 px-1 text-xs text-ink-2">
+          <span>Showing {{ albumShown }} of {{ albumTotal }} empty albums.</span>
+          <button
+            type="button"
+            class="btn btn--compact btn--secondary"
+            data-testid="reviews-album-more"
+            :disabled="resolving"
+            @click="showMoreAlbums"
+          >
+            Show more
+          </button>
+        </div>
+        <button
+          v-if="kind === 'album' && decidedCount > 0"
+          type="button"
+          class="btn btn--compact btn--ghost"
+          data-testid="reviews-album-decided-toggle"
+          :aria-expanded="showDecided"
+          @click="toggleDecided"
+        >
+          {{ showDecided ? 'Hide' : 'Show' }} decided ({{ decidedCount }})
+        </button>
+        <div
+          v-if="kind === 'album' && showDecided && decidedAlbums.length > 0"
+          class="rounded-xl border border-line bg-surface divide-y divide-line/60"
+        >
+          <div
+            v-for="row in decidedAlbums"
+            :key="row.album.id"
+            class="flex items-center gap-3 px-4 py-3"
+            data-testid="reviews-album-decided"
+            :data-decision="row.decision?.decision"
+          >
+            <AppBadge>{{ row.decision?.decision === 'kept' ? 'Kept' : 'Dismissed' }}</AppBadge>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium text-ink truncate">{{ row.album.title }}</p>
+              <p class="text-xs text-ink-2 truncate">{{ albumDetail(row) }}</p>
+            </div>
+            <button
+              type="button"
+              class="btn btn--compact btn--secondary"
+              :data-testid="`reviews-album-undo-${row.album.id}`"
+              :disabled="resolving"
+              @click="undoAlbum(row)"
+            >
+              Undo
+            </button>
+          </div>
         </div>
       </section>
       <section

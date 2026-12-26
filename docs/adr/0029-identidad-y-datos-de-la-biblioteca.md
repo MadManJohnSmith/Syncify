@@ -42,7 +42,21 @@ metadata y fusionarlos a `main`. Este registro dice cómo se resolvieron #890
   duración para proponer. No se calculan huellas nuevas.
 - Las filas que ya quedaron marcadas como recopilatorio por error no se
   reescriben.
-- Los álbumes vacíos con UPC solo se proponen si tienen gemelo por UPC o por
-  título; los demás no se envían a Reviews.
+- ~~Los álbumes vacíos con UPC solo se proponen si tienen gemelo por UPC o por
+  título; los demás no se envían a Reviews.~~ Ver la enmienda del 2026-12-26.
 - `total_tracks` igual al recuento local: causa sin establecer en el issue.
 - El disparador de 0079 sigue rechazando «Unknown Artist» (caso latente).
+
+## Enmienda 2026-12-26 — Álbumes vacíos con UPC en Reviews (ADR-0027, sección 6)
+
+- Reviews → Albums lista, calculados al leer, los álbumes sin pistas (ni
+  propias ni enlazadas) con UPC: ligables (un solo álbum con pistas y ese UPC,
+  sin ids en conflicto), ambiguos o sin gemelo.
+- «Keep» y «Dismiss» solo sacan el álbum de la cola y se deshacen (migración
+  0166). «Link to twin» es la fusión de siempre, con copia previa.
+- Ningún camino borra un álbum con UPC por su cuenta: la pasada que rellena
+  stubs solo los liga por UPC exacto y sin conflicto, con copia verificada, y
+  la purga de huérfanos usa el criterio de ADR-0028 (sin stubs) y también copia
+  antes.
+- La fusión de álbumes conserva la decisión local de corazón (lo elegido a mano
+  manda; entre dos, la más reciente; a igualdad, favorito).
