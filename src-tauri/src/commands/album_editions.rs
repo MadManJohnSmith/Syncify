@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::commands::full_album::{load_tracklist, ALBUM_CACHE};
+use crate::commands::full_album::{export_reference_list, ALBUM_CACHE, BASE_CACHE};
 use crate::services::album_editions::{self, EditionAlbum, EditionPreference};
 use crate::services::album_export::{self, ExportOperation, ExportPlan, ExportResult};
 use crate::services::catalog_search::{CatalogAlbumTrack, CatalogSearchGateway};
@@ -42,6 +42,7 @@ pub async fn get_album_edition_settings(
 async fn forget_tracklists(db: &DbPool, album_id: i64) -> Result<(), String> {
     for edition in album_editions::load_context(db, album_id).await?.editions {
         ALBUM_CACHE.remove(edition.album_id);
+        BASE_CACHE.remove(edition.album_id);
     }
     Ok(())
 }
@@ -74,18 +75,16 @@ pub async fn set_album_track_version(
     album_editions::save_track_version(&state.db, album_id, &slot_key, track_id).await
 }
 
-/// Raíz de la biblioteca y, si se puede traer, la lista más completa.
+/// Raíz de la biblioteca y, si se puede traer, la lista que numera.
 async fn export_inputs(
     state: &State<'_, AppState>,
     album_id: i64,
 ) -> Result<(PathBuf, Option<Vec<CatalogAlbumTrack>>), String> {
     let paths = super::settings::resolve_effective_download_paths(&state.db).await?;
     let gateway = CatalogSearchGateway::new(state.db.clone());
-    let loaded = load_tracklist(&state.db, &gateway, &ALBUM_CACHE, album_id, false).await?;
-    Ok((
-        PathBuf::from(paths.library_root),
-        loaded.remote.map(|list| list.tracks),
-    ))
+    let list =
+        export_reference_list(&state.db, &gateway, &ALBUM_CACHE, &BASE_CACHE, album_id).await?;
+    Ok((PathBuf::from(paths.library_root), list))
 }
 
 #[tauri::command]

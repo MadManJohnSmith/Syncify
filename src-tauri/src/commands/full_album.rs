@@ -76,6 +76,8 @@ pub struct RemoteTracklist {
 pub type AlbumCache = TtlCache<RemoteTracklist>;
 
 pub(crate) static ALBUM_CACHE: LazyLock<AlbumCache> = LazyLock::new(AlbumCache::default);
+/// Listas de la edición base para exportar, aparte de las de la vista.
+pub(crate) static BASE_CACHE: LazyLock<AlbumCache> = LazyLock::new(AlbumCache::default);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +318,55 @@ pub(crate) async fn load_tracklist(
         remote,
         target_album_id: target,
     })
+}
+
+/// La lista que numera una exportación: la de la edición base si se eligió una
+/// y el servicio la tiene; si no, la que enseña la vista.
+pub async fn export_reference_list(
+    db: &DbPool,
+    gateway: &CatalogSearchGateway,
+    cache: &AlbumCache,
+    base_cache: &AlbumCache,
+    album_id: i64,
+) -> Result<Option<Vec<CatalogAlbumTrack>>, String> {
+    let editions = album_editions::load_context(db, album_id).await?;
+    let loaded = load_tracklist(db, gateway, cache, album_id, false).await?;
+    let shown = loaded.remote.map(|list| list.tracks);
+    let one_edition = editions.shows_one_edition();
+    let reference = editions
+        .base_album_id()
+        .or_else(|| one_edition.then(|| editions.most_complete_edition()));
+    let Some(reference) = reference else {
+        return Ok(shown);
+    };
+    if one_edition && reference == loaded.target_album_id {
+        return Ok(shown);
+    }
+    let own = match base_cache.get(reference) {
+        Some(list) => Some(list),
+        None => {
+            let identity = album_identity(db, reference).await?;
+            let mut local = local_edition_tracks(db, reference, &identity).await?;
+            local.retain(|track| track.album_id == reference);
+            let explicit = library_is_explicit(&identity.title, &local);
+            match fetch_remote(gateway, &identity, explicit, true).await {
+                Ok(fetched) => {
+                    if !fetched.partial {
+                        base_cache.put(reference, fetched.list.clone());
+                    }
+                    Some(fetched.list)
+                }
+                Err(error) => {
+                    tracing::warn!(album_id, %error, "could not load the base edition tracklist");
+                    None
+                }
+            }
+        }
+    };
+    // En «una edición» o «separadas», la lista de otra edición no numera esta.
+    Ok(own
+        .map(|list| list.tracks)
+        .or_else(|| shown.filter(|_| !one_edition)))
 }
 
 pub async fn perform_add_missing_album_tracks(

@@ -334,14 +334,18 @@ Ediciones mezcladas y exportación (0167; `services/album_editions.rs`,
   Reviews y sigue separado.
 - «Export / organize…» enseña carpetas, nombres, disco y pista y cambios de etiquetas antes de
   tocar nada, y solo aplica ese mismo plan. «One folder» junta las ediciones en
-  `{AlbumArtist}/{álbum base}` con ALBUM y ALBUMARTIST iguales; la numeración sale de la edición
-  base elegida o, sin elegir, de la lista más completa, y lo que no está en ella va al final del
-  último disco. «Separate folder per edition» deja una carpeta por edición con su numeración.
+  `{AlbumArtist}/{álbum base}` con ALBUM y ALBUMARTIST iguales; la numeración sale de la lista
+  del servicio de la edición base elegida o, sin elegir, de la más completa, y lo que no está en
+  ella va al final del último disco. Si esa lista no se puede traer, la vista previa lo avisa y
+  numera con la que haya (sin ninguna, con las pistas propias de la base). «Separate folder per edition» deja una carpeta por edición con su numeración.
 - Los ficheros son `NN - Título` (`D-NN - Título` con varios discos); no usan `file_template`.
   Se mueven también las letras `.lrc`, se copia una portada a la carpeta y se reescriben los
   `.m3u8` de la biblioteca (mismo formato). Se reetiquetan FLAC, M4A y MP3 (solo álbum, artista
   del álbum, pista y disco; el audio no cambia); otros formatos solo se mueven. No se tocan los
-  ficheros fuera de la carpeta de la biblioteca ni los que tienen una descarga en curso.
+  ficheros fuera de la carpeta de la biblioteca ni los que tienen una descarga en curso, y una
+  carpeta enlazada fuera de ella no recibe ninguno. Las rutas conservan la forma configurada
+  (una biblioteca detrás de un enlace no se resuelve). El total de «4/12» se conserva si el
+  número no cambia; la versión de ID3 y los demás artistas de álbum vuelven al deshacer.
 - «Undo last export» devuelve rutas y etiquetas, también tras un corte a medias. Si un fichero
   cambió de sitio después, no se deshace nada y se dice cuál.
 

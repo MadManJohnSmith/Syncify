@@ -16,7 +16,7 @@ use syncify_tauri_lib::services::album_editions::{
 use syncify_tauri_lib::services::album_export::{
     apply_export, last_operation, plan_export, undo_export, ExportItem, ExportPlan,
 };
-use syncify_tauri_lib::services::catalog_search::CatalogSearchGateway;
+use syncify_tauri_lib::services::catalog_search::{CatalogAlbumTrack, CatalogSearchGateway};
 
 mod synthetic_media;
 
@@ -746,4 +746,264 @@ async fn doubtful_copies_go_to_reviews_and_explicit_never_folds() {
     .expect("resolve");
     tracklist(&library, library.standard).await;
     assert!(pending_reviews(db).await.is_empty());
+}
+
+fn listed(title: &str, number: i32) -> CatalogAlbumTrack {
+    CatalogAlbumTrack {
+        id: format!("s{number}"),
+        title: title.into(),
+        artist: "Band".into(),
+        isrc: None,
+        duration_ms: 200_000,
+        track_number: Some(number),
+        disc_number: Some(1),
+        explicit: Some(false),
+    }
+}
+
+/// «Album» (1 y 3) es la base; la «Two» vive en la deluxe y en la remasterizada.
+#[tokio::test]
+async fn a_slot_filled_from_another_edition_keeps_its_number_with_a_base_chosen() {
+    let library = library().await;
+    let db = &library.db;
+    sqlx::query("DELETE FROM downloads WHERE track_id IN (?, ?)")
+        .bind(library.two)
+        .bind(library.bonus)
+        .execute(db)
+        .await
+        .expect("drop downloads");
+    sqlx::query("DELETE FROM tracks WHERE id IN (?, ?)")
+        .bind(library.two)
+        .bind(library.bonus)
+        .execute(db)
+        .await
+        .expect("drop tracks");
+    let std_dir = library.root.join("Band/Album");
+    std::fs::remove_file(std_dir.join("02 - Two.flac")).expect("remove");
+    std::fs::remove_file(library.root.join("Band/Album (Deluxe)/02 - Bonus.flac")).expect("remove");
+    let three = track(db, library.artist, library.standard, seed("Three", 3)).await;
+    let path = std_dir.join("03 - Three.flac");
+    flac(&path, "Album", 3);
+    download(db, three, &path).await;
+    let remaster = album(db, library.artist, "Album (Remastered)").await;
+    let other_two = track(db, library.artist, remaster, seed("Two", 2)).await;
+    let path = library.root.join("Band/Album (Remastered)/02 - Two.flac");
+    flac(&path, "Album (Remastered)", 2);
+    download(db, other_two, &path).await;
+    save_preference(
+        db,
+        library.standard,
+        &EditionPreference {
+            mode: "mixed".into(),
+            base_album_id: Some(library.standard),
+            export_layout: "unified".into(),
+        },
+    )
+    .await
+    .expect("mixed");
+    let list = [listed("One", 1), listed("Two", 2), listed("Three", 3)];
+    let number_of = |plan: &ExportPlan, folder: &str| {
+        plan.items
+            .iter()
+            .find(|i| i.kind == "audio" && i.old_path.contains(folder))
+            .map(|i| relative(&library, &i.new_path))
+    };
+
+    let plan = plan_export(db, library.standard, "unified", &library.root, Some(&list))
+        .await
+        .expect("plan");
+    assert_eq!(
+        number_of(&plan, "(Deluxe)/02").as_deref(),
+        Some("Band/Album/02 - Two.flac")
+    );
+
+    save_track_version(db, library.standard, "two#1", Some(other_two))
+        .await
+        .expect("choose");
+    let plan = plan_export(db, library.standard, "unified", &library.root, Some(&list))
+        .await
+        .expect("plan");
+    assert_eq!(
+        number_of(&plan, "(Remastered)/02").as_deref(),
+        Some("Band/Album/02 - Two.flac")
+    );
+    assert_eq!(
+        number_of(&plan, "(Deluxe)/02").as_deref(),
+        Some("Band/Album/04 - Two.flac")
+    );
+}
+
+/// La biblioteca se alcanza por un enlace: nada se renombra a « (2)» ni se
+/// guarda la ruta resuelta.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_library_keeps_names_and_configured_paths() {
+    let library = library().await;
+    let db = &library.db;
+    let link = library._dir.path().join("link");
+    std::os::unix::fs::symlink(&library.root, &link).expect("symlink");
+    sqlx::query("UPDATE downloads SET file_path = REPLACE(file_path, ?, ?)")
+        .bind(library.root.to_string_lossy().as_ref())
+        .bind(link.to_string_lossy().as_ref())
+        .execute(db)
+        .await
+        .expect("relink");
+    let original = paths(db).await;
+
+    let plan = plan_export(db, library.standard, "unified", &link, None)
+        .await
+        .expect("plan");
+    for item in &plan.items {
+        assert!(!item.new_path.contains(" (2)"), "{}", item.new_path);
+        assert!(
+            Path::new(&item.new_path).starts_with(&link),
+            "{}",
+            item.new_path
+        );
+    }
+    let result = apply_export(db, library.standard, "unified", &link, None, &plan.token)
+        .await
+        .expect("apply");
+    let moved = paths(db).await;
+    assert!(
+        moved.iter().all(|(_, p)| Path::new(p).starts_with(&link)),
+        "{moved:?}"
+    );
+    assert!(link.join("Band/Album/01 - One.flac").is_file());
+    assert!(plan_export(db, library.standard, "unified", &link, None)
+        .await
+        .expect("plan")
+        .items
+        .is_empty());
+    undo_export(db, result.operation_id).await.expect("undo");
+    assert_eq!(paths(db).await, original);
+
+    // La ficha guarda la ruta real y la biblioteca se configuró por el enlace.
+    sqlx::query("UPDATE downloads SET file_path = REPLACE(file_path, ?, ?)")
+        .bind(link.to_string_lossy().as_ref())
+        .bind(library.root.to_string_lossy().as_ref())
+        .execute(db)
+        .await
+        .expect("unlink");
+    let plan = plan_export(db, library.standard, "unified", &link, None)
+        .await
+        .expect("plan");
+    for item in &plan.items {
+        assert!(!item.new_path.contains(" (2)"), "{}", item.new_path);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_linked_outside_the_library_receives_nothing() {
+    let library = library().await;
+    let db = &library.db;
+    let outside = library._dir.path().join("elsewhere");
+    std::fs::rename(library.root.join("Band/Album"), &outside).expect("move out");
+    std::os::unix::fs::symlink(&outside, library.root.join("Band/Album")).expect("symlink");
+    let before = paths(db).await;
+
+    let plan = plan_export(db, library.standard, "unified", &library.root, None)
+        .await
+        .expect("plan");
+    assert!(plan.items.is_empty(), "{:?}", plan.items);
+    assert!(plan
+        .warnings
+        .iter()
+        .any(|w| w.contains("destination folder")));
+    assert_eq!(paths(db).await, before);
+}
+
+/// Sin cambiar de número, «4/12» y la versión ID3 del fichero se quedan.
+#[tokio::test]
+async fn an_id3v23_file_keeps_its_version_and_track_total() {
+    let library = library().await;
+    let db = &library.db;
+    let mp3 = library.root.join("Band/Album (Deluxe)/bonus.mp3");
+    std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x00].repeat(64)).expect("mp3");
+    let mut tag = id3::Tag::new();
+    tag.set_album("Album (Deluxe)");
+    tag.set_text("TRCK", "4/12");
+    tag.set_text("TPOS", "1/2");
+    tag.write_to_path(&mp3, id3::Version::Id3v23).expect("id3");
+    sqlx::query("UPDATE downloads SET file_path = ?, file_format = 'MP3' WHERE track_id = ?")
+        .bind(mp3.to_string_lossy().as_ref())
+        .bind(library.bonus)
+        .execute(db)
+        .await
+        .expect("mp3 path");
+    let check = |path: &Path, album: &str| {
+        let tag = id3::Tag::read_from_path(path).expect("id3");
+        assert_eq!(tag.version(), id3::Version::Id3v23);
+        assert_eq!(tag.album(), Some(album));
+        let text = |id: &str| tag.get(id).and_then(|f| f.content().text());
+        assert_eq!(text("TRCK"), Some("4/12"));
+        assert_eq!(text("TPOS"), Some("1/2"));
+    };
+
+    let plan = plan_export(db, library.standard, "unified", &library.root, None)
+        .await
+        .expect("plan");
+    let result = apply_export(
+        db,
+        library.standard,
+        "unified",
+        &library.root,
+        None,
+        &plan.token,
+    )
+    .await
+    .expect("apply");
+    check(&library.root.join("Band/Album/04 - Bonus.mp3"), "Album");
+    undo_export(db, result.operation_id).await.expect("undo");
+    check(&mp3, "Album (Deluxe)");
+}
+
+#[tokio::test]
+async fn every_mp4_album_artist_survives_apply_and_undo() {
+    let library = library().await;
+    let db = &library.db;
+    let m4a = library.root.join("Band/Album (Deluxe)/bonus.m4a");
+    std::fs::write(&m4a, synthetic_media::build_m4a(2_048)).expect("m4a");
+    let mut tag = mp4ameta::Tag::read_from_path(&m4a).expect("tag");
+    tag.set_album("Album (Deluxe)");
+    tag.set_album_artists(["Band".to_string(), "Guest".to_string()]);
+    tag.write_to_path(&m4a).expect("write");
+    sqlx::query("UPDATE downloads SET file_path = ?, file_format = 'AAC' WHERE track_id = ?")
+        .bind(m4a.to_string_lossy().as_ref())
+        .bind(library.bonus)
+        .execute(db)
+        .await
+        .expect("m4a path");
+    let artists = |path: &Path| -> Vec<String> {
+        let tag = mp4ameta::Tag::read_from_path(path).expect("tag");
+        tag.album_artists().map(str::to_string).collect()
+    };
+
+    let plan = plan_export(db, library.standard, "unified", &library.root, None)
+        .await
+        .expect("plan");
+    let shown = plan
+        .items
+        .iter()
+        .flat_map(|i| &i.tag_changes)
+        .find(|c| c.from.as_deref() == Some("Band; Guest"))
+        .expect("both album artists in the preview");
+    assert_eq!(shown.to, "Band");
+    let result = apply_export(
+        db,
+        library.standard,
+        "unified",
+        &library.root,
+        None,
+        &plan.token,
+    )
+    .await
+    .expect("apply");
+    assert_eq!(
+        artists(&library.root.join("Band/Album/04 - Bonus.m4a")),
+        ["Band"]
+    );
+    undo_export(db, result.operation_id).await.expect("undo");
+    assert_eq!(artists(&m4a), ["Band", "Guest"]);
 }

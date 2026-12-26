@@ -180,7 +180,10 @@ fn read_tags(path: &Path, container: Container) -> Result<TagSnapshot, String> {
             let tag = mp4ameta::Tag::read_from_path(path).map_err(|e| fail(e.to_string()))?;
             Ok(vec![
                 entry("ALBUM", tag.album().map(str::to_string)),
-                entry("ALBUMARTIST", tag.album_artist().map(str::to_string)),
+                (
+                    "ALBUMARTIST".to_string(),
+                    tag.album_artists().map(str::to_string).collect(),
+                ),
                 entry("TRACKNUMBER", tag.track_number().map(|n| n.to_string())),
                 entry("DISCNUMBER", tag.disc_number().map(|n| n.to_string())),
             ])
@@ -209,12 +212,14 @@ fn read_tags(path: &Path, container: Container) -> Result<TagSnapshot, String> {
 /// Deja exactamente `snapshot` en las claves que la exportación toca. El audio
 /// se comprueba idéntico antes de sustituir el fichero.
 fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Result<(), String> {
-    let value = |key: &str| {
+    let all = |key: &str| {
         snapshot
             .iter()
             .find(|(k, _)| k == key)
-            .and_then(|(_, values)| values.first())
+            .map(|(_, values)| values.as_slice())
+            .unwrap_or_default()
     };
+    let value = |key: &str| all(key).first();
     let apply = |tmp: &Path| -> Result<(), String> {
         match container {
             Container::Flac => {
@@ -236,9 +241,9 @@ fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Resu
                     Some(v) => tag.set_album(v.as_str()),
                     None => tag.remove_album(),
                 }
-                match value("ALBUMARTIST") {
-                    Some(v) => tag.set_album_artist(v.as_str()),
-                    None => tag.remove_album_artists(),
+                match all("ALBUMARTIST") {
+                    [] => tag.remove_album_artists(),
+                    values => tag.set_album_artists(values.iter().cloned()),
                 }
                 match value("TRACKNUMBER").and_then(|v| v.parse().ok()) {
                     Some(v) => tag.set_track_number(v),
@@ -262,13 +267,21 @@ fn write_tags(path: &Path, container: Container, snapshot: &TagSnapshot) -> Resu
                     ("TRACKNUMBER", "TRCK"),
                     ("DISCNUMBER", "TPOS"),
                 ] {
+                    let wanted = value(key).map(String::as_str);
+                    if tag.get(frame).and_then(|f| f.content().text()) == wanted {
+                        continue;
+                    }
                     tag.remove(frame);
-                    if let Some(v) = value(key) {
-                        tag.set_text(frame, v.as_str());
+                    if let Some(v) = wanted {
+                        tag.set_text(frame, v);
                     }
                 }
-                tag.write_to_path(tmp, id3::Version::Id3v24)
-                    .map_err(|e| e.to_string())
+                // La versión de ID3 del fichero se respeta; la 2.2 no se escribe.
+                let version = match tag.version() {
+                    id3::Version::Id3v22 => id3::Version::Id3v23,
+                    version => version,
+                };
+                tag.write_to_path(tmp, version).map_err(|e| e.to_string())
             }
         }
     };
@@ -320,6 +333,52 @@ fn tag_changes(
         })
     })
     .collect()
+}
+
+/// Las etiquetas de `current` con los cambios aplicados. Lo que no cambia se
+/// queda tal cual («4/12», varios artistas de álbum).
+fn retagged(current: &TagSnapshot, changes: &[TagChange]) -> TagSnapshot {
+    let logical = |key: &str| match key.to_ascii_uppercase().as_str() {
+        "ALBUM ARTIST" | "ALBUMARTISTS" => "ALBUMARTIST".to_string(),
+        other => other.to_string(),
+    };
+    let mut tags = current.clone();
+    for change in changes {
+        tags.retain(|(key, _)| logical(key) != change.tag);
+        tags.push(entry(&change.tag, Some(change.to.clone())));
+    }
+    tags
+}
+
+// -------------------------------------------------------------------- rutas
+
+/// Dónde está de verdad `path`, exista ya o no. `None` si pasa por un enlace
+/// que no se puede resolver. Solo sirve para comparar y para comprobar que algo
+/// no se sale de la biblioteca: las rutas que se guardan conservan su forma.
+fn real_location(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    if path.symlink_metadata().is_ok() {
+        return None;
+    }
+    Some(real_location(path.parent()?)?.join(path.file_name()?))
+}
+
+/// La identidad de un fichero, se escriba su ruta como se escriba.
+fn location(path: &Path) -> PathBuf {
+    let is_link = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link {
+        if let Some(real) = real_location(path) {
+            return real;
+        }
+    }
+    match (path.parent().and_then(real_location), path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 // --------------------------------------------------------------------- plan
@@ -381,8 +440,8 @@ fn local_clone(p: &PoolTrack) -> LocalAlbumTrack {
     }
 }
 
-/// La lista que da la numeración: la de la edición base si se eligió una, la
-/// del servicio (la más completa) si llegó, o la edición propia más completa.
+/// La lista que da la numeración: la del servicio si llegó (la de la edición
+/// base si se eligió una) o, sin ella, la edición propia de referencia.
 fn reference_rows(
     context: &EditionContext,
     remote: Option<&[CatalogAlbumTrack]>,
@@ -391,9 +450,7 @@ fn reference_rows(
     let reference = chosen.unwrap_or_else(|| context.most_complete_edition());
     let local: Vec<LocalAlbumTrack> = context.pool.iter().map(local_clone).collect();
     let own_list: Vec<CatalogAlbumTrack>;
-    // En «una edición» y «separadas» la lista del servicio es la de una sola.
-    let usable = chosen.is_none() && !context.shows_one_edition();
-    let list = match remote.filter(|list| usable && !list.is_empty()) {
+    let list = match remote.filter(|list| !list.is_empty()) {
         Some(list) => list,
         None => {
             let mut own: Vec<&LocalAlbumTrack> =
@@ -590,7 +647,7 @@ async fn edition_placements<'a>(
 async fn movable_files(
     db: &DbPool,
     context: &EditionContext,
-    root: &Path,
+    real_root: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<HashMap<i64, (i64, PathBuf)>, String> {
     let mut files = HashMap::new();
@@ -619,7 +676,7 @@ async fn movable_files(
             warnings.push(format!("{name}: the file is missing on disk"));
             continue;
         };
-        if !real.starts_with(root) {
+        if !real.starts_with(real_root) {
             warnings.push(format!(
                 "{name}: the file is outside your library folder, left in place"
             ));
@@ -645,7 +702,7 @@ fn free_target(
             n => format!("{stem} ({n}){extension}"),
         };
         let path = folder.join(name);
-        let taken = path.exists() && !moving.contains(&path);
+        let taken = path.symlink_metadata().is_ok() && !moving.contains(&location(&path));
         if !taken && reserved.insert(path.to_string_lossy().to_lowercase()) {
             return path;
         }
@@ -664,16 +721,26 @@ pub async fn plan_export(
     if !LAYOUTS.contains(&layout) {
         return Err(format!("Unknown export layout: {layout}"));
     }
-    let root = std::fs::canonicalize(library_root)
+    let real_root = std::fs::canonicalize(library_root)
         .map_err(|e| format!("The library folder is not available: {e}"))?;
     let context = load_context(db, album_id).await?;
     let spaces = replacement_for_spaces(db).await?;
     let spaces = spaces.as_deref();
     let mut warnings = Vec::new();
-    let files = movable_files(db, &context, &root, &mut warnings).await?;
+    // Los destinos se construyen desde la raíz tal como está configurada.
+    let root = library_root.to_path_buf();
+    let files = movable_files(db, &context, &real_root, &mut warnings).await?;
     let movable: HashSet<i64> = files.keys().copied().collect();
 
-    let (cover_album, artist, placements) = if layout == "unified" {
+    let unnumbered = remote.is_none_or(<[_]>::is_empty);
+    if layout == "unified" && context.base_album_id().is_some() && unnumbered {
+        warnings.push(
+            "The base edition's tracklist could not be loaded: tracks you do not own there \
+             are numbered at the end"
+                .to_string(),
+        );
+    }
+    let (cover_album, artist, mut placements) = if layout == "unified" {
         let (reference, artist, placements) =
             unified_placements(db, &context, &movable, remote, &root, spaces).await?;
         (Some(reference), artist, placements)
@@ -683,10 +750,23 @@ pub async fn plan_export(
         (None, artist, placements)
     };
 
+    // Una carpeta enlazada fuera de la biblioteca no recibe ficheros.
+    placements.retain(|placement| {
+        let inside =
+            real_location(&placement.folder).is_some_and(|folder| folder.starts_with(&real_root));
+        if !inside && files.contains_key(&placement.track.track.id) {
+            warnings.push(format!(
+                "{}: the destination folder points outside your library folder, left in place",
+                placement.track.track.title
+            ));
+        }
+        inside
+    });
+
     let moving: HashSet<PathBuf> = placements
         .iter()
         .filter_map(|p| files.get(&p.track.track.id))
-        .flat_map(|(_, path)| [path.clone(), path.with_extension("lrc")])
+        .flat_map(|(_, path)| [location(path), location(&path.with_extension("lrc"))])
         .collect();
     let mut reserved = HashSet::new();
     let mut items = Vec::new();
@@ -710,6 +790,12 @@ pub async fn plan_export(
             .map(|e| format!(".{}", e.to_string_lossy()))
             .unwrap_or_default();
         let new = free_target(&placement.folder, &stem, &extension, &mut reserved, &moving);
+        // Ya está en su sitio: su ruta no se reescribe.
+        let new = if location(&new) == location(old) {
+            old.clone()
+        } else {
+            new
+        };
         folders.insert(placement.folder.to_string_lossy().into_owned());
 
         let (old_tags, new_tags, changes) = match container_of(old) {
@@ -722,14 +808,7 @@ pub async fn plan_export(
                         placement.number,
                         placement.disc,
                     );
-                    let new_tags = (!changes.is_empty()).then(|| {
-                        vec![
-                            entry("ALBUM", Some(placement.album_tag.clone())),
-                            entry("ALBUMARTIST", Some(artist.clone())),
-                            entry("TRACKNUMBER", Some(placement.number.to_string())),
-                            entry("DISCNUMBER", Some(placement.disc.to_string())),
-                        ]
-                    });
+                    let new_tags = (!changes.is_empty()).then(|| retagged(&current, &changes));
                     (new_tags.is_some().then_some(current), new_tags, changes)
                 }
                 Err(error) => {
@@ -745,8 +824,11 @@ pub async fn plan_export(
 
         let lyrics = old.with_extension("lrc");
         let lyrics_target = new.with_extension("lrc");
-        if lyrics.is_file() && lyrics != lyrics_target && moved_lyrics.insert(lyrics.clone()) {
-            if lyrics_target.exists() && !moving.contains(&lyrics_target) {
+        if lyrics.is_file()
+            && location(&lyrics) != location(&lyrics_target)
+            && moved_lyrics.insert(location(&lyrics))
+        {
+            if lyrics_target.exists() && !moving.contains(&location(&lyrics_target)) {
                 warnings.push(format!(
                     "{title}: another lyrics file is in the way, lyrics left in place"
                 ));
@@ -810,7 +892,7 @@ pub async fn plan_export(
             continue;
         };
         let target = placement.folder.join(name);
-        if source == target {
+        if location(&source) == location(&target) {
             continue;
         }
         if target.exists() {
@@ -898,14 +980,16 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Quita las carpetas que quedaron vacías, sin salir de la biblioteca.
 fn prune_empty(paths: impl Iterator<Item = String>, root: &Path) {
+    let Some(root) = real_location(root) else {
+        return;
+    };
     for path in paths {
         let mut dir = Path::new(&path).parent();
         while let Some(current) = dir {
             // `remove_dir` solo borra carpetas vacías.
-            if current == root
-                || !current.starts_with(root)
-                || std::fs::remove_dir(current).is_err()
-            {
+            let inside =
+                real_location(current).is_some_and(|real| real != root && real.starts_with(&root));
+            if !inside || std::fs::remove_dir(current).is_err() {
                 break;
             }
             dir = current.parent();
@@ -1157,7 +1241,7 @@ async fn restore(db: &DbPool, operation_id: i64) -> Result<usize, String> {
     let leaving: HashSet<PathBuf> = items
         .iter()
         .filter(|i| i.kind != "cover")
-        .map(current_location)
+        .map(|item| location(&current_location(item)))
         .collect();
     let mut blocked = Vec::new();
     for item in items.iter().filter(|i| i.kind != "cover") {
@@ -1165,7 +1249,10 @@ async fn restore(db: &DbPool, operation_id: i64) -> Result<usize, String> {
         let old = Path::new(&item.old_path);
         if !now.is_file() {
             blocked.push(format!("{} is missing", now.display()));
-        } else if now != old && old.exists() && !leaving.contains(old) {
+        } else if location(&now) != location(old)
+            && old.exists()
+            && !leaving.contains(&location(old))
+        {
             blocked.push(format!("{} is occupied by another file", old.display()));
         }
         if let Some(download_id) = item.download_id {
