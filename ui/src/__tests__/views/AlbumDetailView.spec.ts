@@ -227,4 +227,24 @@ describe('AlbumDetailView', () => {
         const after = wrapper.findAll('button').find(b => b.text().includes('Download All'));
         expect(after!.attributes('disabled')).toBeUndefined();
     });
+
+    it('C-39: las filas del álbum tienen corazón y leen el estado del backend', async () => {
+        const sent: unknown[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_album') return mockAlbum;
+            if (cmd === 'get_favorite_ids') return args?.entityType === 'track' ? [702] : [];
+            if (cmd === 'set_favorite') {
+                sent.push(args);
+                return { entityType: 'track', entityId: 701, isFavorite: true, localOnly: false, pushed: ['qobuz'], failed: [], unsupported: [] };
+            }
+            return null;
+        });
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+        const hearts = wrapper.findAll('[data-testid="album-track-row"] [data-testid="favorite-button"]');
+        expect(hearts.map((h) => h.attributes('aria-pressed'))).toEqual(['false', 'true']);
+        await hearts[0].trigger('click');
+        await flushPromises();
+        expect(sent).toEqual([{ entityType: 'track', entityId: 701, isFavorite: true }]);
+    });
 });

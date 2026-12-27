@@ -14,7 +14,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import IdentityReviewsView from '@/views/IdentityReviewsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), useRoute: () => ({ query: {} }) }))
 
 function downloadReview(overrides: Record<string, unknown> = {}) {
     return {

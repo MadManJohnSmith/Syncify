@@ -1308,11 +1308,25 @@ async fn dash_stream_info(
     resolution: &syncify_tidal_downloader::TidalStreamResolution,
     candidate: &Candidate,
 ) -> Result<StreamSourceInfo, String> {
-    let response = http
-        .get(&dash.init_url)
-        .send()
-        .await
-        .map_err(|e| format!("no se pudo descargar el init del manifiesto ({})", e))?;
+    if let Err(err) = crate::download::http_client::validate_outbound_url(
+        &dash.init_url,
+        syncify_core_domain::url_guard::OutboundUrlPolicy::strict(),
+    )
+    .await
+    {
+        tracing::warn!(
+            url = %crate::download::cover_art::redact_url_queries(&dash.init_url),
+            error = %err,
+            "[streaming] Rejected unsafe DASH init_url"
+        );
+        return Err(format!("URL de init del manifiesto rechazada ({})", err));
+    }
+    let response = http.get(&dash.init_url).send().await.map_err(|e| {
+        format!(
+            "no se pudo descargar el init del manifiesto ({})",
+            crate::download::cover_art::redact_url_queries(&e.to_string())
+        )
+    })?;
     if !response.status().is_success() {
         return Err(format!(
             "el proveedor rechazó el init (HTTP {})",

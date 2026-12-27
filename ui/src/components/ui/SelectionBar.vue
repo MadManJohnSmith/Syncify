@@ -6,15 +6,21 @@
 import { computed } from 'vue'
 import AppBadge from './AppBadge.vue'
 
+defineOptions({ inheritAttrs: false })
+
 const props = withDefaults(
   defineProps<{
     count: number
     label?: string
     clearLabel?: string
+    testid?: string
+    showCountBadge?: boolean
   }>(),
   {
     label: undefined,
     clearLabel: 'Clear',
+    testid: 'selection-bar',
+    showCountBadge: true,
   },
 )
 
@@ -27,14 +33,16 @@ const summary = computed(() => props.label || `${props.count} selected`)
   <Transition name="selection-slide">
     <div
       v-if="count > 0"
+      v-bind="$attrs"
       class="selection-bar"
       role="region"
       aria-live="polite"
-      data-testid="selection-bar"
+      :data-testid="testid"
     >
       <div class="selection-bar__info">
-        <AppBadge tone="accent">{{ count }}</AppBadge>
+        <AppBadge v-if="showCountBadge" tone="accent">{{ count }}</AppBadge>
         <span class="selection-bar__label">{{ summary }}</span>
+        <slot name="meta" />
       </div>
       <div class="selection-bar__actions">
         <slot name="actions" />

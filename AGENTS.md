@@ -40,10 +40,10 @@ cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast   # 41 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 287 ficheros de test UI
+npm --prefix ui run build && npm --prefix ui run test:run                  # 294 ficheros de test UI
 npm --prefix ui run lint                                                   # eslint (ui/eslint.config.js): errores + tope de avisos
 ruff check scripts                                                        # ruff==0.17.7, ruff.toml: E9 + F
-.venv/bin/python -m unittest discover -s scripts/tests                    # 367 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 369 tests (2 skipped)
 
 ```
 
@@ -79,9 +79,12 @@ mantienen sus dos patas y Docs corre sus tres puertas. Las patas
 `E2E (Windows · WebView2)` además de los 6 de `ci.yml`) son checks requeridos
 con `strict=true`. En PRs que no tocan código de la app ni `scripts/e2e/`, los
 jobs E2E terminan en verde rápido sin compilar ni levantar Xvfb/WebView2. El job
-Docs mide el árbol del head del PR, no el merge con la base, para que una base
-que avanza no invalide los recuentos de un carril (#368). El consolidado a
-`main` es la red final: corre la matriz completa sobre el árbol fusionado.
+Docs también se ejecuta cuando cambian rutas de código UI o Rust (`ui/**`,
+`src-tauri/**`, `crates/**`, `Cargo.toml`) además de ediciones de documentación,
+para validar cifras y referencias antes del merge, y mide el árbol del head del
+PR, no el merge con la base, para que una base que avanza no invalide los
+recuentos de un carril (#368). El consolidado a `main` es la red final: corre
+la matriz completa sobre el árbol fusionado.
 
 ### Puerta previa al push
 

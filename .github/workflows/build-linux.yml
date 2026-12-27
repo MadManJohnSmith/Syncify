@@ -227,6 +227,30 @@ jobs:
           set -euo pipefail
           bash scripts/ci/smoke_artifacts.sh
 
+      - name: Generar manifiesto SHA-256 de artefactos Linux
+        run: |
+          set -euo pipefail
+          cd dist/linux
+          shopt -s nullglob
+          debs=(*.deb)
+          appimages=(*.AppImage)
+          shopt -u nullglob
+          if (( ${#debs[@]} == 0 )); then
+            echo "::error::No se encontro ningun paquete .deb en dist/linux"
+            exit 1
+          fi
+          if (( ${#appimages[@]} == 0 )); then
+            echo "::error::No se encontro ningun paquete .AppImage en dist/linux"
+            exit 1
+          fi
+          if [[ ! -f "Syncify-Linux-x86_64.tar.gz" ]]; then
+            echo "::error::No se encontro Syncify-Linux-x86_64.tar.gz en dist/linux"
+            exit 1
+          fi
+          sha256sum -- "${debs[@]}" "${appimages[@]}" "Syncify-Linux-x86_64.tar.gz" > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+          sha256sum -c SHA256SUMS-linux.txt
+
       - name: Subir Paquetes Linux como Artefacto
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -235,6 +259,7 @@ jobs:
             dist/linux/*.deb
             dist/linux/*.AppImage
             dist/linux/Syncify-Linux-x86_64.tar.gz
+            dist/linux/SHA256SUMS-linux.txt
           if-no-files-found: error
 
       # Después de todos los pasos que usan apt: el post-save de actions/cache
@@ -252,12 +277,22 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Descargar Paquetes Linux
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Syncify-Linux-Packages
           path: dist/linux
+
+      - name: Generar atestaciones SLSA de procedencia (Linux)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/linux/*.deb
+            dist/linux/*.AppImage
+            dist/linux/Syncify-Linux-x86_64.tar.gz
 
       - name: Crear Release en GitHub (Opcional)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -276,5 +311,6 @@ jobs:
             dist/linux/*.deb
             dist/linux/*.AppImage
             dist/linux/Syncify-Linux-x86_64.tar.gz
+            dist/linux/SHA256SUMS-linux.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

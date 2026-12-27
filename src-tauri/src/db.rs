@@ -91,6 +91,9 @@ pub async fn refresh_planner_stats(pool: &DbPool) {
 async fn apply_connection_pragmas(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
     conn.execute("PRAGMA foreign_keys = ON;").await?;
     conn.execute("PRAGMA journal_mode = WAL;").await?; // Better concurrency
+    conn.execute("PRAGMA synchronous = NORMAL;").await?; // Avoid per-commit fsync in WAL mode
+    conn.execute("PRAGMA temp_store = MEMORY;").await?; // Keep temp B-trees for sorting/CTEs in memory
+    conn.execute("PRAGMA cache_size = -65536;").await?; // 64 MiB per-connection page cache (allocated lazily)
     conn.execute("PRAGMA busy_timeout = 30000;").await?; // 30 second timeout for parallel imports
     conn.execute("PRAGMA wal_autocheckpoint = 1000;").await?; // Checkpoint every 1000 pages
     Ok(())
@@ -2989,5 +2992,87 @@ mod startup_corruption_tests {
             std::fs::read(&path).expect("la BD original sigue intacta"),
             damaged
         );
+    }
+}
+
+#[cfg(test)]
+mod pool_pragma_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connect_pool_applies_wal_performance_pragmas_on_every_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pragmas.db");
+        let url = format!("sqlite:{}?mode=rwc", path.display());
+
+        let pool = connect_pool(&url).await.expect("connect_pool");
+
+        // Hold multiple connections simultaneously so `after_connect` is verified
+        // across distinct pooled connections rather than reusing a single one.
+        let mut connections = Vec::with_capacity(3);
+        for _ in 0..3 {
+            connections.push(pool.acquire().await.expect("acquire connection"));
+        }
+
+        for (idx, conn) in connections.iter_mut().enumerate() {
+            let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA journal_mode");
+            let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA foreign_keys");
+            let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA busy_timeout");
+            let wal_autocheckpoint: i64 = sqlx::query_scalar("PRAGMA wal_autocheckpoint")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA wal_autocheckpoint");
+            let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA synchronous");
+            let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA temp_store");
+            let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA cache_size");
+
+            assert_eq!(
+                journal_mode.to_ascii_lowercase(),
+                "wal",
+                "connection {idx}: expected journal_mode=wal"
+            );
+            assert_eq!(foreign_keys, 1, "connection {idx}: expected foreign_keys=1");
+            assert_eq!(
+                busy_timeout, 30000,
+                "connection {idx}: expected busy_timeout=30000"
+            );
+            assert_eq!(
+                wal_autocheckpoint, 1000,
+                "connection {idx}: expected wal_autocheckpoint=1000"
+            );
+            assert_eq!(
+                synchronous, 1,
+                "connection {idx}: expected synchronous=1 (NORMAL)"
+            );
+            assert_eq!(
+                temp_store, 2,
+                "connection {idx}: expected temp_store=2 (MEMORY)"
+            );
+            assert_eq!(
+                cache_size, -65536,
+                "connection {idx}: expected cache_size=-65536"
+            );
+        }
+
+        drop(connections);
+        pool.close().await;
     }
 }
