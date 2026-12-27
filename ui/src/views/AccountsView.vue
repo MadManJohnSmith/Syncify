@@ -138,7 +138,7 @@
           </div>
         </div>
 
-        <div class="service-cards grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 fluid-gap">
+        <div class="service-cards fluid-gap">
           
           <!-- Service Card Component -->
           <div 
@@ -538,7 +538,7 @@
       <section v-show="activeSection === 'import'" id="accounts-import" role="tabpanel" aria-labelledby="accounts-tab-import" class="import-tools mb-10">
         <h2 class="text-xl font-semibold text-ink mb-4">Import Tools</h2>
         
-        <div class="grid grid-cols-1 md:grid-cols-2 fluid-gap">
+        <div class="accounts-two-col fluid-gap">
           
           <!-- Import from URL (C-03 & C-04) -->
           <div class="import-card url-import fluid-panel-pad rounded-xl border border-line bg-surface">
@@ -677,7 +677,7 @@
               <div class="flex min-w-0 flex-col">
                 <span class="truncate text-sm font-medium text-ink font-mono" :title="path.path" data-testid="library-path-name">{{ path.path }}</span>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-                  <span class="text-xs text-ink-2">{{ path.tracks }} Tracks</span>
+                  <span class="text-xs text-ink-2">{{ path.tracks }} {{ path.tracks === '1' ? 'track' : 'tracks' }} in library</span>
                   <span class="text-label-sm text-ink-3">•</span>
                   <span :class="['flex items-center gap-1 text-xs', path.status === 'scanned' ? 'text-ok' : 'text-warn']">
                     <span class="w-2 h-2 rounded-full" :class="path.status === 'scanned' ? 'bg-ok' : 'bg-warn'"></span>
@@ -3147,11 +3147,12 @@ async function importFromService(serviceName: string, accountId?: number): Promi
   syncingServices[serviceKey] = true
   
   // Start task in global task system (frontend-owned)
-  const taskId = globalTasks.startSyncTask(serviceName)
+  const requestedAccountId = accountId ?? findAccountForService(serviceKey)?.id
+  const taskId = globalTasks.startSyncTask(serviceName, undefined, requestedAccountId)
   showToast(`Syncing ${serviceName}...`, 'info')
   
   try {
-    const syncRes = await accountsApi.syncService(serviceKey, accountId ?? findAccountForService(serviceKey)?.id)
+    const syncRes = await accountsApi.syncService(serviceKey, requestedAccountId)
 
     // Genuine auth failures reject the invoke with a `RequiresAuth:` error and
     // are handled in the catch below. A resolved sync result with per-item
@@ -3940,6 +3941,30 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* X-42: grid columns follow #page-content width, not window width. */
+.service-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.accounts-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container page-content (max-width: 959px) {
+  .service-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container page-content (max-width: 619px) {
+  .service-cards,
+  .accounts-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Service card hover effect */
 .service-card:hover {
   transform: translateY(-2px);

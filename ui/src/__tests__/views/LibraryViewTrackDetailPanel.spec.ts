@@ -244,7 +244,7 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         // El panel entero se refresca con la misma llamada única.
         expect(detailCommands.length).toBe(1);
         // Ninguna consulta de detalle por campo, fuente o pertenencia.
-        const otherDetailCommands = detailCalls.filter((c) => c.command !== 'get_library_track_detail' && c.command !== 'toggle_favorite');
+        const otherDetailCommands = detailCalls.filter((c) => c.command !== 'get_library_track_detail' && c.command !== 'set_favorite');
         expect(otherDetailCommands).toEqual([]);
         wrapper.unmount();
     })

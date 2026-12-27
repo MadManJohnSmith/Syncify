@@ -29,3 +29,16 @@ describe('DraggableItem — real drag and drop reordering', () => {
     expect(wrapper.emitted('reorder')).toEqual([[1]])
   })
 })
+
+describe('DraggableItem — el aviso de destino', () => {
+  it('se quita al salir de la fila, no al pasar sobre un hijo', async () => {
+    const wrapper = mount(DraggableItem, { props: { text: 'Tidal', index: 2, total: 3 } })
+    await wrapper.trigger('dragover', dragEvent('dragover'))
+
+    await wrapper.trigger('dragleave', { relatedTarget: wrapper.find('div').element })
+    expect(wrapper.classes()).toContain('ring-2')
+
+    await wrapper.trigger('dragleave', { relatedTarget: null })
+    expect(wrapper.classes()).not.toContain('ring-2')
+  })
+})

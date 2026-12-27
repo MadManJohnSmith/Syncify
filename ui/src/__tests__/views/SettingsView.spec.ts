@@ -2,7 +2,7 @@
  * Unit tests for SettingsView.vue
  * Tests component rendering and navigation, matching the current sidebar-based structure
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SettingsView from '../../views/SettingsView.vue';
 import { mockInvoke, resetMocks } from '../setup';
@@ -52,6 +52,16 @@ describe('SettingsView', () => {
 
     const saveStatusOf = (wrapper: ReturnType<typeof mount>) =>
         wrapper.find('[data-testid="settings-save-status"]').text();
+
+    it('opens without waiting for a health check it does not show', async () => {
+        const { invoke } = await import('@tauri-apps/api/core');
+        vi.mocked(invoke).mockClear();
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'run_health_check')).toBe(false);
+        wrapper.unmount();
+    });
 
     it('has no Save Changes button: a toggle saves itself and the status says so', async () => {
         const batches: unknown[] = [];

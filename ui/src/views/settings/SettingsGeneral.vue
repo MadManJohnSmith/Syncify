@@ -111,9 +111,10 @@ async function setNotificationPreference(
 ) {
   // S-02: se parte de lo guardado ahora, no de la copia del montaje. Esa
   // copia llevaba un «Start on boot» viejo y el guardado lo revertía.
-  const current = await trayApi.getTraySettings().catch(() => trayNotifications.value)
-  const next = { ...current, [key]: !trayNotifications.value[key] }
+  // Sin leer lo guardado no se escribe: una copia por defecto lo pisaría.
   try {
+    const current = await trayApi.getTraySettings()
+    const next = { ...current, [key]: !trayNotifications.value[key] }
     await trayApi.updateTraySettings(next)
     trayNotifications.value = next
     // S-03: las ventanas emergentes siguen lo guardado sin reiniciar.

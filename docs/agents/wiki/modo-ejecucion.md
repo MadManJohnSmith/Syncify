@@ -13,7 +13,7 @@ del tracker y del árbol según `docs/HANDOFF.md`; los handoffs son registros
 fechados en `docs/historico/`.)*
 
 Los bloques van en orden cronológico; **prevalece el más reciente** (hoy el
-del 2026-11-22, al final). Lo que un bloque posterior contradice queda marcado
+del 2026-12-26, al final). Lo que un bloque posterior contradice queda marcado
 «superado» en su sitio, sin borrarlo.
 
 - **Modo por issue con subagentes.** Cada issue viaja en su carril con un
@@ -107,6 +107,43 @@ anteriores).** Fuente: decisión del dueño en la sesión del 2026-11-22.
   7. Cada issue del lote lleva un comentario «Contrato de cola».
 - **Flujo de integración** del lote y protección de `main`:
   [`protocolo-pr.md`](protocolo-pr.md) §«Flujo por lotes».
+
+**Bloque fechado 2026-12-26 (Ola 1 de desarrollo rápido; prevalece sobre los
+anteriores en ejecución de puertas y revisión).** Preserva al 100 % todas las
+puertas y ratchets, reduciendo latencia de feedback y ciclos redundantes:
+
+- **Política de revisión lean en 3 niveles (3-tier review).**
+  - **Tier 0 (re-chequeos de delta pequeño):** 0 subagentes de revisión;
+    cuando un follow-up o ajuste puntual solo corrige un hallazgo concreto ya
+    verificado, el propio orquestador valida el diff y las puertas sin abrir
+    una nueva delegación de review.
+  - **Tier 1 (PRs de carril):** nunca revisar con CI en rojo; se espera a que
+    las puertas estén en verde y los PRs verdes del lote se revisan en lote
+    con un único modelo revisor en una sola pasada (conservando el artefacto
+    `gh pr review --comment`).
+  - **Tier 2 (consolidado de wave a `main`):** la integración de la rama de
+    lote en `main` confía en la matriz completa de CI/VM y en la verificación
+    de conflictos de merge, sin re-revisar desde cero PRs que ya pasaron
+    Tier 1.
+- **Puerta única fail-fast en VM (`tools/vm-gate.sh`).** Unifica el flujo de
+  verificación de `docs/agents/cloud-build.md` en orden estricto fail-fast
+  (`cargo fmt` → `ruff` → frontend → suites Python → `clippy` → una sola
+  pasada offline de `nextest` bajo `unshare -rn`, sin duplicar la pasada
+  online → doctests + `batch_50_audit_test` → `tools/update-agents-claims.sh`):
+  - Activa `sccache` con `SCCACHE_BASEDIRS` y
+    `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` según `docs/agents/compilacion.md`.
+  - `--bootstrap` reutiliza `.venv` y `ui/node_modules` vía symlinks desde la
+    caché compartida `$HOME/.cache/syncify-vm-env/` claveada por SHA-256 de
+    `scripts/requirements.txt` y `ui/package-lock.json`.
+  - En local, `tools/prepush-check.sh` clasifica el diff por área afectada
+    (`rust`, `frontend`, `python`, `docs`) para evitar `cargo clippy` cuando
+    un cambio solo toca frontend, Python o docs; `.github/workflows/ci.yml`
+    ejecuta `cargo fmt --all -- --check` justo tras instalar el toolchain Rust
+    y cachea `pip` en los jobs `python` y `docs`.
+- **Carriles paralelos contra `wave/*` (#368).** Los carriles paralelos siguen
+  apuntando a su rama `wave/ola-N-batch-M` (familia `wave/*`), de modo que las
+  patas Windows de Rust y E2E corren una sola vez por PR consolidado de wave a
+  `main` en lugar de repetirse en cada carril individual.
 
 ## Histórico
 

@@ -3920,6 +3920,9 @@ pub async fn perform_sync_service_with_emitter<E: SyncProgressEmitter>(
     let _service_sync_guard =
         crate::services::concurrency_manager::acquire_service_sync_gate(&service_normalized).await;
 
+    // C-39: los corazones que no llegaron se mandan antes de traer la biblioteca.
+    crate::commands::retry_pending_favorites_before_sync(db, &service_normalized).await;
+
     let journal: Option<JournaledOperation> =
         begin_service_sync_operation(db, service_name, account_id_opt).await;
 

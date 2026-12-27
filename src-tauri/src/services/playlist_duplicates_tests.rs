@@ -7,9 +7,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::{
-    decide_playlist_duplicate, list_playlist_duplicates, track_set_overlap, union_merged_groups,
-    PlaylistDuplicateDecision, DUPLICATE_STATUS_DISMISSED, DUPLICATE_STATUS_MERGED,
-    DUPLICATE_STATUS_POSSIBLE,
+    decide_playlist_duplicate, list_pending_playlist_duplicates, list_playlist_duplicates,
+    track_set_overlap, union_merged_groups, PlaylistDuplicateDecision, DUPLICATE_STATUS_DISMISSED,
+    DUPLICATE_STATUS_MERGED, DUPLICATE_STATUS_POSSIBLE,
 };
 use crate::services::playlist_canonical::{
     canonicalize_playlist, canonicalize_playlists, get_playlist_canonical_membership,
@@ -473,4 +473,52 @@ async fn migration_0129_upgrades_a_populated_catalog_and_detects_existing_pairs(
         vec![(first, second, DUPLICATE_STATUS_POSSIBLE.to_string())]
     );
     assert_eq!(row_counts(&pool).await, before);
+}
+
+/// P-28 / P-29: la bandeja ve el par pendiente y, ya unido, la lista de
+/// playlists lo cuelga de la principal sin perder ninguna fila.
+#[tokio::test]
+async fn pending_pairs_reach_the_inbox_and_merged_pairs_point_at_one_entry() {
+    let pool = migrated_pool().await;
+    let spotify = seed_account(&pool, "spotify", "Spotify").await;
+    let tracks = seed_tracks(&pool, 11).await;
+    let original = seed_remote_playlist(&pool, spotify, "sp-1", "Run", &tracks[0..10]).await;
+    let variant = seed_remote_playlist(&pool, spotify, "sp-2", "run", &tracks).await;
+    canonicalize_playlists(&pool)
+        .await
+        .expect("canonicalización");
+
+    let pending = list_pending_playlist_duplicates(&pool)
+        .await
+        .expect("pendientes");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        (pending[0].playlist_id, pending[0].other_playlist_id),
+        (original, variant)
+    );
+
+    let entries = || async {
+        crate::commands::get_playlists_core(&pool)
+            .await
+            .expect("playlists")
+            .into_iter()
+            .map(|playlist| (playlist.id, playlist.merged_into))
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        entries().await,
+        BTreeSet::from([(original, None), (variant, None)])
+    );
+
+    decide_playlist_duplicate(&pool, original, variant, PlaylistDuplicateDecision::Merge)
+        .await
+        .expect("unir");
+    assert_eq!(
+        entries().await,
+        BTreeSet::from([(original, None), (variant, Some(original))])
+    );
+    assert!(list_pending_playlist_duplicates(&pool)
+        .await
+        .expect("pendientes")
+        .is_empty());
 }

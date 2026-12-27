@@ -16,6 +16,9 @@ import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { defaultDownloadQuality } from '@/api/settings'
 import { formatUserError } from '@/api/errorCatalog'
 import { openExternal } from '@/utils/openExternal'
+import { ensureFavorite, favoriteState } from './favoriteState'
+import { useFavoriteToggle } from './useFavoriteToggle'
+import { toPlayerTrack } from '@/utils/playerTrack'
 import type { CollectionMenuHandlers, TrackMenuHandlers, TrackMenuSubject } from '@/actions/contextMenu'
 
 const playlistCache = ref<Array<{ id: number; name: string }> | null>(null)
@@ -24,24 +27,28 @@ let playlistLoad: Promise<void> | null = null
 function loadPlaylistsOnce(): Promise<void> {
     if (playlistCache.value || playlistLoad) return playlistLoad ?? Promise.resolve()
     playlistLoad = libraryApi.getPlaylists()
-        .then(list => { playlistCache.value = list.map(p => ({ id: p.id, name: p.name })) })
+        .then(list => {
+            playlistCache.value = list
+                .filter(p => !p.is_smart)
+                .map(p => ({ id: p.id, name: p.name }))
+        })
         .catch(() => { playlistCache.value = [] })
         .finally(() => { playlistLoad = null })
     return playlistLoad
-}
-
-function toPlayerTrack(t: TrackMenuSubject): PlayerTrack {
-    return { id: t.id, title: t.title, artist: t.artist ?? '', album: t.album ?? null, coverUrl: t.coverUrl ?? null }
 }
 
 export function useEntityActions() {
     const player = usePlayer()
     const router = useRouter()
     const toast = useToast()
+    const favorites = useFavoriteToggle()
 
-    async function goTo(trackId: number, kind: 'album' | 'artist', before?: () => void) {
-        const meta = await libraryApi.getTrackMetadata(trackId).catch(() => null)
-        const id = kind === 'album' ? meta?.album_id : meta?.artist_id
+    async function goTo(trackId: number, kind: 'album' | 'artist', knownId?: number | null, before?: () => void) {
+        let id = knownId ?? null
+        if (!id) {
+            const meta = await libraryApi.getTrackMetadata(trackId).catch(() => null)
+            id = (kind === 'album' ? meta?.album_id : meta?.artist_id) ?? null
+        }
         if (!id) {
             toast.warning(kind === 'album' ? 'No album for this track' : 'No artist for this track')
             return
@@ -76,6 +83,7 @@ export function useEntityActions() {
      */
     function trackHandlers(track: TrackMenuSubject, options: { before?: () => void } = {}): TrackMenuHandlers {
         void loadPlaylistsOnce()
+        ensureFavorite('track', track.id)
         const pt = toPlayerTrack(track)
         return {
             playNow: () => player.play?.(pt),
@@ -110,16 +118,9 @@ export function useEntityActions() {
                     toast.error('Could not create the playlist', formatUserError(err))
                 }
             },
-            toggleFavorite: async () => {
-                try {
-                    const on = await libraryApi.toggleTrackFavorite(track.id)
-                    toast.success(on ? 'Added to local favorites' : 'Removed from local favorites', `"${track.title}"`)
-                } catch (err) {
-                    toast.error('Failed to update local favorite', formatUserError(err))
-                }
-            },
-            goToAlbum: () => goTo(track.id, 'album', options.before),
-            goToArtist: () => goTo(track.id, 'artist', options.before),
+            toggleFavorite: () => favorites.toggle('track', track.id, `"${track.title}"`, track.isFavorite),
+            goToAlbum: () => goTo(track.id, 'album', track.albumId, options.before),
+            goToArtist: () => goTo(track.id, 'artist', track.artistId, options.before),
             viewOnSpotify: () => openExternal(`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
                 .catch(e => toast.error('Could not open Spotify', formatUserError(e))),
             viewOnQobuz: () => openExternal(`https://www.qobuz.com/search?q=${encodeURIComponent(`${track.title} ${track.artist ?? ''}`.trim())}`)
@@ -144,12 +145,11 @@ export function useEntityActions() {
     async function albumTracks(albumId: number): Promise<PlayerTrack[]> {
         const album = await libraryApi.getAlbum(albumId)
         const cover = album.cover_art_url || null
-        return (album.tracks ?? []).map(t => ({
-            id: t.id,
-            title: t.title,
+        return (album.tracks ?? []).map(t => toPlayerTrack(t, {
             artist: album.artist_name || '',
             album: album.title || null,
             coverUrl: cover,
+            albumId: album.id,
         }))
     }
 
@@ -158,7 +158,10 @@ export function useEntityActions() {
         let offset = 0
         for (;;) {
             const page = await libraryApi.queryLibraryArtistTracks({ artistId, offset, limit: 500 })
-            out.push(...page.tracks.map(t => ({ id: t.id, title: t.title, artist: artistName, album: t.album ?? null, coverUrl: null })))
+            out.push(...page.tracks.map(t => toPlayerTrack(t, {
+                artist: artistName,
+                artistId,
+            })))
             if (!page.hasMore || page.tracks.length === 0) break
             offset += page.tracks.length
         }
@@ -196,8 +199,9 @@ export function useEntityActions() {
         }
     }
 
-    function albumHandlers(album: { id: number; artistId?: number | null }): CollectionMenuHandlers {
+    function albumHandlers(album: { id: number; artistId?: number | null; title?: string | null }): CollectionMenuHandlers {
         const load = () => albumTracks(album.id)
+        ensureFavorite('album', album.id)
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
@@ -205,22 +209,21 @@ export function useEntityActions() {
             download: () => downloadTracks(load, 'album'),
             open: () => router.push({ name: 'AlbumDetail', params: { id: String(album.id) } }),
             goToArtist: album.artistId ? () => router.push({ name: 'ArtistDetail', params: { id: String(album.artistId) } }) : undefined,
-            toggleFavorite: () => libraryApi.toggleAlbumFavorite(album.id)
-                .then(on => toast.success(on ? 'Album added to favorites' : 'Album removed from favorites'))
-                .catch(e => toast.error('Could not update the favorite', formatUserError(e))),
+            isFavorite: favoriteState('album', album.id),
+            toggleFavorite: () => favorites.toggle('album', album.id, album.title ? `"${album.title}"` : 'this album'),
         }
     }
 
     function artistHandlers(artist: { id: number; name: string }): CollectionMenuHandlers {
         const load = () => artistTracks(artist.id, artist.name)
+        ensureFavorite('artist', artist.id)
         return {
             play: () => playTracks(load, 'play'),
             shuffle: () => playTracks(load, 'shuffle'),
             download: () => downloadTracks(load, 'artist'),
             open: () => router.push({ name: 'ArtistDetail', params: { id: String(artist.id) } }),
-            toggleFavorite: () => libraryApi.toggleArtistFavorite(artist.id)
-                .then(on => toast.success(on ? 'Artist added to favorites' : 'Artist removed from favorites'))
-                .catch(e => toast.error('Could not update the favorite', formatUserError(e))),
+            isFavorite: favoriteState('artist', artist.id),
+            toggleFavorite: () => favorites.toggle('artist', artist.id, artist.name),
         }
     }
 
