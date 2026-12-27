@@ -89,6 +89,10 @@ EXPECTED_ABSENT = {
     "resources/qbdlx-mod/": "vendor bundle removed together with the module",
     "scripts/services/spotify_auth.py": "Spotify auth moved to the Rust core; cited as removed",
     "useQueue.ts": "composable purged as dead code in 417a0eb; cited as removed",
+    "download_bridge.py": "retired tombstone removed under D-13; cited in historical ADRs and docs",
+    "scripts/download_bridge.py": "retired tombstone removed under D-13; cited in historical ADRs and docs",
+    "organizer_bridge.py": "unused legacy bridge removed under D-13 cleanup; cited in ADR-0021",
+    "scripts/organizer_bridge.py": "unused legacy bridge removed under D-13 cleanup; cited in Deuda_Tecnica_y_UX.md",
 }
 
 

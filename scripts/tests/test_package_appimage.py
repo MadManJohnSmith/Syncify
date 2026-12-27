@@ -294,7 +294,6 @@ class PackageAppImageScriptTest(unittest.TestCase):
         for name in (
             "auth_bridge.py",
             "conversion_bridge.py",
-            "download_bridge.py",
             "dependency_manager.py",
         ):
             (s / name).write_text(f"# {name}\n", encoding="utf-8")
@@ -476,7 +475,7 @@ class PackageAppImageScriptTest(unittest.TestCase):
         # marcador de get_project_root: resources/scripts.
         for name in (
             "auth_bridge.py",
-            "download_bridge.py",
+            "conversion_bridge.py",
             "dependency_manager.py",
             "requirements.txt",
         ):
