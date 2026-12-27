@@ -75,6 +75,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { validateDirectoryPath } from '@/api/settings'
 import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
+import { nextFormId } from '@/utils/formId'
 
 const props = defineProps<{
   id?: string

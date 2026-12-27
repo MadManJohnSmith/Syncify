@@ -17,6 +17,8 @@ export interface NavItem {
   /** Prefijos de ruta que cuentan como esta sección (p. ej. /album/:id en Library). */
   prefixes?: string[]
   testid?: string
+  /** Optional guided-tour anchor name. */
+  tour?: string
 }
 
 export interface NavGroup {

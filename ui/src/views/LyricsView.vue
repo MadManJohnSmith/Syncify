@@ -237,7 +237,6 @@
               <!-- Checkbox -->
               <input
                 type="checkbox"
-                :aria-label="`Select ${track.title}`"
                 :checked="selectedTracks.includes(track.id)"
                 :aria-label="`Select ${track.title} for batch action`"
                 @click.stop="handleCheckboxClick(track.id, $event)"
@@ -1102,7 +1101,6 @@
                   <span class="w-6 text-center text-xs text-ink-2">{{ index + 1 }}</span>
                   <input 
                     type="text" 
-                    :aria-label="`Line ${index + 1} timestamp`"
                     :value="line.t !== null ? formatClock(line.t) : '—'"
                     :aria-label="`Timestamp for line ${index + 1}`"
                     @change="onSyncTimeInput(index, ($event.target as HTMLInputElement).value)"
@@ -1110,7 +1108,6 @@
                   >
                   <input 
                     type="text" 
-                    :aria-label="`Line ${index + 1} lyrics text`"
                     v-model="line.text"
                     :aria-label="`Lyric text for line ${index + 1}`"
                     class="relative z-10 flex-1 px-3 py-1 bg-elevated border border-line rounded text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50"

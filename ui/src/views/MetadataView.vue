@@ -229,7 +229,6 @@
               <!-- Checkbox -->
               <input
                 type="checkbox"
-                :aria-label="`Select ${track.title}`"
                 :checked="selectedTracks.includes(track.id)"
                 :aria-label="`Select ${track.title} for batch edit`"
                 @click.stop="handleCheckboxClick(track.id, $event)"
