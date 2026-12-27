@@ -150,3 +150,21 @@ pub fn build_jpeg() -> Vec<u8> {
     jpeg.extend_from_slice(&[0x00, 0xFF, 0xD9]);
     jpeg
 }
+
+/// M4A mínimo (`ftyp`, `moov` con su `mvhd` y `mdat`): suficiente para etiquetar.
+pub fn build_m4a(payload: usize) -> Vec<u8> {
+    fn boxed(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(name);
+        out.extend_from_slice(body);
+        out
+    }
+    let mut mvhd = vec![0u8; 100];
+    // Escala de tiempo y duración: un segundo.
+    mvhd[12..16].copy_from_slice(&1_000u32.to_be_bytes());
+    mvhd[16..20].copy_from_slice(&1_000u32.to_be_bytes());
+    let mut out = boxed(b"ftyp", b"M4A \0\0\0\0M4A mp42isom");
+    out.extend(boxed(b"moov", &boxed(b"mvhd", &mvhd)));
+    out.extend(boxed(b"mdat", &vec![0x21; payload]));
+    out
+}

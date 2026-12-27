@@ -316,10 +316,47 @@ y `ArtistDetailView.vue`):
   proveedor o título base y año), con «Add» y «Add & open». Se miran como mucho 300 resultados por
   servicio y la vista avisa si quedaron más.
 
-Falta (ediciones mezcladas): cambiar de versión por pista, elección por álbum guardada,
-exportación junta con vista previa y deshacer, huella de audio y dudas a Reviews.
+Ediciones mezcladas y exportación (0167; `services/album_editions.rs`,
+`services/album_export.rs`, `commands/album_editions.rs`):
+- Las ediciones de un álbum son las filas con el mismo título base y artista. La elección por
+  álbum se guarda por ese par (no por id de fila), así que un sync la respeta: «Combined
+  (automatic)» (por defecto), «Single edition» (con su edición base), «Mixed editions» y
+  «Separate albums». Elegir no borra ni mueve ningún fichero. En «Single edition» y «Separate
+  albums» la lista del servicio es la de esa edición (título exacto), no la más completa.
+- En cada fila con más de una copia propia hay un selector de versión; la elegida ocupa ese hueco
+  y el álbum pasa a mezcla. Con «Separate albums» no se cruzan ediciones. Explícita y limpia
+  nunca se cambian solas; la otra solo se ofrece para elegirla a mano.
+- Dos copias de ediciones distintas se juntan solas únicamente por ISRC, o por huella acústica
+  guardada (`acoustid_fingerprint`, comparación exacta) con el mismo título y duración (±3 s).
+  Con el mismo título y duración sin esa confirmación, o con señales que se contradicen, van a
+  Reviews (`track_identity_reviews`) al abrir el álbum; una revisión cerrada no se reabre. La
+  cola identifica por ítem de proveedor: un par en el que ninguna copia tiene fuente no llega a
+  Reviews y sigue separado.
+- «Export / organize…» enseña carpetas, nombres, disco y pista y cambios de etiquetas antes de
+  tocar nada, y solo aplica ese mismo plan. «One folder» junta las ediciones en
+  `{AlbumArtist}/{álbum base}` con ALBUM y ALBUMARTIST iguales; la numeración sale de la lista
+  del servicio de la edición base elegida o, sin elegir, de la más completa, y lo que no está en
+  ella va al final del último disco. Si esa lista no se puede traer, la vista previa lo avisa y
+  numera con la que haya (sin ninguna, con las pistas propias de la base). «Separate folder per edition» deja una carpeta por edición con su numeración.
+- Los ficheros son `NN - Título` (`D-NN - Título` con varios discos); no usan `file_template`.
+  Se mueven también las letras `.lrc`, se copia una portada a la carpeta y se reescriben los
+  `.m3u8` de la biblioteca (mismo formato). Se reetiquetan FLAC, M4A y MP3 (solo álbum, artista
+  del álbum, pista y disco; el audio no cambia); otros formatos solo se mueven. No se tocan los
+  ficheros fuera de la carpeta de la biblioteca ni los que tienen una descarga en curso, y una
+  carpeta enlazada fuera de ella no recibe ninguno. Las rutas conservan la forma configurada
+  (una biblioteca detrás de un enlace no se resuelve). El total de «4/12» se conserva si el
+  número no cambia; la versión de ID3 y los demás artistas de álbum vuelven al deshacer.
+- «Undo last export» devuelve rutas y etiquetas, también tras un corte a medias. Si un fichero
+  cambió de sitio después, no se deshace nada y se dice cuál.
+
+No cubierto: la preferencia de explícita o limpia en Ajustes (no existe el ajuste; rige la regla
+de ADR-0027: la explícita si la hay), la portada incrustada de cada fichero y los
+`MUSICBRAINZ_ALBUMID`, que se quedan como estaban; las descargas nuevas siguen usando
+`folder_template`. No probado en un reproductor real (Symfonium).
 
 ### Cómo está hoy (2026-12-25)
+
+Así quedan los ficheros recién descargados, antes de usar «Export / organize…»:
 
 - La carpeta sale de `folder_template` (por defecto `{AlbumArtist}/{Album}`) con el título del álbum de cada edición, así que «Album» y «Album (Deluxe)» quedan en carpetas distintas.
 - El nombre de archivo usa `{TrackNumber:pad2} - {Title}` con el número de cada edición, de modo que al juntar ediciones pueden chocar números (la 2 de la normal y la 2 de la deluxe).
