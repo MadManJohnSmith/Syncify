@@ -259,4 +259,20 @@ fn test_log_sanitization_for_session_cookies_and_headers() {
         sanitize_log_message(bearer_colon),
         "X-User-Auth-Token: [REDACTED]"
     );
+
+    // 9. Quoted plain-text Cookie and Set-Cookie headers
+    for (header, secret) in [
+        (r#"Cookie: "sid=secret_cookie_123""#, "secret_cookie_123"),
+        (
+            r#"Set-Cookie: "sid=secret_set_cookie_456""#,
+            "secret_set_cookie_456",
+        ),
+    ] {
+        let sanitized = sanitize_log_message(header);
+        assert!(
+            !sanitized.contains(secret),
+            "quoted cookie header leaked: {sanitized}"
+        );
+        assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
+    }
 }

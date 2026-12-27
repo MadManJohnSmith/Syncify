@@ -945,7 +945,16 @@ pub fn redact_sensitive_payload(raw: &str) -> String {
                 Regex::new(r"(?i)\b(Authorization\s*:\s*Basic)\s+[A-Za-z0-9+/=]{8,}").unwrap(),
                 "${1} [REDACTED]",
             ),
-            // Plain-text Cookie and Set-Cookie headers (stop before quotes/newlines to keep JSON valid)
+            // Plain-text Cookie and Set-Cookie headers (handles quoted and unquoted values
+            // while keeping valid JSON `"Cookie": "..."` intact since no quote precedes `:`).
+            (
+                Regex::new(r#"(?i)\b((?:set-)?cookie)\s*:\s*"(?:[^"\\]|\\.)+""#).unwrap(),
+                r#"${1}: "[REDACTED]""#,
+            ),
+            (
+                Regex::new(r#"(?i)\b((?:set-)?cookie)\s*:\s*'(?:[^'\\]|\\.)+'"#).unwrap(),
+                "${1}: '[REDACTED]'",
+            ),
             (
                 Regex::new(r#"(?i)\b((?:set-)?cookie)\s*:\s*[^"'\r\n]+"#).unwrap(),
                 "${1}: [REDACTED]",

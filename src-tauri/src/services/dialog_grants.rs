@@ -298,7 +298,7 @@ impl DialogGrantState {
                             .to_string(),
                     );
                 }
-                let base = grant.canonical_base.clone();
+                let base = PathBuf::from(display_dialog_path(&grant.canonical_base));
                 // Single-use: consume the grant on match.
                 map.remove(token);
                 Ok(vec![base])
@@ -310,7 +310,9 @@ impl DialogGrantState {
                             .to_string(),
                     );
                 }
-                Ok(vec![grant.canonical_base.clone()])
+                Ok(vec![PathBuf::from(display_dialog_path(
+                    &grant.canonical_base,
+                ))])
             }
         }
     }
@@ -426,18 +428,15 @@ mod tests {
 
     #[test]
     fn directory_grant_contains_rejects_parent_dir_and_outside_paths() {
-        let base = Path::new("/tmp/syncify_grant_dir");
-        assert!(directory_grant_contains(
-            base,
-            Path::new("/tmp/syncify_grant_dir/track.lrc")
-        ));
+        let base_dir = std::env::temp_dir().join("syncify_grant_dir");
+        let base = base_dir.as_path();
+        assert!(directory_grant_contains(base, &base.join("track.lrc")));
+        assert!(!directory_grant_contains(base, &base.join("../escape.lrc")));
         assert!(!directory_grant_contains(
             base,
-            Path::new("/tmp/syncify_grant_dir/../escape.lrc")
-        ));
-        assert!(!directory_grant_contains(
-            base,
-            Path::new("/tmp/syncify_grant_dir_other/track.lrc")
+            &base_dir
+                .with_file_name("syncify_grant_dir_other")
+                .join("track.lrc")
         ));
         assert!(!directory_grant_contains(base, Path::new("track.lrc")));
     }

@@ -2986,7 +2986,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
       const dir = await toolsApi.pickExportDirectoryPath()
       if (!dir) return
       const sep = dir.path.includes('\\') && !dir.path.includes('/') ? '\\' : '/'
-      const baseDir = dir.path.replace(/[\\/]+$/, '')
+      const baseDir = dir.path.replace(new RegExp(`${sep === '\\' ? '\\\\' : '/'}+$`), '')
       let written = 0
       for (const f of built) {
         await toolsApi.writeTextFile(`${baseDir}${sep}${f.name}`, f.content, dir.grantToken)
