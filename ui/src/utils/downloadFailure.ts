@@ -5,6 +5,8 @@
  * solo se traduce. No se deduce nada del texto de `error_message`.
  */
 
+import type { FailureDetail } from '@/api/types/downloads'
+
 export type FailureCause =
     | 'auth'
     | 'account'
@@ -24,6 +26,8 @@ export interface FailureInfo {
     title: string
     /** Qué pasó. */
     what: string
+    /** Specific plain-language reasons emitted by the backend (optional). */
+    reasons?: string[]
     /** Qué puede hacer la persona. */
     todo: string
     /** La primera es la principal. */
@@ -54,6 +58,8 @@ interface FailureContext {
     requested: string
     /** Mensaje guardado por el backend; solo se muestra, no se interpreta. */
     message?: string | null
+    /** Detalle estructurado emitido por el backend; se muestra sin interpretar `error_message`. */
+    detail?: FailureDetail | null
 }
 
 type Describe = (context: FailureContext) => Omit<FailureInfo, 'cause'>
@@ -205,19 +211,30 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
     },
     database_failed: {
         cause: 'other',
-        describe: () => ({
+        describe: ({ detail }) => ({
             title: 'The library could not save it',
-            what: 'Syncify could not write this download to its database. The technical detail has the cause.',
-            todo: 'Check that the disk has free space, then retry.',
+            what: detail?.summary || 'Syncify could not write this download to its library database.',
+            reasons: detail?.reasons?.length ? detail.reasons : undefined,
+            todo: 'Check that the disk has free space and the library database is writable, then retry.',
             actions: ['retry'],
         }),
     },
     internal_error: {
         cause: 'other',
-        describe: () => ({
+        describe: ({ detail }) => ({
             title: 'Syncify stopped this download',
-            what: 'An internal error interrupted it. The technical detail has the cause.',
+            what: detail?.summary || 'An unexpected internal error interrupted this download.',
+            reasons: detail?.reasons?.length ? detail.reasons : undefined,
             todo: 'Retry. If it happens again, copy the report and send it.',
+            actions: ['retry'],
+        }),
+    },
+    repair_input_changed: {
+        cause: 'other',
+        describe: () => ({
+            title: 'Track file changed before completion',
+            what: 'The file or library entry changed while this repair or download was queued, so Syncify stopped to avoid overwriting newer changes.',
+            todo: 'Retry to run it again with the current file state.',
             actions: ['retry'],
         }),
     },
@@ -241,10 +258,11 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
     },
     delivery_verification_failed: {
         cause: 'verification',
-        describe: () => ({
+        describe: ({ detail }) => ({
             title: 'The file did not pass verification',
-            what: 'What arrived does not match the track. It was not added to the library.',
-            todo: 'Retry, or look for another edition. The technical detail says what differed.',
+            what: detail?.summary || 'The downloaded file did not match the expected track, so it was not added to the library.',
+            reasons: detail?.reasons?.length ? detail.reasons : undefined,
+            todo: 'Retry, or look for another edition of this track.',
             actions: ['retry', 'search'],
         }),
     },
@@ -361,7 +379,7 @@ export const CAUSE_GUIDE: Record<FailureCause, CauseGuide> = {
     },
     verification: {
         what: 'What arrived did not pass the integrity or identity check, so it was kept out of the library.',
-        todo: 'Retry these. The technical detail on each track says what differed.',
+        todo: 'Open a track to see what differed, then retry or look for another edition.',
         actions: ['retry'],
     },
     disk: {

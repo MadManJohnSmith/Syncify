@@ -358,7 +358,7 @@
                 v-model="editingName"
                 aria-label="Playlist name"
                 data-testid="playlist-name-input"
-                class="text-xl font-bold bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
+                class="text-xl font-bold bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 min-w-0 flex-1"
                 @blur="saveName"
                 @keyup.enter="saveName"
                 @keyup.escape="cancelEditName"
@@ -436,7 +436,7 @@
               v-model="editingDescription"
               aria-label="Playlist description"
               rows="2"
-              class="mt-1 w-full text-sm bg-transparent text-ink focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
+              class="mt-1 w-full text-sm bg-transparent text-ink border border-line-control focus:outline-none focus:ring-2 focus:ring-accent rounded px-1 resize-none"
               @blur="saveDescription"
               @keyup.escape="cancelEditDescription"
             ></textarea>
@@ -1151,8 +1151,8 @@ import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { ref, computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
+import { toolsApi } from '@/api/tools'
 import { playlistsApi, exportPlaylistM3u, writePlaylistM3u8, importPlaylistUrl, importTidalMix, isTidalMixUrl, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
@@ -1208,6 +1208,7 @@ import {
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { formatServiceName } from '@/composables/useGlobalTasks'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import {
     emptySmartPlaylistRules,
     hasSmartCondition,
@@ -1952,7 +1953,6 @@ onMounted(() => {
   void consumePlaylistIdQuery()
   void consumeReviewQuery()
   void loadPendingConflictReviews()
-  void consumeCreateQuery()
   document.addEventListener('click', closePlaylistMenu)
   document.addEventListener('keydown', onMenuKeydown)
   window.addEventListener('resize', closePlaylistMenu)
@@ -1961,18 +1961,16 @@ onMounted(() => {
 })
 
 // Item 46: the "New Playlist" quick action (App.handleNewPlaylist) navigates to
-// /playlists?create=1. Mounting with that flag opens the creation form and
-// the parameter is ALWAYS consumed so reloading or going back does not
-// reopen it (same pattern as LibraryView with ?track=).
-async function consumeCreateQuery() {
-  if (route?.query?.create !== '1') return
-
-  const rest: LocationQueryRaw = { ...route.query }
-  delete rest.create
-  await router.replace({ query: rest })
-
+// /playlists?create=1. Opening the creation form works on initial mount and on
+// same-view navigation, and the parameter is ALWAYS consumed so reloading or
+// going back does not reopen it (same pattern as LibraryView with ?track=).
+function consumeCreateQuery(value: string): boolean {
+  if (value !== '1') return false
   showCreateModal.value = true
+  return true
 }
+
+useRouteQuery('create', consumeCreateQuery, { consume: true })
 
 function clearSelectedTracks() {
   selectedTracks.value = []
@@ -2929,13 +2927,13 @@ async function downloadExistingAsM3u() {
   if (playlistId === null) return
   isExportingM3u.value = true
   try {
-    const path = await saveDialog({
+    const target = await toolsApi.pickSaveFilePath({
       title: 'Export Playlist (.m3u)',
       defaultPath: `${sanitizeFileBaseName(selectedPlaylist.value?.name ?? 'playlist')}.m3u`,
       filters: [{ name: 'Playlist M3U', extensions: ['m3u'] }],
     })
-    if (!path) return // cancelled by the user
-    const res = await exportPlaylistM3u(playlistId, path)
+    if (!target) return // cancelled by the user
+    const res = await exportPlaylistM3u(playlistId, target.path, target.grantToken)
     downloadResult.value = {
       mode: 'm3u',
       total: res.total_tracks,

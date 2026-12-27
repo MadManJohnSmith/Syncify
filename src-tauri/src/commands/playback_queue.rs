@@ -233,32 +233,51 @@ pub async fn perform_enqueue_provider_item(
     service_track_id: &str,
     at_front: bool,
 ) -> Result<String, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     if service_id <= 0 {
-        return Err(format!("Invalid provider: {service_id}"));
+        return Err(IpcError::new(IpcErrorCode::QueueInvalidProvider)
+            .with_detail(format!("invalid service_id: {service_id}"))
+            .into_ipc_json("perform_enqueue_provider_item"));
     }
     let service_track_id = service_track_id.trim();
     if service_track_id.is_empty() {
-        return Err("Missing provider track id".to_string());
+        return Err(IpcError::new(IpcErrorCode::QueueMissingProviderTrack)
+            .with_detail("empty service_track_id")
+            .into_ipc_json("perform_enqueue_provider_item"));
     }
     let service_name: String = sqlx::query_scalar("SELECT name FROM services WHERE id = ?")
         .bind(service_id)
         .fetch_optional(db)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("El servicio {service_id} no existe"))?;
+        .map_err(|e| {
+            IpcError::new(IpcErrorCode::QueueOperationFailed)
+                .with_detail(format!("failed to look up service {service_id}: {e}"))
+                .into_ipc_json("perform_enqueue_provider_item")
+        })?
+        .ok_or_else(|| {
+            IpcError::new(IpcErrorCode::QueueProviderNotFound)
+                .with_detail(format!("service {service_id} does not exist"))
+                .into_ipc_json("perform_enqueue_provider_item")
+        })?;
     if !matches!(
         service_name.to_ascii_lowercase().as_str(),
         "qobuz" | "tidal"
     ) {
-        return Err(format!(
-            "Proveedor sin reproducción o promoción de entradas efímeras: {service_name}"
-        ));
+        return Err(
+            IpcError::new(IpcErrorCode::QueueProviderStreamingUnsupported)
+                .with_param("provider", &service_name)
+                .with_detail(format!(
+                    "provider does not support ephemeral streaming queue entries: {service_name}"
+                ))
+                .into_ipc_json("perform_enqueue_provider_item"),
+        );
     }
     let preflight_error =
         crate::services::streaming::eligible_streaming_account_ids(db, &service_name)
             .await?
             .is_empty()
-            .then(|| "reconnect: no hay una cuenta habilitada con streaming".to_string());
+            .then(|| "reconnect: no enabled streaming account available".to_string());
 
     let entry_id = new_entry_id();
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
@@ -307,12 +326,16 @@ pub async fn perform_return_to_pending_and_set_current_entry(
     .map_err(|e| e.to_string())?
     .rows_affected();
     if updated != 1 {
-        tx.rollback()
-            .await
-            .map_err(|e| format!("rollback tras previous sin fila: {e}"))?;
-        return Err(format!(
-            "La entrada {entry_id} no está en el historial (o ya no está)"
-        ));
+        tx.rollback().await.map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::QueueOperationFailed)
+                .with_detail(format!("rollback after previous without row: {e}"))
+                .into_ipc_json("perform_return_to_pending_and_set_current_entry")
+        })?;
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::QueueEntryNotInHistory,
+        )
+        .with_detail(format!("entry {entry_id} is not in playback history"))
+        .into_ipc_json("perform_return_to_pending_and_set_current_entry"));
     }
     sqlx::query(
         "UPDATE player_state SET position_sec = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
@@ -335,9 +358,11 @@ pub async fn perform_remove_queue_entry(db: &DbPool, entry_id: &str) -> Result<(
             .map_err(|e| e.to_string())?
             .rows_affected();
     if deleted != 1 {
-        return Err(format!(
-            "La entrada {entry_id} no está en la cola pendiente (o ya no está)"
-        ));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::QueueEntryNotPending,
+        )
+        .with_detail(format!("entry {entry_id} is not in pending queue"))
+        .into_ipc_json("perform_remove_queue_entry"));
     }
     Ok(())
 }
@@ -360,10 +385,16 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
     let same_set = pending.len() == entry_ids.len()
         && entry_ids.iter().all(|id| pending_set.contains(id.as_str()));
     if !same_set {
-        tx.rollback()
-            .await
-            .map_err(|e| format!("rollback al reordenar: {e}"))?;
-        return Err("The new order doesn't match the queue anymore. Try again.".to_string());
+        tx.rollback().await.map_err(|e| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::QueueOperationFailed)
+                .with_detail(format!("rollback while reordering queue: {e}"))
+                .into_ipc_json("perform_reorder_queue")
+        })?;
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::QueueReorderMismatch,
+        )
+        .with_detail("reordered entry_ids do not match current pending queue")
+        .into_ipc_json("perform_reorder_queue"));
     }
     for (position, entry_id) in entry_ids.iter().enumerate() {
         sqlx::query("UPDATE player_queue_entries SET position = ? WHERE entry_id = ?")
@@ -385,8 +416,12 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
 /// P00 de identidades estables. El `current` vigente se convierte a pendiente:
 /// `perform_set_current` de la cabeza lo archivará de nuevo al consumirla.
 pub async fn perform_rebuild_cycle(db: &DbPool, order: &[String]) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     if order.is_empty() {
-        return Err("Nothing to reorder".to_string());
+        return Err(IpcError::new(IpcErrorCode::QueueReorderEmpty)
+            .with_detail("empty order in perform_rebuild_cycle")
+            .into_ipc_json("perform_rebuild_cycle"));
     }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM player_queue_entries WHERE kind = 'pending'")
@@ -405,12 +440,16 @@ pub async fn perform_rebuild_cycle(db: &DbPool, order: &[String]) -> Result<(), 
         .map_err(|e| e.to_string())?
         .rows_affected();
         if updated != 1 {
-            tx.rollback()
-                .await
-                .map_err(|e| format!("rollback al reconstruir el ciclo: {e}"))?;
-            return Err(format!(
-                "La entrada {entry_id} no está en el historial ni es la pista actual"
-            ));
+            tx.rollback().await.map_err(|e| {
+                IpcError::new(IpcErrorCode::QueueOperationFailed)
+                    .with_detail(format!("rollback while rebuilding cycle: {e}"))
+                    .into_ipc_json("perform_rebuild_cycle")
+            })?;
+            return Err(IpcError::new(IpcErrorCode::QueueEntryNotPlayableState)
+                .with_detail(format!(
+                    "entry {entry_id} is neither in history nor current"
+                ))
+                .into_ipc_json("perform_rebuild_cycle"));
         }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
@@ -438,11 +477,17 @@ async fn trim_history(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
 /// existe aún (play inmediato de un track no encolado) se crea. La pista
 /// anterior pasa al historial en orden de reproducción, con recorte al límite.
 pub async fn perform_set_current(db: &DbPool, entry_id: &str, track_id: i64) -> Result<(), String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     if track_id <= 0 {
-        return Err(format!("track_id inválido: {track_id}"));
+        return Err(IpcError::new(IpcErrorCode::QueueInvalidTrackId)
+            .with_detail(format!("invalid track_id: {track_id}"))
+            .into_ipc_json("perform_set_current"));
     }
     if entry_id.trim().is_empty() {
-        return Err("entry_id vacío".to_string());
+        return Err(IpcError::new(IpcErrorCode::QueueInvalidEntryId)
+            .with_detail("empty entry_id in perform_set_current")
+            .into_ipc_json("perform_set_current"));
     }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
 
@@ -470,10 +515,14 @@ pub async fn perform_set_current(db: &DbPool, entry_id: &str, track_id: i64) -> 
     if promoted > 1 {
         // Inalcanzable con el índice único parcial; si una regresión lo
         // rompiera, aquí no se confirma el estado ambiguo.
-        tx.rollback()
-            .await
-            .map_err(|e| format!("rollback con current múltiple: {e}"))?;
-        return Err("Estado ambiguo: había más de una pista actual".to_string());
+        tx.rollback().await.map_err(|e| {
+            IpcError::new(IpcErrorCode::QueueOperationFailed)
+                .with_detail(format!("rollback with multiple current entries: {e}"))
+                .into_ipc_json("perform_set_current")
+        })?;
+        return Err(IpcError::new(IpcErrorCode::QueueAmbiguousCurrent)
+            .with_detail("multiple current entries found in player_queue_entries")
+            .into_ipc_json("perform_set_current"));
     }
     if promoted == 1 {
         trim_history(&mut tx).await?;
@@ -525,7 +574,11 @@ pub async fn perform_get_queue_entry(
     .await
     .map_err(|e| e.to_string())?;
     let (entry_id, track_id, service_id, service_track_id, kind, position, promotion_error) =
-        row.ok_or_else(|| format!("La entrada {entry_id} no existe"))?;
+        row.ok_or_else(|| {
+            crate::ipc_error::IpcError::new(crate::ipc_error::IpcErrorCode::QueueEntryNotFound)
+                .with_detail(format!("queue entry {entry_id} does not exist"))
+                .into_ipc_json("perform_get_queue_entry")
+        })?;
     Ok(PlaybackQueueEntryDto {
         entry_id,
         track_id,
@@ -562,8 +615,12 @@ pub async fn perform_set_current_entry(
     db: &DbPool,
     entry_id: &str,
 ) -> Result<PlaybackQueueEntryDto, String> {
+    use crate::ipc_error::{IpcError, IpcErrorCode};
+
     if entry_id.trim().is_empty() {
-        return Err("entry_id vacío".to_string());
+        return Err(IpcError::new(IpcErrorCode::QueueInvalidEntryId)
+            .with_detail("empty entry_id in perform_set_current_entry")
+            .into_ipc_json("perform_set_current_entry"));
     }
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
@@ -576,10 +633,14 @@ pub async fn perform_set_current_entry(
             .await
             .map_err(|e| e.to_string())?;
     if exists != 1 {
-        tx.rollback()
-            .await
-            .map_err(|e| format!("rollback tras activar entrada inexistente: {e}"))?;
-        return Err(format!("La entrada {entry_id} no existe"));
+        tx.rollback().await.map_err(|e| {
+            IpcError::new(IpcErrorCode::QueueOperationFailed)
+                .with_detail(format!("rollback after missing entry activation: {e}"))
+                .into_ipc_json("perform_set_current_entry")
+        })?;
+        return Err(IpcError::new(IpcErrorCode::QueueEntryNotFound)
+            .with_detail(format!("queue entry {entry_id} does not exist"))
+            .into_ipc_json("perform_set_current_entry"));
     }
     let already_current: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM player_queue_entries \
@@ -602,10 +663,14 @@ pub async fn perform_set_current_entry(
         .map_err(|e| e.to_string())?
         .rows_affected();
         if promoted > 1 {
-            tx.rollback()
-                .await
-                .map_err(|e| format!("rollback con current múltiple: {e}"))?;
-            return Err("Estado ambiguo: había más de una pista actual".to_string());
+            tx.rollback().await.map_err(|e| {
+                IpcError::new(IpcErrorCode::QueueOperationFailed)
+                    .with_detail(format!("rollback with multiple current entries: {e}"))
+                    .into_ipc_json("perform_set_current_entry")
+            })?;
+            return Err(IpcError::new(IpcErrorCode::QueueAmbiguousCurrent)
+                .with_detail("multiple current entries found in player_queue_entries")
+                .into_ipc_json("perform_set_current_entry"));
         }
         if promoted == 1 {
             trim_history(&mut tx).await?;
@@ -620,12 +685,16 @@ pub async fn perform_set_current_entry(
         .map_err(|e| e.to_string())?
         .rows_affected();
         if updated != 1 {
-            tx.rollback()
-                .await
-                .map_err(|e| format!("rollback al activar entrada: {e}"))?;
-            return Err(format!(
-                "La entrada {entry_id} no está pendiente ni en el historial"
-            ));
+            tx.rollback().await.map_err(|e| {
+                IpcError::new(IpcErrorCode::QueueOperationFailed)
+                    .with_detail(format!("rollback activating queue entry: {e}"))
+                    .into_ipc_json("perform_set_current_entry")
+            })?;
+            return Err(IpcError::new(IpcErrorCode::QueueEntryNotPlayableState)
+                .with_detail(format!(
+                    "entry {entry_id} is neither pending nor in history"
+                ))
+                .into_ipc_json("perform_set_current_entry"));
         }
     }
     sqlx::query(
@@ -660,7 +729,11 @@ pub async fn perform_clear_history(db: &DbPool) -> Result<(), String> {
 /// Guarda la posición de reproducción (pausa, seek y ocultar ventana).
 pub async fn perform_set_position(db: &DbPool, position_sec: f64) -> Result<(), String> {
     if !position_sec.is_finite() || position_sec < 0.0 {
-        return Err(format!("position_sec inválido: {position_sec}"));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::QueueInvalidPosition,
+        )
+        .with_detail(format!("invalid position_sec: {position_sec}"))
+        .into_ipc_json("perform_set_position"));
     }
     sqlx::query(
         "UPDATE player_state SET position_sec = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
@@ -738,7 +811,11 @@ pub async fn perform_set_shuffle(db: &DbPool, enabled: bool) -> Result<Vec<Strin
 /// efectivo 0 hacia el motor, pero su interruptor se persiste aparte).
 pub async fn perform_set_volume(db: &DbPool, volume: f64, muted: bool) -> Result<(), String> {
     if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
-        return Err(format!("volume inválido: {volume} (0..1)"));
+        return Err(crate::ipc_error::IpcError::new(
+            crate::ipc_error::IpcErrorCode::QueueInvalidVolume,
+        )
+        .with_detail(format!("invalid volume: {volume} (expected 0..1)"))
+        .into_ipc_json("perform_set_volume"));
     }
     sqlx::query(
         "UPDATE player_state SET volume = ?, muted = ?, updated_at = CURRENT_TIMESTAMP \

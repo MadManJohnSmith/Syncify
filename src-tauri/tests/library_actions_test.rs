@@ -546,7 +546,7 @@ async fn destructive_actions_are_rejected_as_per_track_only() {
             preview_library_action_inner(&pool, &filter_selection(None, Vec::new()), &action)
                 .await
                 .expect_err("no se ofrece en «seleccionar todo»");
-        assert!(error.contains("por pista"), "{error}");
+        assert!(error.contains("LIBRARY_ACTION_PER_TRACK_ONLY"), "{error}");
 
         let error = run_library_action_inner(
             &pool,
@@ -558,7 +558,7 @@ async fn destructive_actions_are_rejected_as_per_track_only() {
         )
         .await
         .expect_err("tampoco por lotes de ids");
-        assert!(error.contains("por pista"), "{error}");
+        assert!(error.contains("LIBRARY_ACTION_PER_TRACK_ONLY"), "{error}");
     }
 }
 

@@ -454,14 +454,6 @@
               <p class="text-xs text-ink-2 mt-2">Press "Start Using Syncify" again to retry.</p>
             </div>
 
-            <!-- Optional Features -->
-            <div class="space-y-3 mb-10 text-left max-w-md mx-auto">
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="takeTour" class="w-4 h-4 rounded border-line text-accent accent-accent focus:ring-accent">
-                <span class="text-ink">Take a quick tour</span>
-              </label>
-            </div>
-
             <!-- Start Button -->
             <button
               type="button"
@@ -477,46 +469,12 @@
       </div>
     </div>
   </Transition>
-
-  <!-- App Tour Overlay: teleported so it can spotlight the real app UI after the wizard closes -->
-  <Teleport to="body">
-    <Transition name="fade">
-      <div
-        v-if="showTourOverlay"
-        ref="tourOverlayRef"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="app-tour-title"
-        tabindex="-1"
-        class="app-tour fixed inset-0 z-[300]"
-      >
-
-        <!-- Spotlight Effect (its box-shadow dims everything outside the target) -->
-        <div class="spotlight-effect" :style="spotlightStyle"></div>
-
-        <!-- Tour Tooltip -->
-        <div class="tour-tooltip absolute bg-surface border border-line rounded-xl p-5 shadow-2xl max-w-sm" :style="tooltipStyle">
-          <p id="app-tour-title" class="text-ink font-medium mb-2">{{ tourSteps[tourIndex].title }}</p>
-          <p class="text-sm text-ink-2 mb-4">{{ tourSteps[tourIndex].description }}</p>
-          <div class="flex items-center justify-between">
-            <span class="text-xs text-ink-2">{{ tourIndex + 1 }} of {{ tourSteps.length }}</span>
-            <div class="flex gap-2">
-              <button type="button" @click="skipTour" class="min-h-8 px-3 py-1 text-ink-2 hover:text-ink text-sm">Skip Tour</button>
-              <button type="button" @click="nextTourStep" class="min-h-8 px-4 py-1 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-sm font-medium">
-                {{ tourIndex === tourSteps.length - 1 ? 'Got it!' : 'Next' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </Transition>
-  </Teleport>
 </template>
 
 <script setup lang="ts">
 import { QUALITY_TIERS } from '@/utils/downloadQuality'
 import BrandMark from '@/components/ui/BrandMark.vue'
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useWebviewLoginSession, safeAuthError } from '@/composables/useWebviewLoginSession'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
@@ -653,86 +611,11 @@ const importPlanLabel = computed(() => {
 })
 
 // Step 5: Completion
-const takeTour = ref(false)
 // Item 44: save state of the final step. While `isSavingSetup` the button
 // waits for the settings API confirmation; `setupSaveErrors` lists what
 // did NOT save so the user can retry before closing.
 const isSavingSetup = ref(false)
 const setupSaveErrors = ref<string[]>([])
-
-// Tour State — targets are real shell elements marked with data-tour
-const showTourOverlay = ref(false)
-const tourOverlayRef = ref<HTMLElement | null>(null)
-useFocusTrap(tourOverlayRef, showTourOverlay)
-const tourIndex = ref(0)
-const tourSteps = ref([
-  { title: 'Library Tab', description: 'This is your unified music collection from all connected services.', target: '[data-tour="library"]' },
-  { title: 'Downloads Tab', description: 'Manage your download queue and see progress here.', target: '[data-tour="downloads"]' },
-  { title: 'Connect Services', description: 'Click here to add more streaming services to Syncify.', target: '[data-tour="accounts"]' },
-  { title: 'Quick Search', description: 'Press Ctrl+F anytime to search your entire library.', target: '[data-tour="search"]' },
-  { title: 'Settings', description: 'Customize quality, storage, and other preferences here.', target: '[data-tour="settings"]' },
-])
-
-const spotlightStyle = ref<Record<string, string>>({
-  top: '0px',
-  left: '0px',
-  width: '0px',
-  height: '0px',
-})
-
-const tooltipStyle = ref<Record<string, string>>({
-  top: '0px',
-  left: '0px',
-})
-
-const TOUR_TOOLTIP_WIDTH = 384 // max-w-sm
-const TOUR_TOOLTIP_HEIGHT_ESTIMATE = 170
-const TOUR_SPOTLIGHT_PADDING = 8
-
-/**
- * Positions the spotlight over the real DOM element for the current tour step.
- * Steps whose target element cannot be found are skipped; when no target is
- * found at all the tour ends instead of showing a placeholder rectangle.
- */
-function positionTourStep(attempt = 0) {
-  if (attempt >= tourSteps.value.length) {
-    skipTour()
-    return
-  }
-
-  const step = tourSteps.value[tourIndex.value]
-  const el = document.querySelector(step.target)
-  if (!el) {
-    if (tourIndex.value < tourSteps.value.length - 1) {
-      tourIndex.value++
-      positionTourStep(attempt + 1)
-    } else {
-      skipTour()
-    }
-    return
-  }
-
-  const rect = el.getBoundingClientRect()
-  const pad = TOUR_SPOTLIGHT_PADDING
-  spotlightStyle.value = {
-    top: `${Math.max(0, rect.top - pad)}px`,
-    left: `${Math.max(0, rect.left - pad)}px`,
-    width: `${rect.width + pad * 2}px`,
-    height: `${rect.height + pad * 2}px`,
-  }
-
-  const viewportWidth = window.innerWidth
-  const left = Math.min(
-    Math.max(8, rect.left + rect.width / 2 - TOUR_TOOLTIP_WIDTH / 2),
-    Math.max(8, viewportWidth - TOUR_TOOLTIP_WIDTH - 8)
-  )
-  const belowFits = rect.bottom + TOUR_TOOLTIP_HEIGHT_ESTIMATE < window.innerHeight
-  const top = belowFits ? rect.bottom + 12 : Math.max(8, rect.top - TOUR_TOOLTIP_HEIGHT_ESTIMATE - 12)
-  tooltipStyle.value = {
-    top: `${top}px`,
-    left: `${left}px`,
-  }
-}
 
 // Methods
 // Each step is saved as it is left, so quitting midway or skipping keeps it
@@ -1180,11 +1063,10 @@ async function connectService(service: OnboardingService) {
   }
 }
 
-/** Escape cancels a pending login, closes the tour, or goes back a step. */
+/** Escape cancels a pending login or goes back a step. */
 function handleEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || isSavingSetup.value) return
-  if (showTourOverlay.value) skipTour()
-  else if (!isVisible.value) return
+  if (!isVisible.value) return
   else if (activeLogin.value) void cancelLogin()
   else if (currentStep.value > 0) prevStep()
   else void skipSetup()
@@ -1192,7 +1074,6 @@ function handleEscape(event: KeyboardEvent) {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleEscape)
-  window.removeEventListener('resize', handleTourResize)
 })
 
 /**
@@ -1219,41 +1100,7 @@ async function completeSetup() {
   }
   setupSaveErrors.value = []
 
-  if (takeTour.value) {
-    await startTour()
-  } else {
-    isVisible.value = false
-    emit('complete')
-  }
-}
-
-/** Re-positions the spotlight when the window is resized mid-tour. */
-function handleTourResize() {
-  positionTourStep()
-}
-
-/** Hides the wizard and spotlights the real app elements marked with data-tour. */
-async function startTour() {
   isVisible.value = false
-  showTourOverlay.value = true
-  tourIndex.value = 0
-  await nextTick()
-  positionTourStep()
-  window.addEventListener('resize', handleTourResize)
-}
-
-function nextTourStep() {
-  if (tourIndex.value < tourSteps.value.length - 1) {
-    tourIndex.value++
-    positionTourStep()
-  } else {
-    skipTour()
-  }
-}
-
-function skipTour() {
-  showTourOverlay.value = false
-  window.removeEventListener('resize', handleTourResize)
   emit('complete')
 }
 
@@ -1289,7 +1136,6 @@ defineExpose({
   currentStep,
   skipSetup,
   completeSetup,
-  skipTour,
   downloadPath,
   availableSpaceLabel,
   importOptions,
@@ -1303,10 +1149,6 @@ defineExpose({
   persistOnboardingChoices,
   isSavingSetup,
   setupSaveErrors,
-  showTourOverlay,
-  tourIndex,
-  spotlightStyle,
-  tooltipStyle,
 })
 </script>
 
@@ -1365,14 +1207,5 @@ defineExpose({
 .slide-down-leave-to {
   opacity: 0;
   transform: translateY(-10px);
-}
-
-/* Spotlight Effect */
-.spotlight-effect {
-  position: absolute;
-  border: 3px solid var(--accent);
-  border-radius: 8px;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.8);
-  pointer-events: none;
 }
 </style>

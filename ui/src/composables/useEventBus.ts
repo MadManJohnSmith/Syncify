@@ -3,7 +3,21 @@ import { ref, onUnmounted, getCurrentInstance } from 'vue';
 import { isTauri } from '@/api/tauri';
 
 type LocalHandler = (payload: any) => void | Promise<void>;
-const localListeners = new Map<string, Set<LocalHandler>>();
+
+interface HandlerEntry {
+    fn: LocalHandler;
+}
+
+interface EventChannel {
+    handlers: Set<HandlerEntry>;
+    tauriUnlisten: UnlistenFn | null;
+    tauriListenPromise: Promise<UnlistenFn | null> | null;
+    lastPayload: unknown;
+    lastPayloadKey: string | null;
+    lastInvocationTime: number;
+}
+
+const eventChannels = new Map<string, EventChannel>();
 
 const DEDUPE_WINDOW_MS = 50;
 
@@ -19,12 +33,157 @@ function serializePayload(payload: unknown): string {
 }
 
 /**
+ * Fast-path discriminator to avoid JSON.stringify on distinct concurrent
+ * payloads (e.g., interleaved download ticks differing by queue_id or item_id).
+ */
+function arePayloadsDefinitelyDistinct(prev: unknown, next: unknown): boolean {
+    if (prev === next) {
+        return false;
+    }
+    if (typeof prev !== typeof next) {
+        return true;
+    }
+    if (prev === null || next === null) {
+        return true;
+    }
+    if (typeof prev !== 'object') {
+        return true;
+    }
+    if (Array.isArray(prev) || Array.isArray(next)) {
+        return Array.isArray(prev) !== Array.isArray(next);
+    }
+    const prevObj = prev as Record<string, unknown>;
+    const nextObj = next as Record<string, unknown>;
+
+    if (('queue_id' in prevObj || 'queue_id' in nextObj) && prevObj.queue_id !== nextObj.queue_id) {
+        return true;
+    }
+    if (('item_id' in prevObj || 'item_id' in nextObj) && prevObj.item_id !== nextObj.item_id) {
+        return true;
+    }
+    if ('status' in prevObj && 'status' in nextObj && prevObj.status !== nextObj.status) {
+        return true;
+    }
+    if ('progress_percent' in prevObj && 'progress_percent' in nextObj && prevObj.progress_percent !== nextObj.progress_percent) {
+        return true;
+    }
+    if ('bytes_downloaded' in prevObj && 'bytes_downloaded' in nextObj && prevObj.bytes_downloaded !== nextObj.bytes_downloaded) {
+        return true;
+    }
+    return false;
+}
+
+function getOrCreateChannel(event: string): EventChannel {
+    let channel = eventChannels.get(event);
+    if (!channel) {
+        channel = {
+            handlers: new Set(),
+            tauriUnlisten: null,
+            tauriListenPromise: null,
+            lastPayload: undefined,
+            lastPayloadKey: null,
+            lastInvocationTime: Number.NEGATIVE_INFINITY,
+        };
+        eventChannels.set(event, channel);
+    }
+    return channel;
+}
+
+function cleanupChannelIfEmpty(event: string, channel: EventChannel): void {
+    if (channel.handlers.size > 0) {
+        return;
+    }
+    if (eventChannels.get(event) === channel) {
+        eventChannels.delete(event);
+    }
+    if (channel.tauriUnlisten) {
+        const unlisten = channel.tauriUnlisten;
+        channel.tauriUnlisten = null;
+        unlisten();
+    }
+}
+
+async function dispatchToChannel(event: string, payload: unknown): Promise<void> {
+    const channel = eventChannels.get(event);
+    if (!channel || channel.handlers.size === 0) {
+        return;
+    }
+
+    const now = Date.now();
+    if (now - channel.lastInvocationTime < DEDUPE_WINDOW_MS) {
+        if (arePayloadsDefinitelyDistinct(channel.lastPayload, payload)) {
+            channel.lastPayloadKey = null;
+        } else {
+            const previousKey = channel.lastPayloadKey ?? serializePayload(channel.lastPayload);
+            const payloadKey = serializePayload(payload);
+            if (payloadKey === previousKey) {
+                channel.lastPayloadKey = previousKey;
+                return;
+            }
+            channel.lastPayloadKey = payloadKey;
+        }
+    } else {
+        channel.lastPayloadKey = null;
+    }
+    channel.lastPayload = payload;
+    channel.lastInvocationTime = now;
+
+    let pendingPromises: Array<Promise<unknown>> | null = null;
+    for (const entry of Array.from(channel.handlers)) {
+        try {
+            const result = entry.fn(payload);
+            if (result && typeof (result as Promise<unknown>).then === 'function') {
+                if (!pendingPromises) pendingPromises = [];
+                pendingPromises.push(
+                    Promise.resolve(result).catch((e) => {
+                        console.error(`Error in local handler for event ${event}:`, e);
+                    })
+                );
+            }
+        } catch (e) {
+            console.error(`Error in local handler for event ${event}:`, e);
+        }
+    }
+    if (pendingPromises) {
+        await Promise.all(pendingPromises);
+    }
+}
+
+function ensureTauriBridge(event: string, channel: EventChannel): Promise<UnlistenFn | null> {
+    if (channel.tauriUnlisten) {
+        return Promise.resolve(channel.tauriUnlisten);
+    }
+    if (channel.tauriListenPromise) {
+        return channel.tauriListenPromise;
+    }
+
+    const promise = listen<unknown>(event, (e: Event<unknown>) => {
+        void dispatchToChannel(event, e.payload);
+    }).then((unlistenFn) => {
+        // If all handlers unsubscribed while listen() was resolving, tear down immediately.
+        if (eventChannels.get(event) !== channel || channel.handlers.size === 0) {
+            unlistenFn();
+            return null;
+        }
+        channel.tauriUnlisten = unlistenFn;
+        channel.tauriListenPromise = null;
+        return unlistenFn;
+    }).catch(() => {
+        // In non-tauri or unit-test environments, fallback to local bus
+        channel.tauriListenPromise = null;
+        return null;
+    });
+
+    channel.tauriListenPromise = promise;
+    return promise;
+}
+
+/**
  * Composable for managing Tauri & internal event listeners
  * Automatically cleans up listeners on component unmount
  */
 export function useEventBus() {
-    const listeners = ref<UnlistenFn[]>([]);
-    const registeredLocalHandlers = ref<Array<{ event: string; handler: LocalHandler }>>([]);
+    const registeredHandlers: Array<{ event: string; entry: HandlerEntry; unlisten: UnlistenFn }> = [];
     const isListening = ref(false);
 
     /**
@@ -34,76 +193,33 @@ export function useEventBus() {
         event: string,
         handler: (payload: T) => void | Promise<void>
     ): Promise<UnlistenFn> {
-        // La clave se calcula solo si dos eventos llegan dentro de la ventana:
-        // serializar cada aviso (hasta 4/s por descarga y por oyente) era trabajo
-        // del hilo principal para descartar casi nunca nada.
-        let lastPayload: unknown = undefined;
-        let lastPayloadKey: string | null = null;
-        let lastInvocationTime = Number.NEGATIVE_INFINITY;
+        const channel = getOrCreateChannel(event);
+        const entry: HandlerEntry = { fn: handler as LocalHandler };
+        channel.handlers.add(entry);
 
-        const deduplicatedHandler: LocalHandler = async (payload: any) => {
-            const now = Date.now();
-            if (now - lastInvocationTime < DEDUPE_WINDOW_MS) {
-                const previousKey = lastPayloadKey ?? serializePayload(lastPayload);
-                const payloadKey = serializePayload(payload);
-                if (payloadKey === previousKey) {
-                    lastPayloadKey = previousKey;
-                    return;
-                }
-                lastPayloadKey = payloadKey;
-            } else {
-                lastPayloadKey = null;
-            }
-            lastPayload = payload;
-            lastInvocationTime = now;
-            await handler(payload);
-        };
+        let active = true;
+        const unlisten: UnlistenFn = () => {
+            if (!active) return;
+            active = false;
 
-        // Register with local listeners map immediately for fast synchronous communication
-        if (!localListeners.has(event)) {
-            localListeners.set(event, new Set());
-        }
-        const set = localListeners.get(event)!;
-        set.add(deduplicatedHandler);
-        registeredLocalHandlers.value.push({ event, handler: deduplicatedHandler });
+            channel.handlers.delete(entry);
+            cleanupChannelIfEmpty(event, channel);
 
-        let unlistenTauri: UnlistenFn | null = null;
-        try {
-            unlistenTauri = await listen<T>(event, (e: Event<T>) => {
-                deduplicatedHandler(e.payload);
-            });
-            listeners.value.push(unlistenTauri);
-        } catch {
-            // In non-tauri or unit-test environments, fallback to local bus
-        }
-
-        isListening.value = true;
-
-        const unlisten = () => {
-            if (unlistenTauri) {
-                unlistenTauri();
-                const index = listeners.value.indexOf(unlistenTauri);
-                if (index > -1) {
-                    listeners.value.splice(index, 1);
-                }
-            }
-            const localSet = localListeners.get(event);
-            if (localSet) {
-                localSet.delete(deduplicatedHandler);
-                if (localSet.size === 0) {
-                    localListeners.delete(event);
-                }
-            }
-            const regIndex = registeredLocalHandlers.value.findIndex(
-                entry => entry.event === event && entry.handler === deduplicatedHandler
+            const regIndex = registeredHandlers.findIndex(
+                item => item.event === event && item.entry === entry
             );
             if (regIndex > -1) {
-                registeredLocalHandlers.value.splice(regIndex, 1);
+                registeredHandlers.splice(regIndex, 1);
             }
-            if (listeners.value.length === 0 && registeredLocalHandlers.value.length === 0) {
+            if (registeredHandlers.length === 0) {
                 isListening.value = false;
             }
         };
+
+        registeredHandlers.push({ event, entry, unlisten });
+        isListening.value = true;
+
+        await ensureTauriBridge(event, channel);
 
         return unlisten;
     }
@@ -122,16 +238,7 @@ export function useEventBus() {
         }
 
         // Dispatch to local subscribers (in non-Tauri / test mode, or if tauriEmit failed)
-        const localSet = localListeners.get(event);
-        if (localSet) {
-            for (const handler of Array.from(localSet)) {
-                try {
-                    await handler(payload);
-                } catch (e) {
-                    console.error(`Error in local handler for event ${event}:`, e);
-                }
-            }
-        }
+        await dispatchToChannel(event, payload);
     }
 
     /**
@@ -139,7 +246,7 @@ export function useEventBus() {
      */
     function off(unlisten: UnlistenFn): void {
         unlisten();
-        if (listeners.value.length === 0 && registeredLocalHandlers.value.length === 0) {
+        if (registeredHandlers.length === 0) {
             isListening.value = false;
         }
     }
@@ -148,18 +255,11 @@ export function useEventBus() {
      * Unsubscribe from all listeners
      */
     function offAll(): void {
-        listeners.value.forEach(unlisten => unlisten());
-        listeners.value = [];
-        for (const { event, handler } of registeredLocalHandlers.value) {
-            const localSet = localListeners.get(event);
-            if (localSet) {
-                localSet.delete(handler);
-                if (localSet.size === 0) {
-                    localListeners.delete(event);
-                }
-            }
+        const toRemove = registeredHandlers.slice();
+        for (const item of toRemove) {
+            item.unlisten();
         }
-        registeredLocalHandlers.value = [];
+        registeredHandlers.length = 0;
         isListening.value = false;
     }
 
@@ -180,7 +280,7 @@ export function useEventBus() {
         off,
         offAll,
         isListening,
-        listenerCount: () => listeners.value.length + registeredLocalHandlers.value.length,
+        listenerCount: () => registeredHandlers.length,
     };
 }
 
@@ -188,7 +288,14 @@ export function useEventBus() {
  * Utility to reset local listeners map (for testing/cleanup)
  */
 export function resetLocalListeners(): void {
-    localListeners.clear();
+    for (const channel of eventChannels.values()) {
+        if (channel.tauriUnlisten) {
+            channel.tauriUnlisten();
+            channel.tauriUnlisten = null;
+        }
+        channel.handlers.clear();
+    }
+    eventChannels.clear();
 }
 
 export { TauriEvents, type TauriEventName } from '@/api/tauri';

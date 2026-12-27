@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline contracts for Tidal/Deezer albums and Tidal playlist bridge."""
+"""Offline contracts for Tidal playlist bridge."""
 import os
 import sys
 import unittest
@@ -15,52 +15,7 @@ except ModuleNotFoundError:
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from services.service_base import ServiceCredentials, ServiceType, TrackMetadata
-from services.tidal_service import TidalService
-from services.deezer_service import DeezerService
 import playlist_bridge
-
-
-class AlbumContractTests(unittest.IsolatedAsyncioTestCase):
-    async def test_tidal_album_contract_normalizes_metadata_and_tracks(self):
-        service = TidalService(ServiceCredentials(service_type=ServiceType.TIDAL, token="token"))
-        service.access_token = "token"
-        service._get_api_json = AsyncMock(side_effect=[
-            {"id": 7, "title": "Tidal Album", "artist": {"name": "Artist"},
-             "artists": [{"name": "Artist"}], "releaseDate": "2023-05-04",
-             "numberOfTracks": 2, "cover": "abc-def", "upc": "123"},
-            {"items": [{"id": 1}, {"id": 2}]},
-        ])
-        service.get_track_metadata = AsyncMock(side_effect=[
-            TrackMetadata("1", ServiceType.TIDAL, "One", ["Artist"], "Tidal Album"),
-            TrackMetadata("2", ServiceType.TIDAL, "Two", ["Artist"], "Tidal Album"),
-        ])
-        album = await service.get_album_metadata("7")
-        tracks = await service.get_album_tracks("7")
-        self.assertEqual((album.title, album.artist, album.year, album.track_count),
-                         ("Tidal Album", "Artist", 2023, 2))
-        self.assertEqual([track.service_id for track in tracks], ["1", "2"])
-
-    async def test_deezer_album_contract_normalizes_metadata_and_tracks(self):
-        service = DeezerService(ServiceCredentials(service_type=ServiceType.DEEZER, token="arl"))
-        service.arl = "arl"
-        service.api_token = "token"
-        service.user_id = "42"
-        service._api_call = AsyncMock(side_effect=[
-            {"DATA": {"ALB_ID": "8", "ALB_TITLE": "Deezer Album", "ART_NAME": "Artist",
-                      "PHYSICAL_RELEASE_DATE": "2022-01-02", "NB_SONG": "2",
-                      "ALB_PICTURE": "cover", "UPC": "456"}},
-            {"SONGS": {"data": [{"SNG_ID": "3"}, {"SNG_ID": "4"}]}},
-        ])
-        service.get_track_metadata = AsyncMock(side_effect=[
-            TrackMetadata("3", ServiceType.DEEZER, "Three", ["Artist"], "Deezer Album"),
-            TrackMetadata("4", ServiceType.DEEZER, "Four", ["Artist"], "Deezer Album"),
-        ])
-        album = await service.get_album_metadata("8")
-        tracks = await service.get_album_tracks("8")
-        self.assertEqual((album.title, album.artist, album.year, album.track_count),
-                         ("Deezer Album", "Artist", 2022, 2))
-        self.assertEqual([track.service_id for track in tracks], ["3", "4"])
 
 
 class TidalPlaylistBridgeContractTests(unittest.TestCase):

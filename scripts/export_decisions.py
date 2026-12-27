@@ -33,7 +33,8 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from debug_snapshot import DEFAULT_DATA_DIR  # noqa: E402

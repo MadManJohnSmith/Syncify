@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -356,9 +356,7 @@ impl Default for RateLimiter {
 }
 
 // Global shared RateLimiter instance
-lazy_static::lazy_static! {
-    pub static ref GLOBAL_RATE_LIMITER: RateLimiter = RateLimiter::new();
-}
+pub static GLOBAL_RATE_LIMITER: LazyLock<RateLimiter> = LazyLock::new(RateLimiter::new);
 
 /// Delay registered for `429 Too Many Requests` when the response carries no
 /// usable `Retry-After`.

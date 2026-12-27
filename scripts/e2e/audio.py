@@ -85,11 +85,21 @@ class AudioStack:
         (config / "wireplumber/wireplumber.conf.d").mkdir(parents=True, exist_ok=True)
         (config / "wireplumber/wireplumber.conf.d/e2e-no-hardware.conf").write_text(WIREPLUMBER_CONF, encoding="utf-8")
         self.logs.mkdir(parents=True, exist_ok=True)
-        for name in ("pipewire", "wireplumber"):
-            log = open(self.logs / f"{name}.log", "w", encoding="utf-8")
-            self._procs.append(subprocess.Popen([name], env=self.env, stdout=log, stderr=subprocess.STDOUT))
-            log.close()
-            time.sleep(0.3)
+        pipewire_log = open(self.logs / "pipewire.log", "w", encoding="utf-8")
+        pipewire_proc = subprocess.Popen(["pipewire"], env=self.env, stdout=pipewire_log, stderr=subprocess.STDOUT)
+        pipewire_log.close()
+        self._procs.append(pipewire_proc)
+        socket_path = Path(self.env["PIPEWIRE_RUNTIME_DIR"]) / "pipewire-0"
+        socket_deadline = time.monotonic() + 5.0
+        while not socket_path.exists():
+            if pipewire_proc.poll() is not None:
+                raise AudioError(f"pipewire terminó al arrancar (código {pipewire_proc.returncode})")
+            if time.monotonic() >= socket_deadline:
+                raise AudioError("el socket pipewire-0 no apareció")
+            time.sleep(0.05)
+        wp_log = open(self.logs / "wireplumber.log", "w", encoding="utf-8")
+        self._procs.append(subprocess.Popen(["wireplumber"], env=self.env, stdout=wp_log, stderr=subprocess.STDOUT))
+        wp_log.close()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             status = subprocess.run(["wpctl", "status"], env=self.env, capture_output=True, text=True).stdout
@@ -98,15 +108,91 @@ class AudioStack:
             time.sleep(0.2)
         raise AudioError("el sink e2e no apareció en PipeWire")
 
-    def start_recording(self, path: Path) -> None:
+    @staticmethod
+    def _data_offset(path: Path) -> int | None:
+        if not path.exists():
+            return None
+        try:
+            with open(path, "rb") as f:
+                head = f.read(512)
+        except OSError:
+            return None
+        idx = head.find(b"data")
+        if idx < 0 or len(head) < idx + 8:
+            return None
+        return idx + 8
+
+    @classmethod
+    def _pcm_bytes(cls, path: Path) -> int:
+        offset = cls._data_offset(path)
+        if offset is None:
+            return 0
+        try:
+            return max(0, path.stat().st_size - offset)
+        except OSError:
+            return 0
+
+    def captured_seconds(self) -> float:
+        if not self.recording:
+            return 0.0
+        return self._pcm_bytes(self.recording) / (RATE * 4)
+
+    def start_recording(self, path: Path, timeout: float = 5.0) -> None:
         self.recording = path
         self._recorder = subprocess.Popen(
             ["pw-record", "--target", SINK, "-P", "{ stream.capture.sink = true }",
              "--rate", str(RATE), "--channels", "2", "--format", "s16", str(path)],
             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        self.recording_started = time.monotonic()
-        time.sleep(0.3)
+        deadline = time.monotonic() + timeout
+        while self._pcm_bytes(path) == 0:
+            if self._recorder.poll() is not None:
+                raise AudioError(f"pw-record terminó al arrancar (código {self._recorder.returncode})")
+            if time.monotonic() >= deadline:
+                raise AudioError("pw-record no empezó a escribir audio")
+            time.sleep(0.05)
+        self.recording_started = time.monotonic() - self.captured_seconds()
+
+    def wait_captured(self, seconds: float, timeout: float = 10.0) -> float:
+        """Espera a que la grabación en curso acumule al menos `seconds` segundos de PCM."""
+        deadline = time.monotonic() + timeout
+        while True:
+            captured = self.captured_seconds()
+            if captured >= seconds:
+                return captured
+            if self._recorder and self._recorder.poll() is not None:
+                raise AudioError(f"pw-record terminó durante la captura (código {self._recorder.returncode})")
+            if time.monotonic() >= deadline:
+                raise AudioError(f"la grabación solo acumuló {captured:.2f} s (se esperaban {seconds:.2f} s)")
+            time.sleep(0.05)
+
+    def wait_for_tone(
+        self,
+        tones: dict[str, float],
+        label: str,
+        *,
+        after: float = 0.0,
+        min_duration: float = 0.2,
+        timeout: float = 15.0,
+    ) -> Segment:
+        """Espera sobre la grabación en curso a que `label` suene al menos `min_duration` s tras `after`."""
+        if not self.recording:
+            raise AudioError("no hay grabación en curso")
+        start_sec = max(0.0, after - 0.1)
+        deadline = time.monotonic() + timeout
+        last_segments: list[Segment] = []
+        while True:
+            last_segments = merge_short(analyze_live(self.recording, tones, after=start_sec))
+            for seg in last_segments:
+                if seg.label == label and seg.end > after:
+                    overlap = seg.end - max(seg.start, after)
+                    if overlap >= min_duration:
+                        return seg
+            if self._recorder and self._recorder.poll() is not None:
+                raise AudioError(f"pw-record terminó esperando {label!r} (código {self._recorder.returncode})")
+            if time.monotonic() >= deadline:
+                raise AudioError(f"tiempo agotado esperando tono {label!r} tras {after:.2f} s: {describe(last_segments)}")
+            time.sleep(0.1)
 
     def stop_recording(self) -> Path:
         if not self._recorder or not self.recording:
@@ -187,10 +273,14 @@ def goertzel_power(block: array.array, start: int, n: int, coeff: float) -> floa
     return s1 * s1 + s2 * s2 - coeff * s1 * s2
 
 
-def analyze(path: Path, tones: dict[str, float], window: float = 0.02,
-            silence_dbfs: float = -50.0) -> list[Segment]:
-    """Línea de tiempo de tonos y silencios, con ventanas de `window` segundos."""
-    samples, rate = read_mono(path)
+def _analyze_samples(
+    samples: array.array,
+    rate: int,
+    tones: dict[str, float],
+    window: float = 0.02,
+    silence_dbfs: float = -50.0,
+    offset: float = 0.0,
+) -> list[Segment]:
     n = max(1, int(rate * window))
     coeffs = {name: 2 * math.cos(2 * math.pi * freq / rate) for name, freq in tones.items()}
     labels = []
@@ -205,12 +295,51 @@ def analyze(path: Path, tones: dict[str, float], window: float = 0.02,
         labels.append(best)
     segments: list[Segment] = []
     for i, label in enumerate(labels):
-        t0, t1 = i * window, (i + 1) * window
+        t0, t1 = offset + i * window, offset + (i + 1) * window
         if segments and segments[-1].label == label:
             segments[-1].end = t1
         else:
             segments.append(Segment(label, t0, t1))
     return segments
+
+
+def analyze(path: Path, tones: dict[str, float], window: float = 0.02,
+            silence_dbfs: float = -50.0) -> list[Segment]:
+    """Línea de tiempo de tonos y silencios, con ventanas de `window` segundos."""
+    samples, rate = read_mono(path)
+    return _analyze_samples(samples, rate, tones, window=window, silence_dbfs=silence_dbfs)
+
+
+def analyze_live(
+    path: Path,
+    tones: dict[str, float],
+    *,
+    after: float = 0.0,
+    rate: int = RATE,
+    channels: int = 2,
+    window: float = 0.02,
+    silence_dbfs: float = -50.0,
+) -> list[Segment]:
+    """Analiza un WAV aún abierto por `pw-record` a partir de `after` segundos."""
+    data_offset = AudioStack._data_offset(path)
+    if data_offset is None:
+        return []
+    frame_bytes = channels * 2
+    start_frame = max(0, int(after * rate))
+    byte_offset = data_offset + start_frame * frame_bytes
+    try:
+        with open(path, "rb") as f:
+            f.seek(byte_offset)
+            raw = f.read()
+    except OSError:
+        return []
+    usable = (len(raw) // frame_bytes) * frame_bytes
+    if usable <= 0:
+        return []
+    samples = array.array("h")
+    samples.frombytes(raw[:usable])
+    mono = samples if channels == 1 else samples[::channels]
+    return _analyze_samples(mono, rate, tones, window=window, silence_dbfs=silence_dbfs, offset=start_frame / rate)
 
 
 def merge_short(segments: list[Segment], min_duration: float = 0.06) -> list[Segment]:

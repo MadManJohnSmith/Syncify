@@ -137,9 +137,35 @@
         <span class="ml-auto font-mono">Average completeness {{ metadataStats.average_completeness.toFixed(1) }}%</span>
       </div>
 
+      <!-- Background refresh error (keeps loaded tracks visible) -->
+      <div v-if="loadError && tracks.length > 0" data-testid="metadata-refresh-error" class="mx-4 mt-3 shrink-0">
+        <ErrorMessage
+          variant="card"
+          title="Could not refresh tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="metadata-load-retry"
+          secondary-label="Dismiss"
+          @retry="loadTracks(true)"
+          @secondary="loadError = null"
+        />
+      </div>
+
       <!-- Loading State (initial only) -->
       <div v-if="(isLoading || isSearchPending) && tracks.length === 0" class="flex-1 min-h-0">
         <SkeletonRows :count="10" label="Loading tracks…" />
+      </div>
+
+      <!-- Error State (initial load failed) -->
+      <div v-else-if="loadError && !isLoading && tracks.length === 0" data-testid="metadata-load-error" class="flex-1 flex items-center justify-center p-6">
+        <ErrorMessage
+          class="max-w-xl w-full"
+          title="Could not load tracks"
+          :message="loadError"
+          retry-label="Try Again"
+          retry-testid="metadata-load-retry"
+          @retry="loadTracks()"
+        />
       </div>
 
       <!-- Empty State -->
@@ -147,7 +173,9 @@
         <EmptyState
           :icon="ICONS.nav.library"
           title="No tracks in library"
-          hint="Import music from streaming services to get started"
+          hint="Import music from streaming services or scan local files to get started"
+          action-label="Connect Services"
+          @action="router?.push('/accounts')"
         />
       </div>
 
@@ -201,7 +229,7 @@
                 :aria-label="`Select ${track.title}`"
                 :checked="selectedTracks.includes(track.id)"
                 @click.stop="handleCheckboxClick(track.id, $event)"
-                class="w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0"
+                class="w-4 h-4 rounded border-line-control text-accent focus:ring-accent shrink-0"
               >
 
               <!-- Album Art -->
@@ -366,7 +394,7 @@
                     v-model="lastfmKeyInput"
                     type="password"
                     :placeholder="lastfmKeyStatus?.configured ? `Configured (${lastfmKeyStatus.masked})` : 'Paste your API key…'"
-                    class="flex-1 min-w-0 px-2 py-2 text-xs bg-surface border border-line rounded-lg focus:outline-none focus:ring-1 focus:ring-accent"
+                    class="flex-1 min-w-0 px-2 py-2 text-xs bg-surface border border-line-control rounded-lg focus:outline-none focus:ring-1 focus:ring-accent"
                     autocomplete="off"
                   >
                   <button
@@ -423,19 +451,19 @@
                   </p>
                   <div class="mt-2 grid grid-cols-2 gap-2">
                     <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.trackNumbering" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
+                      <input type="checkbox" v-model="fixOptions.trackNumbering" class="w-3 h-3 rounded border-line-control text-accent focus:ring-accent">
                       Fix track numbering (01, 02...)
                     </label>
                     <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.capitalizeArtists" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
+                      <input type="checkbox" v-model="fixOptions.capitalizeArtists" class="w-3 h-3 rounded border-line-control text-accent focus:ring-accent">
                       Capitalize artist names
                     </label>
                     <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.stripJunkTitles" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
+                      <input type="checkbox" v-model="fixOptions.stripJunkTitles" class="w-3 h-3 rounded border-line-control text-accent focus:ring-accent">
                       Remove "(Official Audio)"
                     </label>
                     <label class="flex items-center gap-2 text-xs text-ink-2 cursor-pointer">
-                      <input type="checkbox" v-model="fixOptions.standardizeFeat" class="w-3 h-3 rounded border-line-strong text-accent focus:ring-accent">
+                      <input type="checkbox" v-model="fixOptions.standardizeFeat" class="w-3 h-3 rounded border-line-control text-accent focus:ring-accent">
                       Standardize feat. vs ft.
                     </label>
                   </div>
@@ -484,24 +512,24 @@
               </h4>
               <div class="space-y-4">
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.album" aria-label="Apply Album to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
+                  <input type="checkbox" v-model="batchFields.album" aria-label="Apply Album to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-control text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-album`" class="block text-xs text-ink-2 mb-1">Album</label>
-                    <input :id="`${formId}-batch-album`" v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-album`" v-model="batchEditForm.album" type="text" placeholder="Album name..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.year" aria-label="Apply Year to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
+                  <input type="checkbox" v-model="batchFields.year" aria-label="Apply Year to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-control text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-year`" class="block text-xs text-ink-2 mb-1">Year</label>
-                    <input :id="`${formId}-batch-year`" v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-year`" v-model="batchEditForm.year" type="number" placeholder="2024" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
                 <div class="flex items-start gap-3">
-                  <input type="checkbox" v-model="batchFields.genre" aria-label="Apply Genre to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent">
+                  <input type="checkbox" v-model="batchFields.genre" aria-label="Apply Genre to selected tracks" class="mt-2.5 w-4 h-4 rounded border-line-control text-accent focus:ring-accent">
                   <div class="flex-1">
                     <label :for="`${formId}-batch-genre`" class="block text-xs text-ink-2 mb-1">Genre</label>
-                    <input :id="`${formId}-batch-genre`" v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-batch-genre`" v-model="batchEditForm.genre" type="text" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -575,33 +603,33 @@
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-title`" class="block text-xs text-ink-2 mb-1">Title</label>
-                  <input :id="`${formId}-title`" type="text" v-model="editForm.title" data-testid="edit-title" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-title`" type="text" v-model="editForm.title" data-testid="edit-title" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   <p v-if="currentTrack && currentTrack.title !== currentTrack.canonicalTitle" class="mt-1 text-label-sm text-ink-2 break-words">Shown in lists as “{{ currentTrack.title }}”</p>
                 </div>
                 <div>
                   <label :for="`${formId}-artist`" class="block text-xs text-ink-2 mb-1">Artist</label>
-                  <input :id="`${formId}-artist`" type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-artist`" type="text" v-model="editForm.artist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-album`" class="block text-xs text-ink-2 mb-1">Album</label>
-                  <input :id="`${formId}-album`" type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-album`" type="text" v-model="editForm.album" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-album-artist`" class="block text-xs text-ink-2 mb-1">Album Artist</label>
-                  <input :id="`${formId}-album-artist`" type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-album-artist`" type="text" v-model="editForm.albumArtist" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-year`" class="block text-xs text-ink-2 mb-1">Year</label>
-                  <input :id="`${formId}-year`" type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-year`" type="number" v-model="editForm.year" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div class="flex gap-2">
                   <div class="flex-1">
                     <label :for="`${formId}-track-number`" class="block text-xs text-ink-2 mb-1">Track #</label>
-                    <input :id="`${formId}-track-number`" type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-track-number`" type="text" v-model="editForm.trackNumber" placeholder="3 / 12" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div class="flex-1">
                     <label :for="`${formId}-disc-number`" class="block text-xs text-ink-2 mb-1">Disc #</label>
-                    <input :id="`${formId}-disc-number`" type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-disc-number`" type="text" v-model="editForm.discNumber" placeholder="1 / 1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -616,23 +644,23 @@
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-genre`" class="block text-xs text-ink-2 mb-1">Genre</label>
-                  <input :id="`${formId}-genre`" type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-genre`" type="text" v-model="editForm.genre" placeholder="Rock, Pop..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-subgenre`" class="block text-xs text-ink-2 mb-1">Subgenre</label>
-                  <input :id="`${formId}-subgenre`" type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-subgenre`" type="text" v-model="editForm.subgenre" placeholder="Alternative, Indie..." class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-composer`" class="block text-xs text-ink-2 mb-1">Composer</label>
-                  <input :id="`${formId}-composer`" type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-composer`" type="text" v-model="editForm.composer" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-label`" class="block text-xs text-ink-2 mb-1">Label</label>
-                  <input :id="`${formId}-label`" type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-label`" type="text" v-model="editForm.label" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-release-type`" class="block text-xs text-ink-2 mb-1">Release Type</label>
-                  <select :id="`${formId}-release-type`" v-model="editForm.releaseType" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <select :id="`${formId}-release-type`" v-model="editForm.releaseType" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                     <option value="album">Album</option>
                     <option value="single">Single</option>
                     <option value="ep">EP</option>
@@ -642,7 +670,7 @@
                 </div>
                 <div class="flex items-center gap-3">
                   <label class="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" v-model="editForm.explicit" class="w-4 h-4 rounded border-line-strong text-error focus:ring-error">
+                    <input type="checkbox" v-model="editForm.explicit" class="w-4 h-4 rounded border-line-control text-error focus:ring-error">
                     <span class="text-sm text-ink-2">Explicit Content</span>
                   </label>
                 </div>
@@ -658,11 +686,11 @@
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label :for="`${formId}-bpm`" class="block text-xs text-ink-2 mb-1">BPM</label>
-                  <input :id="`${formId}-bpm`" type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <input :id="`${formId}-bpm`" type="number" v-model="editForm.bpm" placeholder="—" step="0.1" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                 </div>
                 <div>
                   <label :for="`${formId}-musical-key`" class="block text-xs text-ink-2 mb-1">Musical Key</label>
-                  <select :id="`${formId}-musical-key`" v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
+                  <select :id="`${formId}-musical-key`" v-model="editForm.musicalKey" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent/50">
                     <option value="">Unknown</option>
                     <option value="C">C Major</option>
                     <option value="Cm">C Minor</option>
@@ -726,7 +754,7 @@
                 <div class="flex gap-2">
                   <div class="flex-1">
                     <label :for="`${formId}-isrc`" class="block text-xs text-ink-2 mb-1">ISRC</label>
-                    <input :id="`${formId}-isrc`" type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink-2 cursor-not-allowed">
+                    <input :id="`${formId}-isrc`" type="text" v-model="editForm.isrc" readonly class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink-2 cursor-not-allowed">
                   </div>
                   <button @click="fetchFromMusicBrainz" :disabled="!currentTrack" class="self-end px-3 py-2 bg-accent-soft text-accent hover:bg-accent/20 rounded-lg text-sm font-medium transition-colors whitespace-nowrap disabled:opacity-40">
                     Fetch from MusicBrainz
@@ -735,19 +763,19 @@
                 <div class="grid grid-cols-2 gap-4">
                   <div>
                     <label :for="`${formId}-mb-track-id`" class="block text-xs text-ink-2 mb-1">MusicBrainz Track ID</label>
-                    <input :id="`${formId}-mb-track-id`" type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-mb-track-id`" type="text" v-model="editForm.mbTrackId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
                     <label :for="`${formId}-mb-release-id`" class="block text-xs text-ink-2 mb-1">MusicBrainz Release ID</label>
-                    <input :id="`${formId}-mb-release-id`" type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-mb-release-id`" type="text" v-model="editForm.mbReleaseId" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
                     <label :for="`${formId}-upc`" class="block text-xs text-ink-2 mb-1">UPC (Album Barcode)</label>
-                    <input :id="`${formId}-upc`" type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-upc`" type="text" v-model="editForm.upc" placeholder="000000000000" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink font-mono text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                   <div>
                     <label :for="`${formId}-copyright`" class="block text-xs text-ink-2 mb-1">Copyright</label>
-                    <input :id="`${formId}-copyright`" type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-elevated border border-line rounded-lg text-sm text-ink text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
+                    <input :id="`${formId}-copyright`" type="text" v-model="editForm.copyright" placeholder="© 2024 Label Name" class="w-full px-3 py-2 bg-elevated border border-line-control rounded-lg text-sm text-ink text-xs focus:outline-none focus:ring-2 focus:ring-accent/50">
                   </div>
                 </div>
               </div>
@@ -918,15 +946,15 @@
               <div class="grid grid-cols-2 gap-x-4 gap-y-3 mb-4">
                 <label v-for="field in editableTagFields" :key="field.key" class="text-xs">
                   <span class="text-ink-2 block mb-1">{{ field.label }}</span>
-                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags[field.key]" type="text" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
                 <label class="text-xs">
                   <span class="text-ink-2 block mb-1">Track #</span>
-                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags.track_number" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
                 <label class="text-xs">
                   <span class="text-ink-2 block mb-1">BPM</span>
-                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
+                  <input v-model="editableFileTags.bpm" type="number" min="0" class="w-full px-2.5 py-2 rounded-lg border border-line-control bg-transparent text-ink focus:ring-1 focus:ring-accent outline-none" />
                 </label>
               </div>
               <button v-if="isFlacPath(fileTagsSnapshot.file_path)" @click="writeTrackFileTags" :disabled="isWritingFileTags || !currentTrack" data-testid="write-file-tags" class="mb-4 px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-2">
@@ -1284,7 +1312,7 @@
       <ul class="space-y-2">
         <li v-for="fix in fixPreview ?? []" :key="fix.id" class="rounded-lg bg-elevated border border-line px-3 py-2">
           <label class="flex items-start gap-3 cursor-pointer">
-            <input type="checkbox" v-model="fix.apply" class="mt-1 w-4 h-4 rounded border-line-strong text-accent focus:ring-accent shrink-0">
+            <input type="checkbox" v-model="fix.apply" class="mt-1 w-4 h-4 rounded border-line-control text-accent focus:ring-accent shrink-0">
             <span class="min-w-0">
               <span v-for="change in fix.changes" :key="change" class="block text-sm text-ink break-words">{{ change }}</span>
             </span>
@@ -1485,6 +1513,7 @@ import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
 import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -1497,7 +1526,6 @@ import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen as listenEvent, type UnlistenFn } from '@tauri-apps/api/event'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
 import type { BrowserSourcePage } from '@/composables/useTrackBrowser'
@@ -1517,6 +1545,7 @@ import { settingsApi } from '@/api/settings'
 import { toolsApi } from '@/api/tools'
 import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useToast } from '@/composables/useToast'
 import { reportActionError } from '@/composables/useActionError'
 import type { LibraryTrack, TrackSourceAvailability } from '@/api/types'
@@ -1624,6 +1653,7 @@ const browser = useTrackBrowser<LibraryTrack, MetadataTrack>({
   },
 })
 const isLoading = browser.isLoading
+const loadError = browser.loadError
 const isRefreshing = ref(false)
 let loadTracksSeq = 0
 /** PL-11: the row being edited survives a refresh that no longer returns it. */
@@ -2167,16 +2197,50 @@ function onContextMenuKeydown(event: KeyboardEvent) {
   }
 }
 
+let initialMetadataLoad: Promise<void> | null = null
+let trackLookupToken = 0
+
+// #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
+// pista puede no estar en la primera página: se siguen pidiendo páginas
+// hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
+async function applyTrackIdQuery(rawTrackId: string) {
+  const targetId = Number(rawTrackId)
+  if (!Number.isFinite(targetId) || targetId <= 0) return
+
+  const token = ++trackLookupToken
+  if (initialMetadataLoad) {
+    await initialMetadataLoad
+  }
+  if (!isMounted || token !== trackLookupToken) return
+
+  let found = tracks.value.find(t => t.id === targetId)
+  for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted && token === trackLookupToken; page++) {
+    await browser.loadMore()
+    if (!isMounted || token !== trackLookupToken) return
+    found = tracks.value.find(t => t.id === targetId)
+  }
+  if (found && isMounted && token === trackLookupToken) {
+    if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+      filterType.value = 'all'
+    }
+    selectTrack(found)
+    await nextTick()
+    if (!isMounted || token !== trackLookupToken) return
+    scrollToTrack(targetId)
+  }
+}
+
 // Initialize on mount
 onMounted(async () => {
   isMounted = true
   window.addEventListener('resize', closeContextMenu)
   window.addEventListener('keydown', onContextMenuKeydown)
-  try {
-    await Promise.all([loadTracks(), loadMetadataStats(), loadScoreWeights()])
-  } catch (err) {
-    console.error('Failed to load initial metadata:', err)
-  }
+  initialMetadataLoad = Promise.all([loadTracks(), loadMetadataStats(), loadScoreWeights()])
+    .then(() => undefined)
+    .catch((err) => {
+      console.error('Failed to load initial metadata:', err)
+    })
+  await initialMetadataLoad
   if (!isMounted) return
 
   void loadLastfmKeyStatus()
@@ -2187,30 +2251,9 @@ onMounted(async () => {
     trackViewportHeight.value = trackContainerRef.value.clientHeight
   }
 
-  const filterParam = route.query.filter
+  const filterParam = route?.query?.filter
   if (filterParam === 'needs_work') {
     filterType.value = 'needs_work'
-  }
-
-  // #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
-  // pista puede no estar en la primera página: se siguen pidiendo páginas
-  // hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
-  const trackIdParam = route.query.trackId
-  if (trackIdParam) {
-    const targetId = Number(trackIdParam)
-    let found = tracks.value.find(t => t.id === targetId)
-    for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted; page++) {
-      await browser.loadMore()
-      found = tracks.value.find(t => t.id === targetId)
-    }
-    if (found && isMounted) {
-      if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
-        filterType.value = 'all'
-      }
-      selectTrack(found)
-      await nextTick()
-      scrollToTrack(targetId)
-    }
   }
 
   // Subscribe to background enrichment status events
@@ -2843,13 +2886,13 @@ async function exportSelectedMetadata() {
       score: t.score,
       filePath: t.filePath,
     }))
-    const target = await saveDialog({
+    const target = await toolsApi.pickSaveFilePath({
       defaultPath: 'metadata-export.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     })
     if (!target) return
-    const bytes = await toolsApi.writeTextFile(target, JSON.stringify(items, null, 2))
-    showToast(`${items.length} track(s) exported (${bytes} bytes) → ${target}`, 'success')
+    const bytes = await toolsApi.writeTextFile(target.path, JSON.stringify(items, null, 2), target.grantToken)
+    showToast(`${items.length} track(s) exported (${bytes} bytes) → ${target.path}`, 'success')
   } catch (error) {
     console.error('Metadata export failed:', error)
     showToast(error instanceof Error ? error.message : String(error), 'error')
@@ -3006,13 +3049,15 @@ function formatAvailabilityLabel(status: string): string {
 }
 
 // Watch for filter query changes
-watch(() => route.query.filter, (newFilter) => {
+watch(() => route?.query?.filter, (newFilter) => {
   if (newFilter === 'needs_work') {
     filterType.value = 'needs_work'
   } else if (newFilter === 'all' || !newFilter) {
     filterType.value = 'all'
   }
 })
+
+useRouteQuery('trackId', applyTrackIdQuery)
 
 // Batch fields
 const batchFields = reactive({

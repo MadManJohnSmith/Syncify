@@ -45,4 +45,42 @@ describe('SettingsAdvanced busy states', () => {
     expect(calls.filter(c => c === 'vacuum_database')).toHaveLength(1)
     expect(vacuum.text()).toBe('Vacuum Database')
   })
+
+  it('renders a collapsible Library Repairs section that launches all four repair modals', async () => {
+    mockInvoke(() => null)
+    const wrapper = mount(SettingsAdvanced, {
+      global: {
+        stubs: {
+          TidalRepairReviewModal: { name: 'TidalRepairReviewModal', props: ['modelValue'], template: '<div data-testid="modal-tidal" :data-open="String(modelValue)" />' },
+          DisambiguationRepairReviewModal: { name: 'DisambiguationRepairReviewModal', props: ['modelValue'], template: '<div data-testid="modal-disambiguation" :data-open="String(modelValue)" />' },
+          UuidRenameRevertModal: { name: 'UuidRenameRevertModal', props: ['modelValue'], template: '<div data-testid="modal-uuid" :data-open="String(modelValue)" />' },
+          RepairHistoryModal: { name: 'RepairHistoryModal', props: ['modelValue'], template: '<div data-testid="modal-history" :data-open="String(modelValue)" />' },
+          UserReportsModal: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="advanced-library-repairs-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="advanced-library-repairs-body"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-testid="advanced-library-repairs-body"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="advanced-open-repair-history"]').trigger('click')
+    expect(wrapper.get('[data-testid="modal-history"]').attributes('data-open')).toBe('true')
+
+    await wrapper.get('[data-testid="advanced-open-tidal-repair"]').trigger('click')
+    expect(wrapper.get('[data-testid="modal-tidal"]').attributes('data-open')).toBe('true')
+
+    await wrapper.get('[data-testid="advanced-open-disambiguation-repair"]').trigger('click')
+    expect(wrapper.get('[data-testid="modal-disambiguation"]').attributes('data-open')).toBe('true')
+
+    await wrapper.get('[data-testid="advanced-open-uuid-revert"]').trigger('click')
+    expect(wrapper.get('[data-testid="modal-uuid"]').attributes('data-open')).toBe('true')
+
+    wrapper.unmount()
+  })
 })
