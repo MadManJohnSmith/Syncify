@@ -3,7 +3,6 @@ Qobuz service integration.
 Based on QobuzDownloaderX-MOD architecture.
 """
 
-import asyncio
 import aiohttp
 import hashlib
 import os
