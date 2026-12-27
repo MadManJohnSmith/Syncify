@@ -434,6 +434,28 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper.unmount()
     })
 
+    it('el corazón acompaña al título en la misma fila sin añadir un tercer bloque vertical', async () => {
+      useRichMetadata()
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      for (const tab of ['lyrics', 'metadata', 'queue']) {
+        docQuery(`[data-testid="tab-${tab}"]`)!.click()
+        await paint()
+
+        const identity = docQuery('.now-playing-hero__identity')!
+        const title = docQuery('[data-testid="fullscreen-title"]')!
+        const heart = docQuery('[data-testid="fullscreen-hero"] [data-testid="favorite-button"]')!
+        expect(heart).not.toBe(null)
+        expect(heart.parentElement).toBe(title.parentElement)
+        expect(identity.children).toHaveLength(2)
+      }
+
+      wrapper.unmount()
+    })
+
     it('el servicio se identifica con su logo y conserva el nombre accesible', async () => {
       useRichMetadata()
       player.streamQuality.value = {
