@@ -194,6 +194,19 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
                         tracing::warn!("no se pudieron reintentar promociones efímeras: {error}")
                     }
                 }
+                match crate::services::scrobbler::flush_scrobble_queue(&db).await {
+                    Ok(report) if report.total_sent() > 0 => tracing::info!(
+                        lastfm = report.lastfm_sent,
+                        listenbrainz = report.listenbrainz_sent,
+                        "scrobbles pendientes enviados al arrancar el player"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            "no se pudo vaciar la cola de scrobbling al arrancar: {error}"
+                        )
+                    }
+                }
             });
         }
         loop {
@@ -239,6 +252,13 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
             if let Some(advanced) = out.gapless_advanced {
                 // #136: el motor ya encadenó la siguiente sin hueco; aquí solo
                 // se aplica la transición del agregado y se publica el avance.
+                if let Some(app_state) = app.try_state::<crate::AppState>() {
+                    let db = app_state.db.clone();
+                    let target = advanced.target.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::services::scrobbler::send_now_playing_for_target(&db, &target).await;
+                    });
+                }
                 crate::services::playback_advance::spawn_gapless_advance(app.clone(), advanced);
             }
             if let Some(credit) = out.listen_credit {
@@ -269,6 +289,14 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
                             target = ?credit.target,
                             "no se pudo procesar la escucha: {error}"
                         ),
+                    }
+                    if let Ok(outcome) = &result {
+                        crate::services::scrobbler::handle_listen_credit_outcome(
+                            &db,
+                            outcome,
+                            &credit.listen_session_id,
+                        )
+                        .await;
                     }
                     if let (Some(entry_id), Some(event_app)) = (provider_entry_id, event_app) {
                         match crate::commands::playback_queue::perform_get_queue_entry(
