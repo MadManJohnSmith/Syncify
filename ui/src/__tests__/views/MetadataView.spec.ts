@@ -530,6 +530,7 @@ describe('WP-14 metadata fixes', () => {
             if (cmd === 'get_library') return { tracks: rows(), total: rows().length, offset: 0, limit: 500, has_more: false };
             if (cmd === 'get_metadata_stats') return STATS;
             if (cmd === 'get_metadata_preferences') return PREFS;
+            if (cmd === 'pick_save_file_path') return { path: '/Users/tardis/Music/metadata-export.json', grantToken: 'grant-meta-1' };
             return null;
         });
         return calls;

@@ -171,13 +171,16 @@ describe('LyricsView (fully wired tab)', () => {
     });
 
     it('exports the current lyrics to a dialog-resolved path via write_text_file', async () => {
-        const writes: Array<{ path: string; contents: string }> = [];
+        const writes: Array<{ path: string; contents: string; grantToken?: string | null }> = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1, lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
             if (cmd === 'get_lyrics') return lrcLyrics(1);
+            if (cmd === 'pick_save_file_path') {
+                return { path: '/Users/tardis/Music/backup.lrc', grantToken: 'grant-lrc-1' };
+            }
             if (cmd === 'write_text_file') {
-                const a = args as { path: string; contents: string };
-                writes.push({ path: a.path, contents: a.contents });
+                const a = args as { path: string; contents: string; grantToken?: string | null };
+                writes.push({ path: a.path, contents: a.contents, grantToken: a.grantToken });
                 return a.contents.length;
             }
             if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
@@ -195,7 +198,8 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         expect(writes.length).toBe(1);
-        expect(writes[0].path).toBe('/Users/tardis/Music/backup.json');
+        expect(writes[0].path).toBe('/Users/tardis/Music/backup.lrc');
+        expect(writes[0].grantToken).toBe('grant-lrc-1');
         expect(writes[0].contents).toContain('[00:05.50]Second line');
         expect(writes[0].contents).toContain('[00:01.00]First line');
     });

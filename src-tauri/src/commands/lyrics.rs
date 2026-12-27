@@ -1584,18 +1584,14 @@ pub fn validate_safe_lyrics_read_path_with_bases(
         ));
     }
 
-    // 8. Defense in depth: reject sensitive system directories
-    let canonical_str = canonical_path.to_string_lossy();
-    if canonical_str.starts_with("/etc")
-        || canonical_str.starts_with("/proc")
-        || canonical_str.starts_with("/sys")
-        || canonical_str.starts_with("/dev")
-        || canonical_str.starts_with("/var")
-        || canonical_str.contains("/.ssh")
-        || canonical_str.contains("/.gnupg")
-        || canonical_str.contains("/.aws")
-    {
+    // 8. Defense in depth: reject sensitive system directories after canonicalization
+    if crate::commands::tools::is_protected_system_path(&canonical_path) {
         return Err("Access denied: this is a protected system folder".to_string());
+    }
+    if let Some(canonical_parent) = canonical_path.parent() {
+        if crate::commands::tools::is_protected_system_path(canonical_parent) {
+            return Err("Access denied: this is a protected system folder".to_string());
+        }
     }
 
     if allowed_bases.is_empty() {
@@ -1640,8 +1636,10 @@ pub fn validate_safe_lyrics_read_path(
 #[tauri::command]
 pub async fn import_lyrics_file(
     state: State<'_, AppState>,
+    grants: State<'_, crate::services::dialog_grants::DialogGrantState>,
     track_id: i64,
     file_path: String,
+    grant_token: Option<String>,
 ) -> Result<Lyrics, String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
@@ -1651,15 +1649,13 @@ pub async fn import_lyrics_file(
     }
     tracing::info!("import_lyrics_file: track_id={} path={}", track_id, trimmed);
 
-    // Clase 4 (22 dic): el archivo sale del diálogo nativo; su carpeta es la
-    // base permitida. Siguen la ruta absoluta, sin '..', extensión, existencia
-    // y el límite de tamaño.
     let picked = std::path::Path::new(trimmed);
-    let bases = if picked.is_absolute() {
-        crate::commands::playlists::user_picked_bases(picked)
-    } else {
-        Vec::new()
-    };
+    let bases = grants.resolve_allowed_bases(
+        picked,
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Read,
+        get_allowed_lyrics_read_directories,
+    )?;
     let safe_path = validate_safe_lyrics_read_path_with_bases(picked, &bases)?;
 
     let content = std::fs::read_to_string(&safe_path)

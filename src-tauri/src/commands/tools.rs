@@ -1020,14 +1020,58 @@ pub fn validate_safe_write_path_with_bases(
         .parent()
         .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
 
+    let mut canonical_allowed_bases = Vec::new();
+    for b in allowed_bases {
+        if let Ok(c) = std::fs::canonicalize(b) {
+            canonical_allowed_bases.push(c);
+        }
+        canonical_allowed_bases.push(b.clone());
+    }
+
+    // Resolve nearest existing ancestor before creating any directories so a
+    // symlinked ancestor cannot redirect create_dir_all into a protected or
+    // out-of-sandbox location.
+    let mut existing_ancestor = parent;
+    while !existing_ancestor.exists() {
+        existing_ancestor = existing_ancestor
+            .parent()
+            .ok_or_else(|| "Access denied: the path has no valid parent folder".to_string())?;
+    }
+    let canonical_ancestor = std::fs::canonicalize(existing_ancestor).map_err(|e| {
+        format!(
+            "Could not resolve the folder {}: {}",
+            existing_ancestor.display(),
+            e
+        )
+    })?;
+    if is_protected_system_path(&canonical_ancestor) {
+        return Err("Access denied: that is a protected system folder".to_string());
+    }
+    if allowed_bases
+        .iter()
+        .any(|base| existing_ancestor.starts_with(base))
+        && !canonical_allowed_bases
+            .iter()
+            .any(|base| canonical_ancestor.starts_with(base))
+    {
+        return Err(
+            "Access denied: the destination folder resolves outside the allowed folders"
+                .to_string(),
+        );
+    }
+
     if !parent.exists() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear el directorio {}: {}", parent.display(), e))?;
     }
 
-    // 6. Canonicalize parent directory and verify containment
+    // 6. Canonicalize parent directory and verify protected-path + containment
     let canonical_parent = std::fs::canonicalize(parent)
         .map_err(|e| format!("Could not resolve the folder {}: {}", parent.display(), e))?;
+
+    if is_protected_system_path(&canonical_parent) {
+        return Err("Access denied: that is a protected system folder".to_string());
+    }
 
     let mut canonical_allowed_bases = Vec::new();
     for b in allowed_bases {
@@ -1049,6 +1093,10 @@ pub fn validate_safe_write_path_with_bases(
 
     let safe_target = canonical_parent.join(file_name);
 
+    if is_protected_system_path(&safe_target) {
+        return Err("Access denied: that is a protected system folder".to_string());
+    }
+
     // 7. Prevent symlink overwriting or escaping via existing symlinks
     if safe_target.is_symlink()
         || std::fs::symlink_metadata(&safe_target)
@@ -1061,6 +1109,9 @@ pub fn validate_safe_write_path_with_bases(
     if safe_target.exists() {
         let canonical_target = std::fs::canonicalize(&safe_target)
             .map_err(|e| format!("Could not resolve the existing file: {}", e))?;
+        if is_protected_system_path(&canonical_target) {
+            return Err("Access denied: that is a protected system folder".to_string());
+        }
         if !canonical_allowed_bases
             .iter()
             .any(|base| canonical_target.starts_with(base))
@@ -1082,21 +1133,152 @@ pub fn validate_safe_write_path(
     validate_safe_write_path_with_bases(target_path, &allowed_bases)
 }
 
+fn build_file_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    options: Option<crate::services::dialog_grants::DialogPathOptions>,
+) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut builder = app.dialog().file();
+    if let Some(opts) = options {
+        if let Some(title) = opts.title.filter(|t| !t.trim().is_empty()) {
+            builder = builder.set_title(title);
+        }
+        if let Some(default_path) = opts.default_path.filter(|p| !p.trim().is_empty()) {
+            let p = std::path::Path::new(&default_path);
+            if let Some(parent) = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty() && d.exists())
+            {
+                builder = builder.set_directory(parent);
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    builder = builder.set_file_name(name);
+                }
+            } else {
+                builder = builder.set_file_name(default_path);
+            }
+        }
+        if let Some(filters) = opts.filters {
+            for filter in filters {
+                let ext_refs: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
+                if !ext_refs.is_empty() {
+                    builder = builder.add_filter(&filter.name, &ext_refs);
+                }
+            }
+        }
+    }
+    builder
+}
+
+/// Opens the native OS save-file dialog from the backend and issues a
+/// single-use short-lived `Write` grant for the chosen path.
+#[tauri::command]
+pub async fn pick_save_file_path(
+    app: tauri::AppHandle,
+    grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
+    options: Option<crate::services::dialog_grants::DialogPathOptions>,
+) -> Result<Option<crate::services::dialog_grants::DialogPathSelection>, String> {
+    let builder = build_file_dialog(&app, options);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "The native save dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path_buf = file_path
+        .into_path()
+        .map_err(|e| format!("Could not resolve the selected file path: {}", e))?;
+    let selection = grants.issue_file_grant(
+        &path_buf,
+        crate::services::dialog_grants::DialogGrantOp::Write,
+    )?;
+    Ok(Some(selection))
+}
+
+/// Opens the native OS open-file dialog from the backend and issues a
+/// single-use short-lived `Read` grant for the chosen file.
+#[tauri::command]
+pub async fn pick_open_file_path(
+    app: tauri::AppHandle,
+    grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
+    options: Option<crate::services::dialog_grants::DialogPathOptions>,
+) -> Result<Option<crate::services::dialog_grants::DialogPathSelection>, String> {
+    let builder = build_file_dialog(&app, options);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "The native open dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path_buf = file_path
+        .into_path()
+        .map_err(|e| format!("Could not resolve the selected file path: {}", e))?;
+    let selection = grants.issue_file_grant(
+        &path_buf,
+        crate::services::dialog_grants::DialogGrantOp::Read,
+    )?;
+    Ok(Some(selection))
+}
+
+/// Opens the native OS folder picker from the backend and issues a short-lived
+/// `Write` directory grant for batch exports (e.g. multi-file lyrics export).
+#[tauri::command]
+pub async fn pick_export_directory_path(
+    app: tauri::AppHandle,
+    grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
+    options: Option<crate::services::dialog_grants::DialogPathOptions>,
+) -> Result<Option<crate::services::dialog_grants::DialogPathSelection>, String> {
+    let builder = build_file_dialog(&app, options);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_folder(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "The native folder dialog closed unexpectedly".to_string())?;
+    let Some(folder_path) = picked else {
+        return Ok(None);
+    };
+    let path_buf = folder_path
+        .into_path()
+        .map_err(|e| format!("Could not resolve the selected folder path: {}", e))?;
+    let selection = grants.issue_directory_grant(
+        &path_buf,
+        crate::services::dialog_grants::DialogGrantOp::Write,
+    )?;
+    Ok(Some(selection))
+}
+
 /// Write UTF-8 text content to a destination path chosen by the user.
 ///
 /// The webview has no filesystem scope by design, so frontend export flows
-/// (lyrics `.lrc`/`.txt`/`.ttml`, metadata JSON) resolve the destination
-/// through the dialog plugin and persist the payload through this command.
+/// (lyrics `.lrc`/`.txt`/`.ttml`, metadata JSON, diagnostic reports) obtain a
+/// backend-issued dialog grant via `pick_save_file_path` /
+/// `pick_export_directory_path` and persist the payload through this command.
+/// Without a grant token, writes are confined strictly to default allowed user
+/// directories (`get_allowed_write_directories`).
 ///
 /// Security mitigations (TASK-87 / SEC-003):
-/// - Confinement: Only allowed user directories (Downloads, Documents, app data).
+/// - Confinement: Default allowed user directories or a matching backend dialog grant.
 /// - Path traversal: Rejects relative paths and any '..' components.
 /// - Whitelisting: Only permitted text/metadata extensions (.txt, .json, .csv, .m3u, .m3u8, .log, .lrc, .ttml).
-/// - Symlinks: Overwriting symlinks or symlink directory traversal is blocked.
+/// - Symlinks: Overwriting symlinks or symlink directory traversal is blocked, and protected system folders are enforced both before and after canonicalization.
 ///
 /// Returns the byte count written on success.
 #[tauri::command]
-pub async fn write_text_file(path: String, contents: String) -> Result<u64, String> {
+pub async fn write_text_file(
+    grants: tauri::State<'_, crate::services::dialog_grants::DialogGrantState>,
+    path: String,
+    contents: String,
+    grant_token: Option<String>,
+) -> Result<u64, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("The destination path is empty".to_string());
@@ -1106,15 +1288,12 @@ pub async fn write_text_file(path: String, contents: String) -> Result<u64, Stri
     }
 
     let target_path = std::path::Path::new(trimmed);
-    // Clase 4 (22 dic): la ruta sale del diálogo nativo, así que la carpeta
-    // elegida es la base permitida (igual que el M3U, P-15). Siguen las demás
-    // defensas: absoluta, sin `..`, sin ocultos, extensiones permitidas, sin
-    // carpetas de sistema ni enlaces simbólicos.
-    let bases = if target_path.is_absolute() {
-        crate::commands::playlists::user_picked_bases(target_path)
-    } else {
-        Vec::new()
-    };
+    let bases = grants.resolve_allowed_bases(
+        target_path,
+        grant_token.as_deref(),
+        crate::services::dialog_grants::DialogGrantOp::Write,
+        get_allowed_write_directories,
+    )?;
     let safe_target = validate_safe_write_path_with_bases(target_path, &bases)?;
 
     let bytes = contents.len() as u64;
